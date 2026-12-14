@@ -411,3 +411,23 @@ CREATE TABLE IF NOT EXISTS app_versions (
   updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
   UNIQUE (app_code, platform, version_name, build_number)
 );
+
+-- 23. Persistent Cloud Binary Storage for Mobile Release Packages (.apk / .ipa / .plist)
+-- Survives ephemeral container restarts on Render without storing >50MB binaries in Git
+CREATE TABLE IF NOT EXISTS app_release_blobs (
+  platform TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  total_bytes BIGINT NOT NULL,
+  checksum_sha256 TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  PRIMARY KEY (platform, file_name)
+);
+
+CREATE TABLE IF NOT EXISTS app_release_chunks (
+  platform TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  chunk_index BIGINT NOT NULL,
+  chunk_data BYTEA NOT NULL,
+  PRIMARY KEY (platform, file_name, chunk_index),
+  FOREIGN KEY (platform, file_name) REFERENCES app_release_blobs(platform, file_name) ON DELETE CASCADE
+);

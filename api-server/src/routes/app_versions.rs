@@ -42,124 +42,291 @@ pub async fn ensure_default_app_versions(pool: &PgPool) -> Result<(), ApiError> 
     let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM app_versions")
         .fetch_one(pool)
         .await?;
-    if count > 0 {
-        return Ok(());
+    if count == 0 {
+        let defaults = [
+            (
+                "VER-CUS-AND-100",
+                "CUSTOMER",
+                "ANDROID",
+                "1.0.0",
+                1_i64,
+                "1.0.0",
+                0_i64,
+                "ACTIVE",
+                "APK",
+                "vn.nori.booking.customer",
+                "nori-booking-customer-v1.0.0.apk",
+                "/releases/android/nori-booking-customer-v1.0.0.apk",
+                "",
+                "https://play.google.com/store/apps/details?id=vn.nori.booking.customer",
+                "Phát hành chính thức NORI Booking v1.0.0 (Android APK): Đặt xe, theo dõi bản đồ lộ trình OSM/OSRM trực tiếp, báo nghỉ xe tháng và Chat dịch tự động 3 bên.",
+                "NORI Booking v1.0.0 正式リリース（Android APK）：配車予約、リアルタイムOSM/OSRMルート地図、月極運休連絡、3者自動翻訳チャット。",
+                "Official NORI Booking v1.0.0 release (Android APK): Trip booking, live OSM/OSRM street map tracking, monthly-off calendar, and 3-party translated chat.",
+            ),
+            (
+                "VER-CUS-IOS-100",
+                "CUSTOMER",
+                "IOS",
+                "1.0.0",
+                1_i64,
+                "1.0.0",
+                0_i64,
+                "ACTIVE",
+                "IPA",
+                "vn.nori.booking.customer",
+                "nori-booking-customer-v1.0.0.ipa",
+                "/releases/ios/nori-booking-customer-v1.0.0.ipa",
+                "/releases/ios/nori-booking-customer-v1.0.0.plist",
+                "https://apps.apple.com/vn/app/nori-booking/id6739001001",
+                "Gói cài đặt iOS (.ipa + OTA Manifest) cho NORI Booking v1.0.0: Đầy đủ bộ AppIcon mới, bản đồ lộ trình trực tiếp và đăng nhập Face ID.",
+                "NORI Booking v1.0.0 iOS配布パッケージ（.ipa + OTA Manifest）：新アプリアイコン、リアルタイムルート地図、Face IDログイン対応。",
+                "iOS Enterprise/Ad-Hoc package (.ipa + OTA Manifest) for NORI Booking v1.0.0 with new brand icon, live route map, and Face ID login.",
+            ),
+            (
+                "VER-DRV-AND-100",
+                "DRIVER",
+                "ANDROID",
+                "1.0.0",
+                1_i64,
+                "1.0.0",
+                0_i64,
+                "ACTIVE",
+                "APK",
+                "vn.nori.partner.driver",
+                "nori-partner-driver-v1.0.0.apk",
+                "/releases/android/nori-partner-driver-v1.0.0.apk",
+                "",
+                "https://play.google.com/store/apps/details?id=vn.nori.partner.driver",
+                "Phát hành chính thức NORI Partner v1.0.0 (Android APK): Nhận ca chạy nối chuyến, xác nhận 3 bước 1 chiều, bản đồ dẫn đường GPS và đo Km tự động.",
+                "NORI Partner v1.0.0 正式リリース（Android APK）：連続運行、3段階ステータス確認、GPSルートナビ、自動距離計測。",
+                "Official NORI Partner v1.0.0 release (Android APK): Multi-leg dispatch, 1-way 3-step workflow, turn-by-turn GPS route map, and auto-GPS mileage.",
+            ),
+            (
+                "VER-DRV-IOS-100",
+                "DRIVER",
+                "IOS",
+                "1.0.0",
+                1_i64,
+                "1.0.0",
+                0_i64,
+                "ACTIVE",
+                "IPA",
+                "vn.nori.partner.driver",
+                "nori-partner-driver-v1.0.0.ipa",
+                "/releases/ios/nori-partner-driver-v1.0.0.ipa",
+                "/releases/ios/nori-partner-driver-v1.0.0.plist",
+                "https://apps.apple.com/vn/app/nori-partner/id6739001002",
+                "Gói cài đặt iOS (.ipa + OTA Manifest) cho NORI Partner v1.0.0: Giao diện Teal chuẩn tài xế, bản đồ dẫn đường OSRM và Chat dịch tự động.",
+                "NORI Partner v1.0.0 iOS配布パッケージ（.ipa + OTA Manifest）：運転手専用ティールUI、OSRMルートナビ、自動翻訳チャット。",
+                "iOS Enterprise/Ad-Hoc package (.ipa + OTA Manifest) for NORI Partner v1.0.0: Chauffeur Teal UI, OSRM route navigation, and translated chat.",
+            ),
+        ];
+
+        for d in defaults {
+            let disk_path = format!("releases/{}/{}", d.2.to_lowercase(), d.10);
+            let (fsize, fhash) = inspect_disk_file(&disk_path);
+            crate::db::query(
+                "INSERT INTO app_versions (
+                    id, app_code, platform, version_name, build_number, min_supported_version,
+                    force_update, status, package_type, bundle_id, file_name, file_size_bytes,
+                    checksum_sha256, download_url, ota_manifest_url, store_url,
+                    release_notes_vi, release_notes_ja, release_notes_en, released_by
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN-01')
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(d.0)
+            .bind(d.1)
+            .bind(d.2)
+            .bind(d.3)
+            .bind(d.4)
+            .bind(d.5)
+            .bind(d.6)
+            .bind(d.7)
+            .bind(d.8)
+            .bind(d.9)
+            .bind(d.10)
+            .bind(fsize)
+            .bind(fhash)
+            .bind(d.11)
+            .bind(d.12)
+            .bind(d.13)
+            .bind(d.14)
+            .bind(d.15)
+            .bind(d.16)
+            .execute(pool)
+            .await?;
+        }
     }
 
-    let defaults = [
-        (
-            "VER-CUS-AND-100",
-            "CUSTOMER",
-            "ANDROID",
-            "1.0.0",
-            1_i64,
-            "1.0.0",
-            0_i64,
-            "ACTIVE",
-            "APK",
-            "vn.nori.booking.customer",
-            "nori-booking-customer-v1.0.0.apk",
-            "/releases/android/nori-booking-customer-v1.0.0.apk",
-            "",
-            "https://play.google.com/store/apps/details?id=vn.nori.booking.customer",
-            "Phát hành chính thức NORI Booking v1.0.0 (Android APK): Đặt xe, theo dõi bản đồ lộ trình OSM/OSRM trực tiếp, báo nghỉ xe tháng và Chat dịch tự động 3 bên.",
-            "NORI Booking v1.0.0 正式リリース（Android APK）：配車予約、リアルタイムOSM/OSRMルート地図、月極運休連絡、3者自動翻訳チャット。",
-            "Official NORI Booking v1.0.0 release (Android APK): Trip booking, live OSM/OSRM street map tracking, monthly-off calendar, and 3-party translated chat.",
-        ),
-        (
-            "VER-CUS-IOS-100",
-            "CUSTOMER",
-            "IOS",
-            "1.0.0",
-            1_i64,
-            "1.0.0",
-            0_i64,
-            "ACTIVE",
-            "IPA",
-            "vn.nori.booking.customer",
-            "nori-booking-customer-v1.0.0.ipa",
-            "/releases/ios/nori-booking-customer-v1.0.0.ipa",
-            "/releases/ios/nori-booking-customer-v1.0.0.plist",
-            "https://apps.apple.com/vn/app/nori-booking/id6739001001",
-            "Gói cài đặt iOS (.ipa + OTA Manifest) cho NORI Booking v1.0.0: Đầy đủ bộ AppIcon mới, bản đồ lộ trình trực tiếp và đăng nhập Face ID.",
-            "NORI Booking v1.0.0 iOS配布パッケージ（.ipa + OTA Manifest）：新アプリアイコン、リアルタイムルート地図、Face IDログイン対応。",
-            "iOS Enterprise/Ad-Hoc package (.ipa + OTA Manifest) for NORI Booking v1.0.0 with new brand icon, live route map, and Face ID login.",
-        ),
-        (
-            "VER-DRV-AND-100",
-            "DRIVER",
-            "ANDROID",
-            "1.0.0",
-            1_i64,
-            "1.0.0",
-            0_i64,
-            "ACTIVE",
-            "APK",
-            "vn.nori.partner.driver",
-            "nori-partner-driver-v1.0.0.apk",
-            "/releases/android/nori-partner-driver-v1.0.0.apk",
-            "",
-            "https://play.google.com/store/apps/details?id=vn.nori.partner.driver",
-            "Phát hành chính thức NORI Partner v1.0.0 (Android APK): Nhận ca chạy nối chuyến, xác nhận 3 bước 1 chiều, bản đồ dẫn đường GPS và đo Km tự động.",
-            "NORI Partner v1.0.0 正式リリース（Android APK）：連続運行、3段階ステータス確認、GPSルートナビ、自動距離計測。",
-            "Official NORI Partner v1.0.0 release (Android APK): Multi-leg dispatch, 1-way 3-step workflow, turn-by-turn GPS route map, and auto-GPS mileage.",
-        ),
-        (
-            "VER-DRV-IOS-100",
-            "DRIVER",
-            "IOS",
-            "1.0.0",
-            1_i64,
-            "1.0.0",
-            0_i64,
-            "ACTIVE",
-            "IPA",
-            "vn.nori.partner.driver",
-            "nori-partner-driver-v1.0.0.ipa",
-            "/releases/ios/nori-partner-driver-v1.0.0.ipa",
-            "/releases/ios/nori-partner-driver-v1.0.0.plist",
-            "https://apps.apple.com/vn/app/nori-partner/id6739001002",
-            "Gói cài đặt iOS (.ipa + OTA Manifest) cho NORI Partner v1.0.0: Giao diện Teal chuẩn tài xế, bản đồ dẫn đường OSRM và Chat dịch tự động.",
-            "NORI Partner v1.0.0 iOS配布パッケージ（.ipa + OTA Manifest）：運転手専用ティールUI、OSRMルートナビ、自動翻訳チャット。",
-            "iOS Enterprise/Ad-Hoc package (.ipa + OTA Manifest) for NORI Partner v1.0.0: Chauffeur Teal UI, OSRM route navigation, and translated chat.",
-        ),
-    ];
+    // Sync any local release binaries present on disk into PostgreSQL chunk storage
+    // so cloud instances (e.g. Render ephemeral containers) can always serve them.
+    sync_local_releases_to_db(pool).await?;
 
-    for d in defaults {
-        let disk_path = format!("releases/{}/{}", d.2.to_lowercase(), d.10);
-        let (fsize, fhash) = inspect_disk_file(&disk_path);
+    Ok(())
+}
+
+const RELEASE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+
+pub async fn persist_release_blob(
+    pool: &PgPool,
+    platform: &str,
+    file_name: &str,
+    bytes: &[u8],
+    sha256_hex: &str,
+) -> Result<(), ApiError> {
+    let total_bytes = bytes.len() as i64;
+    let expected_chunks = bytes.chunks(RELEASE_CHUNK_BYTES).count() as i64;
+
+    let existing = crate::db::query(
+        "SELECT total_bytes, checksum_sha256 FROM app_release_blobs WHERE platform = ? AND file_name = ?",
+    )
+    .bind(platform)
+    .bind(file_name)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(row) = existing {
+        let db_size: i64 = row.get("total_bytes");
+        let db_hash: String = row.get("checksum_sha256");
+        if db_size == total_bytes && db_hash == sha256_hex {
+            let chunk_cnt: i64 = crate::db::query_scalar(
+                "SELECT COUNT(*) FROM app_release_chunks WHERE platform = ? AND file_name = ?",
+            )
+            .bind(platform)
+            .bind(file_name)
+            .fetch_one(pool)
+            .await?;
+            if chunk_cnt == expected_chunks {
+                return Ok(());
+            }
+        }
+    }
+
+    crate::db::query(
+        "INSERT INTO app_release_blobs (platform, file_name, total_bytes, checksum_sha256, updated_at)
+         VALUES (?, ?, ?, ?, TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+         ON CONFLICT (platform, file_name) DO UPDATE SET
+           total_bytes = EXCLUDED.total_bytes,
+           checksum_sha256 = EXCLUDED.checksum_sha256,
+           updated_at = EXCLUDED.updated_at",
+    )
+    .bind(platform)
+    .bind(file_name)
+    .bind(total_bytes)
+    .bind(sha256_hex)
+    .execute(pool)
+    .await?;
+
+    crate::db::query("DELETE FROM app_release_chunks WHERE platform = ? AND file_name = ?")
+        .bind(platform)
+        .bind(file_name)
+        .execute(pool)
+        .await?;
+
+    for (idx, chunk) in bytes.chunks(RELEASE_CHUNK_BYTES).enumerate() {
         crate::db::query(
-            "INSERT INTO app_versions (
-                id, app_code, platform, version_name, build_number, min_supported_version,
-                force_update, status, package_type, bundle_id, file_name, file_size_bytes,
-                checksum_sha256, download_url, ota_manifest_url, store_url,
-                release_notes_vi, release_notes_ja, release_notes_en, released_by
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN-01')
-             ON CONFLICT DO NOTHING",
+            "INSERT INTO app_release_chunks (platform, file_name, chunk_index, chunk_data)
+             VALUES (?, ?, ?, ?)",
         )
-        .bind(d.0)
-        .bind(d.1)
-        .bind(d.2)
-        .bind(d.3)
-        .bind(d.4)
-        .bind(d.5)
-        .bind(d.6)
-        .bind(d.7)
-        .bind(d.8)
-        .bind(d.9)
-        .bind(d.10)
-        .bind(fsize)
-        .bind(fhash)
-        .bind(d.11)
-        .bind(d.12)
-        .bind(d.13)
-        .bind(d.14)
-        .bind(d.15)
-        .bind(d.16)
+        .bind(platform)
+        .bind(file_name)
+        .bind(idx as i64)
+        .bind(chunk)
         .execute(pool)
         .await?;
     }
 
+    tracing::info!(
+        "Synced release binary {}/{} ({} bytes, {} chunks) to PostgreSQL",
+        platform,
+        file_name,
+        total_bytes,
+        expected_chunks
+    );
+    Ok(())
+}
+
+async fn load_release_blob(
+    pool: &PgPool,
+    platform: &str,
+    file_name: &str,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let total_opt: Option<i64> = crate::db::query_scalar(
+        "SELECT total_bytes FROM app_release_blobs WHERE platform = ? AND file_name = ?",
+    )
+    .bind(platform)
+    .bind(file_name)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(total_bytes) = total_opt else {
+        return Ok(None);
+    };
+
+    let rows = crate::db::query(
+        "SELECT chunk_data FROM app_release_chunks
+         WHERE platform = ? AND file_name = ?
+         ORDER BY chunk_index ASC",
+    )
+    .bind(platform)
+    .bind(file_name)
+    .fetch_all(pool)
+    .await?;
+
+    if rows.is_empty() && total_bytes > 0 {
+        return Ok(None);
+    }
+
+    let mut out = Vec::with_capacity(total_bytes.max(0) as usize);
+    for r in rows {
+        let part: Vec<u8> = r.get("chunk_data");
+        out.extend_from_slice(&part);
+    }
+    Ok(Some(out))
+}
+
+async fn sync_local_releases_to_db(pool: &PgPool) -> Result<(), ApiError> {
+    for plat in ["android", "ios"] {
+        let dir = format!("releases/{}", plat);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname.starts_with('.') || fname.is_empty() {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            if bytes.is_empty() {
+                continue;
+            }
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let sha_hex = format!("{:x}", hasher.finalize());
+            let sz = bytes.len() as i64;
+
+            persist_release_blob(pool, plat, &fname, &bytes, &sha_hex).await?;
+
+            if !fname.to_lowercase().ends_with(".plist") {
+                crate::db::query(
+                    "UPDATE app_versions
+                     SET file_size_bytes = ?, checksum_sha256 = ?
+                     WHERE UPPER(platform) = ? AND file_name = ?
+                       AND (file_size_bytes != ? OR checksum_sha256 != ?)",
+                )
+                .bind(sz)
+                .bind(&sha_hex)
+                .bind(plat.to_uppercase())
+                .bind(&fname)
+                .bind(sz)
+                .bind(&sha_hex)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -767,6 +934,7 @@ fn sanitize_filename(raw: &str) -> String {
 /// Streams raw binary `.apk`, `.aab`, `.ipa`, or `.zip` package upload to `releases/{android|ios}/`,
 /// computes exact SHA-256 & byte size, and generates an Apple OTA `manifest.plist` for `.ipa` files.
 async fn upload_release_package(
+    State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<UploadPackageQuery>,
     body: Bytes,
@@ -814,6 +982,7 @@ async fn upload_release_package(
     let mut hasher = Sha256::new();
     hasher.update(&body);
     let sha256_hex = format!("{:x}", hasher.finalize());
+    persist_release_blob(&state.db, platform, &safe_name, &body, &sha256_hex).await?;
     let download_url = format!("/releases/{}/{}", platform, safe_name);
 
     let mut ota_manifest_url = String::new();
@@ -845,6 +1014,11 @@ async fn upload_release_package(
         tokio::fs::write(&plist_path, plist_xml.as_bytes())
             .await
             .map_err(ApiError::internal)?;
+        let mut ph = Sha256::new();
+        ph.update(plist_xml.as_bytes());
+        let plist_sha = format!("{:x}", ph.finalize());
+        persist_release_blob(&state.db, "ios", &plist_name, plist_xml.as_bytes(), &plist_sha)
+            .await?;
         ota_manifest_url = format!("/releases/ios/{}", plist_name);
     }
 
@@ -899,6 +1073,8 @@ pub fn build_ios_ota_plist(ipa_url: &str, bundle_id: &str, version: &str, title:
 }
 
 async fn download_release_file(
+    State(state): State<AppState>,
+    req_headers: HeaderMap,
     Path((platform, file_name)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
     let plat = match platform.to_lowercase().as_str() {
@@ -911,12 +1087,44 @@ async fn download_release_file(
         return Err(ApiError::not_found("Invalid release file name"));
     }
 
-    let path = format!("releases/{}/{}", plat, safe_name);
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|_| ApiError::not_found("Release binary not found"))?;
+    let dir = format!("releases/{}", plat);
+    let path = format!("{}/{}", dir, safe_name);
+    let mut bytes = match tokio::fs::read(&path).await {
+        Ok(b) if !b.is_empty() => b,
+        _ => {
+            let Some(db_bytes) = load_release_blob(&state.db, plat, &safe_name).await? else {
+                return Err(ApiError::not_found("Release binary not found"));
+            };
+            let _ = tokio::fs::create_dir_all(&dir).await;
+            let _ = tokio::fs::write(&path, &db_bytes).await;
+            db_bytes
+        }
+    };
 
     let lower = safe_name.to_lowercase();
+    if lower.ends_with(".plist") {
+        if let Some(host) = req_headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            let proto = req_headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(if host.starts_with("localhost") || host.starts_with("127.") {
+                    "http"
+                } else {
+                    "https"
+                });
+            if let Ok(mut xml) = String::from_utf8(bytes.clone()) {
+                let target_prefix = format!("<string>{}://{}/releases/", proto, host);
+                if xml.contains("<string>/releases/") {
+                    xml = xml.replace("<string>/releases/", &target_prefix);
+                }
+                if xml.contains("<string>http://localhost:8088/releases/") {
+                    xml = xml.replace("<string>http://localhost:8088/releases/", &target_prefix);
+                }
+                bytes = xml.into_bytes();
+            }
+        }
+    }
+
     let content_type = if lower.ends_with(".apk") {
         "application/vnd.android.package-archive"
     } else if lower.ends_with(".plist") {
