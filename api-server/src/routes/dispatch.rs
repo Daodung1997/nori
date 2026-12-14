@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -179,7 +179,7 @@ async fn compute_dispatch_kpi(
     target_date: &str,
     branch_filter: Option<&str>,
 ) -> Result<DispatchKpiDto, ApiError> {
-    let active_trips: i64 = sqlx::query_scalar(
+    let active_trips: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -203,7 +203,7 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
-    let monthly_off_count: i64 = sqlx::query_scalar(
+    let monthly_off_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -225,7 +225,7 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
-    let draft_count: i64 = sqlx::query_scalar(
+    let draft_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -238,7 +238,7 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
-    let need_sub_count: i64 = sqlx::query_scalar(
+    let need_sub_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -251,7 +251,7 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
-    let pending_corp_count: i64 = sqlx::query_scalar(
+    let pending_corp_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -264,7 +264,7 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
-    let over_km_today: i64 = sqlx::query_scalar(
+    let over_km_today: i64 = crate::db::query_scalar(
         "SELECT COUNT(*)
          FROM daily_mileage_settlements m
          JOIN vehicles v ON v.id = m.vehicle_id
@@ -291,7 +291,7 @@ async fn compute_dispatch_kpi(
 }
 
 fn push_booking_filters<'a>(
-    qb: &mut QueryBuilder<'a, Sqlite>,
+    qb: &mut QueryBuilder<'a, Postgres>,
     is_draft_tab: bool,
     target_date: &'a str,
     branch_filter: Option<&'a str>,
@@ -362,7 +362,7 @@ fn push_booking_filters<'a>(
     }
 }
 
-fn row_to_booking_dto(r: sqlx::sqlite::SqliteRow, multi_leg: bool) -> BookingDto {
+fn row_to_booking_dto(r: sqlx::postgres::PgRow, multi_leg: bool) -> BookingDto {
     let bno: String = r.get("booking_no");
     let rtype: String = r.get("rental_type");
     let ui_type = map_ui_rental_type(&rtype);
@@ -473,7 +473,7 @@ async fn query_bookings_for_date(
     target_date: &str,
     branch_filter: Option<&str>,
 ) -> Result<Vec<BookingDto>, ApiError> {
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT b.*, br.code AS branch_code,
                 br.name_vi AS branch_name_vi, br.name_ja AS branch_name_ja, br.name_en AS branch_name_en,
                 c.name AS customer_name,
@@ -559,7 +559,7 @@ async fn query_paginated_bookings(
     page: i64,
     per_page: i64,
 ) -> Result<(Vec<BookingDto>, i64), ApiError> {
-    let mut count_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+    let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT COUNT(*)
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
@@ -579,7 +579,7 @@ async fn query_paginated_bookings(
     let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
     let offset = (page - 1) * per_page;
-    let mut list_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+    let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT b.*, br.code AS branch_code,
                 br.name_vi AS branch_name_vi, br.name_ja AS branch_name_ja, br.name_en AS branch_name_en,
                 c.name AS customer_name,
@@ -797,7 +797,7 @@ async fn get_dispatch_matrix(
         .collect();
 
     if mode.eq_ignore_ascii_case("driver") {
-        let mut count_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT COUNT(*)
              FROM driver_profiles d
              JOIN accounts a ON a.id = d.account_id
@@ -826,7 +826,7 @@ async fn get_dispatch_matrix(
         }
         let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
-        let mut list_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT d.id, d.license_class, d.spoken_langs_csv, a.full_name, br.code AS branch_code, v.plate_no
              FROM driver_profiles d
              JOIN accounts a ON a.id = d.account_id
@@ -871,7 +871,7 @@ async fn get_dispatch_matrix(
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            let leaves = sqlx::query(
+            let leaves = crate::db::query(
                 "SELECT leave_type, session, from_date, to_date
                  FROM driver_leave_periods
                  WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
@@ -882,7 +882,7 @@ async fn get_dispatch_matrix(
             .fetch_all(&state.db)
             .await?;
 
-            let bks = sqlx::query(
+            let bks = crate::db::query(
                 "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
                         b.color_state, b.mail_sent, b.start_date, b.end_date, b.vehicle_id,
                         v.plate_no
@@ -899,7 +899,7 @@ async fn get_dispatch_matrix(
             .fetch_all(&state.db)
             .await?;
 
-            let moffs: Vec<String> = sqlx::query_scalar(
+            let moffs: Vec<String> = crate::db::query_scalar(
                 "SELECT off_date FROM monthly_off_schedules
                  WHERE driver_id = ? AND off_date >= ? AND off_date <= ?",
             )
@@ -928,7 +928,7 @@ async fn get_dispatch_matrix(
                     let vid: Option<String> = bk.get("vehicle_id");
                     if rtype == "FIXED" {
                         if let Some(ref v_id) = vid {
-                            let v_moff: i64 = sqlx::query_scalar(
+                            let v_moff: i64 = crate::db::query_scalar(
                                 "SELECT COUNT(*) FROM monthly_off_schedules WHERE vehicle_id = ? AND off_date = ?",
                             )
                             .bind(v_id)
@@ -1011,7 +1011,7 @@ async fn get_dispatch_matrix(
             "per_page": per_page
         })))
     } else {
-        let mut count_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT COUNT(*)
              FROM vehicles v
              LEFT JOIN branches br ON br.id = v.branch_id
@@ -1040,7 +1040,7 @@ async fn get_dispatch_matrix(
         }
         let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
-        let mut list_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days,
                     br.code AS branch_code, a.full_name AS paired_driver_name
              FROM vehicles v
@@ -1079,7 +1079,7 @@ async fn get_dispatch_matrix(
 
         for veh in vehicles {
             let vid: String = veh.get("id");
-            let maints = sqlx::query(
+            let maints = crate::db::query(
                 "SELECT maint_type, from_date, to_date
                  FROM vehicle_maintenance_periods
                  WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?)",
@@ -1090,7 +1090,7 @@ async fn get_dispatch_matrix(
             .fetch_all(&state.db)
             .await?;
 
-            let moffs: Vec<String> = sqlx::query_scalar(
+            let moffs: Vec<String> = crate::db::query_scalar(
                 "SELECT off_date FROM monthly_off_schedules
                  WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
             )
@@ -1100,7 +1100,7 @@ async fn get_dispatch_matrix(
             .fetch_all(&state.db)
             .await?;
 
-            let bks = sqlx::query(
+            let bks = crate::db::query(
                 "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
                         b.color_state, b.mail_sent, b.start_date, b.end_date,
                         da.full_name AS driver_name
@@ -1254,7 +1254,7 @@ async fn find_available_vehicles(
     let search_kw = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     validate_date_range(sd, ed)?;
 
-    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT v.id, v.branch_id, b.code AS branch_code,
                 b.name_vi AS branch_name_vi, b.name_ja AS branch_name_ja, b.name_en AS branch_name_en,
                 v.plate_no, v.model_name, v.seats, v.min_license,
@@ -1295,7 +1295,7 @@ async fn find_available_vehicles(
             .await
             .is_ok()
         {
-            let moff_cnt: i64 = sqlx::query_scalar(
+            let moff_cnt: i64 = crate::db::query_scalar(
                 "SELECT COUNT(*) FROM monthly_off_schedules
                  WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
             )
@@ -1305,7 +1305,7 @@ async fn find_available_vehicles(
             .fetch_one(&state.db)
             .await?;
 
-            let fixed_ct: Option<String> = sqlx::query_scalar(
+            let fixed_ct: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM contracts WHERE paired_vehicle_id = ? AND rental_model = 'FIXED' LIMIT 1",
             )
             .bind(&vid)
@@ -1314,7 +1314,7 @@ async fn find_available_vehicles(
 
             let paired_driver_id: Option<String> = v.get("paired_driver_id");
             let drv_on_leave = if let Some(ref did) = paired_driver_id {
-                let cnt: i64 = sqlx::query_scalar(
+                let cnt: i64 = crate::db::query_scalar(
                     "SELECT COUNT(*) FROM driver_leave_periods
                      WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
                 )
@@ -1328,7 +1328,7 @@ async fn find_available_vehicles(
                 false
             };
 
-            let same_day_trips: Vec<serde_json::Value> = sqlx::query(
+            let same_day_trips: Vec<serde_json::Value> = crate::db::query(
                 "SELECT id, booking_no, start_time, end_time, rental_type, start_date
                  FROM bookings
                  WHERE vehicle_id = ?
@@ -1468,7 +1468,7 @@ async fn get_dispatch_form_options(
         .as_deref()
         .filter(|s| !s.trim().is_empty());
 
-    let profiles = sqlx::query(
+    let profiles = crate::db::query(
         "SELECT p.id, p.profile_type, p.code, p.name,
                 (SELECT a.id FROM accounts a WHERE a.customer_profile_id = p.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
          FROM customer_profiles p
@@ -1495,7 +1495,7 @@ async fn get_dispatch_form_options(
         }
     }
 
-    let corp_members: Vec<serde_json::Value> = sqlx::query(
+    let corp_members: Vec<serde_json::Value> = crate::db::query(
         "SELECT a.id, a.full_name, a.phone,
                 COALESCE(a.dept_vi, '') AS dept_vi,
                 COALESCE(a.dept_ja, '') AS dept_ja,
@@ -1523,7 +1523,7 @@ async fn get_dispatch_form_options(
     })
     .collect();
 
-    let driver_rows = sqlx::query(
+    let driver_rows = crate::db::query(
         "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
                 a.full_name, br.code AS branch_code, v.plate_no AS default_plate
          FROM driver_profiles d
@@ -1542,7 +1542,7 @@ async fn get_dispatch_form_options(
         let did: String = dr.get("id");
         let is_included = inc_drv == Some(did.as_str());
         let leave_cnt: i64 = if ed >= sd {
-            sqlx::query_scalar(
+            crate::db::query_scalar(
                 "SELECT COUNT(*) FROM driver_leave_periods
                  WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
             )
@@ -1582,7 +1582,7 @@ async fn get_dispatch_form_options(
         }));
     }
 
-    let vehicle_rows = sqlx::query(
+    let vehicle_rows = crate::db::query(
         "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
          FROM vehicles v
          JOIN branches br ON br.id = v.branch_id
@@ -1607,7 +1607,7 @@ async fn get_dispatch_form_options(
             continue;
         }
         let moff_cnt: i64 = if ed >= sd {
-            sqlx::query_scalar(
+            crate::db::query_scalar(
                 "SELECT COUNT(*) FROM monthly_off_schedules
                  WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
             )
@@ -1645,7 +1645,7 @@ async fn get_booking(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let r = sqlx::query(
+    let r = crate::db::query(
         "SELECT b.*, br.code AS branch_code,
                 c.name AS customer_name, c.code AS customer_code,
                 ct.id AS contract_code, ct.name AS contract_name,
@@ -1749,7 +1749,7 @@ async fn ensure_trip_chat_room(
     vehicle_id: Option<&str>,
     is_bu: bool,
 ) -> Result<(), ApiError> {
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = crate::db::query_scalar(
         "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
     )
     .bind(booking_id)
@@ -1757,7 +1757,7 @@ async fn ensure_trip_chat_room(
     .await?;
 
     let drv_name: String = if let Some(did) = driver_id {
-        sqlx::query_scalar(
+        crate::db::query_scalar(
             "SELECT a.full_name FROM driver_profiles d JOIN accounts a ON a.id = d.account_id WHERE d.id = ?",
         )
         .bind(did)
@@ -1769,7 +1769,7 @@ async fn ensure_trip_chat_room(
     };
 
     let plate: String = if let Some(vid) = vehicle_id {
-        sqlx::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
+        crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
             .bind(vid)
             .fetch_optional(&state.db)
             .await?
@@ -1779,7 +1779,7 @@ async fn ensure_trip_chat_room(
     };
 
     if let Some(rm_id) = existing {
-        sqlx::query(
+        crate::db::query(
             "UPDATE chat_rooms
              SET driver_id = ?, driver_label = ?, plate_no_label = ?, is_substitute_bu = ?
              WHERE id = ?",
@@ -1793,7 +1793,7 @@ async fn ensure_trip_chat_room(
         .await?;
     } else {
         let rm_id = format!("RM-{}", Uuid::new_v4());
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO chat_rooms (
                 id, room_type, booking_id, customer_account_id, driver_id,
                 customer_label, driver_label, booking_no_label, plate_no_label, is_substitute_bu
@@ -1844,7 +1844,7 @@ async fn create_booking(
 
     if let Some(ref cid) = req.contract_id {
         if !cid.trim().is_empty() {
-            let ct = sqlx::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
+            let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
                 .bind(cid)
                 .fetch_optional(&state.db)
                 .await?
@@ -1905,7 +1905,7 @@ async fn create_booking(
         _ => "vi",
     };
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO bookings (
             id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
             rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
@@ -1982,7 +1982,7 @@ async fn update_booking(
     Json(req): Json<UpsertBookingReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let existing = sqlx::query(
+    let existing = crate::db::query(
         "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, status
          FROM bookings WHERE id = ?",
     )
@@ -2026,7 +2026,7 @@ async fn update_booking(
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
     if let Some(ref cid) = eff_contract_id {
-        let ct = sqlx::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
+        let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
             .bind(cid)
             .fetch_optional(&state.db)
             .await?
@@ -2074,7 +2074,7 @@ async fn update_booking(
         _ => "INVOICE",
     };
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE bookings
          SET branch_id = ?, contract_id = ?, customer_profile_id = ?, requester_account_id = ?,
              is_walk_in = ?, guest_phone = COALESCE(?, guest_phone), guest_email = COALESCE(?, guest_email),
@@ -2151,17 +2151,17 @@ async fn cancel_booking(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let cur_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM bookings WHERE id = ?")
+        crate::db::query_scalar("SELECT status FROM bookings WHERE id = ?")
             .bind(&id)
             .fetch_optional(&state.db)
             .await?;
     if cur_status.as_deref() == Some("DRAFT") {
-        sqlx::query("DELETE FROM bookings WHERE id = ?")
+        crate::db::query("DELETE FROM bookings WHERE id = ?")
             .bind(&id)
             .execute(&state.db)
             .await?;
     } else {
-        sqlx::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
+        crate::db::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
             .bind(&id)
             .execute(&state.db)
             .await?;
@@ -2206,7 +2206,7 @@ async fn customer_request_booking(
 
     if let Some(ref cid) = req.contract_id {
         if !cid.is_empty() {
-            let ct = sqlx::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
+            let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
                 .bind(cid)
                 .fetch_optional(&state.db)
                 .await?
@@ -2218,7 +2218,7 @@ async fn customer_request_booking(
         }
     }
 
-    let acc = sqlx::query(
+    let acc = crate::db::query(
         "SELECT full_name, phone, email, ui_lang, customer_profile_id FROM accounts WHERE id = ?",
     )
     .bind(&auth.0.sub)
@@ -2247,7 +2247,7 @@ async fn customer_request_booking(
         "SHARED"
     };
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO bookings (
             id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
             rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
@@ -2283,9 +2283,10 @@ async fn customer_request_booking(
     if !is_r04 {
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Yêu cầu đặt xe mới chờ xếp xe ({})", booking_no);
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&ntf_id)
         .bind(&title_vi)
@@ -2326,7 +2327,7 @@ async fn send_confirmation_email(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT b.*, a.email AS req_email, a.ui_lang AS req_lang,
                 v.plate_no, v.model_name, da.full_name AS driver_name, da.phone AS driver_phone
          FROM bookings b
@@ -2397,7 +2398,7 @@ async fn send_confirmation_email(
     )
     .await?;
 
-    sqlx::query("UPDATE bookings SET mail_sent = 1, color_state = 'GREEN' WHERE id = ?")
+    crate::db::query("UPDATE bookings SET mail_sent = 1, color_state = 'GREEN' WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -2424,7 +2425,7 @@ async fn remind_substitute(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_customer()?;
-    let bno: String = sqlx::query_scalar("SELECT booking_no FROM bookings WHERE id = ?")
+    let bno: String = crate::db::query_scalar("SELECT booking_no FROM bookings WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -2432,7 +2433,7 @@ async fn remind_substitute(
 
     let ntf_id = format!("NTF-{}", Uuid::new_v4());
     let title_vi = format!("Khách nhắc bố trí xe thay thế BU ({})", bno);
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route)
          VALUES (?, 'SUB_REMINDER', ?, ?, ?, 'Khách hàng gửi nhắc nhở trên App.', '顧客アプリより代車手配リマインド。', 'Customer sent BU reminder from App.', '/dispatch')",
     )
@@ -2456,7 +2457,7 @@ async fn remind_substitute(
 async fn list_monthly_off(
     State(state): State<AppState>,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT m.*, v.plate_no, v.model_name
          FROM monthly_off_schedules m
          JOIN vehicles v ON v.id = m.vehicle_id
@@ -2500,7 +2501,7 @@ async fn report_monthly_off(
 
     let (eff_vid, eff_did, eff_cid) = if let Some(ref cid) = req.contract_id {
         if !cid.trim().is_empty() {
-            let ct = sqlx::query(
+            let ct = crate::db::query(
                 "SELECT start_date, end_date, operating_weekdays_csv, paired_vehicle_id, paired_driver_id
                  FROM contracts WHERE id = ?",
             )
@@ -2545,7 +2546,7 @@ async fn report_monthly_off(
         (vid, None, None)
     };
 
-    let plate: String = sqlx::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
+    let plate: String = crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
         .bind(&eff_vid)
         .fetch_optional(&state.db)
         .await?
@@ -2557,10 +2558,17 @@ async fn report_monthly_off(
         .as_deref()
         .unwrap_or("Báo nghỉ xe tháng — mở vào Quỹ xe trống");
 
-    sqlx::query(
-        "INSERT OR REPLACE INTO monthly_off_schedules (
+    crate::db::query(
+        "INSERT INTO monthly_off_schedules (
             id, contract_id, vehicle_id, driver_id, off_date, reported_by_account_id, note_vi, note_ja, note_en
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (vehicle_id, off_date) DO UPDATE SET
+            contract_id = EXCLUDED.contract_id,
+            driver_id = EXCLUDED.driver_id,
+            reported_by_account_id = EXCLUDED.reported_by_account_id,
+            note_vi = EXCLUDED.note_vi,
+            note_ja = EXCLUDED.note_ja,
+            note_en = EXCLUDED.note_en",
     )
     .bind(&id)
     .bind(&eff_cid)
@@ -2577,9 +2585,10 @@ async fn report_monthly_off(
     if req.off_date.trim() >= state.demo_today.as_str() {
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Xe tháng báo nghỉ {} ({})", req.off_date.trim(), plate);
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'MONTHLY_OFF', ?, ?, ?, ?, ?, ?, '/dispatch?view=avail', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'MONTHLY_OFF', ?, ?, ?, ?, ?, ?, '/dispatch?view=avail', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&ntf_id)
         .bind(&title_vi)
@@ -2618,7 +2627,7 @@ async fn cancel_monthly_off(
     _auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    sqlx::query("DELETE FROM monthly_off_schedules WHERE id = ?")
+    crate::db::query("DELETE FROM monthly_off_schedules WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -2639,7 +2648,7 @@ async fn get_customer_live_schedule(
     auth.require_customer()?;
     let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
 
-    let trips = sqlx::query(
+    let trips = crate::db::query(
         "SELECT b.id, b.booking_no, b.start_date, b.start_time, b.end_time, b.status, b.trip_step,
                 b.route_vi, b.is_substitute_bu, v.plate_no, v.model_name, v.gps_lat, v.gps_lng,
                 da.full_name AS driver_name, da.phone AS driver_phone
@@ -2675,7 +2684,7 @@ async fn get_customer_live_schedule(
     })
     .collect::<Vec<_>>();
 
-    let monthly_offs = sqlx::query(
+    let monthly_offs = crate::db::query(
         "SELECT m.id, m.off_date, m.vehicle_id, m.note_vi
          FROM monthly_off_schedules m
          JOIN contracts c ON c.id = m.contract_id
@@ -2749,7 +2758,7 @@ async fn advance_driver_trip_step(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let driver_id = auth.require_driver()?.to_string();
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT trip_step, driver_id, vehicle_id, contract_id, customer_profile_id, start_date, gps_service_km
          FROM bookings WHERE id = ?",
     )
@@ -2776,7 +2785,7 @@ async fn advance_driver_trip_step(
         .gps_service_km
         .unwrap_or_else(|| row.get::<f64, _>("gps_service_km"));
 
-    sqlx::query("UPDATE bookings SET trip_step = ?, gps_service_km = ? WHERE id = ?")
+    crate::db::query("UPDATE bookings SET trip_step = ?, gps_service_km = ? WHERE id = ?")
         .bind(&target_step)
         .bind(km_val)
         .bind(&booking_id)
@@ -2793,8 +2802,8 @@ async fn advance_driver_trip_step(
             let cid: Option<String> = row.get("contract_id");
             let cprof: Option<String> = row.get("customer_profile_id");
 
-            let sum_km: f64 = sqlx::query_scalar(
-                "SELECT COALESCE(SUM(gps_service_km), 0.0) FROM bookings
+            let sum_km: f64 = crate::db::query_scalar(
+                "SELECT CAST(COALESCE(SUM(gps_service_km), 0.0) AS DOUBLE PRECISION) FROM bookings
                  WHERE vehicle_id = ? AND start_date = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED')",
             )
             .bind(&vid)
@@ -2804,7 +2813,7 @@ async fn advance_driver_trip_step(
             daily_total_km = sum_km;
 
             let (daily_limit, over_rate) = if let Some(ref c_id) = cid {
-                sqlx::query_as::<_, (i64, i64)>(
+                crate::db::query_as::<_, (i64, i64)>(
                     "SELECT daily_km_limit, excess_km_rate_vnd FROM contracts WHERE id = ?",
                 )
                 .bind(c_id)
@@ -2822,7 +2831,7 @@ async fn advance_driver_trip_step(
             }
 
             let mil_id = format!("MIL-{}", Uuid::new_v4());
-            sqlx::query(
+            crate::db::query(
                 "INSERT INTO daily_mileage_settlements (
                     id, service_date, vehicle_id, driver_id, contract_id, customer_profile_id,
                     gps_km, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled
@@ -2879,7 +2888,7 @@ async fn push_driver_gps(
     let _ = auth.require_driver()?;
     let spd = req.speed_kmh.unwrap_or(0.0);
 
-    sqlx::query("UPDATE vehicles SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ? WHERE id = ?")
+    crate::db::query("UPDATE vehicles SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ? WHERE id = ?")
         .bind(req.lat)
         .bind(req.lng)
         .bind(spd)
@@ -2887,7 +2896,7 @@ async fn push_driver_gps(
         .execute(&state.db)
         .await?;
 
-    let plate: String = sqlx::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
+    let plate: String = crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
         .bind(&req.vehicle_id)
         .fetch_optional(&state.db)
         .await?

@@ -145,7 +145,7 @@ fn build_leave_item(
 
 async fn hydrate_driver_item(
     state: &AppState,
-    r: sqlx::sqlite::SqliteRow,
+    r: sqlx::postgres::PgRow,
 ) -> Result<DriverItemDto, ApiError> {
     let did: String = r.get("id");
     let dname: String = r.get("full_name");
@@ -162,7 +162,7 @@ async fn hydrate_driver_item(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let leaves: Vec<DriverLeaveItemDto> = sqlx::query(
+    let leaves: Vec<DriverLeaveItemDto> = crate::db::query(
         "SELECT id, from_date, to_date, session, leave_type, note
          FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
     )
@@ -195,7 +195,7 @@ async fn hydrate_driver_item(
         .collect();
 
     // Check today's assigned vehicle from active bookings, fallback to default_vehicle_id
-    let today_bk_veh = sqlx::query(
+    let today_bk_veh = crate::db::query(
         "SELECT v.id, v.plate_no, v.model_name
          FROM bookings bk
          JOIN vehicles v ON v.id = bk.vehicle_id
@@ -299,7 +299,7 @@ async fn list_drivers(
           )
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
         .bind(&br_filter)
         .bind(&br_filter)
         .bind(&br_filter)
@@ -325,7 +325,7 @@ async fn list_drivers(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
                 d.default_vehicle_id, d.rating,
                 a.full_name, a.phone, a.email, a.ui_lang, a.status,
@@ -378,7 +378,7 @@ async fn get_driver(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<DriverItemDto>>, ApiError> {
-    let r = sqlx::query(
+    let r = crate::db::query(
         "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
                 d.default_vehicle_id, d.rating,
                 a.full_name, a.phone, a.email, a.ui_lang, a.status,
@@ -439,7 +439,7 @@ async fn list_monthly_leaves(
                OR LOWER(l.note) LIKE ?)
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&from_prefix)
         .bind(&to_prefix)
         .bind(&br_filter)
@@ -456,7 +456,7 @@ async fn list_monthly_leaves(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT l.id, l.driver_id, a.full_name AS driver_name, a.phone AS driver_phone,
                 COALESCE(b.code, 'HN') AS branch_code,
                 l.from_date, l.to_date, l.session, l.leave_type, l.note
@@ -541,7 +541,7 @@ async fn create_driver(
     if let Some(ref vid) = req.default_vehicle_id {
         if !vid.trim().is_empty() {
             let vmin: Option<String> =
-                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                crate::db::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
                     .bind(vid)
                     .fetch_optional(&state.db)
                     .await?;
@@ -565,7 +565,7 @@ async fn create_driver(
         req.spoken_langs.join(",").to_uppercase()
     };
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
          VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
     )
@@ -579,7 +579,7 @@ async fn create_driver(
     .execute(&state.db)
     .await?;
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
@@ -624,7 +624,7 @@ async fn update_driver(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let acc_id: String =
-        sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+        crate::db::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
             .bind(&driver_id)
             .fetch_optional(&state.db)
             .await?
@@ -638,7 +638,7 @@ async fn update_driver(
     if let Some(ref vid) = req.default_vehicle_id {
         if !vid.trim().is_empty() {
             let vmin: Option<String> =
-                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                crate::db::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
                     .bind(vid)
                     .fetch_optional(&state.db)
                     .await?;
@@ -659,7 +659,7 @@ async fn update_driver(
         _ => "vi",
     };
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ?, status = ? WHERE id = ?",
     )
     .bind(req.full_name.trim())
@@ -676,7 +676,7 @@ async fn update_driver(
         if !pw.is_empty() {
             validate_password_level1(pw)?;
             let h = hash_password(pw)?;
-            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
                 .bind(&h)
                 .bind(&acc_id)
                 .execute(&state.db)
@@ -685,7 +685,7 @@ async fn update_driver(
     }
 
     let langs_csv = req.spoken_langs.join(",").to_uppercase();
-    sqlx::query(
+    crate::db::query(
         "UPDATE driver_profiles SET branch_id = ?, license_class = ?, spoken_langs_csv = ?, default_vehicle_id = ? WHERE id = ?",
     )
     .bind(&branch_id)
@@ -736,7 +736,7 @@ async fn add_driver_leave(
     };
 
     let id = format!("LV-{}", Uuid::new_v4());
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -750,7 +750,7 @@ async fn add_driver_leave(
     .execute(&state.db)
     .await?;
 
-    let affected = sqlx::query(
+    let affected = crate::db::query(
         "UPDATE bookings
          SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
          WHERE driver_id = ?
@@ -783,7 +783,7 @@ async fn remove_driver_leave(
     Path((driver_id, leave_id)): Path<(String, String)>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("DELETE FROM driver_leave_periods WHERE id = ? AND driver_id = ?")
+    crate::db::query("DELETE FROM driver_leave_periods WHERE id = ? AND driver_id = ?")
         .bind(&leave_id)
         .bind(&driver_id)
         .execute(&state.db)

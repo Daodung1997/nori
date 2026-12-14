@@ -85,7 +85,7 @@ async fn web_login(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
                 ui_lang, face_id_enabled, status
@@ -160,7 +160,7 @@ async fn customer_login(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
                 ui_lang, face_id_enabled, status
@@ -241,7 +241,7 @@ async fn driver_login(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
                 a.branch_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
@@ -355,7 +355,7 @@ async fn customer_register(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ApiError::bad_request("MSG-COM-E01"))?;
 
-        let corp_id: String = sqlx::query_scalar(
+        let corp_id: String = crate::db::query_scalar(
             "SELECT id FROM customer_profiles WHERE profile_type = 'CORP' AND UPPER(code) = UPPER(?)",
         )
         .bind(comp_code)
@@ -364,7 +364,7 @@ async fn customer_register(
         .ok_or_else(|| ApiError::bad_request("MSG-AUTH-E02"))?;
 
         let dept = req.department.as_deref().unwrap_or("").trim();
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
              VALUES (?, 'R04', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')",
         )
@@ -382,7 +382,7 @@ async fn customer_register(
         .await?;
 
         let req_id = format!("MBR-{}", Uuid::new_v4());
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
              VALUES (?, ?, ?, UPPER(?), ?, ?, ?, ?, 'PENDING')",
         )
@@ -408,7 +408,7 @@ async fn customer_register(
     } else {
         let prof_id = format!("CUS-{}", Uuid::new_v4());
         let prof_code = format!("IND-{}", &Uuid::new_v4().to_string()[..6].to_uppercase());
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email)
              VALUES (?, 'INDIVIDUAL', ?, ?, ?, ?, ?)",
         )
@@ -421,7 +421,7 @@ async fn customer_register(
         .execute(&state.db)
         .await?;
 
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, ui_lang, status)
              VALUES (?, 'R05', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
         )
@@ -475,7 +475,7 @@ async fn request_otp(
         _ => "RESET_PW",
     };
 
-    let acc = sqlx::query("SELECT id, full_name, ui_lang FROM accounts WHERE LOWER(email) = LOWER(?)")
+    let acc = crate::db::query("SELECT id, full_name, ui_lang FROM accounts WHERE LOWER(email) = LOWER(?)")
         .bind(&email)
         .fetch_optional(&state.db)
         .await?
@@ -483,7 +483,7 @@ async fn request_otp(
 
     let now = Utc::now();
     // Enforce 60s cooldown if an active OTP was just issued
-    let recent_cooldown: Option<String> = sqlx::query_scalar(
+    let recent_cooldown: Option<String> = crate::db::query_scalar(
         "SELECT cooldown_until FROM otp_verifications
          WHERE LOWER(email) = LOWER(?) AND purpose = ? AND is_invalidated = 0 AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1",
@@ -505,7 +505,7 @@ async fn request_otp(
     }
 
     // Invalidate all previous unconsumed OTPs for this email & purpose
-    sqlx::query(
+    crate::db::query(
         "UPDATE otp_verifications SET is_invalidated = 1
          WHERE LOWER(email) = LOWER(?) AND purpose = ? AND consumed_at IS NULL",
     )
@@ -514,7 +514,7 @@ async fn request_otp(
     .execute(&state.db)
     .await?;
 
-    let expire_mins: i64 = sqlx::query_scalar::<_, String>(
+    let expire_mins: i64 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'otp_expire_minutes'",
     )
     .fetch_optional(&state.db)
@@ -522,7 +522,7 @@ async fn request_otp(
     .and_then(|v| v.parse().ok())
     .unwrap_or(5);
 
-    let cooldown_secs: i64 = sqlx::query_scalar::<_, String>(
+    let cooldown_secs: i64 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'otp_cooldown_seconds'",
     )
     .fetch_optional(&state.db)
@@ -536,7 +536,7 @@ async fn request_otp(
     let expires_at = (now + Duration::minutes(expire_mins)).to_rfc3339();
     let cooldown_until = (now + Duration::seconds(cooldown_secs)).to_rfc3339();
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO otp_verifications (id, email, purpose, otp_code, attempt_count, is_invalidated, expires_at, cooldown_until)
          VALUES (?, ?, ?, ?, 0, 0, ?, ?)",
     )
@@ -605,7 +605,7 @@ async fn reset_password_with_otp(
         _ => "RESET_PW",
     };
 
-    let otp_opt = sqlx::query(
+    let otp_opt = crate::db::query(
         "SELECT id, otp_code, attempt_count, is_invalidated, expires_at
          FROM otp_verifications
          WHERE LOWER(email) = LOWER(?) AND purpose = ? AND consumed_at IS NULL
@@ -630,7 +630,7 @@ async fn reset_password_with_otp(
 
         if let Ok(exp_dt) = chrono::DateTime::parse_from_rfc3339(&expires_at_str) {
             if Utc::now() > exp_dt.with_timezone(&Utc) {
-                sqlx::query("UPDATE otp_verifications SET is_invalidated = 1 WHERE id = ?")
+                crate::db::query("UPDATE otp_verifications SET is_invalidated = 1 WHERE id = ?")
                     .bind(&otp_id)
                     .execute(&state.db)
                     .await?;
@@ -641,7 +641,7 @@ async fn reset_password_with_otp(
         if req.otp_code.trim() != expected_code {
             let new_attempts = attempts + 1;
             let inv_flag = if new_attempts >= 5 { 1 } else { 0 };
-            sqlx::query(
+            crate::db::query(
                 "UPDATE otp_verifications SET attempt_count = ?, is_invalidated = ? WHERE id = ?",
             )
             .bind(new_attempts)
@@ -652,7 +652,7 @@ async fn reset_password_with_otp(
             return Err(ApiError::bad_request("MSG-AUTH-E04"));
         }
 
-        sqlx::query("UPDATE otp_verifications SET consumed_at = ? WHERE id = ?")
+        crate::db::query("UPDATE otp_verifications SET consumed_at = ? WHERE id = ?")
             .bind(&now_str)
             .bind(&otp_id)
             .execute(&state.db)
@@ -666,7 +666,7 @@ async fn reset_password_with_otp(
     }
 
     let new_hash = hash_password(&req.new_password)?;
-    sqlx::query("UPDATE accounts SET password_hash = ?, updated_at = ? WHERE LOWER(email) = LOWER(?)")
+    crate::db::query("UPDATE accounts SET password_hash = ?, updated_at = ? WHERE LOWER(email) = LOWER(?)")
         .bind(&new_hash)
         .bind(&now_str)
         .bind(&email)
@@ -685,7 +685,7 @@ async fn get_me(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
 ) -> Result<Json<SuccessEnvelope<AccountDto>>, ApiError> {
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.full_name, a.branch_id,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
                 a.customer_profile_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
@@ -732,13 +732,13 @@ async fn update_settings(
     if let Some(ref raw_email) = req.email {
         if !raw_email.trim().is_empty() {
             let email = normalize_email(raw_email)?;
-            let cur_phone: String = sqlx::query_scalar("SELECT phone FROM accounts WHERE id = ?")
+            let cur_phone: String = crate::db::query_scalar("SELECT phone FROM accounts WHERE id = ?")
                 .bind(&claims.sub)
                 .fetch_optional(&state.db)
                 .await?
                 .unwrap_or_default();
             ensure_account_unique(&state.db, None, &cur_phone, &email, Some(&claims.sub)).await?;
-            sqlx::query("UPDATE accounts SET email = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET email = ? WHERE id = ?")
                 .bind(&email)
                 .bind(&claims.sub)
                 .execute(&state.db)
@@ -751,14 +751,14 @@ async fn update_settings(
             "en" => "en",
             _ => "vi",
         };
-        sqlx::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
             .bind(norm)
             .bind(&claims.sub)
             .execute(&state.db)
             .await?;
     }
     if let Some(face) = req.face_id_enabled {
-        sqlx::query("UPDATE accounts SET face_id_enabled = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET face_id_enabled = ? WHERE id = ?")
             .bind(if face { 1 } else { 0 })
             .bind(&claims.sub)
             .execute(&state.db)

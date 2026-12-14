@@ -35,7 +35,7 @@ pub fn router() -> Router<AppState> {
 
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     // 1. Branches
-    let branch_rows = sqlx::query("SELECT * FROM branches ORDER BY id ASC")
+    let branch_rows = crate::db::query("SELECT * FROM branches ORDER BY id ASC")
         .fetch_all(&state.db)
         .await?;
     let mut br_id_to_code: HashMap<String, String> = HashMap::new();
@@ -63,7 +63,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 2. Customer Profiles
-    let cprof_rows = sqlx::query("SELECT * FROM customer_profiles ORDER BY id ASC")
+    let cprof_rows = crate::db::query("SELECT * FROM customer_profiles ORDER BY id ASC")
         .fetch_all(&state.db)
         .await?;
     let mut cprof_id_to_code: HashMap<String, String> = HashMap::new();
@@ -75,7 +75,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         cprof_id_to_code.insert(id.clone(), code.clone());
 
         let primary_uid: Option<String> = if ptype == "individual" {
-            sqlx::query_scalar("SELECT id FROM accounts WHERE customer_profile_id = ? LIMIT 1")
+            crate::db::query_scalar("SELECT id FROM accounts WHERE customer_profile_id = ? LIMIT 1")
                 .bind(&id)
                 .fetch_optional(&state.db)
                 .await?
@@ -100,7 +100,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 3. Vehicles + Maintenance Periods
-    let veh_rows = sqlx::query("SELECT * FROM vehicles ORDER BY id ASC")
+    let veh_rows = crate::db::query("SELECT * FROM vehicles ORDER BY id ASC")
         .fetch_all(&state.db)
         .await?;
     let mut vehicles = Vec::new();
@@ -112,7 +112,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             .cloned()
             .unwrap_or_else(|| "HN".to_string());
 
-        let mrows = sqlx::query(
+        let mrows = crate::db::query(
             "SELECT id, maint_type, from_date, to_date, note
              FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
         )
@@ -163,7 +163,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 4. Drivers + Leave Periods
-    let drv_rows = sqlx::query(
+    let drv_rows = crate::db::query(
         "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
          FROM driver_profiles d
          JOIN accounts a ON a.id = d.account_id
@@ -186,7 +186,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let lrows = sqlx::query(
+        let lrows = crate::db::query(
             "SELECT id, from_date, to_date, session, leave_type, note
              FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
         )
@@ -236,7 +236,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 5. Users (R01, R03, R04, R05)
-    let acc_rows = sqlx::query(
+    let acc_rows = crate::db::query(
         "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY id ASC",
     )
     .fetch_all(&state.db)
@@ -278,7 +278,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 6. Contracts (`customers` key in NoriDatabase / `contracts` in Flutter)
-    let ct_rows = sqlx::query(
+    let ct_rows = crate::db::query(
         "SELECT ct.*, c.code AS company_code, c.driver_notes_vi, c.driver_notes_ja, c.driver_notes_en,
                 ap.full_name AS approver_name
          FROM contracts ct
@@ -305,7 +305,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                 "Monthly · Dedicated Car",
             ),
         };
-        let assigned: Vec<String> = sqlx::query_scalar(
+        let assigned: Vec<String> = crate::db::query_scalar(
             "SELECT account_id FROM contract_assigned_accounts WHERE contract_id = ?",
         )
         .bind(&cid)
@@ -351,7 +351,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 7. Bookings (exclude CANCELLED rows)
-    let bk_rows = sqlx::query(
+    let bk_rows = crate::db::query(
         "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                 (SELECT COUNT(*) FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date) AS moff_cnt
          FROM bookings b
@@ -441,7 +441,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 8. Monthly Off Pool
-    let moff_rows = sqlx::query(
+    let moff_rows = crate::db::query(
         "SELECT m.*, COALESCE(c.name, 'Monthly Client') AS cus_name
          FROM monthly_off_schedules m
          LEFT JOIN contracts ct ON ct.id = m.contract_id
@@ -467,7 +467,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 9. Member Requests
-    let mr_rows = sqlx::query("SELECT * FROM corporate_member_requests ORDER BY created_at DESC")
+    let mr_rows = crate::db::query("SELECT * FROM corporate_member_requests ORDER BY created_at DESC")
         .fetch_all(&state.db)
         .await?;
     let member_requests: Vec<Value> = mr_rows
@@ -490,7 +490,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 10. Mileage Logs
-    let ml_rows = sqlx::query("SELECT * FROM daily_mileage_settlements ORDER BY service_date DESC")
+    let ml_rows = crate::db::query("SELECT * FROM daily_mileage_settlements ORDER BY service_date DESC")
         .fetch_all(&state.db)
         .await?;
     let mileage_logs: Vec<Value> = ml_rows
@@ -514,7 +514,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 11. Chat Rooms & Chat Messages
-    let rm_rows = sqlx::query("SELECT * FROM chat_rooms ORDER BY id ASC")
+    let rm_rows = crate::db::query("SELECT * FROM chat_rooms ORDER BY id ASC")
         .fetch_all(&state.db)
         .await?;
     let chat_rooms: Vec<Value> = rm_rows
@@ -565,7 +565,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
-    let cm_rows = sqlx::query("SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC")
+    let cm_rows = crate::db::query("SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC")
         .fetch_all(&state.db)
         .await?;
     let mut chat_messages = Vec::new();
@@ -580,7 +580,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             created_at.clone()
         };
 
-        let tr_rows = sqlx::query(
+        let tr_rows = crate::db::query(
             "SELECT lang, translated_text FROM chat_message_translations WHERE message_id = ?",
         )
         .bind(&mid)
@@ -618,7 +618,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 12. Sub Reminders & Read Notifications
-    let sr_rows = sqlx::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
+    let sr_rows = crate::db::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
         .fetch_all(&state.db)
         .await?;
     let sub_reminders: Vec<Value> = sr_rows
@@ -638,7 +638,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     let notif_read_ids: Vec<String> =
-        sqlx::query_scalar("SELECT COALESCE(ref_key, id) FROM web_notifications WHERE is_read = 1")
+        crate::db::query_scalar("SELECT COALESCE(ref_key, id) FROM web_notifications WHERE is_read = 1")
             .fetch_all(&state.db)
             .await?;
 
@@ -714,7 +714,7 @@ async fn post_validate_unique(
     if excl_acc.is_empty() {
         if let Some(ref did) = req.exclude_driver_id {
             if !did.is_empty() {
-                excl_acc = sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+                excl_acc = crate::db::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
                     .bind(did)
                     .fetch_optional(&state.db)
                     .await?
@@ -726,7 +726,7 @@ async fn post_validate_unique(
     if let Some(ref lid) = req.login_id {
         let clean = lid.trim();
         if !clean.is_empty() {
-            let hit: Option<String> = sqlx::query_scalar(
+            let hit: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM accounts WHERE UPPER(login_id) = UPPER(?) AND id != ? LIMIT 1",
             )
             .bind(clean)
@@ -743,7 +743,7 @@ async fn post_validate_unique(
         if !ph.trim().is_empty() {
             match normalize_phone(ph) {
                 Ok(np) => {
-                    let hit: Option<String> = sqlx::query_scalar(
+                    let hit: Option<String> = crate::db::query_scalar(
                         "SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1",
                     )
                     .bind(&np)
@@ -765,7 +765,7 @@ async fn post_validate_unique(
         if !em.trim().is_empty() {
             match normalize_email(em) {
                 Ok(ne) => {
-                    let hit: Option<String> = sqlx::query_scalar(
+                    let hit: Option<String> = crate::db::query_scalar(
                         "SELECT id FROM accounts WHERE LOWER(email) = LOWER(?) AND id != ? LIMIT 1",
                     )
                     .bind(&ne)
@@ -787,7 +787,7 @@ async fn post_validate_unique(
         let clean = plate.trim();
         if !clean.is_empty() {
             let excl_v = req.exclude_vehicle_id.unwrap_or_default();
-            let hit: Option<String> = sqlx::query_scalar(
+            let hit: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM vehicles WHERE UPPER(plate_no) = UPPER(?) AND id != ? LIMIT 1",
             )
             .bind(clean)
@@ -804,7 +804,7 @@ async fn post_validate_unique(
         let clean = bcode.trim();
         if !clean.is_empty() {
             let excl_b = req.exclude_branch_id.unwrap_or_default();
-            let hit: Option<String> = sqlx::query_scalar(
+            let hit: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM branches WHERE UPPER(code) = UPPER(?) AND id != ? LIMIT 1",
             )
             .bind(clean)
@@ -820,7 +820,7 @@ async fn post_validate_unique(
     if let Some(ref ccode) = req.company_code {
         let clean = ccode.trim();
         if !clean.is_empty() {
-            let hit: Option<String> = sqlx::query_scalar(
+            let hit: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM customer_profiles WHERE profile_type = 'CORP' AND UPPER(code) = UPPER(?) LIMIT 1",
             )
             .bind(clean)
@@ -844,7 +844,7 @@ async fn put_sync_collection(
     Path(collection): Path<String>,
     Json(items): Json<Value>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
-    let br_rows = sqlx::query("SELECT id, code FROM branches")
+    let br_rows = crate::db::query("SELECT id, code FROM branches")
         .fetch_all(&state.db)
         .await?;
     let mut code_to_br: HashMap<String, String> = HashMap::new();
@@ -872,7 +872,7 @@ async fn put_sync_collection(
                     } else {
                         "ACTIVE"
                     };
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO branches (id, code, name_vi, name_ja, name_en, region_vi, region_ja, region_en, address, manager_name, phone, status)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -908,7 +908,7 @@ async fn put_sync_collection(
                     }
                     keep_ids.push(id.to_string());
                     let br_id = resolve_br(v["branch"].as_str().unwrap_or("HN"));
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, idle_days)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -931,7 +931,7 @@ async fn put_sync_collection(
                     .execute(&state.db)
                     .await?;
 
-                    sqlx::query("DELETE FROM vehicle_maintenance_periods WHERE vehicle_id = ?")
+                    crate::db::query("DELETE FROM vehicle_maintenance_periods WHERE vehicle_id = ?")
                         .bind(id)
                         .execute(&state.db)
                         .await?;
@@ -946,7 +946,7 @@ async fn put_sync_collection(
                                 "Repaint" | "REPAINT" => "REPAINT",
                                 _ => "REPAIR",
                             };
-                            sqlx::query(
+                            crate::db::query(
                                 "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
                                  VALUES (?, ?, ?, ?, ?, ?)",
                             )
@@ -962,32 +962,32 @@ async fn put_sync_collection(
                     }
                 }
                 let existing_vids: Vec<String> =
-                    sqlx::query_scalar("SELECT id FROM vehicles")
+                    crate::db::query_scalar("SELECT id FROM vehicles")
                         .fetch_all(&state.db)
                         .await?;
                 for evid in existing_vids {
                     if !keep_ids.contains(&evid) {
-                        sqlx::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
+                        crate::db::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
+                        crate::db::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
+                        crate::db::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
+                        crate::db::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
+                        crate::db::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM vehicles WHERE id = ?")
+                        crate::db::query("DELETE FROM vehicles WHERE id = ?")
                             .bind(&evid)
                             .execute(&state.db)
                             .await?;
@@ -1004,7 +1004,7 @@ async fn put_sync_collection(
                         continue;
                     }
                     let br_id = resolve_br(d["branch"].as_str().unwrap_or("HN"));
-                    let existing_acc: Option<String> = sqlx::query_scalar(
+                    let existing_acc: Option<String> = crate::db::query_scalar(
                         "SELECT account_id FROM driver_profiles WHERE id = ?",
                     )
                     .bind(did)
@@ -1012,7 +1012,7 @@ async fn put_sync_collection(
                     .await?;
 
                     let acc_id = if let Some(aid) = existing_acc {
-                        sqlx::query(
+                        crate::db::query(
                             "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ? WHERE id = ?",
                         )
                         .bind(d["name"].as_str().unwrap_or(""))
@@ -1026,9 +1026,10 @@ async fn put_sync_collection(
                         aid
                     } else {
                         let aid = format!("DRV-ACC-{}", did);
-                        sqlx::query(
-                            "INSERT OR IGNORE INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
-                             VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+                        crate::db::query(
+                            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
+                             VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                             ON CONFLICT DO NOTHING",
                         )
                         .bind(&aid)
                         .bind(d["phone"].as_str().unwrap_or(""))
@@ -1054,7 +1055,7 @@ async fn put_sync_collection(
                     let def_veh = d["defaultVeh"].as_str().filter(|s| !s.is_empty());
                     let today_veh = d["todayVeh"].as_str().filter(|s| !s.is_empty());
 
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, today_vehicle_id, exp_vi, exp_ja, exp_en)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -1075,7 +1076,7 @@ async fn put_sync_collection(
                     .execute(&state.db)
                     .await?;
 
-                    sqlx::query("DELETE FROM driver_leave_periods WHERE driver_id = ?")
+                    crate::db::query("DELETE FROM driver_leave_periods WHERE driver_id = ?")
                         .bind(did)
                         .execute(&state.db)
                         .await?;
@@ -1085,7 +1086,7 @@ async fn put_sync_collection(
                                 .as_str()
                                 .map(String::from)
                                 .unwrap_or_else(|| format!("LV-{}", Uuid::new_v4()));
-                            sqlx::query(
+                            crate::db::query(
                                 "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
                                  VALUES (?, ?, ?, ?, ?, ?, ?)",
                             )
@@ -1106,36 +1107,36 @@ async fn put_sync_collection(
                     .filter_map(|d| d["id"].as_str().map(String::from))
                     .collect();
                 let existing_dids: Vec<(String, String)> =
-                    sqlx::query_as("SELECT id, account_id FROM driver_profiles")
+                    crate::db::query_as("SELECT id, account_id FROM driver_profiles")
                         .fetch_all(&state.db)
                         .await?;
                 for (edid, eaid) in existing_dids {
                     if !keep_dids.contains(&edid) {
-                        sqlx::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
+                        crate::db::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
                             .bind(&edid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
+                        crate::db::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
                             .bind(&edid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
+                        crate::db::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
                             .bind(&edid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
+                        crate::db::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
                             .bind(&edid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM driver_profiles WHERE id = ?")
+                        crate::db::query("DELETE FROM driver_profiles WHERE id = ?")
                             .bind(&edid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+                        crate::db::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
                             .bind(&eaid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM accounts WHERE id = ?")
+                        crate::db::query("DELETE FROM accounts WHERE id = ?")
                             .bind(&eaid)
                             .execute(&state.db)
                             .await?;
@@ -1158,7 +1159,7 @@ async fn put_sync_collection(
                     } else {
                         "CORP"
                     };
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -1180,28 +1181,28 @@ async fn put_sync_collection(
                     .await?;
                 }
                 let existing_cpids: Vec<String> =
-                    sqlx::query_scalar("SELECT id FROM customer_profiles")
+                    crate::db::query_scalar("SELECT id FROM customer_profiles")
                         .fetch_all(&state.db)
                         .await?;
                 for ecpid in existing_cpids {
                     if !keep_cpids.contains(&ecpid) {
-                        sqlx::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+                        crate::db::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
                             .bind(&ecpid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+                        crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
                             .bind(&ecpid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
+                        crate::db::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
                             .bind(&ecpid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM contracts WHERE customer_profile_id = ?")
+                        crate::db::query("DELETE FROM contracts WHERE customer_profile_id = ?")
                             .bind(&ecpid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM customer_profiles WHERE id = ?")
+                        crate::db::query("DELETE FROM customer_profiles WHERE id = ?")
                             .bind(&ecpid)
                             .execute(&state.db)
                             .await?;
@@ -1222,7 +1223,7 @@ async fn put_sync_collection(
                     let br_id = resolve_br(u["branch"].as_str().unwrap_or("HN"));
                     let comp_code = u["companyCode"].as_str().unwrap_or("");
                     let cprof_id: Option<String> = if !comp_code.is_empty() {
-                        sqlx::query_scalar(
+                        crate::db::query_scalar(
                             "SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?)",
                         )
                         .bind(comp_code)
@@ -1234,7 +1235,7 @@ async fn put_sync_collection(
                     let pw_hash = if let Some(raw_pw) = u["password"].as_str().filter(|s| !s.is_empty()) {
                         hash_password(raw_pw).unwrap_or_else(|_| default_pw.clone())
                     } else {
-                        sqlx::query_scalar::<_, String>("SELECT password_hash FROM accounts WHERE id = ?")
+                        crate::db::query_scalar::<_, String>("SELECT password_hash FROM accounts WHERE id = ?")
                             .bind(id)
                             .fetch_optional(&state.db)
                             .await?
@@ -1242,7 +1243,7 @@ async fn put_sync_collection(
                     };
                     let st = u["status"].as_str().unwrap_or("active").to_uppercase();
 
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id, dept_vi, dept_ja, dept_en, status)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -1270,30 +1271,30 @@ async fn put_sync_collection(
                     .iter()
                     .filter_map(|u| u["id"].as_str().map(String::from))
                     .collect();
-                let existing_uids: Vec<String> = sqlx::query_scalar(
+                let existing_uids: Vec<String> = crate::db::query_scalar(
                     "SELECT id FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05')",
                 )
                 .fetch_all(&state.db)
                 .await?;
                 for euid in existing_uids {
                     if !keep_uids.contains(&euid) {
-                        sqlx::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
+                        crate::db::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
                             .bind(&euid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
+                        crate::db::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
                             .bind(&euid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
+                        crate::db::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
                             .bind(&euid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+                        crate::db::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
                             .bind(&euid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM accounts WHERE id = ?")
+                        crate::db::query("DELETE FROM accounts WHERE id = ?")
                             .bind(&euid)
                             .execute(&state.db)
                             .await?;
@@ -1314,7 +1315,7 @@ async fn put_sync_collection(
                     let cprof_id: Option<String> = if let Some(pid) = c["cusProfileId"].as_str().filter(|s| !s.is_empty()) {
                         Some(pid.to_string())
                     } else {
-                        sqlx::query_scalar("SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?)")
+                        crate::db::query_scalar("SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?)")
                             .bind(code)
                             .fetch_optional(&state.db)
                             .await?
@@ -1329,7 +1330,7 @@ async fn put_sync_collection(
                     let pveh: Option<String> = if let Some(pv) = c["pairVehicle"].as_str().filter(|s| !s.is_empty()) {
                         Some(pv.to_string())
                     } else if let Some(did) = pdrv {
-                        sqlx::query_scalar("SELECT default_vehicle_id FROM driver_profiles WHERE id = ?")
+                        crate::db::query_scalar("SELECT default_vehicle_id FROM driver_profiles WHERE id = ?")
                             .bind(did)
                             .fetch_optional(&state.db)
                             .await?
@@ -1338,7 +1339,7 @@ async fn put_sync_collection(
                         None
                     };
 
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO contracts (id, customer_profile_id, name, rental_model, start_date, end_date, auto_renew, operating_weekdays_csv, fixed_start_time, fixed_end_time, fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, approver_account_id, paired_driver_id, paired_vehicle_id, daily_km_limit, excess_km_rate_vnd, contract_note)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -1372,20 +1373,20 @@ async fn put_sync_collection(
                     .await?;
                 }
                 let existing_cids: Vec<String> =
-                    sqlx::query_scalar("SELECT id FROM contracts")
+                    crate::db::query_scalar("SELECT id FROM contracts")
                         .fetch_all(&state.db)
                         .await?;
                 for ecid in existing_cids {
                     if !keep_cids.contains(&ecid) {
-                        sqlx::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
+                        crate::db::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
                             .bind(&ecid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
+                        crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
                             .bind(&ecid)
                             .execute(&state.db)
                             .await?;
-                        sqlx::query("DELETE FROM contracts WHERE id = ?")
+                        crate::db::query("DELETE FROM contracts WHERE id = ?")
                             .bind(&ecid)
                             .execute(&state.db)
                             .await?;
@@ -1426,7 +1427,7 @@ async fn put_sync_collection(
                     let tstep = b["tripStep"].as_str().unwrap_or("waiting").to_uppercase();
                     let ptype = b["paymentType"].as_str().unwrap_or("invoice").to_uppercase();
 
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO bookings (
                             id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
                             rental_type, is_walk_in, passenger_name, guest_phone, guest_email,
@@ -1481,7 +1482,7 @@ async fn put_sync_collection(
                     .execute(&state.db)
                     .await?;
                 }
-                let existing_bids: Vec<(String, String)> = sqlx::query_as(
+                let existing_bids: Vec<(String, String)> = crate::db::query_as(
                     "SELECT id, status FROM bookings WHERE status != 'CANCELLED'",
                 )
                 .fetch_all(&state.db)
@@ -1489,12 +1490,12 @@ async fn put_sync_collection(
                 for (ebid, est) in existing_bids {
                     if !keep_bids.contains(&ebid) {
                         if est == "DRAFT" {
-                            sqlx::query("DELETE FROM bookings WHERE id = ?")
+                            crate::db::query("DELETE FROM bookings WHERE id = ?")
                                 .bind(&ebid)
                                 .execute(&state.db)
                                 .await?;
                         } else {
-                            sqlx::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
+                            crate::db::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
                                 .bind(&ebid)
                                 .execute(&state.db)
                                 .await?;
@@ -1515,7 +1516,7 @@ async fn put_sync_collection(
                     let rate = m["overRate"].as_i64().unwrap_or(15000);
                     let excess = (gps_km - limit as f64).max(0.0);
                     let fee = (excess * rate as f64).round() as i64;
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO daily_mileage_settlements (id, service_date, vehicle_id, driver_id, contract_id, gps_km, adjust_reason, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
@@ -1542,7 +1543,7 @@ async fn put_sync_collection(
         }
         "monthlyOffPool" => {
             if let Some(arr) = items.as_array() {
-                sqlx::query("DELETE FROM monthly_off_schedules")
+                crate::db::query("DELETE FROM monthly_off_schedules")
                     .execute(&state.db)
                     .await?;
                 for m in arr {
@@ -1554,9 +1555,14 @@ async fn put_sync_collection(
                     if vid.is_empty() {
                         continue;
                     }
-                    sqlx::query(
-                        "INSERT OR REPLACE INTO monthly_off_schedules (id, vehicle_id, driver_id, off_date, note_vi, note_ja, note_en)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    crate::db::query(
+                        "INSERT INTO monthly_off_schedules (id, vehicle_id, driver_id, off_date, note_vi, note_ja, note_en)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (vehicle_id, off_date) DO UPDATE SET
+                           driver_id = EXCLUDED.driver_id,
+                           note_vi = EXCLUDED.note_vi,
+                           note_ja = EXCLUDED.note_ja,
+                           note_en = EXCLUDED.note_en",
                     )
                     .bind(&id)
                     .bind(vid)
@@ -1584,9 +1590,10 @@ async fn put_sync_collection(
                         .or_else(|| cm["vi"].as_str())
                         .unwrap_or("");
                     let srole = cm["sender"].as_str().unwrap_or("admin").to_uppercase();
-                    sqlx::query(
-                        "INSERT OR IGNORE INTO chat_messages (id, room_id, sender_role, sender_name, orig_lang, orig_text, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    crate::db::query(
+                        "INSERT INTO chat_messages (id, room_id, sender_role, sender_name, orig_lang, orig_text, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT DO NOTHING",
                     )
                     .bind(id)
                     .bind(room_id)
@@ -1600,8 +1607,9 @@ async fn put_sync_collection(
 
                     for l in ["vi", "ja", "en"] {
                         if let Some(txt) = cm[l].as_str() {
-                            sqlx::query(
-                                "INSERT OR REPLACE INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?)",
+                            crate::db::query(
+                                "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?)
+                                 ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
                             )
                             .bind(id)
                             .bind(l)
@@ -1621,7 +1629,7 @@ async fn put_sync_collection(
                         continue;
                     }
                     let ccode = mr["companyCode"].as_str().unwrap_or("SAKURA-VN");
-                    let cprof_id: Option<String> = sqlx::query_scalar(
+                    let cprof_id: Option<String> = crate::db::query_scalar(
                         "SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?) LIMIT 1",
                     )
                     .bind(ccode)
@@ -1630,12 +1638,12 @@ async fn put_sync_collection(
                     let Some(cprof_id) = cprof_id else { continue };
                     let phone = mr["phone"].as_str().unwrap_or("");
                     let acc_id: Option<String> =
-                        sqlx::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
+                        crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
                             .bind(phone)
                             .fetch_optional(&state.db)
                             .await?;
                     let st = mr["status"].as_str().unwrap_or("pending").to_uppercase();
-                    sqlx::query(
+                    crate::db::query(
                         "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
                          VALUES (?, ?, ?, UPPER(?), ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET status = excluded.status, dept_vi = excluded.dept_vi",
@@ -1656,7 +1664,7 @@ async fn put_sync_collection(
         }
         "subReminders" => {
             if let Some(arr) = items.as_array() {
-                sqlx::query("DELETE FROM sub_reminders")
+                crate::db::query("DELETE FROM sub_reminders")
                     .execute(&state.db)
                     .await?;
                 for sr in arr {
@@ -1668,9 +1676,17 @@ async fn put_sync_collection(
                     if bid.is_empty() {
                         continue;
                     }
-                    sqlx::query(
-                        "INSERT OR REPLACE INTO sub_reminders (id, booking_id, booking_no, passenger, service_date, start_time, end_time, sent_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    crate::db::query(
+                        "INSERT INTO sub_reminders (id, booking_id, booking_no, passenger, service_date, start_time, end_time, sent_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (id) DO UPDATE SET
+                           booking_id = EXCLUDED.booking_id,
+                           booking_no = EXCLUDED.booking_no,
+                           passenger = EXCLUDED.passenger,
+                           service_date = EXCLUDED.service_date,
+                           start_time = EXCLUDED.start_time,
+                           end_time = EXCLUDED.end_time,
+                           sent_at = EXCLUDED.sent_at",
                     )
                     .bind(&id)
                     .bind(bid)
@@ -1688,7 +1704,7 @@ async fn put_sync_collection(
         "notifReadIds" => {
             if let Some(arr) = items.as_array() {
                 if arr.is_empty() {
-                    sqlx::query("UPDATE web_notifications SET is_read = 0")
+                    crate::db::query("UPDATE web_notifications SET is_read = 0")
                         .execute(&state.db)
                         .await?;
                 } else {
@@ -1696,7 +1712,7 @@ async fn put_sync_collection(
                         let Some(nid) = val.as_str().filter(|s| !s.trim().is_empty()) else {
                             continue;
                         };
-                        let updated = sqlx::query(
+                        let updated = crate::db::query(
                             "UPDATE web_notifications SET is_read = 1 WHERE id = ? OR ref_key = ?",
                         )
                         .bind(nid)
@@ -1705,9 +1721,10 @@ async fn put_sync_collection(
                         .await?
                         .rows_affected();
                         if updated == 0 {
-                            sqlx::query(
-                                "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, is_read, ref_key)
-                                 VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, 1, ?)",
+                            crate::db::query(
+                                "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, is_read, ref_key)
+                                 VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, 1, ?)
+                                 ON CONFLICT DO NOTHING",
                             )
                             .bind(nid)
                             .bind(nid)
@@ -1737,7 +1754,7 @@ async fn delete_branch(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE branches SET status = 'INACTIVE' WHERE id = ?")
+    crate::db::query("UPDATE branches SET status = 'INACTIVE' WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -1753,27 +1770,27 @@ async fn delete_vehicle(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
+    crate::db::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
+    crate::db::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
+    crate::db::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
+    crate::db::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
+    crate::db::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM vehicles WHERE id = ?")
+    crate::db::query("DELETE FROM vehicles WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -1790,36 +1807,36 @@ async fn delete_driver(
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
     let acc_id: Option<String> =
-        sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+        crate::db::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
             .bind(&id)
             .fetch_optional(&state.db)
             .await?;
-    sqlx::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
+    crate::db::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
+    crate::db::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
+    crate::db::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
+    crate::db::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM driver_profiles WHERE id = ?")
+    crate::db::query("DELETE FROM driver_profiles WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
     if let Some(aid) = acc_id {
-        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+        crate::db::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
             .bind(&aid)
             .execute(&state.db)
             .await?;
-        sqlx::query("DELETE FROM accounts WHERE id = ?")
+        crate::db::query("DELETE FROM accounts WHERE id = ?")
             .bind(aid)
             .execute(&state.db)
             .await?;
@@ -1836,23 +1853,23 @@ async fn delete_customer(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+    crate::db::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+    crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
+    crate::db::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM contracts WHERE customer_profile_id = ?")
+    crate::db::query("DELETE FROM contracts WHERE customer_profile_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM customer_profiles WHERE id = ?")
+    crate::db::query("DELETE FROM customer_profiles WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -1868,15 +1885,15 @@ async fn delete_contract(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
+    crate::db::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
+    crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM contracts WHERE id = ?")
+    crate::db::query("DELETE FROM contracts WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -1892,23 +1909,23 @@ async fn delete_account(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
+    crate::db::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
+    crate::db::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
+    crate::db::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+    crate::db::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
-    sqlx::query("DELETE FROM accounts WHERE id = ?")
+    crate::db::query("DELETE FROM accounts WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;

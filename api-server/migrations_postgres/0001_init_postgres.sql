@@ -1,16 +1,18 @@
--- NORI (ノリ) v0.2 Production PostgreSQL 16 DDL Migration
--- Compatible with PostgreSQL 16+ (e.g. Docker vndrivez_postgres on port 5438)
+-- NORI (ノリ) v0.2 Production PostgreSQL DDL Migration (Neon Lakebase Postgres 16/17/18 — 22 Tables)
+-- Covers all 53 tabs of SPEC-BUS SUPPORT.xlsx, 12 Business Rules (BR-AUTH-01..BR-FLEET-01), Open Issues Q-01..Q-04, and Mobile App Version Master
 
+-- 1. Dynamic System Configurations (Solves Q-01..Q-04 & OTP policies)
 CREATE TABLE IF NOT EXISTS system_configs (
-  config_key VARCHAR(64) PRIMARY KEY,
+  config_key TEXT PRIMARY KEY,
   config_value TEXT NOT NULL,
   description TEXT NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 2. Dynamic Branches (SCR_WEB_019, BR-FLEET-01)
 CREATE TABLE IF NOT EXISTS branches (
-  id VARCHAR(36) PRIMARY KEY,
-  code VARCHAR(20) NOT NULL UNIQUE,
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
   name_vi TEXT NOT NULL,
   name_ja TEXT NOT NULL,
   name_en TEXT NOT NULL,
@@ -19,202 +21,214 @@ CREATE TABLE IF NOT EXISTS branches (
   region_en TEXT NOT NULL DEFAULT '',
   address TEXT NOT NULL DEFAULT '',
   manager_name TEXT NOT NULL DEFAULT '',
-  phone VARCHAR(20) NOT NULL DEFAULT '',
-  status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 3. Customer Profiles — Corporate & Individual (SCR_WEB_009 / 009-1 / 009-2, BR-NOTE-01)
 CREATE TABLE IF NOT EXISTS customer_profiles (
-  id VARCHAR(36) PRIMARY KEY,
-  profile_type VARCHAR(16) NOT NULL CHECK (profile_type IN ('CORP', 'INDIVIDUAL')),
-  code VARCHAR(32) NOT NULL UNIQUE,
+  id TEXT PRIMARY KEY,
+  profile_type TEXT NOT NULL CHECK (profile_type IN ('CORP', 'INDIVIDUAL')),
+  code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   contact_info TEXT NOT NULL DEFAULT '',
-  phone VARCHAR(20) NOT NULL DEFAULT '',
-  email VARCHAR(255) NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
   address TEXT NOT NULL DEFAULT '',
   general_note TEXT NOT NULL DEFAULT '',
   driver_notes_vi TEXT NOT NULL DEFAULT '',
   driver_notes_ja TEXT NOT NULL DEFAULT '',
   driver_notes_en TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 4. Unified Identity & Accounts across R01..R05 (BR-AUTH-01 Global Cross-Platform Uniqueness)
 CREATE TABLE IF NOT EXISTS accounts (
-  id VARCHAR(36) PRIMARY KEY,
-  role VARCHAR(8) NOT NULL CHECK (role IN ('R01', 'R02', 'R03', 'R04', 'R05')),
-  login_id VARCHAR(64) UNIQUE,
-  phone VARCHAR(20) NOT NULL UNIQUE,
-  email VARCHAR(255) NOT NULL UNIQUE,
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('R01', 'R02', 'R03', 'R04', 'R05')),
+  login_id TEXT UNIQUE,
+  phone TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   full_name TEXT NOT NULL,
-  branch_id VARCHAR(36) REFERENCES branches(id) ON DELETE SET NULL,
-  customer_profile_id VARCHAR(36) REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
   admin_title TEXT NOT NULL DEFAULT '',
   dept_vi TEXT NOT NULL DEFAULT '',
   dept_ja TEXT NOT NULL DEFAULT '',
   dept_en TEXT NOT NULL DEFAULT '',
-  ui_lang VARCHAR(4) NOT NULL DEFAULT 'vi' CHECK (ui_lang IN ('vi', 'ja', 'en')),
-  face_id_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PENDING', 'LOCKED')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  ui_lang TEXT NOT NULL DEFAULT 'vi' CHECK (ui_lang IN ('vi', 'ja', 'en')),
+  face_id_enabled BIGINT NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PENDING', 'LOCKED')),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 5. Corporate Member Approval Requests (SCR_CUS_003 -> SCR_CUS_008, BR-CORP-01)
 CREATE TABLE IF NOT EXISTS corporate_member_requests (
-  id VARCHAR(36) PRIMARY KEY,
-  customer_profile_id VARCHAR(36) NOT NULL REFERENCES customer_profiles(id) ON DELETE CASCADE,
-  account_id VARCHAR(36) NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  company_code VARCHAR(32) NOT NULL,
+  id TEXT PRIMARY KEY,
+  customer_profile_id TEXT NOT NULL REFERENCES customer_profiles(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  company_code TEXT NOT NULL,
   full_name TEXT NOT NULL,
-  phone VARCHAR(20) NOT NULL,
-  email VARCHAR(255) NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL,
   dept_vi TEXT NOT NULL DEFAULT '',
-  status VARCHAR(16) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
-  reviewed_by_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  reviewed_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   reject_reason TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  reviewed_at TIMESTAMPTZ
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  reviewed_at TEXT
 );
 
+-- 6. Fleet Vehicles (SCR_WEB_012 / 013, BR-FLEET-01)
 CREATE TABLE IF NOT EXISTS vehicles (
-  id VARCHAR(36) PRIMARY KEY,
-  branch_id VARCHAR(36) NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
-  plate_no VARCHAR(32) NOT NULL UNIQUE,
+  id TEXT PRIMARY KEY,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  plate_no TEXT NOT NULL UNIQUE,
   model_name TEXT NOT NULL,
-  seats INTEGER NOT NULL CHECK (seats > 0),
-  min_license VARCHAR(8) NOT NULL CHECK (min_license IN ('B2', 'C', 'D', 'D2', 'E')),
+  seats BIGINT NOT NULL CHECK (seats > 0),
+  min_license TEXT NOT NULL CHECK (min_license IN ('B2', 'C', 'D', 'D2', 'E')),
   color_vi TEXT NOT NULL DEFAULT '',
   color_ja TEXT NOT NULL DEFAULT '',
   color_en TEXT NOT NULL DEFAULT '',
-  current_odo_km INTEGER NOT NULL DEFAULT 0,
-  idle_days INTEGER NOT NULL DEFAULT 0,
-  last_active_date VARCHAR(16) NOT NULL DEFAULT '',
+  current_odo_km BIGINT NOT NULL DEFAULT 0,
+  idle_days BIGINT NOT NULL DEFAULT 0,
+  last_active_date TEXT NOT NULL DEFAULT '',
   gps_lat DOUBLE PRECISION NOT NULL DEFAULT 21.0285,
   gps_lng DOUBLE PRECISION NOT NULL DEFAULT 105.8542,
   gps_speed_kmh DOUBLE PRECISION NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 7. Vehicle Maintenance & Technical Lock Periods (SCR_WEB_012 / 013, BR-FLEET-01)
 CREATE TABLE IF NOT EXISTS vehicle_maintenance_periods (
-  id VARCHAR(36) PRIMARY KEY,
-  vehicle_id VARCHAR(36) NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
-  maint_type VARCHAR(16) NOT NULL CHECK (maint_type IN ('REPAIR', 'REGISTRY', 'REPAINT')),
-  from_date DATE NOT NULL,
-  to_date DATE NOT NULL,
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  maint_type TEXT NOT NULL CHECK (maint_type IN ('REPAIR', 'REGISTRY', 'REPAINT')),
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 8. Vehicle Engine Warm-up Schedules for Idle >= Threshold Days (SCR_WEB_012, Q-04)
 CREATE TABLE IF NOT EXISTS vehicle_warmup_schedules (
-  id VARCHAR(36) PRIMARY KEY,
-  vehicle_id VARCHAR(36) NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
-  scheduled_date DATE NOT NULL,
-  created_by_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  scheduled_date TEXT NOT NULL,
+  created_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   note TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 9. Driver Profiles extending R02 Accounts (SCR_WEB_014 / 015, BR-PAIR-01, BR-FLEET-01)
 CREATE TABLE IF NOT EXISTS driver_profiles (
-  id VARCHAR(36) PRIMARY KEY,
-  account_id VARCHAR(36) NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
-  branch_id VARCHAR(36) NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
-  license_class VARCHAR(8) NOT NULL CHECK (license_class IN ('B2', 'C', 'D', 'D2', 'E')),
-  spoken_langs_csv VARCHAR(32) NOT NULL DEFAULT 'VI',
-  default_vehicle_id VARCHAR(36) REFERENCES vehicles(id) ON DELETE SET NULL,
-  today_vehicle_id VARCHAR(36) REFERENCES vehicles(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  license_class TEXT NOT NULL CHECK (license_class IN ('B2', 'C', 'D', 'D2', 'E')),
+  spoken_langs_csv TEXT NOT NULL DEFAULT 'VI',
+  default_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  today_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
   exp_vi TEXT NOT NULL DEFAULT '',
   exp_ja TEXT NOT NULL DEFAULT '',
   exp_en TEXT NOT NULL DEFAULT '',
   rating DOUBLE PRECISION NOT NULL DEFAULT 5.0,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 10. Driver Leave Periods (SCR_WEB_014 / 015, BR-FLEET-01)
 CREATE TABLE IF NOT EXISTS driver_leave_periods (
-  id VARCHAR(36) PRIMARY KEY,
-  driver_id VARCHAR(36) NOT NULL REFERENCES driver_profiles(id) ON DELETE CASCADE,
-  from_date DATE NOT NULL,
-  to_date DATE NOT NULL,
-  session VARCHAR(8) NOT NULL DEFAULT 'ALL' CHECK (session IN ('ALL', 'AM', 'PM')),
-  leave_type VARCHAR(16) NOT NULL DEFAULT 'ANNUAL' CHECK (leave_type IN ('ANNUAL', 'SICK', 'PERSONAL', 'COMP')),
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES driver_profiles(id) ON DELETE CASCADE,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  session TEXT NOT NULL DEFAULT 'ALL' CHECK (session IN ('ALL', 'AM', 'PM')),
+  leave_type TEXT NOT NULL DEFAULT 'ANNUAL' CHECK (leave_type IN ('ANNUAL', 'SICK', 'PERSONAL', 'COMP')),
   note TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 11. Rental Contracts — 1 Contract = 1 Vehicle Principle (SCR_WEB_010 / 011, BR-RENT-01, Q-01)
 CREATE TABLE IF NOT EXISTS contracts (
-  id VARCHAR(36) PRIMARY KEY,
-  customer_profile_id VARCHAR(36) NOT NULL REFERENCES customer_profiles(id) ON DELETE RESTRICT,
+  id TEXT PRIMARY KEY,
+  customer_profile_id TEXT NOT NULL REFERENCES customer_profiles(id) ON DELETE RESTRICT,
   name TEXT NOT NULL,
-  rental_model VARCHAR(16) NOT NULL CHECK (rental_model IN ('FIXED', 'SHARED', 'SPOT')),
-  start_date VARCHAR(16) NOT NULL DEFAULT '',
-  end_date VARCHAR(16) NOT NULL DEFAULT '',
-  auto_renew BOOLEAN NOT NULL DEFAULT FALSE,
-  operating_weekdays_csv VARCHAR(64) NOT NULL DEFAULT 'mon,tue,wed,thu,fri',
-  fixed_start_time VARCHAR(8) NOT NULL DEFAULT '07:30',
-  fixed_end_time VARCHAR(8) NOT NULL DEFAULT '17:30',
+  rental_model TEXT NOT NULL CHECK (rental_model IN ('FIXED', 'SHARED', 'SPOT')),
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  auto_renew BIGINT NOT NULL DEFAULT 0,
+  operating_weekdays_csv TEXT NOT NULL DEFAULT 'mon,tue,wed,thu,fri',
+  fixed_start_time TEXT NOT NULL DEFAULT '07:30',
+  fixed_end_time TEXT NOT NULL DEFAULT '17:30',
   fixed_schedule_vi TEXT NOT NULL DEFAULT '',
   fixed_schedule_ja TEXT NOT NULL DEFAULT '',
   fixed_schedule_en TEXT NOT NULL DEFAULT '',
   target_dept TEXT NOT NULL DEFAULT '',
-  approver_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-  paired_driver_id VARCHAR(36) REFERENCES driver_profiles(id) ON DELETE SET NULL,
-  paired_vehicle_id VARCHAR(36) REFERENCES vehicles(id) ON DELETE SET NULL,
-  km_calc_mode VARCHAR(16) NOT NULL DEFAULT 'DAILY' CHECK (km_calc_mode IN ('DAILY', 'MONTHLY_POOL')),
-  daily_km_limit INTEGER NOT NULL DEFAULT 100,
-  monthly_km_limit INTEGER NOT NULL DEFAULT 2600,
-  excess_km_rate_vnd INTEGER NOT NULL DEFAULT 12000,
+  approver_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  paired_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  paired_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  km_calc_mode TEXT NOT NULL DEFAULT 'DAILY' CHECK (km_calc_mode IN ('DAILY', 'MONTHLY_POOL')),
+  daily_km_limit BIGINT NOT NULL DEFAULT 100,
+  monthly_km_limit BIGINT NOT NULL DEFAULT 2600,
+  excess_km_rate_vnd BIGINT NOT NULL DEFAULT 12000,
   contract_note TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 12. Contract Assigned Customer Accounts (M-N Join)
 CREATE TABLE IF NOT EXISTS contract_assigned_accounts (
-  contract_id VARCHAR(36) NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
-  account_id VARCHAR(36) NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   PRIMARY KEY (contract_id, account_id)
 );
 
+-- 13. Monthly Booking Sequence Generator (CT-YYMM-XXXX & BK-YYMM-XXXX, BR-SALES-01)
 CREATE TABLE IF NOT EXISTS booking_sequences (
-  prefix VARCHAR(4) NOT NULL CHECK (prefix IN ('CT', 'BK')),
-  yymm VARCHAR(4) NOT NULL,
-  last_seq INTEGER NOT NULL DEFAULT 0,
+  prefix TEXT NOT NULL CHECK (prefix IN ('CT', 'BK')),
+  yymm TEXT NOT NULL,
+  last_seq BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (prefix, yymm)
 );
 
+-- 14. Bookings & Dispatch Schedules (SCR_WEB_004 / 006 / 007, SCR_CUS_006 / 008, SCR_DRV_004)
 CREATE TABLE IF NOT EXISTS bookings (
-  id VARCHAR(36) PRIMARY KEY,
-  booking_no VARCHAR(20) NOT NULL UNIQUE,
-  branch_id VARCHAR(36) NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
-  contract_id VARCHAR(36) REFERENCES contracts(id) ON DELETE SET NULL,
-  customer_profile_id VARCHAR(36) REFERENCES customer_profiles(id) ON DELETE SET NULL,
-  requester_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-  rental_type VARCHAR(16) NOT NULL CHECK (rental_type IN ('FIXED', 'SHARED', 'SPOT', 'WALKIN')),
-  is_walk_in BOOLEAN NOT NULL DEFAULT FALSE,
+  id TEXT PRIMARY KEY,
+  booking_no TEXT NOT NULL UNIQUE,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  requester_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  rental_type TEXT NOT NULL CHECK (rental_type IN ('FIXED', 'SHARED', 'SPOT', 'WALKIN')),
+  is_walk_in BIGINT NOT NULL DEFAULT 0,
   passenger_name TEXT NOT NULL,
-  guest_phone VARCHAR(20) NOT NULL DEFAULT '',
-  guest_email VARCHAR(255) NOT NULL DEFAULT '',
-  guest_lang VARCHAR(4) NOT NULL DEFAULT 'vi' CHECK (guest_lang IN ('vi', 'ja', 'en')),
+  guest_phone TEXT NOT NULL DEFAULT '',
+  guest_email TEXT NOT NULL DEFAULT '',
+  guest_lang TEXT NOT NULL DEFAULT 'vi' CHECK (guest_lang IN ('vi', 'ja', 'en')),
   dept_name TEXT NOT NULL DEFAULT '',
   purpose TEXT NOT NULL DEFAULT '',
-  start_date DATE NOT NULL,
-  end_date DATE NOT NULL,
-  start_time VARCHAR(8) NOT NULL,
-  end_time VARCHAR(8) NOT NULL,
-  requested_seats INTEGER NOT NULL DEFAULT 7,
-  driver_id VARCHAR(36) REFERENCES driver_profiles(id) ON DELETE SET NULL,
-  vehicle_id VARCHAR(36) REFERENCES vehicles(id) ON DELETE SET NULL,
-  is_substitute_bu BOOLEAN NOT NULL DEFAULT FALSE,
-  original_driver_id VARCHAR(36) REFERENCES driver_profiles(id) ON DELETE SET NULL,
-  original_vehicle_id VARCHAR(36) REFERENCES vehicles(id) ON DELETE SET NULL,
-  color_state VARCHAR(16) NOT NULL DEFAULT 'GREEN' CHECK (color_state IN ('GREEN', 'YELLOW', 'KEEP')),
-  status VARCHAR(20) NOT NULL DEFAULT 'CONFIRMED' CHECK (status IN ('PENDING_CORP', 'DRAFT', 'CONFIRMED', 'NEED_SUB', 'SUB_ASSIGNED', 'REJECTED', 'CANCELLED')),
-  trip_step VARCHAR(16) NOT NULL DEFAULT 'WAITING' CHECK (trip_step IN ('WAITING', 'PICKUP', 'ONBOARD', 'DONE')),
-  payment_type VARCHAR(16) NOT NULL DEFAULT 'INVOICE' CHECK (payment_type IN ('INVOICE', 'CASH')),
-  cash_amount_vnd INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  requested_seats BIGINT NOT NULL DEFAULT 7,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  is_substitute_bu BIGINT NOT NULL DEFAULT 0,
+  original_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  original_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  color_state TEXT NOT NULL DEFAULT 'GREEN' CHECK (color_state IN ('GREEN', 'YELLOW', 'KEEP')),
+  status TEXT NOT NULL DEFAULT 'CONFIRMED' CHECK (status IN ('PENDING_CORP', 'DRAFT', 'CONFIRMED', 'NEED_SUB', 'SUB_ASSIGNED', 'REJECTED', 'CANCELLED')),
+  trip_step TEXT NOT NULL DEFAULT 'WAITING' CHECK (trip_step IN ('WAITING', 'PICKUP', 'ONBOARD', 'DONE')),
+  payment_type TEXT NOT NULL DEFAULT 'INVOICE' CHECK (payment_type IN ('INVOICE', 'CASH')),
+  cash_amount_vnd BIGINT NOT NULL DEFAULT 0,
   flight_info TEXT NOT NULL DEFAULT '',
   route_vi TEXT NOT NULL DEFAULT '',
   route_ja TEXT NOT NULL DEFAULT '',
@@ -222,139 +236,178 @@ CREATE TABLE IF NOT EXISTS bookings (
   maps_url TEXT NOT NULL DEFAULT '',
   dispatch_note TEXT NOT NULL DEFAULT '',
   reject_reason TEXT NOT NULL DEFAULT '',
-  mail_sent BOOLEAN NOT NULL DEFAULT FALSE,
-  from_customer_request BOOLEAN NOT NULL DEFAULT FALSE,
+  mail_sent BIGINT NOT NULL DEFAULT 0,
+  from_customer_request BIGINT NOT NULL DEFAULT 0,
   gps_service_km DOUBLE PRECISION NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+CREATE INDEX IF NOT EXISTS idx_bookings_dates ON bookings(start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_vehicle ON bookings(vehicle_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_driver ON bookings(driver_id, start_date, end_date);
+
+-- 15. Monthly-Off Schedules — Unused Monthly Car Pool (SCR_CUS_005, SCR_WEB_004 Tab 5, BR-POOL-01)
 CREATE TABLE IF NOT EXISTS monthly_off_schedules (
-  id VARCHAR(36) PRIMARY KEY,
-  contract_id VARCHAR(36) REFERENCES contracts(id) ON DELETE CASCADE,
-  booking_id VARCHAR(36) REFERENCES bookings(id) ON DELETE CASCADE,
-  vehicle_id VARCHAR(36) NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
-  driver_id VARCHAR(36) REFERENCES driver_profiles(id) ON DELETE SET NULL,
-  off_date DATE NOT NULL,
-  reported_by_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE CASCADE,
+  booking_id TEXT REFERENCES bookings(id) ON DELETE CASCADE,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  off_date TEXT NOT NULL,
+  reported_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   note_vi TEXT NOT NULL DEFAULT '',
   note_ja TEXT NOT NULL DEFAULT '',
   note_en TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
   UNIQUE (vehicle_id, off_date)
 );
 
+-- 16. Daily GPS Mileage Settlements (SCR_WEB_017, SCR_CUS_007, SCR_DRV_005, BR-KM-01)
 CREATE TABLE IF NOT EXISTS daily_mileage_settlements (
-  id VARCHAR(36) PRIMARY KEY,
-  service_date DATE NOT NULL,
-  vehicle_id VARCHAR(36) NOT NULL REFERENCES vehicles(id) ON DELETE RESTRICT,
-  driver_id VARCHAR(36) NOT NULL REFERENCES driver_profiles(id) ON DELETE RESTRICT,
-  contract_id VARCHAR(36) REFERENCES contracts(id) ON DELETE SET NULL,
-  customer_profile_id VARCHAR(36) REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY,
+  service_date TEXT NOT NULL,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE RESTRICT,
+  driver_id TEXT NOT NULL REFERENCES driver_profiles(id) ON DELETE RESTRICT,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
   gps_km DOUBLE PRECISION NOT NULL DEFAULT 0,
   adjusted_km DOUBLE PRECISION,
   adjust_reason TEXT NOT NULL DEFAULT '',
-  daily_limit_km INTEGER NOT NULL DEFAULT 100,
-  over_rate_vnd INTEGER NOT NULL DEFAULT 12000,
+  daily_limit_km BIGINT NOT NULL DEFAULT 100,
+  over_rate_vnd BIGINT NOT NULL DEFAULT 12000,
   excess_km DOUBLE PRECISION NOT NULL DEFAULT 0,
-  excess_fee_vnd INTEGER NOT NULL DEFAULT 0,
-  is_settled BOOLEAN NOT NULL DEFAULT FALSE,
-  settled_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  excess_fee_vnd BIGINT NOT NULL DEFAULT 0,
+  is_settled BIGINT NOT NULL DEFAULT 0,
+  settled_at TEXT,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
   UNIQUE (service_date, vehicle_id)
 );
 
+-- 17. Chat Rooms — 3-Party & 1-1 Private Channels (SCR_WEB_016, SCR_CUS_009, SCR_DRV_006, BR-LANG-01)
 CREATE TABLE IF NOT EXISTS chat_rooms (
-  id VARCHAR(36) PRIMARY KEY,
-  room_type VARCHAR(16) NOT NULL CHECK (room_type IN ('TRIP_GROUP', 'CUS_ADMIN', 'DRV_ADMIN')),
-  booking_id VARCHAR(36) REFERENCES bookings(id) ON DELETE SET NULL,
-  customer_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-  driver_id VARCHAR(36) REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY,
+  room_type TEXT NOT NULL CHECK (room_type IN ('TRIP_GROUP', 'CUS_ADMIN', 'DRV_ADMIN')),
+  booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+  customer_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
   customer_label TEXT NOT NULL DEFAULT '',
   driver_label TEXT NOT NULL DEFAULT '',
-  booking_no_label VARCHAR(20) NOT NULL DEFAULT '',
-  plate_no_label VARCHAR(32) NOT NULL DEFAULT '',
+  booking_no_label TEXT NOT NULL DEFAULT '',
+  plate_no_label TEXT NOT NULL DEFAULT '',
   title_vi TEXT NOT NULL DEFAULT '',
   title_ja TEXT NOT NULL DEFAULT '',
   title_en TEXT NOT NULL DEFAULT '',
   sub_vi TEXT NOT NULL DEFAULT '',
   sub_ja TEXT NOT NULL DEFAULT '',
   sub_en TEXT NOT NULL DEFAULT '',
-  is_substitute_bu BOOLEAN NOT NULL DEFAULT FALSE,
-  unread_admin INTEGER NOT NULL DEFAULT 0,
-  unread_cus INTEGER NOT NULL DEFAULT 0,
-  unread_drv INTEGER NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  is_substitute_bu BIGINT NOT NULL DEFAULT 0,
+  unread_admin BIGINT NOT NULL DEFAULT 0,
+  unread_cus BIGINT NOT NULL DEFAULT 0,
+  unread_drv BIGINT NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 18. Chat Messages (Original Text + Source Language Permanent Storage)
 CREATE TABLE IF NOT EXISTS chat_messages (
-  id VARCHAR(36) PRIMARY KEY,
-  room_id VARCHAR(36) NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
-  sender_account_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-  sender_role VARCHAR(16) NOT NULL CHECK (sender_role IN ('CUS', 'DRV', 'ADMIN')),
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+  sender_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('CUS', 'DRV', 'ADMIN')),
   sender_name TEXT NOT NULL,
-  orig_lang VARCHAR(4) NOT NULL CHECK (orig_lang IN ('vi', 'ja', 'en')),
+  orig_lang TEXT NOT NULL CHECK (orig_lang IN ('vi', 'ja', 'en')),
   orig_text TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 19. Chat Message Translation Cache (Viewport Lazy Translation Cache — BR-LANG-01)
 CREATE TABLE IF NOT EXISTS chat_message_translations (
-  message_id VARCHAR(36) NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
-  lang VARCHAR(4) NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
+  message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  lang TEXT NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
   translated_text TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
   PRIMARY KEY (message_id, lang)
 );
 
+-- 20. Email OTP Verifications (BR-AUTH-01: 5-min TTL, 60s Cooldown, Auto-invalidate at 5 wrong tries)
 CREATE TABLE IF NOT EXISTS otp_verifications (
-  id VARCHAR(36) PRIMARY KEY,
-  email VARCHAR(255) NOT NULL,
-  purpose VARCHAR(16) NOT NULL CHECK (purpose IN ('RESET_PW', 'CHANGE_PW')),
-  otp_code VARCHAR(12) NOT NULL,
-  attempt_count INTEGER NOT NULL DEFAULT 0,
-  is_invalidated BOOLEAN NOT NULL DEFAULT FALSE,
-  expires_at TIMESTAMPTZ NOT NULL,
-  cooldown_until TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('RESET_PW', 'CHANGE_PW')),
+  otp_code TEXT NOT NULL,
+  attempt_count BIGINT NOT NULL DEFAULT 0,
+  is_invalidated BIGINT NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  cooldown_until TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
+-- 21. Header Web Notification Bell & Single-Language Email Outbox Audit Logs
 CREATE TABLE IF NOT EXISTS web_notifications (
-  id VARCHAR(36) PRIMARY KEY,
-  notif_type VARCHAR(24) NOT NULL CHECK (notif_type IN ('SUB_REMINDER', 'NEW_BOOKING', 'DRIVER_LEAVE', 'VEHICLE_MAINT', 'MONTHLY_OFF')),
+  id TEXT PRIMARY KEY,
+  notif_type TEXT NOT NULL CHECK (notif_type IN ('SUB_REMINDER', 'NEW_BOOKING', 'DRIVER_LEAVE', 'VEHICLE_MAINT', 'MONTHLY_OFF')),
   title_vi TEXT NOT NULL,
   title_ja TEXT NOT NULL,
   title_en TEXT NOT NULL,
-  desc_vi TEXT NOT NULL,
-  desc_ja TEXT NOT NULL,
-  desc_en TEXT NOT NULL,
-  target_route TEXT NOT NULL DEFAULT '/scr_web_004',
-  ref_key VARCHAR(128) UNIQUE,
-  is_read BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  desc_vi TEXT NOT NULL DEFAULT '',
+  desc_ja TEXT NOT NULL DEFAULT '',
+  desc_en TEXT NOT NULL DEFAULT '',
+  target_route TEXT NOT NULL DEFAULT '/dispatch',
+  ref_key TEXT UNIQUE,
+  is_read BIGINT NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
 CREATE TABLE IF NOT EXISTS email_outbox_logs (
-  id VARCHAR(36) PRIMARY KEY,
-  template_id VARCHAR(32) NOT NULL,
-  recipient_email VARCHAR(255) NOT NULL,
-  lang VARCHAR(4) NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  lang TEXT NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
   subject TEXT NOT NULL,
   body TEXT NOT NULL,
-  related_entity_id VARCHAR(64) NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  related_entity_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
 CREATE TABLE IF NOT EXISTS sub_reminders (
-  id VARCHAR(36) PRIMARY KEY,
-  booking_id VARCHAR(36) NOT NULL,
-  booking_no VARCHAR(24) NOT NULL,
+  id TEXT PRIMARY KEY,
+  booking_id TEXT NOT NULL,
+  booking_no TEXT NOT NULL,
   passenger TEXT NOT NULL,
-  service_date VARCHAR(16) NOT NULL,
-  start_time VARCHAR(8) NOT NULL,
-  end_time VARCHAR(8) NOT NULL,
-  sent_at VARCHAR(16) NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  service_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+-- 22. Mobile App Version Master & Release Package Registry (Android .apk / iOS .ipa)
+CREATE TABLE IF NOT EXISTS app_versions (
+  id TEXT PRIMARY KEY,
+  app_code TEXT NOT NULL CHECK (app_code IN ('CUSTOMER', 'DRIVER')),
+  platform TEXT NOT NULL CHECK (platform IN ('ANDROID', 'IOS')),
+  version_name TEXT NOT NULL,
+  build_number BIGINT NOT NULL DEFAULT 1,
+  min_supported_version TEXT NOT NULL DEFAULT '1.0.0',
+  force_update BIGINT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DRAFT', 'DEPRECATED')),
+  package_type TEXT NOT NULL DEFAULT 'APK',
+  bundle_id TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL DEFAULT '',
+  file_size_bytes BIGINT NOT NULL DEFAULT 0,
+  checksum_sha256 TEXT NOT NULL DEFAULT '',
+  download_url TEXT NOT NULL DEFAULT '',
+  ota_manifest_url TEXT NOT NULL DEFAULT '',
+  store_url TEXT NOT NULL DEFAULT '',
+  release_notes_vi TEXT NOT NULL DEFAULT '',
+  release_notes_ja TEXT NOT NULL DEFAULT '',
+  release_notes_en TEXT NOT NULL DEFAULT '',
+  released_by TEXT NOT NULL DEFAULT 'ADMIN-01',
+  released_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  UNIQUE (app_code, platform, version_name, build_number)
 );

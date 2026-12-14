@@ -45,7 +45,7 @@ pub struct WebNotificationDto {
 }
 
 async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
-    sqlx::query(
+    crate::db::query(
         "UPDATE web_notifications
          SET target_route = REPLACE(
              REPLACE(
@@ -66,7 +66,7 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
     let today_str = today.format("%Y-%m-%d").to_string();
 
     // 1. Driver leaves within [today, today + 3 days]
-    let leaves = sqlx::query(
+    let leaves = crate::db::query(
         "SELECT l.id, l.from_date, l.to_date, l.session, a.full_name
          FROM driver_leave_periods l
          JOIN driver_profiles d ON d.id = l.driver_id
@@ -87,9 +87,10 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
         let sess: String = lv.get("session");
         let nid = format!("NTF-LV-{}", lid);
 
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, ?, ?, ?, '/drivers?tab=leave', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, ?, ?, ?, '/drivers?tab=leave', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&nid)
         .bind(format!("Tài xế {} có lịch nghỉ ({})", dname, fd))
@@ -104,7 +105,7 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
     }
 
     // 2. Vehicle maintenance periods within [today, today + 3 days]
-    let maints = sqlx::query(
+    let maints = crate::db::query(
         "SELECT m.id, m.maint_type, m.from_date, m.to_date, v.plate_no
          FROM vehicle_maintenance_periods m
          JOIN vehicles v ON v.id = m.vehicle_id
@@ -124,9 +125,10 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
         let td: String = m.get("to_date");
         let nid = format!("NTF-MT-{}", mid);
 
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'VEHICLE_MAINT', ?, ?, ?, ?, ?, ?, '/vehicles', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'VEHICLE_MAINT', ?, ?, ?, ?, ?, ?, '/vehicles', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&nid)
         .bind(format!("Xe {} lịch {} ({} → {})", plate, mtype, fd, td))
@@ -141,7 +143,7 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
     }
 
     // 3. Monthly-off schedules >= today
-    let moffs = sqlx::query(
+    let moffs = crate::db::query(
         "SELECT m.id, m.off_date, m.vehicle_id, v.plate_no, COALESCE(c.name, 'Khách tháng') AS cus_name
          FROM monthly_off_schedules m
          JOIN vehicles v ON v.id = m.vehicle_id
@@ -162,9 +164,10 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
         let ref_key = format!("MOFF:{}:{}", vid, odate);
         let nid = format!("NTF-MO-{}", moid);
 
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'MONTHLY_OFF', ?, ?, ?, ?, ?, ?, ?, ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'MONTHLY_OFF', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&nid)
         .bind(format!("Xe tháng {} báo nghỉ ({})", plate, odate))
@@ -180,7 +183,7 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
     }
 
     // 4. Customer booking requests awaiting dispatch
-    let reqs = sqlx::query(
+    let reqs = crate::db::query(
         "SELECT id, booking_no, passenger_name, start_date, start_time, end_time, route_vi
          FROM bookings WHERE from_customer_request = 1 AND status = 'DRAFT'",
     )
@@ -198,9 +201,10 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
         let ref_key = format!("CUS_REQ:{}", bid);
         let nid = format!("NTF-REQ-{}", bid);
 
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&nid)
         .bind(format!("Yêu cầu đặt xe mới ({})", bno))
@@ -226,12 +230,12 @@ async fn list_notifications(
     sync_upcoming_3day_alerts(&state).await?;
 
     let filter = q.filter.unwrap_or_else(|| "all".to_string()).to_lowercase();
-    let total_all: i64 = sqlx::query_scalar(
+    let total_all: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM web_notifications WHERE target_route != ''",
     )
     .fetch_one(&state.db)
     .await?;
-    let unread_total: i64 = sqlx::query_scalar(
+    let unread_total: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM web_notifications WHERE target_route != '' AND is_read = 0",
     )
     .fetch_one(&state.db)
@@ -247,7 +251,7 @@ async fn list_notifications(
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT * FROM web_notifications
          WHERE target_route != ''
            AND (? = -1 OR is_read = ?)
@@ -294,7 +298,7 @@ async fn mark_notification_read(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE web_notifications SET is_read = 1 WHERE id = ? OR ref_key = ?")
+    crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE id = ? OR ref_key = ?")
         .bind(&id)
         .bind(&id)
         .execute(&state.db)
@@ -313,7 +317,7 @@ async fn mark_all_notifications_read(
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let updated = sqlx::query("UPDATE web_notifications SET is_read = 1 WHERE is_read = 0")
+    let updated = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE is_read = 0")
         .execute(&state.db)
         .await?
         .rows_affected();
@@ -331,7 +335,7 @@ async fn list_email_outbox(
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
     auth.require_admin()?;
-    let rows = sqlx::query("SELECT * FROM email_outbox_logs ORDER BY created_at DESC LIMIT 50")
+    let rows = crate::db::query("SELECT * FROM email_outbox_logs ORDER BY created_at DESC LIMIT 50")
         .fetch_all(&state.db)
         .await?
         .into_iter()

@@ -66,11 +66,11 @@ async fn list_branches(
     let kw_like = format!("%{}%", kw);
 
     let active_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM branches WHERE status = 'ACTIVE'")
+        crate::db::query_scalar("SELECT COUNT(*) FROM branches WHERE status = 'ACTIVE'")
             .fetch_one(&state.db)
             .await?;
 
-    let total: i64 = sqlx::query_scalar(
+    let total: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM branches b
          WHERE (? = '' OR b.status = ?)
            AND (? = ''
@@ -101,7 +101,7 @@ async fn list_branches(
     let per_page = q.per_page.unwrap_or(if active_only { 100 } else { 10 }).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT b.*,
                 (SELECT COUNT(*) FROM vehicles v WHERE v.branch_id = b.id) AS vehicle_count,
                 (SELECT COUNT(*) FROM driver_profiles d WHERE d.branch_id = b.id) AS driver_count
@@ -194,7 +194,7 @@ async fn create_branch(
     }
 
     let dup: Option<String> =
-        sqlx::query_scalar("SELECT id FROM branches WHERE UPPER(code) = ? LIMIT 1")
+        crate::db::query_scalar("SELECT id FROM branches WHERE UPPER(code) = ? LIMIT 1")
             .bind(&code)
             .fetch_optional(&state.db)
             .await?;
@@ -212,7 +212,7 @@ async fn create_branch(
         _ => "ACTIVE",
     };
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO branches (id, code, name_vi, name_ja, name_en, region_vi, region_ja, region_en, address, manager_name, phone, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -250,7 +250,7 @@ async fn update_branch(
     auth.require_admin()?;
     let code = req.code.trim().to_uppercase();
     let dup: Option<String> =
-        sqlx::query_scalar("SELECT id FROM branches WHERE UPPER(code) = ? AND id != ? LIMIT 1")
+        crate::db::query_scalar("SELECT id FROM branches WHERE UPPER(code) = ? AND id != ? LIMIT 1")
             .bind(&code)
             .bind(&id)
             .fetch_optional(&state.db)
@@ -268,7 +268,7 @@ async fn update_branch(
         _ => "ACTIVE",
     };
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE branches
          SET code = ?, name_vi = ?, name_ja = ?, name_en = ?,
              region_vi = ?, region_ja = ?, region_en = ?,
@@ -314,7 +314,7 @@ async fn toggle_branch_status(
     } else {
         "ACTIVE"
     };
-    sqlx::query("UPDATE branches SET status = ? WHERE id = ?")
+    crate::db::query("UPDATE branches SET status = ? WHERE id = ?")
         .bind(status)
         .bind(&id)
         .execute(&state.db)

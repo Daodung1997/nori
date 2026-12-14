@@ -3,7 +3,7 @@ use argon2::{
     Argon2,
 };
 use chrono::{Datelike, NaiveDate, Weekday};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 
 use crate::error::ApiError;
 
@@ -69,7 +69,7 @@ pub fn verify_password(pw: &str, password_hash: &str) -> bool {
 
 /// Check global uniqueness across all accounts (R01..R05) — BR-AUTH-01
 pub async fn ensure_account_unique(
-    pool: &SqlitePool,
+    pool: &PgPool,
     login_id: Option<&str>,
     phone: &str,
     email: &str,
@@ -79,7 +79,7 @@ pub async fn ensure_account_unique(
 
     if let Some(lid) = login_id {
         if !lid.trim().is_empty() {
-            let exists: Option<String> = sqlx::query_scalar(
+            let exists: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM accounts WHERE UPPER(login_id) = UPPER(?) AND id != ? LIMIT 1",
             )
             .bind(lid.trim())
@@ -93,7 +93,7 @@ pub async fn ensure_account_unique(
     }
 
     let phone_exists: Option<String> =
-        sqlx::query_scalar("SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1")
+        crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1")
             .bind(phone)
             .bind(excl)
             .fetch_optional(pool)
@@ -102,7 +102,7 @@ pub async fn ensure_account_unique(
         return Err(ApiError::conflict("MSG-WEB-E04", "Duplicate phone"));
     }
 
-    let email_exists: Option<String> = sqlx::query_scalar(
+    let email_exists: Option<String> = crate::db::query_scalar(
         "SELECT id FROM accounts WHERE LOWER(email) = LOWER(?) AND id != ? LIMIT 1",
     )
     .bind(email)
@@ -118,13 +118,13 @@ pub async fn ensure_account_unique(
 
 /// Resolves a branch code (e.g. `HN`, `HP`, `JS`) or branch ID (e.g. `BR-01`) into a valid `branches.id`.
 pub async fn resolve_branch_id(
-    pool: &SqlitePool,
+    pool: &PgPool,
     code_or_id: Option<&str>,
 ) -> Result<String, ApiError> {
     if let Some(raw) = code_or_id {
         let clean = raw.trim();
         if !clean.is_empty() {
-            if let Some(id) = sqlx::query_scalar::<_, String>(
+            if let Some(id) = crate::db::query_scalar::<_, String>(
                 "SELECT id FROM branches WHERE id = ? OR UPPER(code) = UPPER(?) LIMIT 1",
             )
             .bind(clean)
@@ -137,7 +137,7 @@ pub async fn resolve_branch_id(
         }
     }
     let fallback: Option<String> =
-        sqlx::query_scalar("SELECT id FROM branches ORDER BY id ASC LIMIT 1")
+        crate::db::query_scalar("SELECT id FROM branches ORDER BY id ASC LIMIT 1")
             .fetch_optional(pool)
             .await?;
     Ok(fallback.unwrap_or_else(|| "BR-01".to_string()))
@@ -267,14 +267,14 @@ pub fn validate_within_contract(
 /// Prefix `CT` (contract fixed trips) or `BK` (spot/shared/walk-in/draft).
 /// Sequence resets to `0001` every YYMM based on `start_date`.
 pub async fn next_booking_no(
-    pool: &SqlitePool,
+    pool: &PgPool,
     prefix: &str,
     start_date: &str,
 ) -> Result<String, ApiError> {
     let d = parse_date(start_date)?;
     let yymm = format!("{:02}{:02}", d.year() % 100, d.month());
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES (?, ?, 1)
          ON CONFLICT(prefix, yymm) DO UPDATE SET last_seq = last_seq + 1",
     )
@@ -283,7 +283,7 @@ pub async fn next_booking_no(
     .execute(pool)
     .await?;
 
-    let seq: i64 = sqlx::query_scalar(
+    let seq: i64 = crate::db::query_scalar(
         "SELECT last_seq FROM booking_sequences WHERE prefix = ? AND yymm = ?",
     )
     .bind(prefix)
@@ -298,7 +298,7 @@ pub async fn next_booking_no(
 /// Verifies vehicle maintenance, driver leave (ALL/AM/PM), and overlapping confirmed bookings
 /// (accounting for dynamic `turnaround_buffer_minutes` and excluding Monthly-Off dates).
 pub async fn check_dispatch_conflicts(
-    pool: &SqlitePool,
+    pool: &PgPool,
     vehicle_id: Option<&str>,
     driver_id: Option<&str>,
     start_date: &str,
@@ -318,7 +318,7 @@ pub async fn check_dispatch_conflicts(
     }
 
     // Dynamic turnaround buffer from Q-02 system_configs (default 0 minutes)
-    let buffer_min: i32 = sqlx::query_scalar::<_, String>(
+    let buffer_min: i32 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'turnaround_buffer_minutes'",
     )
     .fetch_optional(pool)
@@ -331,12 +331,12 @@ pub async fn check_dispatch_conflicts(
     // 1. Check license compatibility if both vehicle and driver are specified
     if let (Some(vid), Some(did)) = (vehicle_id, driver_id) {
         let veh_min: Option<String> =
-            sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+            crate::db::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
                 .bind(vid)
                 .fetch_optional(pool)
                 .await?;
         let drv_cls: Option<String> =
-            sqlx::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
+            crate::db::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
                 .bind(did)
                 .fetch_optional(pool)
                 .await?;
@@ -347,7 +347,7 @@ pub async fn check_dispatch_conflicts(
 
     // 2. Check Vehicle Maintenance periods
     if let Some(vid) = vehicle_id {
-        let maint_hit: Option<String> = sqlx::query_scalar(
+        let maint_hit: Option<String> = crate::db::query_scalar(
             "SELECT maint_type FROM vehicle_maintenance_periods
              WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?) LIMIT 1",
         )
@@ -366,7 +366,7 @@ pub async fn check_dispatch_conflicts(
 
     // 3. Check Driver Leave periods (ALL: 00:00-23:59, AM: 00:00-12:00, PM: 12:00-23:59)
     if let Some(did) = driver_id {
-        let leaves = sqlx::query(
+        let leaves = crate::db::query(
             "SELECT session, leave_type FROM driver_leave_periods
              WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
         )
@@ -397,7 +397,7 @@ pub async fn check_dispatch_conflicts(
         return Ok(());
     }
 
-    let candidates = sqlx::query(
+    let candidates = crate::db::query(
         "SELECT id, booking_no, vehicle_id, driver_id, start_date, end_date, start_time, end_time
          FROM bookings
          WHERE id != ?
@@ -430,7 +430,7 @@ pub async fn check_dispatch_conflicts(
             // Skip if candidate vehicle was reported Monthly-Off on this day (BR-POOL-01)
             let c_vid: Option<String> = cand.get("vehicle_id");
             if let Some(ref cv) = c_vid {
-                let is_off: Option<String> = sqlx::query_scalar(
+                let is_off: Option<String> = crate::db::query_scalar(
                     "SELECT id FROM monthly_off_schedules WHERE vehicle_id = ? AND off_date = ? LIMIT 1",
                 )
                 .bind(cv)

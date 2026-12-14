@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::ApiError;
@@ -278,7 +278,7 @@ pub fn render_single_lang_email(
 
 /// Logs the dispatched single-language email to `email_outbox_logs`
 pub async fn send_and_log_email(
-    pool: &SqlitePool,
+    pool: &PgPool,
     template_id: &'static str,
     recipient_email: &str,
     lang: &str,
@@ -288,7 +288,7 @@ pub async fn send_and_log_email(
     let rendered = render_single_lang_email(template_id, lang, vars);
     if !recipient_email.trim().is_empty() {
         let id = format!("EML-{}", Uuid::new_v4());
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO email_outbox_logs (id, template_id, recipient_email, lang, subject, body, related_entity_id)
              VALUES (?, ?, ?, ?, ?, ?, ?)",
         )

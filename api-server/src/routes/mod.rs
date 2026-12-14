@@ -45,7 +45,7 @@ pub fn api_v1_router() -> Router<AppState> {
 async fn list_configs(
     State(state): State<AppState>,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
-    let rows = sqlx::query("SELECT config_key, config_value, description FROM system_configs ORDER BY config_key ASC")
+    let rows = crate::db::query("SELECT config_key, config_value, description FROM system_configs ORDER BY config_key ASC")
         .fetch_all(&state.db)
         .await?
         .into_iter()
@@ -72,7 +72,7 @@ async fn update_config(
     Json(req): Json<UpdateConfigReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("UPDATE system_configs SET config_value = ? WHERE config_key = ?")
+    crate::db::query("UPDATE system_configs SET config_value = ? WHERE config_key = ?")
         .bind(req.value.trim())
         .bind(req.key.trim())
         .execute(&state.db)

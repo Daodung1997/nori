@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{Postgres, QueryBuilder, Row, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -38,8 +38,8 @@ pub fn releases_router() -> Router<AppState> {
     Router::new().route("/releases/{platform}/{file_name}", get(download_release_file))
 }
 
-pub async fn ensure_default_app_versions(pool: &SqlitePool) -> Result<(), ApiError> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_versions")
+pub async fn ensure_default_app_versions(pool: &PgPool) -> Result<(), ApiError> {
+    let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM app_versions")
         .fetch_one(pool)
         .await?;
     if count > 0 {
@@ -128,13 +128,14 @@ pub async fn ensure_default_app_versions(pool: &SqlitePool) -> Result<(), ApiErr
     for d in defaults {
         let disk_path = format!("releases/{}/{}", d.2.to_lowercase(), d.10);
         let (fsize, fhash) = inspect_disk_file(&disk_path);
-        sqlx::query(
-            "INSERT OR IGNORE INTO app_versions (
+        crate::db::query(
+            "INSERT INTO app_versions (
                 id, app_code, platform, version_name, build_number, min_supported_version,
                 force_update, status, package_type, bundle_id, file_name, file_size_bytes,
                 checksum_sha256, download_url, ota_manifest_url, store_url,
                 release_notes_vi, release_notes_ja, release_notes_en, released_by
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN-01')",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN-01')
+             ON CONFLICT DO NOTHING",
         )
         .bind(d.0)
         .bind(d.1)
@@ -207,7 +208,7 @@ pub struct AppVersionDto {
     pub released_at: String,
 }
 
-fn map_version_row(r: sqlx::sqlite::SqliteRow) -> AppVersionDto {
+fn map_version_row(r: sqlx::postgres::PgRow) -> AppVersionDto {
     let platform: String = r.get("platform");
     let fname: String = r.get("file_name");
     let mut fsize: i64 = r.get("file_size_bytes");
@@ -266,8 +267,8 @@ fn is_valid_semver(v: &str) -> bool {
     parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-async fn latest_active_label(pool: &SqlitePool, app_code: &str, platform: &str) -> Option<String> {
-    let rows = sqlx::query(
+async fn latest_active_label(pool: &PgPool, app_code: &str, platform: &str) -> Option<String> {
+    let rows = crate::db::query(
         "SELECT version_name, build_number FROM app_versions
          WHERE app_code = ? AND platform = ? AND status = 'ACTIVE'",
     )
@@ -324,9 +325,9 @@ async fn list_app_versions(
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
 
-    let mut count_qb: QueryBuilder<Sqlite> =
+    let mut count_qb: QueryBuilder<Postgres> =
         QueryBuilder::new("SELECT COUNT(*) FROM app_versions WHERE 1=1");
-    let mut data_qb: QueryBuilder<Sqlite> =
+    let mut data_qb: QueryBuilder<Postgres> =
         QueryBuilder::new("SELECT * FROM app_versions WHERE 1=1");
 
     for qb in [&mut count_qb, &mut data_qb] {
@@ -369,14 +370,14 @@ async fn list_app_versions(
     let rows = data_qb.build().fetch_all(&state.db).await?;
     let items: Vec<AppVersionDto> = rows.into_iter().map(map_version_row).collect();
 
-    let total_all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_versions")
+    let total_all: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM app_versions")
         .fetch_one(&state.db)
         .await?;
     let active_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM app_versions WHERE status = 'ACTIVE'")
+        crate::db::query_scalar("SELECT COUNT(*) FROM app_versions WHERE status = 'ACTIVE'")
             .fetch_one(&state.db)
             .await?;
-    let force_count: i64 = sqlx::query_scalar(
+    let force_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM app_versions WHERE status = 'ACTIVE' AND force_update = 1",
     )
     .fetch_one(&state.db)
@@ -418,7 +419,7 @@ async fn get_app_version(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<AppVersionDto>>, ApiError> {
     auth.require_admin()?;
-    let row = sqlx::query("SELECT * FROM app_versions WHERE id = ?")
+    let row = crate::db::query("SELECT * FROM app_versions WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -474,7 +475,7 @@ async fn create_app_version(
         .unwrap_or("1.0.0")
         .to_string();
 
-    let dup: Option<String> = sqlx::query_scalar(
+    let dup: Option<String> = crate::db::query_scalar(
         "SELECT id FROM app_versions
          WHERE app_code = ? AND platform = ? AND version_name = ? AND build_number = ? LIMIT 1",
     )
@@ -529,13 +530,13 @@ async fn create_app_version(
         &Uuid::new_v4().simple().to_string()[..6].to_uppercase()
     );
     let released_by: String =
-        sqlx::query_scalar("SELECT COALESCE(login_id, full_name) FROM accounts WHERE id = ?")
+        crate::db::query_scalar("SELECT COALESCE(login_id, full_name) FROM accounts WHERE id = ?")
             .bind(&auth.0.sub)
             .fetch_optional(&state.db)
             .await?
             .unwrap_or_else(|| "ADMIN-01".to_string());
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO app_versions (
             id, app_code, platform, version_name, build_number, min_supported_version,
             force_update, status, package_type, bundle_id, file_name, file_size_bytes,
@@ -600,7 +601,7 @@ async fn update_app_version(
         .unwrap_or("1.0.0")
         .to_string();
 
-    let dup: Option<String> = sqlx::query_scalar(
+    let dup: Option<String> = crate::db::query_scalar(
         "SELECT id FROM app_versions
          WHERE app_code = ? AND platform = ? AND version_name = ? AND build_number = ? AND id != ? LIMIT 1",
     )
@@ -641,14 +642,14 @@ async fn update_app_version(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(notes_vi);
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE app_versions SET
             app_code = ?, platform = ?, version_name = ?, build_number = ?,
             min_supported_version = ?, force_update = ?, status = ?, package_type = ?,
             bundle_id = ?, file_name = ?, file_size_bytes = ?, checksum_sha256 = ?,
             download_url = ?, ota_manifest_url = ?, store_url = ?,
             release_notes_vi = ?, release_notes_ja = ?, release_notes_en = ?,
-            updated_at = datetime('now')
+            updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
          WHERE id = ?",
     )
     .bind(app_code)
@@ -699,15 +700,15 @@ async fn patch_app_version_status(
             "DEPRECATED" => "DEPRECATED",
             _ => "ACTIVE",
         };
-        sqlx::query("UPDATE app_versions SET status = ?, updated_at = datetime('now') WHERE id = ?")
+        crate::db::query("UPDATE app_versions SET status = ?, updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?")
             .bind(norm)
             .bind(&id)
             .execute(&state.db)
             .await?;
     }
     if let Some(fu) = req.force_update {
-        sqlx::query(
-            "UPDATE app_versions SET force_update = ?, updated_at = datetime('now') WHERE id = ?",
+        crate::db::query(
+            "UPDATE app_versions SET force_update = ?, updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?",
         )
         .bind(if fu { 1_i64 } else { 0_i64 })
         .bind(&id)
@@ -728,7 +729,7 @@ async fn delete_app_version(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("DELETE FROM app_versions WHERE id = ?")
+    crate::db::query("DELETE FROM app_versions WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
@@ -956,7 +957,7 @@ async fn check_mobile_version(
     let cur_ver = q.current_version.as_deref().unwrap_or("1.0.0");
     let cur_build = q.current_build.unwrap_or(1);
 
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT * FROM app_versions WHERE app_code = ? AND platform = ? AND status = 'ACTIVE'",
     )
     .bind(&app_code)

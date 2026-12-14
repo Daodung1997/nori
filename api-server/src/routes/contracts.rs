@@ -82,7 +82,7 @@ pub struct ContractDto {
 
 async fn hydrate_contract(
     state: &AppState,
-    r: sqlx::sqlite::SqliteRow,
+    r: sqlx::postgres::PgRow,
     today: NaiveDate,
 ) -> Result<ContractDto, ApiError> {
     let cid: String = r.get("id");
@@ -112,7 +112,7 @@ async fn hydrate_contract(
         ("active".to_string(), None)
     };
 
-    let assigned_rows = sqlx::query(
+    let assigned_rows = crate::db::query(
         "SELECT a.id, a.full_name FROM contract_assigned_accounts ca
          JOIN accounts a ON a.id = ca.account_id
          WHERE ca.contract_id = ?",
@@ -130,7 +130,7 @@ async fn hydrate_contract(
         assigned_users.push(AssignedUserMini { id: uid, name: uname });
     }
 
-    let active_staff_count: i64 = sqlx::query_scalar(
+    let active_staff_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM accounts WHERE customer_profile_id = ? AND status = 'ACTIVE'",
     )
     .bind(&cprof_id)
@@ -228,7 +228,7 @@ async fn list_contracts(
           )
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&ptype_filter)
         .bind(&ptype_filter)
         .bind(&model_filter)
@@ -256,7 +256,7 @@ async fn list_contracts(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
                 v.plate_no AS paired_vehicle_plate,
                 da.full_name AS paired_driver_name,
@@ -311,7 +311,7 @@ async fn get_contract(
     let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
     });
-    let r = sqlx::query(
+    let r = crate::db::query(
         "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
                 v.plate_no AS paired_vehicle_plate,
                 da.full_name AS paired_driver_name,
@@ -339,7 +339,7 @@ async fn get_contract_form_options(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
 
-    let profiles: Vec<serde_json::Value> = sqlx::query(
+    let profiles: Vec<serde_json::Value> = crate::db::query(
         "SELECT c.id, c.code, c.name, c.profile_type,
                 (SELECT a.id FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
          FROM customer_profiles c ORDER BY c.code ASC",
@@ -359,7 +359,7 @@ async fn get_contract_form_options(
     })
     .collect();
 
-    let drivers: Vec<serde_json::Value> = sqlx::query(
+    let drivers: Vec<serde_json::Value> = crate::db::query(
         "SELECT d.id, d.license_class, d.default_vehicle_id, a.full_name,
                 v.plate_no, v.model_name
          FROM driver_profiles d
@@ -382,7 +382,7 @@ async fn get_contract_form_options(
     })
     .collect();
 
-    let users: Vec<serde_json::Value> = sqlx::query(
+    let users: Vec<serde_json::Value> = crate::db::query(
         "SELECT a.id, a.role, a.full_name, a.phone, a.dept_vi, a.dept_ja, a.dept_en, COALESCE(c.code, '') AS company_code
          FROM accounts a
          LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
@@ -444,12 +444,12 @@ async fn validate_contract_pair(
     if let (Some(did), Some(vid)) = (driver_id, vehicle_id) {
         if !did.is_empty() && !vid.is_empty() {
             let dcls: Option<String> =
-                sqlx::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
+                crate::db::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
                     .bind(did)
                     .fetch_optional(&state.db)
                     .await?;
             let vmin: Option<String> =
-                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                crate::db::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
                     .bind(vid)
                     .fetch_optional(&state.db)
                     .await?;
@@ -502,7 +502,7 @@ async fn create_contract(
         .join(",")
         .to_lowercase();
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO contracts (
             id, customer_profile_id, name, rental_model, start_date, end_date,
             operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
@@ -533,8 +533,8 @@ async fn create_contract(
 
     if let Some(accs) = req.assigned_account_ids {
         for aid in accs {
-            sqlx::query(
-                "INSERT OR IGNORE INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?)",
+            crate::db::query(
+                "INSERT INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
             )
             .bind(&id)
             .bind(aid)
@@ -588,7 +588,7 @@ async fn update_contract(
         .join(",")
         .to_lowercase();
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE contracts
          SET customer_profile_id = ?, name = ?, rental_model = ?, start_date = ?, end_date = ?,
              operating_weekdays_csv = ?, fixed_start_time = ?, fixed_end_time = ?, target_dept = ?,
@@ -618,13 +618,13 @@ async fn update_contract(
     .await?;
 
     if let Some(accs) = req.assigned_account_ids {
-        sqlx::query("DELETE FROM contract_assigned_accounts WHERE contract_id = ?")
+        crate::db::query("DELETE FROM contract_assigned_accounts WHERE contract_id = ?")
             .bind(&id)
             .execute(&state.db)
             .await?;
         for aid in accs {
-            sqlx::query(
-                "INSERT OR IGNORE INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?)",
+            crate::db::query(
+                "INSERT INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
             )
             .bind(&id)
             .bind(aid)
@@ -659,7 +659,7 @@ async fn clone_contract(
     Json(req): Json<CloneContractReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let src = sqlx::query("SELECT * FROM contracts WHERE id = ?")
+    let src = crate::db::query("SELECT * FROM contracts WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -674,7 +674,7 @@ async fn clone_contract(
     let ed = req.end_date.unwrap_or_else(|| src.get("end_date"));
     validate_date_range(&sd, &ed)?;
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO contracts (
             id, customer_profile_id, name, rental_model, start_date, end_date,
             operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
@@ -726,7 +726,7 @@ async fn generate_monthly_bookings(
     Json(req): Json<GenerateMonthlyReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let ct = sqlx::query(
+    let ct = crate::db::query(
         "SELECT ct.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
                 v.branch_id AS vehicle_branch_id, v.seats AS vehicle_seats
          FROM contracts ct
@@ -797,7 +797,7 @@ async fn generate_monthly_bookings(
         }
         let day_str = day.format("%Y-%m-%d").to_string();
 
-        let exists: Option<String> = sqlx::query_scalar(
+        let exists: Option<String> = crate::db::query_scalar(
             "SELECT id FROM bookings WHERE contract_id = ? AND start_date = ? AND status != 'CANCELLED' LIMIT 1",
         )
         .bind(&contract_id)
@@ -816,7 +816,7 @@ async fn generate_monthly_bookings(
             "YELLOW"
         };
 
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO bookings (
                 id, booking_no, branch_id, contract_id, customer_profile_id,
                 rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,

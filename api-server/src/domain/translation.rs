@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, PgPool};
 
 use crate::error::ApiError;
 
@@ -97,7 +97,7 @@ impl TranslationAdapter for NoriDictionaryTranslator {
 /// Viewport lazy translation with persistent DB cache (`chat_message_translations` — BR-LANG-01)
 /// Returns `message_id -> HashMap<lang, translated_text>` and writes any missing target_lang entries to DB.
 pub async fn ensure_viewport_translations(
-    pool: &SqlitePool,
+    pool: &PgPool,
     translator: &dyn TranslationAdapter,
     messages: &[(String, String, String)], // (message_id, orig_lang, orig_text)
     target_lang: &str,
@@ -114,7 +114,7 @@ pub async fn ensure_viewport_translations(
     };
 
     for (mid, orig_lang, orig_text) in messages {
-        let existing = sqlx::query(
+        let existing = crate::db::query(
             "SELECT lang, translated_text FROM chat_message_translations WHERE message_id = ?",
         )
         .bind(mid)
@@ -131,9 +131,10 @@ pub async fn ensure_viewport_translations(
 
         if !map.contains_key(t_lang) {
             let translated = translator.translate(orig_text, orig_lang, t_lang);
-            sqlx::query(
-                "INSERT OR REPLACE INTO chat_message_translations (message_id, lang, translated_text)
-                 VALUES (?, ?, ?)",
+            crate::db::query(
+                "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
             )
             .bind(mid)
             .bind(t_lang)

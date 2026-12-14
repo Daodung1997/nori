@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: nori-api-server
+    runtime: docker
+    rootDir: api-server
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "8088"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: NORI_DEMO_TODAY
+        value: "2026-12-07"
+      - key: RUST_LOG
+        value: nori_api_server=info,tower_http=info

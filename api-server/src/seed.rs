@@ -1,8 +1,8 @@
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use crate::{domain::validation::hash_password, error::ApiError};
 
-pub async fn reset_and_reseed(pool: &SqlitePool) -> Result<(), ApiError> {
+pub async fn reset_and_reseed(pool: &PgPool) -> Result<(), ApiError> {
     let tables = [
         "sub_reminders",
         "email_outbox_logs",
@@ -30,13 +30,13 @@ pub async fn reset_and_reseed(pool: &SqlitePool) -> Result<(), ApiError> {
     ];
     for tbl in tables {
         let sql = format!("DELETE FROM {}", tbl);
-        sqlx::query(&sql).execute(pool).await?;
+        crate::db::query(&sql).execute(pool).await?;
     }
     seed_demo_data_if_empty(pool).await
 }
 
-pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> {
-    let existing_branches: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM branches")
+pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
+    let existing_branches: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM branches")
         .fetch_one(pool)
         .await?;
     if existing_branches > 0 {
@@ -53,7 +53,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ("otp_max_attempts", "5", "BR-AUTH-01: Max failed attempts before OTP auto-invalidation"),
     ];
     for (k, v, desc) in configs {
-        sqlx::query("INSERT INTO system_configs (config_key, config_value, description) VALUES (?, ?, ?)")
+        crate::db::query("INSERT INTO system_configs (config_key, config_value, description) VALUES (?, ?, ?)")
             .bind(k)
             .bind(v)
             .bind(desc)
@@ -68,7 +68,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ("BR-03", "JS", "Đội xe Bus trường Nhật", "日本人学校バスチーム", "Japanese School Bus Team", "Tuyến Bus trường Nhật Hà Nội", "ハノイ日本人学校送迎", "Hanoi Japanese School Route", "Mỹ Đình, Nam Từ Liêm, Hà Nội", "Đỗ Duy Tưởng", "024-3888-3333", "ACTIVE"),
     ];
     for (id, code, nvi, nja, nen, rvi, rja, ren, addr, mgr, phone, st) in branches {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO branches (id, code, name_vi, name_ja, name_en, region_vi, region_ja, region_en, address, manager_name, phone, status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -123,7 +123,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ),
     ];
     for (id, ptype, code, name, contact, phone, email, addr, gnote, dn_vi, dn_ja, dn_en) in profiles {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -165,7 +165,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     ];
 
     for (id, role, lid, phone, email, fname, br, cprof, title, dvi, dja, den, lang, st) in accounts {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, face_id_enabled, status)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
         )
@@ -176,7 +176,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     }
 
     // Corporate Member Requests (MR-01..MR-03 + MR-04 for Demo Pending Chip)
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status, created_at)
          VALUES
          ('MR-01', 'CP-01', 'U-P01', 'SAKURA-VN', 'Đỗ Minh Khôi', '0977112233', 'khoi.do@sakura-vn.co.jp', 'Phòng Kỹ thuật', 'PENDING', '2026/12/07 09:15'),
@@ -199,7 +199,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ("V08", "BR-01", "29K-034.07", "Toyota Innova Cross (2026)", 7, "B2", "Trắng", "ホワイト", "White", 8400, 5, "2026-12-02", 21.0180, 105.8010),
     ];
     for (id, br, plate, model, seats, min_lic, cvi, cja, cen, odo, idle, last_dt, lat, lng) in vehicles {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, idle_days, last_active_date, gps_lat, gps_lng)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -209,7 +209,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         .await?;
     }
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
          VALUES
          ('MT-01', 'V03', 'REPAIR', '2026-12-07', '2026-12-09', 'Brake & oil service'),
@@ -230,7 +230,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ("D08", "DRV-ACC-08", "BR-01", "B2", "VI,EN,JA", None, 4.8, "5 năm · Tài xế tăng cường đa tuyến", "経験5年・フリー応援ドライバー", "5 yrs · Flexible Relief Driver"),
     ];
     for (id, acc, br, lic, langs, def_veh, rating, evi, eja, een) in drivers {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, today_vehicle_id, exp_vi, exp_ja, exp_en, rating)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -240,7 +240,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         .await?;
     }
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
          VALUES
          ('LV-01', 'D03', '2026-12-07', '2026-12-10', 'ALL', 'ANNUAL', 'Nghỉ phép năm 4 ngày / 4-day Annual Leave'),
@@ -257,7 +257,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         ("C04", "CP-03", "FJF Hải Phòng — Đưa đón Sân bay Nội Bài", "SPOT", "2026-01-01", "2027-12-31", "mon,tue,wed,thu,fri,sat,sun", "06:00", "22:00", "Đưa đón theo lịch chuyến bay Nội Bài ↔ Hải Phòng", "ノイバイ空港 ↔ ハイフォン送迎", "Airport transfer Noi Bai ↔ Hai Phong", None, Some("D06"), Some("V06"), 150, 16000, ""),
     ];
     for (id, cprof, name, model, sd, ed, days, fst, fet, fsvi, fsja, fsen, appr, pdrv, pveh, dlim, rate, note) in contracts {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO contracts (id, customer_profile_id, name, rental_model, start_date, end_date, operating_weekdays_csv, fixed_start_time, fixed_end_time, fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, approver_account_id, paired_driver_id, paired_vehicle_id, daily_km_limit, excess_km_rate_vnd, contract_note)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -268,14 +268,14 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         .await?;
     }
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO contract_assigned_accounts (contract_id, account_id)
          VALUES ('C01', 'U-C01'), ('C03', 'U-C03'), ('C04', 'U-C04')",
     )
     .execute(pool)
     .await?;
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES ('CT', '2612', 4), ('BK', '2612', 6)",
     )
     .execute(pool)
@@ -296,7 +296,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     ];
 
     for b in bookings {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO bookings (
                 id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
                 rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
@@ -314,7 +314,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     }
 
     // 9. Monthly Off Schedule (MO-01 releasing V04 on 2026-12-07 + MO-02 releasing V01 on 2026-12-16)
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO monthly_off_schedules (id, contract_id, vehicle_id, driver_id, off_date, reported_by_account_id, note_vi, note_ja, note_en)
          VALUES
          ('MO-01', 'C01', 'V04', 'D04', '2026-12-07', 'U-C01',
@@ -330,7 +330,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     .await?;
 
     // 10. Daily GPS Mileage Settlements (ML-01..ML-04)
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO daily_mileage_settlements (id, service_date, vehicle_id, driver_id, contract_id, customer_profile_id, gps_km, adjusted_km, adjust_reason, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled, settled_at)
          VALUES
          ('ML-01', '2026-12-07', 'V01', 'D01', 'C01', 'CP-01', 128.0, NULL, '', 100, 15000, 28.0, 420000, 0, NULL),
@@ -342,7 +342,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     .await?;
 
     // 11. 3-Party Chat Rooms & Auto-Translated Messages (ROOM-TRIP-101, ROOM-TRIP-105, ROOM-CUS-ADMIN, ROOM-DRV-ADMIN)
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
          VALUES
          ('ROOM-TRIP-101', 'TRIP_GROUP', 'BK-101', 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', 'CT-2612-0001', '29LD-321.10',
@@ -405,7 +405,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     ];
 
     for (id, rm, acc, role, sname, olang, otext, alt1, alt2, cat) in seed_msgs {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -418,7 +418,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
         } else {
             ("ja", "en")
         };
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?), (?, ?, ?)",
         )
         .bind(id).bind(l1).bind(alt1)
@@ -428,7 +428,7 @@ pub async fn seed_demo_data_if_empty(pool: &SqlitePool) -> Result<(), ApiError> 
     }
 
     // 12. Header Web Notification Bell
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key, is_read)
          VALUES
          ('NTF-01', 'NEW_BOOKING', 'Đơn nháp mới chờ xếp xe (BK-2612-0005)', '新規配車リクエスト（BK-2612-0005）', 'New draft booking awaiting assignment (BK-2612-0005)', 'OMORI KAISOTEN — Mr. Morita yêu cầu xe 10 chỗ ngày 07/12.', 'OMORI KAISOTENより12/07の10人乗りリクエスト。', 'OMORI KAISOTEN requested a 10-seater for Dec 07.', '/dispatch?view=draft', 'BOOKING:BK-109', 0),

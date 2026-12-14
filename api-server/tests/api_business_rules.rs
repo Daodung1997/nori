@@ -4,18 +4,25 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt;
-use nori_api_server::{build_app, init_state_with_sqlite_url};
+use nori_api_server::{build_app, init_state_with_schema};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 async fn setup_test_app() -> Router {
-    let state = init_state_with_sqlite_url(
-        "sqlite::memory:",
+    let _ = dotenvy::dotenv();
+    let db_url = std::env::var("TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL_UNPOOLED"))
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .expect("DATABASE_URL_UNPOOLED or DATABASE_URL must be set for PostgreSQL integration tests");
+    let test_schema = format!("test_{}", uuid::Uuid::new_v4().simple());
+    let state = init_state_with_schema(
+        &db_url,
+        Some(test_schema),
         "test-jwt-secret".to_string(),
         "2026-12-07".to_string(),
     )
     .await
-    .expect("init in-memory sqlite state");
+    .expect("init isolated postgres schema state");
     build_app(state)
 }
 

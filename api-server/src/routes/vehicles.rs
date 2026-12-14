@@ -86,13 +86,13 @@ fn norm_maint_kind(raw: &str) -> String {
 
 async fn hydrate_vehicle_item(
     state: &AppState,
-    r: sqlx::sqlite::SqliteRow,
+    r: sqlx::postgres::PgRow,
     idle_threshold: i64,
 ) -> Result<VehicleItemDto, ApiError> {
     let vid: String = r.get("id");
     let today = &state.demo_today;
 
-    let maints: Vec<MaintPeriodItem> = sqlx::query(
+    let maints: Vec<MaintPeriodItem> = crate::db::query(
         "SELECT id, maint_type, from_date, to_date, note
          FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
     )
@@ -157,7 +157,7 @@ async fn list_vehicles(
     State(state): State<AppState>,
     Query(query): Query<VehicleQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let idle_threshold: i64 = sqlx::query_scalar::<_, String>(
+    let idle_threshold: i64 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'vehicle_idle_threshold_days'",
     )
     .fetch_optional(&state.db)
@@ -201,7 +201,7 @@ async fn list_vehicles(
           )
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
         .bind(&br_filter)
         .bind(&br_filter)
         .bind(&br_filter)
@@ -224,11 +224,10 @@ async fn list_vehicles(
     let per_page = query.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
-        "SELECT v.*, b.code AS branch_code,
+    let rows = crate::db::query(&format!(
+        "SELECT DISTINCT ON (v.id) v.*, b.code AS branch_code,
                 d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
          {}
-         GROUP BY v.id
          ORDER BY v.id ASC
          LIMIT ? OFFSET ?",
         where_sql
@@ -259,7 +258,7 @@ async fn list_vehicles(
     }
 
     // Separate lightweight query for top Idle Alert Banner on SCR_WEB_006
-    let idle_rows = sqlx::query(
+    let idle_rows = crate::db::query(
         "SELECT v.id, v.plate_no, v.model_name, v.idle_days
          FROM vehicles v
          WHERE v.idle_days >= ?
@@ -299,7 +298,7 @@ async fn get_vehicle(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<VehicleItemDto>>, ApiError> {
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT v.*, b.code AS branch_code,
                 d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
          FROM vehicles v
@@ -339,7 +338,7 @@ async fn create_vehicle(
     }
 
     let dup: Option<String> =
-        sqlx::query_scalar("SELECT id FROM vehicles WHERE UPPER(plate_no) = ? LIMIT 1")
+        crate::db::query_scalar("SELECT id FROM vehicles WHERE UPPER(plate_no) = ? LIMIT 1")
             .bind(&plate)
             .fetch_optional(&state.db)
             .await?;
@@ -357,7 +356,7 @@ async fn create_vehicle(
     let id = format!("V-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, last_active_date)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -393,7 +392,7 @@ async fn update_vehicle(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let plate = req.plate_no.trim().to_uppercase();
-    let dup: Option<String> = sqlx::query_scalar(
+    let dup: Option<String> = crate::db::query_scalar(
         "SELECT id FROM vehicles WHERE UPPER(plate_no) = ? AND id != ? LIMIT 1",
     )
     .bind(&plate)
@@ -413,7 +412,7 @@ async fn update_vehicle(
     let color = req.color_vi.as_deref().unwrap_or("");
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE vehicles
          SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
              color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?
@@ -462,7 +461,7 @@ async fn add_maintenance(
     };
 
     let id = format!("MNT-{}", Uuid::new_v4());
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
          VALUES (?, ?, ?, ?, ?, ?)",
     )
@@ -475,7 +474,7 @@ async fn add_maintenance(
     .execute(&state.db)
     .await?;
 
-    let affected = sqlx::query(
+    let affected = crate::db::query(
         "UPDATE bookings
          SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
          WHERE vehicle_id = ?
@@ -508,7 +507,7 @@ async fn remove_maintenance(
     Path((vehicle_id, maint_id)): Path<(String, String)>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    sqlx::query("DELETE FROM vehicle_maintenance_periods WHERE id = ? AND vehicle_id = ?")
+    crate::db::query("DELETE FROM vehicle_maintenance_periods WHERE id = ? AND vehicle_id = ?")
         .bind(&maint_id)
         .bind(&vehicle_id)
         .execute(&state.db)
@@ -536,7 +535,7 @@ async fn schedule_warmup(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let id = format!("WRM-{}", Uuid::new_v4());
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO vehicle_warmup_schedules (id, vehicle_id, scheduled_date, created_by_account_id, note)
          VALUES (?, ?, ?, ?, ?)",
     )
@@ -548,7 +547,7 @@ async fn schedule_warmup(
     .execute(&state.db)
     .await?;
 
-    sqlx::query("UPDATE vehicles SET idle_days = 0, last_active_date = ? WHERE id = ?")
+    crate::db::query("UPDATE vehicles SET idle_days = 0, last_active_date = ? WHERE id = ?")
         .bind(req.scheduled_date.trim())
         .bind(&vehicle_id)
         .execute(&state.db)

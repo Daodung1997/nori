@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::sync::broadcast;
 
 use crate::domain::translation::TranslationAdapter;
@@ -40,7 +40,7 @@ pub enum WsEvent {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub db: SqlitePool,
+    pub db: PgPool,
     pub jwt_secret: String,
     pub jwt_expires_hours: i64,
     pub demo_today: String,

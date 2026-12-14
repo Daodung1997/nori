@@ -112,7 +112,7 @@ async fn list_chat_rooms(
     };
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
 
-    let rows = sqlx::query("SELECT * FROM chat_rooms ORDER BY updated_at DESC, id ASC")
+    let rows = crate::db::query("SELECT * FROM chat_rooms ORDER BY updated_at DESC, id ASC")
         .fetch_all(&state.db)
         .await?;
 
@@ -178,7 +178,7 @@ async fn list_chat_rooms(
             if s.is_empty() { svi.clone() } else { s }
         };
 
-        let last_msg = sqlx::query(
+        let last_msg = crate::db::query(
             "SELECT id, orig_lang, orig_text, created_at FROM chat_messages
              WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
         )
@@ -201,7 +201,7 @@ async fn list_chat_rooms(
             lvi = if olang == "vi" {
                 otext.clone()
             } else {
-                sqlx::query_scalar(
+                crate::db::query_scalar(
                     "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'vi'",
                 )
                 .bind(&mid)
@@ -212,7 +212,7 @@ async fn list_chat_rooms(
             lja = if olang == "ja" {
                 otext.clone()
             } else {
-                sqlx::query_scalar(
+                crate::db::query_scalar(
                     "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'ja'",
                 )
                 .bind(&mid)
@@ -223,7 +223,7 @@ async fn list_chat_rooms(
             len = if olang == "en" {
                 otext
             } else {
-                sqlx::query_scalar(
+                crate::db::query_scalar(
                     "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'en'",
                 )
                 .bind(&mid)
@@ -314,7 +314,7 @@ async fn get_room_messages(
     Path(room_id): Path<String>,
     Query(q): Query<ViewportQuery>,
 ) -> Result<Json<SuccessEnvelope<Vec<ChatMessageDto>>>, ApiError> {
-    let room = sqlx::query("SELECT room_type FROM chat_rooms WHERE id = ?")
+    let room = crate::db::query("SELECT room_type FROM chat_rooms WHERE id = ?")
         .bind(&room_id)
         .fetch_optional(&state.db)
         .await?
@@ -333,7 +333,7 @@ async fn get_room_messages(
         .to_lowercase();
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
 
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at
          FROM (
             SELECT * FROM chat_messages WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
@@ -432,7 +432,7 @@ async fn send_room_message(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let room = sqlx::query("SELECT room_type FROM chat_rooms WHERE id = ?")
+    let room = crate::db::query("SELECT room_type FROM chat_rooms WHERE id = ?")
         .bind(&room_id)
         .fetch_optional(&state.db)
         .await?
@@ -445,7 +445,7 @@ async fn send_room_message(
     }
 
     let sender_name: String =
-        sqlx::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
+        crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
             .bind(&auth.0.sub)
             .fetch_optional(&state.db)
             .await?
@@ -477,7 +477,7 @@ async fn send_room_message(
         now_str.clone()
     };
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -497,7 +497,7 @@ async fn send_room_message(
     for target in ["vi", "ja", "en"] {
         if target != orig_lang {
             let tr = state.translator.translate(trimmed, orig_lang, target);
-            sqlx::query(
+            crate::db::query(
                 "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?)",
             )
             .bind(&msg_id)
@@ -509,7 +509,7 @@ async fn send_room_message(
         }
     }
 
-    sqlx::query("UPDATE chat_rooms SET updated_at = ? WHERE id = ?")
+    crate::db::query("UPDATE chat_rooms SET updated_at = ? WHERE id = ?")
         .bind(&now_str)
         .bind(&room_id)
         .execute(&state.db)

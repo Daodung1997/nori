@@ -158,7 +158,7 @@ async fn list_customers(
           )
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&ptype_filter)
         .bind(&ptype_filter)
         .bind(&model_filter)
@@ -180,7 +180,7 @@ async fn list_customers(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT c.*,
                 (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
                 (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
@@ -216,7 +216,7 @@ async fn list_customers(
         let ptype: String = r.get("profile_type");
         let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
 
-        let ct_dates = sqlx::query(
+        let ct_dates = crate::db::query(
             "SELECT rental_model, start_date, end_date FROM contracts WHERE customer_profile_id = ?",
         )
         .bind(&cid)
@@ -295,7 +295,7 @@ async fn get_customer_detail(
     Path(id_or_code): Path<String>,
     Query(q): Query<CustomerDetailQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT c.*,
                 (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
                 (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
@@ -333,7 +333,7 @@ async fn get_customer_detail(
     };
     let contract_count: i64 = row.get("contract_count");
     let account_count: i64 = row.get("account_count");
-    let active_staff_count: i64 = sqlx::query_scalar(
+    let active_staff_count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM accounts WHERE customer_profile_id = ? AND status = 'ACTIVE'",
     )
     .bind(&prof_id)
@@ -344,7 +344,7 @@ async fn get_customer_detail(
     let c_per = q.contracts_per_page.unwrap_or(10).clamp(1, 100);
     let c_offset = (c_page - 1) * c_per;
 
-    let ct_rows = sqlx::query(
+    let ct_rows = crate::db::query(
         "SELECT ct.*,
                 v.plate_no,
                 da.full_name AS driver_name,
@@ -378,7 +378,7 @@ async fn get_customer_detail(
             .filter(|s| !s.is_empty())
             .collect();
 
-        let assigned_users: Vec<serde_json::Value> = sqlx::query(
+        let assigned_users: Vec<serde_json::Value> = crate::db::query(
             "SELECT a.id, a.full_name FROM contract_assigned_accounts ca
              JOIN accounts a ON a.id = ca.account_id
              WHERE ca.contract_id = ?",
@@ -422,7 +422,7 @@ async fn get_customer_detail(
     let a_per = q.accounts_per_page.unwrap_or(10).clamp(1, 100);
     let a_offset = (a_page - 1) * a_per;
 
-    let acc_rows = sqlx::query(
+    let acc_rows = crate::db::query(
         "SELECT id, role, full_name, phone, email, dept_vi, dept_ja, dept_en, ui_lang, status
          FROM accounts
          WHERE customer_profile_id = ?
@@ -438,7 +438,7 @@ async fn get_customer_detail(
     for r in acc_rows {
         let uid: String = r.get("id");
         let st_upper: String = r.get("status");
-        let linked: Vec<serde_json::Value> = sqlx::query(
+        let linked: Vec<serde_json::Value> = crate::db::query(
             "SELECT ct.id, ct.rental_model FROM contracts ct
              WHERE ct.customer_profile_id = ?
                AND (
@@ -562,7 +562,7 @@ async fn create_customer(
         validate_password_level1(pw)?;
         ensure_account_unique(&state.db, None, &phone, &email, None).await?;
 
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -589,7 +589,7 @@ async fn create_customer(
             _ => "vi",
         };
 
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
              VALUES (?, 'R05', ?, ?, ?, ?, ?, 'Khách hàng cá nhân', '個人顧客', 'Individual Customer', ?, 'ACTIVE')",
         )
@@ -619,7 +619,7 @@ async fn create_customer(
 
         created_acc_id = Some(acc_id);
     } else {
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -664,7 +664,7 @@ async fn update_customer(
     let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
     let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE customer_profiles
          SET code = UPPER(?), name = ?, contact_info = ?, phone = ?, email = ?, address = ?,
              general_note = ?, driver_notes_vi = ?, driver_notes_ja = ?, driver_notes_en = ?
@@ -736,7 +736,7 @@ async fn list_customer_accounts(
                OR LOWER(a.dept_vi) LIKE ?)
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&ptype_filter)
         .bind(&ptype_filter)
         .bind(&ccode_filter)
@@ -759,7 +759,7 @@ async fn list_customer_accounts(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT a.id, a.role, a.full_name, a.phone, a.email, a.customer_profile_id,
                 a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status,
                 c.name AS customer_name, c.code AS customer_code, c.profile_type
@@ -800,7 +800,7 @@ async fn list_customer_accounts(
         let pkind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" };
 
         let linked_contracts: Vec<serde_json::Value> = if let Some(ref cpid) = cprof_id {
-            sqlx::query(
+            crate::db::query(
                 "SELECT ct.id, ct.rental_model FROM contracts ct
                  WHERE ct.customer_profile_id = ?
                    AND (
@@ -847,7 +847,7 @@ async fn list_customer_accounts(
         }));
     }
 
-    let corp_companies: Vec<serde_json::Value> = sqlx::query(
+    let corp_companies: Vec<serde_json::Value> = crate::db::query(
         "SELECT id, code, name FROM customer_profiles WHERE profile_type = 'CORP' ORDER BY code ASC",
     )
     .fetch_all(&state.db)
@@ -877,7 +877,7 @@ async fn get_customer_account(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let r = sqlx::query(
+    let r = crate::db::query(
         "SELECT a.id, a.role, a.full_name, a.phone, a.email, a.customer_profile_id,
                 a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status,
                 c.code AS customer_code, c.name AS customer_name, c.profile_type,
@@ -946,7 +946,7 @@ async fn create_customer_account(
     };
     let dept = req.dept_vi.as_deref().unwrap_or("");
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
     )
@@ -1012,7 +1012,7 @@ async fn update_customer_account(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     if let Some(ref fname) = req.full_name {
-        sqlx::query("UPDATE accounts SET full_name = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET full_name = ? WHERE id = ?")
             .bind(fname.trim())
             .bind(&id)
             .execute(&state.db)
@@ -1021,7 +1021,7 @@ async fn update_customer_account(
     if let Some(ref ph) = req.phone {
         if !ph.trim().is_empty() {
             let np = normalize_phone(ph)?;
-            sqlx::query("UPDATE accounts SET phone = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET phone = ? WHERE id = ?")
                 .bind(&np)
                 .bind(&id)
                 .execute(&state.db)
@@ -1031,7 +1031,7 @@ async fn update_customer_account(
     if let Some(ref em) = req.email {
         if !em.trim().is_empty() {
             let ne = normalize_email(em)?;
-            sqlx::query("UPDATE accounts SET email = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET email = ? WHERE id = ?")
                 .bind(&ne)
                 .bind(&id)
                 .execute(&state.db)
@@ -1040,7 +1040,7 @@ async fn update_customer_account(
     }
     if let Some(ref cpid) = req.customer_profile_id {
         if !cpid.trim().is_empty() {
-            sqlx::query("UPDATE accounts SET customer_profile_id = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET customer_profile_id = ? WHERE id = ?")
                 .bind(cpid.trim())
                 .bind(&id)
                 .execute(&state.db)
@@ -1048,7 +1048,7 @@ async fn update_customer_account(
         }
     }
     if let Some(ref dept) = req.dept_vi {
-        sqlx::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ?")
             .bind(dept.trim())
             .bind(dept.trim())
             .bind(dept.trim())
@@ -1057,14 +1057,14 @@ async fn update_customer_account(
             .await?;
     }
     if let Some(ref ul) = req.ui_lang {
-        sqlx::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
             .bind(ul.trim().to_lowercase())
             .bind(&id)
             .execute(&state.db)
             .await?;
     }
     if let Some(ref st) = req.status {
-        sqlx::query("UPDATE accounts SET status = ? WHERE id = ?")
+        crate::db::query("UPDATE accounts SET status = ? WHERE id = ?")
             .bind(st.trim().to_uppercase())
             .bind(&id)
             .execute(&state.db)
@@ -1072,7 +1072,7 @@ async fn update_customer_account(
     }
     if let Some(ref r) = req.role {
         if matches!(r.as_str(), "R03" | "R04" | "R05") {
-            sqlx::query("UPDATE accounts SET role = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET role = ? WHERE id = ?")
                 .bind(r)
                 .bind(&id)
                 .execute(&state.db)
@@ -1083,7 +1083,7 @@ async fn update_customer_account(
         if !pw.is_empty() {
             validate_password_level1(pw)?;
             let h = hash_password(pw)?;
-            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+            crate::db::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
                 .bind(&h)
                 .bind(&id)
                 .execute(&state.db)
@@ -1127,7 +1127,7 @@ async fn list_admin_accounts(
                OR LOWER(a.dept_vi) LIKE ?)
     ";
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&st_filter)
         .bind(&st_filter)
         .bind(&kw)
@@ -1143,7 +1143,7 @@ async fn list_admin_accounts(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT a.id, a.login_id, a.full_name, a.phone, a.email, a.branch_id,
                 COALESCE(b.code, 'HN') AS branch_code,
                 a.admin_title, a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status
@@ -1204,7 +1204,7 @@ async fn get_admin_account(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let r = sqlx::query(
+    let r = crate::db::query(
         "SELECT id, login_id, full_name, phone, email, branch_id, admin_title, dept_vi, ui_lang, status
          FROM accounts WHERE id = ? AND role = 'R01' LIMIT 1",
     )
@@ -1259,7 +1259,7 @@ async fn create_admin_account(
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
     let dept = req.dept_vi.as_deref().unwrap_or("");
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, status)
          VALUES (?, 'R01', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vi', 'ACTIVE')",
     )
@@ -1309,14 +1309,14 @@ async fn update_admin_account(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     if let Some(ref st) = req.status {
-        sqlx::query("UPDATE accounts SET status = ? WHERE id = ? AND role = 'R01'")
+        crate::db::query("UPDATE accounts SET status = ? WHERE id = ? AND role = 'R01'")
             .bind(st.trim().to_uppercase())
             .bind(&id)
             .execute(&state.db)
             .await?;
     }
     if let Some(ref fname) = req.full_name {
-        sqlx::query("UPDATE accounts SET full_name = ? WHERE id = ? AND role = 'R01'")
+        crate::db::query("UPDATE accounts SET full_name = ? WHERE id = ? AND role = 'R01'")
             .bind(fname.trim())
             .bind(&id)
             .execute(&state.db)
@@ -1324,7 +1324,7 @@ async fn update_admin_account(
     }
     if let Some(ref lid) = req.login_id {
         if !lid.trim().is_empty() {
-            sqlx::query("UPDATE accounts SET login_id = UPPER(?) WHERE id = ? AND role = 'R01'")
+            crate::db::query("UPDATE accounts SET login_id = UPPER(?) WHERE id = ? AND role = 'R01'")
                 .bind(lid.trim())
                 .bind(&id)
                 .execute(&state.db)
@@ -1334,7 +1334,7 @@ async fn update_admin_account(
     if let Some(ref ph) = req.phone {
         if !ph.trim().is_empty() {
             let np = normalize_phone(ph)?;
-            sqlx::query("UPDATE accounts SET phone = ? WHERE id = ? AND role = 'R01'")
+            crate::db::query("UPDATE accounts SET phone = ? WHERE id = ? AND role = 'R01'")
                 .bind(&np)
                 .bind(&id)
                 .execute(&state.db)
@@ -1344,7 +1344,7 @@ async fn update_admin_account(
     if let Some(ref em) = req.email {
         if !em.trim().is_empty() {
             let ne = normalize_email(em)?;
-            sqlx::query("UPDATE accounts SET email = ? WHERE id = ? AND role = 'R01'")
+            crate::db::query("UPDATE accounts SET email = ? WHERE id = ? AND role = 'R01'")
                 .bind(&ne)
                 .bind(&id)
                 .execute(&state.db)
@@ -1354,7 +1354,7 @@ async fn update_admin_account(
     if let Some(ref bid) = req.branch_id {
         if !bid.trim().is_empty() {
             let resolved = resolve_branch_id(&state.db, Some(bid)).await?;
-            sqlx::query("UPDATE accounts SET branch_id = ? WHERE id = ? AND role = 'R01'")
+            crate::db::query("UPDATE accounts SET branch_id = ? WHERE id = ? AND role = 'R01'")
                 .bind(&resolved)
                 .bind(&id)
                 .execute(&state.db)
@@ -1362,7 +1362,7 @@ async fn update_admin_account(
         }
     }
     if let Some(ref dept) = req.dept_vi {
-        sqlx::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ? AND role = 'R01'")
+        crate::db::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ? AND role = 'R01'")
             .bind(dept.trim())
             .bind(dept.trim())
             .bind(dept.trim())
@@ -1371,7 +1371,7 @@ async fn update_admin_account(
             .await?;
     }
     if let Some(ref atitle) = req.admin_title {
-        sqlx::query("UPDATE accounts SET admin_title = ? WHERE id = ? AND role = 'R01'")
+        crate::db::query("UPDATE accounts SET admin_title = ? WHERE id = ? AND role = 'R01'")
             .bind(atitle.trim())
             .bind(&id)
             .execute(&state.db)
@@ -1381,7 +1381,7 @@ async fn update_admin_account(
         if !pw.is_empty() {
             validate_password_level1(pw)?;
             let h = hash_password(pw)?;
-            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ? AND role = 'R01'")
+            crate::db::query("UPDATE accounts SET password_hash = ? WHERE id = ? AND role = 'R01'")
                 .bind(&h)
                 .bind(&id)
                 .execute(&state.db)
@@ -1403,7 +1403,7 @@ async fn list_corporate_approvals(
     let is_manager = auth.0.role == "R03";
 
     let member_requests: Vec<serde_json::Value> = if is_manager {
-        sqlx::query(
+        crate::db::query(
             "SELECT id, account_id, company_code, full_name, phone, email, dept_vi, status, reject_reason, created_at
              FROM corporate_member_requests WHERE customer_profile_id = ? ORDER BY created_at DESC",
         )
@@ -1430,7 +1430,7 @@ async fn list_corporate_approvals(
         Vec::new()
     };
 
-    let booking_requests: Vec<serde_json::Value> = sqlx::query(
+    let booking_requests: Vec<serde_json::Value> = crate::db::query(
         "SELECT id, booking_no, passenger_name, start_date, end_date, start_time, end_time,
                 requested_seats, route_vi, status, reject_reason
          FROM bookings
@@ -1483,7 +1483,7 @@ async fn review_member_request(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let manager_corp_id = auth.require_corp_manager()?.to_string();
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT m.*, a.ui_lang
          FROM corporate_member_requests m
          JOIN accounts a ON a.id = m.account_id
@@ -1505,7 +1505,7 @@ async fn review_member_request(
     let reason = body.reason.as_deref().unwrap_or("");
 
     if approve {
-        sqlx::query(
+        crate::db::query(
             "UPDATE corporate_member_requests
              SET status = 'APPROVED', reviewed_by_account_id = ?, reviewed_at = ?
              WHERE id = ?",
@@ -1516,7 +1516,7 @@ async fn review_member_request(
         .execute(&state.db)
         .await?;
 
-        sqlx::query("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?")
+        crate::db::query("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?")
             .bind(&acc_id)
             .execute(&state.db)
             .await?;
@@ -1545,7 +1545,7 @@ async fn review_member_request(
             serde_json::json!({ "member_request_id": req_id, "account_status": "ACTIVE" }),
         ))
     } else {
-        sqlx::query(
+        crate::db::query(
             "UPDATE corporate_member_requests
              SET status = 'REJECTED', reviewed_by_account_id = ?, reject_reason = ?, reviewed_at = ?
              WHERE id = ?",
@@ -1557,7 +1557,7 @@ async fn review_member_request(
         .execute(&state.db)
         .await?;
 
-        sqlx::query("UPDATE accounts SET status = 'LOCKED' WHERE id = ?")
+        crate::db::query("UPDATE accounts SET status = 'LOCKED' WHERE id = ?")
             .bind(&acc_id)
             .execute(&state.db)
             .await?;
@@ -1596,7 +1596,7 @@ async fn review_booking_request(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let manager_corp_id = auth.require_corp_manager()?.to_string();
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT b.id, b.booking_no, b.passenger_name, b.guest_email, b.guest_lang, b.start_date,
                 a.email AS req_email, a.ui_lang AS req_lang
          FROM bookings b
@@ -1622,16 +1622,17 @@ async fn review_booking_request(
     let reason = body.reason.as_deref().unwrap_or("");
 
     if approve {
-        sqlx::query("UPDATE bookings SET status = 'DRAFT' WHERE id = ?")
+        crate::db::query("UPDATE bookings SET status = 'DRAFT' WHERE id = ?")
             .bind(&booking_id)
             .execute(&state.db)
             .await?;
 
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Đơn DN đã duyệt chờ xếp xe ({})", bno);
-        sqlx::query(
-            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)",
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(&ntf_id)
         .bind(&title_vi)
@@ -1674,7 +1675,7 @@ async fn review_booking_request(
             serde_json::json!({ "booking_id": booking_id, "booking_no": bno, "status": "DRAFT" }),
         ))
     } else {
-        sqlx::query("UPDATE bookings SET status = 'REJECTED', reject_reason = ? WHERE id = ?")
+        crate::db::query("UPDATE bookings SET status = 'REJECTED', reject_reason = ? WHERE id = ?")
             .bind(reason)
             .bind(&booking_id)
             .execute(&state.db)

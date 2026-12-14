@@ -114,12 +114,12 @@ async fn list_settlements(
           )
     ";
 
-    let summary_row = sqlx::query(&format!(
+    let summary_row = crate::db::query(&format!(
         "SELECT COUNT(*) AS cnt,
-                COALESCE(SUM(CASE WHEN m.excess_km > 0 THEN 1 ELSE 0 END), 0) AS over_cnt,
-                COALESCE(SUM(COALESCE(m.adjusted_km, m.gps_km)), 0.0) AS sum_km,
-                COALESCE(SUM(m.excess_km), 0.0) AS sum_excess,
-                COALESCE(SUM(m.excess_fee_vnd), 0) AS sum_fee
+                CAST(COALESCE(SUM(CASE WHEN m.excess_km > 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS over_cnt,
+                CAST(COALESCE(SUM(COALESCE(m.adjusted_km, m.gps_km)), 0.0) AS DOUBLE PRECISION) AS sum_km,
+                CAST(COALESCE(SUM(m.excess_km), 0.0) AS DOUBLE PRECISION) AS sum_excess,
+                CAST(COALESCE(SUM(m.excess_fee_vnd), 0) AS BIGINT) AS sum_fee
          {}",
         where_sql
     ))
@@ -142,7 +142,7 @@ async fn list_settlements(
     .fetch_one(&state.db)
     .await?;
 
-    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
         .bind(&ym_prefix)
         .bind(&ym_prefix)
         .bind(&br_filter)
@@ -172,7 +172,7 @@ async fn list_settlements(
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
 
-    let rows = sqlx::query(&format!(
+    let rows = crate::db::query(&format!(
         "SELECT m.*, v.plate_no, da.full_name AS driver_name,
                 COALESCE(ct.name, c.name, 'Spot / Walk-in') AS display_customer_name
          {}
@@ -262,7 +262,7 @@ async fn adjust_gps_mileage(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let row = sqlx::query(
+    let row = crate::db::query(
         "SELECT daily_limit_km, over_rate_vnd, is_settled FROM daily_mileage_settlements WHERE id = ?",
     )
     .bind(&id)
@@ -282,7 +282,7 @@ async fn adjust_gps_mileage(
     let excess_km = (req.adjusted_km - limit as f64).max(0.0);
     let excess_fee = (excess_km * rate as f64).round() as i64;
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE daily_mileage_settlements
          SET adjusted_km = ?, adjust_reason = ?, excess_km = ?, excess_fee_vnd = ?
          WHERE id = ?",
@@ -317,7 +317,7 @@ async fn finalize_settlement(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let now_str = Utc::now().to_rfc3339();
-    sqlx::query(
+    crate::db::query(
         "UPDATE daily_mileage_settlements SET is_settled = 1, settled_at = ? WHERE id = ?",
     )
     .bind(&now_str)
@@ -340,7 +340,7 @@ async fn export_settlements_csv(
     auth: AuthUser,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_admin()?;
-    let rows = sqlx::query(
+    let rows = crate::db::query(
         "SELECT m.service_date, v.plate_no, da.full_name AS driver_name,
                 COALESCE(c.name, 'Spot/Walk-in') AS customer_name,
                 m.gps_km, m.adjusted_km, m.daily_limit_km, m.excess_km, m.excess_fee_vnd, m.is_settled

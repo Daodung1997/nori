@@ -4,7 +4,9 @@ node_modules/
 .pnp
 .pnp.js
 
-# Nuxt / Web Admin Build
+# Nuxt / Web Admin Build & Vercel
+.vercel/
+**/.vercel/
 .nuxt/
 **/.nuxt/
 .output/
