@@ -1,0 +1,228 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'core/i18n/nori_i18n.dart';
+import 'core/theme/nori_theme.dart';
+import 'repositories/customer_repository.dart';
+import 'screens/scr_cus_001_login.dart';
+import 'screens/scr_cus_002_signup.dart';
+import 'screens/scr_cus_003_forgot_pw.dart';
+import 'screens/scr_cus_004_reset_pw.dart';
+import 'screens/scr_cus_005_home.dart';
+import 'screens/scr_cus_006_booking.dart';
+import 'screens/scr_cus_007_history.dart';
+import 'screens/scr_cus_008_approvals.dart';
+import 'screens/scr_cus_009_chat.dart';
+import 'screens/scr_cus_010_settings.dart';
+import 'state/customer_store.dart';
+import 'widgets/nori_customer_bottom_nav.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+    ),
+  );
+  runApp(const NoriCustomerApp());
+}
+
+class NoriCustomerApp extends StatefulWidget {
+  const NoriCustomerApp({
+    super.key,
+    this.repository,
+  });
+
+  final CustomerRepository? repository;
+
+  @override
+  State<NoriCustomerApp> createState() => _NoriCustomerAppState();
+}
+
+class _NoriCustomerAppState extends State<NoriCustomerApp> {
+  late final CustomerStore _store;
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
+  int _lastToastStamp = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _store = CustomerStore(repository: widget.repository);
+    _store.addListener(_onStoreChanged);
+  }
+
+  void _onStoreChanged() {
+    final toast = _store.latestToast;
+    if (toast != null && toast.timestamp != _lastToastStamp) {
+      _lastToastStamp = toast.timestamp;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final messenger = _messengerKey.currentState;
+        if (messenger == null) return;
+        messenger.hideCurrentSnackBar();
+
+        Color accent;
+        String prefix;
+        switch (toast.type) {
+          case NoriMsgType.error:
+            accent = NoriTheme.danger;
+            prefix = '⚠️ ';
+          case NoriMsgType.warning:
+            accent = NoriTheme.warning;
+            prefix = '🔔 ';
+          case NoriMsgType.success:
+            accent = NoriTheme.success;
+            prefix = '✅ ';
+          case NoriMsgType.info:
+            accent = NoriTheme.primary;
+            prefix = 'ℹ️ ';
+        }
+
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Colors.white,
+            elevation: 6,
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            duration: const Duration(milliseconds: 2600),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: accent, width: 1.5),
+            ),
+            content: Row(
+              children: [
+                Container(
+                  width: 4,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$prefix${toast.message}',
+                    style: const TextStyle(
+                      color: NoriTheme.text,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _store.removeListener(_onStoreChanged);
+    _store.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomerStoreScope(
+      store: _store,
+      child: MaterialApp(
+        title: 'NORI Booking',
+        debugShowCheckedModeBanner: false,
+        scaffoldMessengerKey: _messengerKey,
+        theme: NoriTheme.buildTheme(),
+        builder: (context, child) {
+          if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
+          final mq = MediaQuery.of(context);
+          if (mq.size.width <= 560) return child;
+          const phoneW = 430.0;
+          final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+          return ColoredBox(
+            color: const Color(0xFF0F172A),
+            child: Center(
+              child: Container(
+                width: phoneW,
+                height: phoneH,
+                decoration: BoxDecoration(
+                  color: NoriTheme.bg,
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(
+                    color: const Color(0xFF334155),
+                    width: 3,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x88000000),
+                      blurRadius: 36,
+                      offset: Offset(0, 16),
+                    ),
+                  ],
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: MediaQuery(
+                  data: mq.copyWith(size: Size(phoneW, phoneH)),
+                  child: child,
+                ),
+              ),
+            ),
+          );
+        },
+        home: const _NoriCustomerShell(),
+      ),
+    );
+  }
+}
+
+class _NoriCustomerShell extends StatelessWidget {
+  const _NoriCustomerShell();
+
+  Widget _buildActiveScreen(CustomerScreenId screen) {
+    switch (screen) {
+      case CustomerScreenId.scrCus001:
+        return const ScrCus001Login();
+      case CustomerScreenId.scrCus002:
+        return const ScrCus002SignUp();
+      case CustomerScreenId.scrCus003:
+        return const ScrCus003ForgotPw();
+      case CustomerScreenId.scrCus004:
+        return const ScrCus004ResetPw();
+      case CustomerScreenId.scrCus005:
+        return const ScrCus005Home();
+      case CustomerScreenId.scrCus006:
+        return const ScrCus006Booking();
+      case CustomerScreenId.scrCus007:
+        return const ScrCus007History();
+      case CustomerScreenId.scrCus008:
+        return const ScrCus008Approvals();
+      case CustomerScreenId.scrCus009:
+        return const ScrCus009Chat();
+      case CustomerScreenId.scrCus010:
+        return const ScrCus010Settings();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = CustomerStoreScope.of(context);
+    final screen = store.currentScreen;
+    final showBottomNav = !screen.isAuth;
+
+    return Scaffold(
+      backgroundColor: screen.isAuth ? NoriTheme.protoBarBg : NoriTheme.bg,
+      body: SafeArea(
+        top: screen.isAuth,
+        bottom: !showBottomNav,
+        child: _buildActiveScreen(screen),
+      ),
+      bottomNavigationBar: showBottomNav
+          ? NoriCustomerBottomNav(activeScreen: screen)
+          : null,
+    );
+  }
+}

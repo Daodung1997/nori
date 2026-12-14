@@ -1,0 +1,424 @@
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import type {
+  LeaveSession,
+  LeaveType,
+  LicenseClass,
+  NoriLang,
+  ToastItem,
+  ToastType,
+  UserRole
+} from '~/types/nori'
+import {
+  EN_FALLBACK_MAP,
+  NORI_TODAY,
+  SPEC_MESSAGES
+} from '~/data/noriSpec'
+import {
+  apiOnlineRef,
+  apiRequest,
+  authAccountRef,
+  getAuthToken,
+  loadStoredLang,
+  restoreAuthSession,
+  saveStoredLang,
+  setAuthSession,
+  subscribeNoriWs,
+  type ApiAuthAccount,
+  type NoriWsEvent
+} from '~/lib/noriApi'
+
+export const LANG_SKILLS = [
+  { code: 'VI', flag: '🇻🇳', vi: 'Tiếng Việt', ja: 'ベトナム語', en: 'Vietnamese' },
+  { code: 'JA', flag: '🇯🇵', vi: 'Tiếng Nhật', ja: '日本語', en: 'Japanese' },
+  { code: 'EN', flag: '🇬🇧', vi: 'Tiếng Anh', ja: '英語', en: 'English' }
+] as const
+
+export const WEEKDAYS_META = [
+  { key: 'mon', vi: 'T2', ja: '月', en: 'Mon' },
+  { key: 'tue', vi: 'T3', ja: '火', en: 'Tue' },
+  { key: 'wed', vi: 'T4', ja: '水', en: 'Wed' },
+  { key: 'thu', vi: 'T5', ja: '木', en: 'Thu' },
+  { key: 'fri', vi: 'T6', ja: '金', en: 'Fri' },
+  { key: 'sat', vi: 'T7', ja: '土', en: 'Sat' },
+  { key: 'sun', vi: 'CN', ja: '日', en: 'Sun' }
+] as const
+
+const LIC_RANK: Record<LicenseClass, number> = { B2: 1, C: 2, D: 3, D2: 4, E: 5 }
+
+let initialized = false
+const langRef = ref<NoriLang>('vi')
+const toastsRef = ref<ToastItem[]>([])
+let toastSeq = 1
+
+function ensureInitialized(): void {
+  if (initialized || !import.meta.client) return
+  initialized = true
+  restoreAuthSession()
+  langRef.value = authAccountRef.value?.ui_lang || loadStoredLang()
+  document.documentElement.lang = langRef.value
+}
+
+export function onNoriRealtime(
+  collections: string[],
+  onRefresh: (evt: NoriWsEvent) => void
+): void {
+  let unsub: (() => void) | null = null
+  onMounted(() => {
+    unsub = subscribeNoriWs((evt) => {
+      if (evt.event === 'DatabaseReset') {
+        onRefresh(evt)
+        return
+      }
+      if (evt.event === 'NotificationCreated' && collections.includes('notifications')) {
+        onRefresh(evt)
+        return
+      }
+      if (evt.event === 'ChatMessage' && collections.includes('chat')) {
+        onRefresh(evt)
+        return
+      }
+      if (evt.event === 'StateSynced' && evt.collection && collections.includes(evt.collection)) {
+        onRefresh(evt)
+      }
+    })
+  })
+  onBeforeUnmount(() => {
+    if (unsub) unsub()
+  })
+}
+
+export function useNori() {
+  ensureInitialized()
+
+  const bi = (vi: string, ja: string, en?: string): string => {
+    const l = langRef.value
+    if (l === 'ja') return ja
+    if (l === 'en') return en || EN_FALLBACK_MAP[vi] || vi
+    return vi
+  }
+
+  const tri = (obj: object | null | undefined, field: string): string => {
+    if (!obj) return ''
+    const rec = obj as Record<string, unknown>
+    const vi = String(rec[`${field}_vi`] ?? rec[field] ?? '')
+    const ja = String(rec[`${field}_ja`] ?? vi)
+    const en = String(rec[`${field}_en`] ?? EN_FALLBACK_MAP[vi] ?? vi)
+    return bi(vi, ja, en)
+  }
+
+  const vnd = (n: number | string | null | undefined): string => {
+    return Math.round(Number(n) || 0).toLocaleString('vi-VN') + ' ₫'
+  }
+
+  const shortDate = (iso: string | null | undefined): string => {
+    if (!iso) return ''
+    return iso.length >= 10 ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}` : iso
+  }
+
+  const msgText = (id: string, fieldArg?: string | [string, string, string]): string => {
+    const m = SPEC_MESSAGES[id]
+    if (!m) return id
+    const l = langRef.value
+    let txt = l === 'ja' ? m.jp : l === 'en' ? (m.en || m.vi) : m.vi
+    if (id === 'MSG-COM-E02') {
+      const f = Array.isArray(fieldArg)
+        ? bi(fieldArg[0], fieldArg[1] || fieldArg[0], fieldArg[2] || fieldArg[0])
+        : (fieldArg || bi('thông tin bắt buộc', '必須項目', 'required fields'))
+      txt = txt.replace(/\[Tên trường\]|\[項目名\]|\[Field name\]/g, f)
+    }
+    return txt
+  }
+
+  const removeToast = (id: number) => {
+    toastsRef.value = toastsRef.value.filter(t => t.id !== id)
+  }
+
+  const toast = (msgIdOrText: string, forceType?: ToastType, fieldArg?: string | [string, string, string]) => {
+    const specMsg = SPEC_MESSAGES[msgIdOrText]
+    const text = specMsg ? msgText(msgIdOrText, fieldArg) : msgIdOrText
+    const type: ToastType = forceType || (specMsg ? specMsg.type : 'Info')
+    const id = toastSeq++
+    toastsRef.value.push({ id, text, type })
+    if (type === 'Success' || type === 'Info') {
+      setTimeout(() => removeToast(id), 3800)
+    }
+  }
+
+  const setLang = (nextLang: NoriLang, silent = false) => {
+    if (!['vi', 'ja', 'en'].includes(nextLang)) return
+    langRef.value = nextLang
+    saveStoredLang(nextLang)
+    if (authAccountRef.value) {
+      authAccountRef.value = { ...authAccountRef.value, ui_lang: nextLang }
+      setAuthSession(getAuthToken(), authAccountRef.value)
+    }
+    if (import.meta.client) {
+      document.documentElement.lang = nextLang
+      if (getAuthToken()) {
+        void apiRequest('/auth/settings', {
+          method: 'PATCH',
+          body: { ui_lang: nextLang }
+        }).catch(() => {})
+      }
+    }
+    if (!silent) {
+      toast('MSG-COM-S02', 'Success')
+    }
+  }
+
+  const loginWebApi = async (
+    loginId: string,
+    password: string
+  ): Promise<{ ok: boolean, errorMsg?: string }> => {
+    try {
+      const { status, envelope } = await apiRequest<{
+        token: string
+        account: ApiAuthAccount
+      }>('/auth/web/login', {
+        method: 'POST',
+        body: { login_id: loginId, password }
+      })
+      if (status === 200 && envelope.ok && envelope.data) {
+        setAuthSession(envelope.data.token, envelope.data.account)
+        if (envelope.data.account.ui_lang) {
+          langRef.value = envelope.data.account.ui_lang
+          saveStoredLang(envelope.data.account.ui_lang)
+        }
+        return { ok: true }
+      }
+      const errCode = envelope.code || 'MSG-AUTH-E01'
+      return { ok: false, errorMsg: envelope.message?.[langRef.value] || msgText(errCode) }
+    } catch {
+      return {
+        ok: false,
+        errorMsg: bi(
+          'Không thể kết nối máy chủ API. Vui lòng thử lại.',
+          'APIサーバーに接続できません。再試行してください。',
+          'Unable to connect to API server. Please try again.'
+        )
+      }
+    }
+  }
+
+  const logoutWeb = (): void => {
+    setAuthSession(null, null)
+  }
+
+  const fetchMeApi = async (): Promise<ApiAuthAccount | null> => {
+    if (!getAuthToken()) return null
+    try {
+      const { status, envelope } = await apiRequest<ApiAuthAccount>('/auth/me')
+      if (status === 200 && envelope.ok && envelope.data) {
+        setAuthSession(getAuthToken(), envelope.data)
+        return envelope.data
+      }
+    } catch {
+      // ignore
+    }
+    return authAccountRef.value
+  }
+
+  const updateSettingsApi = async (opts: {
+    email?: string
+    ui_lang?: NoriLang
+  }): Promise<{ ok: boolean, errorMsg?: string }> => {
+    try {
+      const { status, envelope } = await apiRequest('/auth/settings', {
+        method: 'PATCH',
+        body: opts
+      })
+      if (status === 200 && envelope.ok) {
+        if (authAccountRef.value) {
+          authAccountRef.value = {
+            ...authAccountRef.value,
+            email: opts.email ?? authAccountRef.value.email,
+            ui_lang: opts.ui_lang ?? authAccountRef.value.ui_lang
+          }
+          setAuthSession(getAuthToken(), authAccountRef.value)
+        }
+        return { ok: true }
+      }
+      const code = envelope.code || 'MSG-WEB-E06'
+      return { ok: false, errorMsg: envelope.message?.[langRef.value] || msgText(code) }
+    } catch {
+      return { ok: false, errorMsg: msgText('MSG-COM-E01') }
+    }
+  }
+
+  const requestOtpApi = async (
+    email: string,
+    purpose: 'RESET_PW' | 'CHANGE_PW' = 'RESET_PW'
+  ): Promise<{ ok: boolean, otpPreview?: string, errorMsg?: string }> => {
+    try {
+      const { status, envelope } = await apiRequest<{
+        dev_otp_preview?: string
+      }>('/auth/otp/request', {
+        method: 'POST',
+        body: { email, purpose, ui_lang: langRef.value }
+      })
+      if (status === 200 && envelope.ok) {
+        return { ok: true, otpPreview: envelope.data?.dev_otp_preview }
+      }
+      const code = envelope.code || 'MSG-AUTH-E01'
+      return { ok: false, errorMsg: envelope.message?.[langRef.value] || msgText(code) }
+    } catch {
+      return {
+        ok: false,
+        errorMsg: bi(
+          'Không thể kết nối máy chủ API.',
+          'APIサーバーに接続できません。',
+          'Unable to connect to API server.'
+        )
+      }
+    }
+  }
+
+  const resetPasswordApi = async (opts: {
+    email: string
+    otpCode: string
+    newPassword: string
+    confirmPassword: string
+    purpose?: 'RESET_PW' | 'CHANGE_PW'
+  }): Promise<{ ok: boolean, errorMsg?: string }> => {
+    try {
+      const { status, envelope } = await apiRequest('/auth/password/reset', {
+        method: 'POST',
+        body: {
+          email: opts.email,
+          otp_code: opts.otpCode,
+          new_password: opts.newPassword,
+          confirm_password: opts.confirmPassword,
+          purpose: opts.purpose || 'RESET_PW'
+        }
+      })
+      if (status === 200 && envelope.ok) {
+        return { ok: true }
+      }
+      const code = envelope.code || 'MSG-AUTH-E04'
+      return { ok: false, errorMsg: envelope.message?.[langRef.value] || msgText(code) }
+    } catch {
+      return {
+        ok: false,
+        errorMsg: bi(
+          'Không thể kết nối máy chủ API.',
+          'APIサーバーに接続できません。',
+          'Unable to connect to API server.'
+        )
+      }
+    }
+  }
+
+  const branchName = (
+    code: string,
+    branchList?: Array<{ code: string, name_vi?: string, name_ja?: string, name_en?: string }>
+  ): string => {
+    if (branchList?.length) {
+      const hit = branchList.find(b => b.code.toUpperCase() === String(code || '').toUpperCase())
+      if (hit) return tri(hit, 'name') || hit.code
+    }
+    if (code === 'HP') return bi('Chi nhánh Hải Phòng', 'ハイフォン拠点', 'Hai Phong Branch')
+    if (code === 'JS') return bi('Đội xe Bus trường Nhật', '日本人学校バスチーム', 'Japanese School Bus Team')
+    if (code === 'HN') return bi('Chi nhánh Hà Nội', 'ハノイ拠点', 'Hanoi Branch')
+    return code || bi('Chi nhánh Hà Nội', 'ハノイ拠点', 'Hanoi Branch')
+  }
+
+  const canDrive = (driverLic: LicenseClass | string, vehicleMinLic: LicenseClass | string): boolean => {
+    const dl = (LIC_RANK[driverLic as LicenseClass] || 1)
+    const vl = (LIC_RANK[vehicleMinLic as LicenseClass] || 1)
+    return dl >= vl
+  }
+
+  const leaveTypeLabel = (t: LeaveType | string): string => {
+    const norm = String(t || '').toLowerCase()
+    if (norm === 'sick') return bi('Nghỉ ốm', '病欠', 'Sick Leave')
+    if (norm === 'personal') return bi('Việc riêng', '私用休暇', 'Personal')
+    if (norm === 'comp') return bi('Nghỉ bù', '代休', 'Comp Off')
+    return bi('Phép năm', '有給休暇', 'Annual Leave')
+  }
+
+  const leaveSessionLabel = (s: LeaveSession | string): string => {
+    const norm = String(s || '').toLowerCase()
+    if (norm === 'am') return bi('Sáng', '午前', 'AM')
+    if (norm === 'pm') return bi('Chiều', '午後', 'PM')
+    return bi('Cả ngày', '終日', 'Full Day')
+  }
+
+  const maintTypeLabel = (t: string): string => {
+    const norm = String(t || '')
+    if (norm === 'Registry' || norm.toUpperCase() === 'REGISTRY') return bi('Đi đăng kiểm', '車検中', 'Inspection')
+    if (norm === 'Repaint' || norm.toUpperCase() === 'REPAINT') return bi('Đồng sơn / Bảo dưỡng', '塗装・定期整備', 'Bodywork & Maint.')
+    if (norm === 'Repair' || norm.toUpperCase() === 'REPAIR') return bi('Đang sửa chữa', '修理中', 'Under Repair')
+    return norm
+  }
+
+  const weekdaysLabel = (w: string[] | string | undefined): string => {
+    let arr: string[] = Array.isArray(w) ? w : []
+    if (typeof w === 'string') {
+      if (w === 'mon_sat') arr = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+      else if (w === 'all_week') arr = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+      else if (w === 'mon_fri') arr = ['mon', 'tue', 'wed', 'thu', 'fri']
+      else if (w.includes(',')) arr = w.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+    }
+    if (!arr.length) return '—'
+    return WEEKDAYS_META
+      .filter(d => arr.includes(d.key))
+      .map(d => bi(d.vi, d.ja, d.en))
+      .join(' · ')
+  }
+
+  const addMonthsIso = (iso: string, months: number): string => {
+    const base = iso || NORI_TODAY
+    const dt = new Date(base + 'T00:00:00')
+    dt.setMonth(dt.getMonth() + (Number(months) || 6))
+    return dt.toISOString().slice(0, 10)
+  }
+
+  const roleLabel = (r: UserRole | string): string => {
+    if (r === 'R01') return bi('Quản trị viên', '管理者', 'Administrator')
+    if (r === 'R02') return bi('Tài xế', 'ドライバー', 'Driver')
+    if (r === 'R03') return bi('Quản lý doanh nghiệp', '法人管理者', 'Corporate Manager')
+    if (r === 'R04') return bi('Nhân viên doanh nghiệp', '法人社員', 'Corporate Staff')
+    if (r === 'R05') return bi('Khách hàng cá nhân', '個人顧客', 'Individual Customer')
+    return r
+  }
+
+  const normPhone = (p: string | undefined | null): string => String(p || '').replace(/[\s\-().]/g, '').trim()
+  const normEmail = (e: string | undefined | null): string => String(e || '').trim().toLowerCase()
+  const isValidPassword = (pw: string): boolean =>
+    pw.length >= 8 && pw.length <= 64 && !/\s/.test(pw) && /[A-Za-z]/.test(pw) && /\d/.test(pw)
+
+  return {
+    TODAY: NORI_TODAY,
+    LANG_SKILLS,
+    WEEKDAYS_META,
+    lang: langRef,
+    toasts: toastsRef,
+    apiOnline: apiOnlineRef,
+    authAccount: authAccountRef,
+    bi,
+    tri,
+    vnd,
+    shortDate,
+    msgText,
+    toast,
+    removeToast,
+    setLang,
+    loginWebApi,
+    logoutWeb,
+    fetchMeApi,
+    updateSettingsApi,
+    requestOtpApi,
+    resetPasswordApi,
+    branchName,
+    canDrive,
+    leaveTypeLabel,
+    leaveSessionLabel,
+    maintTypeLabel,
+    weekdaysLabel,
+    addMonthsIso,
+    roleLabel,
+    normPhone,
+    normEmail,
+    isValidPassword
+  }
+}

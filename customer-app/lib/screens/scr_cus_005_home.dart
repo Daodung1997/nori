@@ -1,0 +1,652 @@
+import 'dart:math' as math;
+import 'package:flutter/material.dart';
+import '../core/i18n/nori_i18n.dart';
+import '../core/theme/nori_theme.dart';
+import '../models/models.dart';
+import '../state/customer_store.dart';
+import '../widgets/live_gps_map_widget.dart';
+import '../widgets/monthly_off_dialog.dart';
+import '../widgets/nori_app_header.dart';
+import '../widgets/nori_badge.dart';
+import '../widgets/nori_card.dart';
+
+class ScrCus005Home extends StatelessWidget {
+  const ScrCus005Home({super.key});
+
+  static String _langFlag(String code) {
+    switch (code.toUpperCase()) {
+      case 'VI':
+        return '🇻🇳 VI';
+      case 'JA':
+        return '🇯🇵 JA';
+      case 'EN':
+        return '🇬🇧 EN';
+      default:
+        return '🌐 $code';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = CustomerStoreScope.of(context);
+    final lang = store.lang;
+    final booking = store.activeHomeBooking;
+    final contract = store.contractById(booking.cusId);
+    final driver = store.driverById(booking.driverId);
+    final vehicle = store.vehicleById(booking.vehicleId);
+
+    final activeLeave = driver?.leaveOn(store.today);
+    final activeMaint = vehicle?.maintOn(store.today, today: store.today);
+    final needSub = booking.status == 'need_sub' ||
+        ((activeLeave != null || activeMaint != null) &&
+            booking.status != 'sub_assigned');
+    final isSubAssigned = booking.status == 'sub_assigned';
+
+    final offDates = store.scheduledOffDatesForVehicle(booking.vehicleId);
+    String offButtonLabel;
+    if (offDates.isNotEmpty) {
+      final preview = offDates
+              .take(3)
+              .map(NoriTheme.shortDate)
+              .join(', ') +
+          (offDates.length > 3 ? ' +${offDates.length - 3}' : '');
+      offButtonLabel = bi(
+        lang,
+        '🏖️ Lịch nghỉ dùng xe (${offDates.length} ngày: $preview)',
+        '🏖️ 運休日設定済（${offDates.length}日: $preview）',
+        '🏖️ Scheduled Off (${offDates.length}d: $preview)',
+      );
+    } else {
+      offButtonLabel = bi(
+        lang,
+        '🏖️ Báo lịch nghỉ dùng xe',
+        '🏖️ 運休日を設定',
+        '🏖️ Schedule Off Days',
+      );
+    }
+
+    final km = booking.kmToday.round();
+    final lim = booking.limitKm > 0 ? booking.limitKm : 100;
+    final overKm = math.max(0, km - lim);
+    final pct = (km / lim).clamp(0.0, 1.0);
+    final overRate = contract?.overRate ?? 15000;
+
+    return Column(
+      children: [
+        NoriAppHeader(
+          subtitle: bi(
+            lang,
+            'NORI · App Khách hàng',
+            'NORI · 顧客アプリ',
+            'NORI · Customer App',
+          ),
+          title:
+              '${booking.passenger} (${contract?.code ?? store.currentUser.companyCode})',
+          trailing: NoriHeaderActionBtn(
+            label: '⚙️',
+            onTap: () => store.navigate(CustomerScreenId.scrCus010),
+          ),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Active Trip Scenario Switcher
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: NoriTheme.primaryLight,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: NoriTheme.primaryBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        bi(
+                          lang,
+                          'Chuyến đi:',
+                          '運行表示:',
+                          'Active Trip:',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1E40AF),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('sel_demo_cus_case'),
+                            value: store.activeHomeBookingId,
+                            isDense: true,
+                            isExpanded: true,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: NoriTheme.text,
+                            ),
+                            items: [
+                              DropdownMenuItem(
+                                value: 'BK-101',
+                                child: Text(
+                                  bi(
+                                    lang,
+                                    'Tanaka Kenji — Xe đang tới đón',
+                                    '田中健二様 — 車両が迎車中',
+                                    'Tanaka Kenji — Car en route',
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              DropdownMenuItem(
+                                value: 'BK-103',
+                                child: Text(
+                                  bi(
+                                    lang,
+                                    'Sato Hiroshi — Đang sắp xếp xe thay thế',
+                                    '佐藤浩様 — 代替車両を手配中',
+                                    'Sato Hiroshi — Arranging replacement car',
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) store.setHomeScenario(val);
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Replacement Car Warning / Info Banner
+                if (needSub || isSubAssigned) ...[
+                  const SizedBox(height: 12),
+                  NoriAlert(
+                    tone: needSub ? NoriAlertTone.warn : NoriAlertTone.info,
+                    title: needSub
+                        ? bi(
+                            lang,
+                            '⚠️ Xe cố định tạm nghỉ hôm nay — Đang sắp xếp xe thay thế',
+                            '⚠️ 本日、担当車両・運転手が休止中 — 代替車両を手配中です',
+                            '⚠️ Regular driver/vehicle off today — Arranging a replacement',
+                          )
+                        : bi(
+                            lang,
+                            '🔄 Đã cập nhật Tài xế & Xe thay thế cho chuyến hôm nay',
+                            '🔄 本日の代替運転手・車両へ変更されました',
+                            '🔄 Replacement Driver & Vehicle Assigned for Today',
+                          ),
+                    text: needSub
+                        ? bi(
+                            lang,
+                            'Bộ phận Điều phối sẽ sắp xếp tài xế và xe thay thế, thông tin mới sẽ hiển thị ngay tại đây.',
+                            '配車担当が代替車両・運転手を割り当て次第、自動的にこちらへ反映されます。',
+                            'Dispatch will assign a replacement driver & vehicle and update this screen automatically.',
+                          )
+                        : bi(
+                            lang,
+                            'Bộ phận Điều phối đã sắp xếp tài xế thay thế phục vụ bạn hôm nay. Xem chi tiết bên dưới.',
+                            '配車デスクにより本日の代替担当が手配されました。下記をご確認ください。',
+                            'Dispatch has arranged a replacement driver for your trip today.',
+                          ),
+                    action: needSub
+                        ? SizedBox(
+                            width: double.infinity,
+                            height: 34,
+                            child: ElevatedButton(
+                              key: const Key('btn_contact_dispatch'),
+                              onPressed: () =>
+                                  store.sendDispatchSubReminder(booking),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: NoriTheme.warning,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '📞 Nhắc Bộ phận Điều phối',
+                                  '📞 配車デスクへ連絡',
+                                  '📞 Contact Dispatch',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ],
+
+                const SizedBox(height: 12),
+
+                // Today's Assigned Driver Card
+                _TodayDriverCard(
+                  lang: lang,
+                  booking: booking,
+                  driver: driver,
+                  vehicle: vehicle,
+                  needSub: needSub,
+                  isSubAssigned: isSubAssigned,
+                  activeLeave: activeLeave,
+                  onCallDriver: () {
+                    final phone = driver?.phone ?? '1900-6868';
+                    final name = driver?.name ?? 'Driver';
+                    store.emitToast(
+                      bi(
+                        lang,
+                        '📞 Đang gọi cho tài xế $name ($phone)...',
+                        '📞 運転手 $name ($phone) へ発信中...',
+                        '📞 Calling driver $name ($phone)...',
+                      ),
+                      forceType: NoriMsgType.info,
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 12),
+
+                // Interactive Live Vehicle GPS & Real Street Route Map
+                LiveGpsMapWidget(
+                  lang: lang,
+                  plate: vehicle?.plate ?? '',
+                  posStep: store.gpsPosStep,
+                  needSubstitute: needSub,
+                  onRefreshGps: store.cycleGpsPosition,
+                  routeText: booking.routeFor(lang),
+                  fallbackRouteVi: booking.routeVi,
+                  mapsUrl: booking.mapsUrl,
+                  branch: booking.branch,
+                  tripStep: booking.tripStep,
+                  onOpenExternalMapToast: (msg) =>
+                      store.emitToast(msg, forceType: NoriMsgType.info),
+                ),
+
+                const SizedBox(height: 12),
+
+                // Today's Km Progress Bar Card
+                NoriCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              bi(
+                                lang,
+                                '📏 Quãng đường xe đi hôm nay',
+                                '📏 本日の走行距離メーター',
+                                '📏 Today Vehicle Mileage',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$km / $lim km${overKm > 0 ? ' (+$overKm km ${bi(lang, 'vượt', '超過', 'over')})' : ''}',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: overKm > 0
+                                  ? NoriTheme.danger
+                                  : NoriTheme.successDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: pct,
+                          minHeight: 8,
+                          backgroundColor: const Color(0xFFE2E8F0),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            overKm > 0 ? NoriTheme.danger : NoriTheme.success,
+                          ),
+                        ),
+                      ),
+                      if (overKm > 0) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '${bi(lang, 'Phí vượt định mức dự kiến hôm nay:', '本日の超過追加料金（見込）:', 'Est. excess Km surcharge today:')} +${NoriTheme.formatVnd(overKm * overRate)}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: NoriTheme.danger,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                if (booking.type == 'fixed') ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 40,
+                    child: OutlinedButton(
+                      key: const Key('btn_report_monthly_off'),
+                      onPressed: () => showMonthlyOffDialog(
+                        context: context,
+                        booking: booking,
+                        contract: contract,
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: NoriTheme.accentLight,
+                        foregroundColor: NoriTheme.accentDark,
+                        side: const BorderSide(color: NoriTheme.accent),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: Text(
+                        offButtonLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 12),
+
+                // Primary Quick Action Buttons
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: ElevatedButton(
+                          key: const Key('btn_open_chat_cus'),
+                          onPressed: () =>
+                              store.navigate(CustomerScreenId.scrCus009),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: NoriTheme.primary,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          child: Text(
+                            bi(
+                              lang,
+                              '💬 Chat với Tài xế',
+                              '💬 運転手とチャット',
+                              '💬 Chat with Driver',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: ElevatedButton(
+                          key: const Key('btn_goto_book'),
+                          onPressed: () =>
+                              store.navigate(CustomerScreenId.scrCus006),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: NoriTheme.accent,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          child: Text(
+                            bi(
+                              lang,
+                              '📅 Tự đặt lịch xe',
+                              '📅 配車を予約',
+                              '📅 Book a Trip',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 10),
+                Center(
+                  child: TextButton(
+                    onPressed: () =>
+                        store.navigate(CustomerScreenId.scrCus007),
+                    child: Text(
+                      bi(
+                        lang,
+                        '📏 Xem chi tiết lịch sử chuyến & Km vượt định mức ➔',
+                        '📏 乗車履歴・超過距離明細を確認 ➔',
+                        '📏 View Trip History & Excess Km Details ➔',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: NoriTheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TodayDriverCard extends StatelessWidget {
+  const _TodayDriverCard({
+    required this.lang,
+    required this.booking,
+    required this.driver,
+    required this.vehicle,
+    required this.needSub,
+    required this.isSubAssigned,
+    required this.activeLeave,
+    required this.onCallDriver,
+  });
+
+  final AppLang lang;
+  final Booking booking;
+  final Driver? driver;
+  final Vehicle? vehicle;
+  final bool needSub;
+  final bool isSubAssigned;
+  final DriverLeave? activeLeave;
+  final VoidCallback onCallDriver;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget statusBadge;
+    if (needSub) {
+      final lbl = activeLeave != null
+          ? '${bi(lang, 'Đang nghỉ phép', '休暇中', 'On Leave')} (${NoriTheme.shortDate(activeLeave!.from)}→${NoriTheme.shortDate(activeLeave!.to)})'
+          : bi(lang, 'Xe đang bảo dưỡng', '整備中', 'Under Maint.');
+      statusBadge = NoriBadge(label: lbl, tone: NoriBadgeTone.warn);
+    } else if (isSubAssigned) {
+      statusBadge = NoriBadge(
+        label: bi(
+          lang,
+          'Tài xế thay thế hôm nay',
+          '本日の代替運転手',
+          'Substitute Driver Today',
+        ),
+        tone: NoriBadgeTone.teal,
+      );
+    } else {
+      statusBadge = NoriBadge(
+        label: bi(
+          lang,
+          'Tài xế cố định hôm nay',
+          '本日の担当運転手',
+          'Fixed Driver Today',
+        ),
+        tone: NoriBadgeTone.ok,
+      );
+    }
+
+    return NoriCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+              color: Color(0xFFDBEAFE),
+              shape: BoxShape.circle,
+            ),
+            child: const Text('🚘', style: TextStyle(fontSize: 20)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      driver?.name ?? '—',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      '★${driver?.rating ?? '4.9'}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: NoriTheme.warning,
+                      ),
+                    ),
+                    if (driver != null)
+                      NoriBadge(
+                        label:
+                            '${bi(lang, 'Bằng', '免許', 'Lic')} ${driver!.license}',
+                        tone: NoriBadgeTone.neutral,
+                      ),
+                    statusBadge,
+                  ],
+                ),
+                if (driver != null && driver!.langs.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: driver!.langs
+                        .map(
+                          (code) => NoriBadge(
+                            label: ScrCus005Home._langFlag(code),
+                            tone: NoriBadgeTone.teal,
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
+                const SizedBox(height: 5),
+                Text(
+                  '${vehicle?.plate ?? '—'} · ${vehicle?.model ?? ''} (${vehicle?.colorFor(lang) ?? ''})',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: NoriTheme.textBody,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '📍 ${bi(lang, 'Lộ trình:', '区間:', 'Route:')} ${booking.routeFor(lang)} (${booking.start}–${booking.end})',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: NoriTheme.textSub,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '📞 ${driver?.phone ?? '—'}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: NoriTheme.textBody,
+                        ),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: onCallDriver,
+                      icon: const Icon(Icons.phone_in_talk_outlined, size: 14),
+                      label: Text(
+                        bi(lang, 'Gọi tài xế', '電話する', 'Call Driver'),
+                        style: const TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 3),
+                        minimumSize: const Size(0, 28),
+                        foregroundColor: NoriTheme.primary,
+                        side: const BorderSide(color: NoriTheme.primaryBorder),
+                        backgroundColor: NoriTheme.primaryLight,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

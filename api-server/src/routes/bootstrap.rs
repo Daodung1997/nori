@@ -1,0 +1,1919 @@
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, State},
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    auth_guard::AuthUser,
+    domain::validation::{hash_password, normalize_email, normalize_phone},
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    seed::reset_and_reseed,
+    state::{AppState, WsEvent},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/bootstrap", get(get_bootstrap_snapshot))
+        .route("/demo/reset", post(post_demo_reset))
+        .route("/validate/unique", post(post_validate_unique))
+        .route("/sync/{collection}", put(put_sync_collection))
+        .route("/branches/{id}", delete(delete_branch))
+        .route("/vehicles/{id}", delete(delete_vehicle))
+        .route("/drivers/{id}", delete(delete_driver))
+        .route("/customers/{id}", delete(delete_customer))
+        .route("/contracts/{id}", delete(delete_contract))
+        .route("/accounts/customers/{id}", delete(delete_account))
+        .route("/accounts/admins/{id}", delete(delete_account))
+}
+
+async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
+    // 1. Branches
+    let branch_rows = sqlx::query("SELECT * FROM branches ORDER BY id ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let mut br_id_to_code: HashMap<String, String> = HashMap::new();
+    let mut br_code_to_id: HashMap<String, String> = HashMap::new();
+    let mut branches = Vec::new();
+    for r in branch_rows {
+        let id: String = r.get("id");
+        let code: String = r.get("code");
+        br_id_to_code.insert(id.clone(), code.clone());
+        br_code_to_id.insert(code.clone(), id.clone());
+        branches.push(json!({
+            "id": id,
+            "code": code,
+            "name_vi": r.get::<String, _>("name_vi"),
+            "name_ja": r.get::<String, _>("name_ja"),
+            "name_en": r.get::<String, _>("name_en"),
+            "region_vi": r.get::<String, _>("region_vi"),
+            "region_ja": r.get::<String, _>("region_ja"),
+            "region_en": r.get::<String, _>("region_en"),
+            "address": r.get::<String, _>("address"),
+            "manager": r.get::<String, _>("manager_name"),
+            "phone": r.get::<String, _>("phone"),
+            "status": r.get::<String, _>("status").to_lowercase(),
+        }));
+    }
+
+    // 2. Customer Profiles
+    let cprof_rows = sqlx::query("SELECT * FROM customer_profiles ORDER BY id ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let mut cprof_id_to_code: HashMap<String, String> = HashMap::new();
+    let mut customer_profiles = Vec::new();
+    for r in cprof_rows {
+        let id: String = r.get("id");
+        let code: String = r.get("code");
+        let ptype = r.get::<String, _>("profile_type").to_lowercase();
+        cprof_id_to_code.insert(id.clone(), code.clone());
+
+        let primary_uid: Option<String> = if ptype == "individual" {
+            sqlx::query_scalar("SELECT id FROM accounts WHERE customer_profile_id = ? LIMIT 1")
+                .bind(&id)
+                .fetch_optional(&state.db)
+                .await?
+        } else {
+            None
+        };
+
+        customer_profiles.push(json!({
+            "id": id,
+            "type": ptype,
+            "code": code,
+            "name": r.get::<String, _>("name"),
+            "contact": r.get::<String, _>("contact_info"),
+            "address": r.get::<String, _>("address"),
+            "note": r.get::<String, _>("general_note"),
+            "primaryUserId": primary_uid,
+            "status": "active",
+            "driverNotes_vi": r.get::<String, _>("driver_notes_vi"),
+            "driverNotes_ja": r.get::<String, _>("driver_notes_ja"),
+            "driverNotes_en": r.get::<String, _>("driver_notes_en"),
+        }));
+    }
+
+    // 3. Vehicles + Maintenance Periods
+    let veh_rows = sqlx::query("SELECT * FROM vehicles ORDER BY id ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let mut vehicles = Vec::new();
+    for r in veh_rows {
+        let vid: String = r.get("id");
+        let bid: String = r.get("branch_id");
+        let bcode = br_id_to_code
+            .get(&bid)
+            .cloned()
+            .unwrap_or_else(|| "HN".to_string());
+
+        let mrows = sqlx::query(
+            "SELECT id, maint_type, from_date, to_date, note
+             FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
+        )
+        .bind(&vid)
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut active_maint = String::new();
+        let mut mlist = Vec::new();
+        for m in mrows {
+            let raw_t: String = m.get("maint_type");
+            let cap_t = match raw_t.as_str() {
+                "REGISTRY" => "Registry",
+                "REPAINT" => "Repaint",
+                _ => "Repair",
+            };
+            let fd: String = m.get("from_date");
+            let td: String = m.get("to_date");
+            if state.demo_today >= fd && state.demo_today <= td {
+                active_maint = cap_t.to_string();
+            }
+            mlist.push(json!({
+                "id": m.get::<String, _>("id"),
+                "from": fd,
+                "to": td,
+                "type": cap_t,
+                "note": m.get::<String, _>("note"),
+            }));
+        }
+
+        vehicles.push(json!({
+            "id": vid,
+            "plate": r.get::<String, _>("plate_no"),
+            "model": r.get::<String, _>("model_name"),
+            "seats": r.get::<i64, _>("seats"),
+            "minLicense": r.get::<String, _>("min_license"),
+            "branch": bcode,
+            "odo": r.get::<i64, _>("current_odo_km"),
+            "idleDays": r.get::<i64, _>("idle_days"),
+            "maint": active_maint,
+            "maintPeriods": mlist,
+            "color_vi": r.get::<String, _>("color_vi"),
+            "color_ja": r.get::<String, _>("color_ja"),
+            "color_en": r.get::<String, _>("color_en"),
+            "gpsLat": r.get::<f64, _>("gps_lat"),
+            "gpsLng": r.get::<f64, _>("gps_lng"),
+        }));
+    }
+
+    // 4. Drivers + Leave Periods
+    let drv_rows = sqlx::query(
+        "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
+         FROM driver_profiles d
+         JOIN accounts a ON a.id = d.account_id
+         ORDER BY d.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut drivers = Vec::new();
+    for r in drv_rows {
+        let did: String = r.get("id");
+        let bid: String = r.get("branch_id");
+        let bcode = br_id_to_code
+            .get(&bid)
+            .cloned()
+            .unwrap_or_else(|| "HN".to_string());
+        let langs: Vec<String> = r
+            .get::<String, _>("spoken_langs_csv")
+            .split(',')
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let lrows = sqlx::query(
+            "SELECT id, from_date, to_date, session, leave_type, note
+             FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
+        )
+        .bind(&did)
+        .fetch_all(&state.db)
+        .await?;
+
+        let leaves: Vec<Value> = lrows
+            .into_iter()
+            .map(|lv| {
+                json!({
+                    "id": lv.get::<String, _>("id"),
+                    "from": lv.get::<String, _>("from_date"),
+                    "to": lv.get::<String, _>("to_date"),
+                    "session": lv.get::<String, _>("session").to_lowercase(),
+                    "type": lv.get::<String, _>("leave_type").to_lowercase(),
+                    "note": lv.get::<String, _>("note"),
+                })
+            })
+            .collect();
+
+        let def_veh = r
+            .get::<Option<String>, _>("default_vehicle_id")
+            .unwrap_or_default();
+        let today_veh = r
+            .get::<Option<String>, _>("today_vehicle_id")
+            .unwrap_or_else(|| def_veh.clone());
+
+        drivers.push(json!({
+            "id": did,
+            "name": r.get::<String, _>("full_name"),
+            "license": r.get::<String, _>("license_class"),
+            "langs": langs,
+            "branch": bcode,
+            "phone": r.get::<String, _>("phone"),
+            "email": r.get::<String, _>("email"),
+            "rating": format!("{:.1}", r.get::<f64, _>("rating")),
+            "appLang": r.get::<String, _>("ui_lang"),
+            "faceIdEnabled": r.get::<i64, _>("face_id_enabled") != 0,
+            "defaultVeh": def_veh,
+            "todayVeh": today_veh,
+            "leaves": leaves,
+            "exp_vi": r.get::<String, _>("exp_vi"),
+            "exp_ja": r.get::<String, _>("exp_ja"),
+            "exp_en": r.get::<String, _>("exp_en"),
+        }));
+    }
+
+    // 5. Users (R01, R03, R04, R05)
+    let acc_rows = sqlx::query(
+        "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut users = Vec::new();
+    for r in acc_rows {
+        let role: String = r.get("role");
+        let group = match role.as_str() {
+            "R01" => "staff",
+            "R05" => "spot",
+            _ => "corp",
+        };
+        let bcode = r
+            .get::<Option<String>, _>("branch_id")
+            .and_then(|bid| br_id_to_code.get(&bid).cloned())
+            .unwrap_or_else(|| "HN".to_string());
+        let comp_code = r
+            .get::<Option<String>, _>("customer_profile_id")
+            .and_then(|cid| cprof_id_to_code.get(&cid).cloned())
+            .unwrap_or_default();
+
+        users.push(json!({
+            "id": r.get::<String, _>("id"),
+            "group": group,
+            "role": role,
+            "loginId": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
+            "name": r.get::<String, _>("full_name"),
+            "phone": r.get::<String, _>("phone"),
+            "email": r.get::<String, _>("email"),
+            "branch": bcode,
+            "companyCode": comp_code,
+            "dept_vi": r.get::<String, _>("dept_vi"),
+            "dept_ja": r.get::<String, _>("dept_ja"),
+            "dept_en": r.get::<String, _>("dept_en"),
+            "lang": r.get::<String, _>("ui_lang"),
+            "faceId": r.get::<i64, _>("face_id_enabled") != 0,
+            "status": r.get::<String, _>("status").to_lowercase(),
+        }));
+    }
+
+    // 6. Contracts (`customers` key in NoriDatabase / `contracts` in Flutter)
+    let ct_rows = sqlx::query(
+        "SELECT ct.*, c.code AS company_code, c.driver_notes_vi, c.driver_notes_ja, c.driver_notes_en,
+                ap.full_name AS approver_name
+         FROM contracts ct
+         JOIN customer_profiles c ON c.id = ct.customer_profile_id
+         LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
+         ORDER BY ct.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut contracts = Vec::new();
+    for r in ct_rows {
+        let cid: String = r.get("id");
+        let model = r.get::<String, _>("rental_model").to_lowercase();
+        let (m_vi, m_ja, m_en) = match model.as_str() {
+            "shared" => (
+                "Thuê tháng · Xe chung phòng ban",
+                "月極・部署共有",
+                "Monthly · Shared Car",
+            ),
+            "spot" => ("Thuê theo chuyến", "スポット利用", "Per-Trip Rental"),
+            _ => (
+                "Thuê tháng · Xe riêng cố định",
+                "月極・専属固定",
+                "Monthly · Dedicated Car",
+            ),
+        };
+        let assigned: Vec<String> = sqlx::query_scalar(
+            "SELECT account_id FROM contract_assigned_accounts WHERE contract_id = ?",
+        )
+        .bind(&cid)
+        .fetch_all(&state.db)
+        .await?;
+        let weekdays: Vec<String> = r
+            .get::<String, _>("operating_weekdays_csv")
+            .split(',')
+            .map(|w| w.trim().to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+
+        contracts.push(json!({
+            "id": cid,
+            "cusProfileId": r.get::<String, _>("customer_profile_id"),
+            "code": r.get::<String, _>("company_code"),
+            "name": r.get::<String, _>("name"),
+            "model": model,
+            "contractStart": r.get::<String, _>("start_date"),
+            "contractEnd": r.get::<String, _>("end_date"),
+            "autoRenew": r.get::<i64, _>("auto_renew") != 0,
+            "weekdays": weekdays,
+            "fixedStart": r.get::<String, _>("fixed_start_time"),
+            "fixedEnd": r.get::<String, _>("fixed_end_time"),
+            "model_vi": m_vi,
+            "model_ja": m_ja,
+            "model_en": m_en,
+            "fixedSchedule_vi": r.get::<String, _>("fixed_schedule_vi"),
+            "fixedSchedule_ja": r.get::<String, _>("fixed_schedule_ja"),
+            "fixedSchedule_en": r.get::<String, _>("fixed_schedule_en"),
+            "pairDriver": r.get::<Option<String>, _>("paired_driver_id").unwrap_or_default(),
+            "pairVehicle": r.get::<Option<String>, _>("paired_vehicle_id").unwrap_or_default(),
+            "assignedUserIds": assigned,
+            "approverId": r.get::<Option<String>, _>("approver_account_id").unwrap_or_default(),
+            "approver": r.get::<Option<String>, _>("approver_name").unwrap_or_default(),
+            "limitKm": r.get::<i64, _>("daily_km_limit"),
+            "overRate": r.get::<i64, _>("excess_km_rate_vnd"),
+            "contractNote": r.get::<String, _>("contract_note"),
+            "notes_vi": r.get::<String, _>("driver_notes_vi"),
+            "notes_ja": r.get::<String, _>("driver_notes_ja"),
+            "notes_en": r.get::<String, _>("driver_notes_en"),
+        }));
+    }
+
+    // 7. Bookings (exclude CANCELLED rows)
+    let bk_rows = sqlx::query(
+        "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+                (SELECT COUNT(*) FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date) AS moff_cnt
+         FROM bookings b
+         LEFT JOIN contracts ct ON ct.id = b.contract_id
+         WHERE b.status != 'CANCELLED'
+         ORDER BY b.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut bookings = Vec::new();
+    for r in bk_rows {
+        let bid: String = r.get("branch_id");
+        let bcode = br_id_to_code
+            .get(&bid)
+            .cloned()
+            .unwrap_or_else(|| "HN".to_string());
+        let ptype = r.get::<String, _>("payment_type").to_lowercase();
+        let cash_amt: i64 = r.get("cash_amount_vnd");
+        let (pnote_vi, pnote_ja, pnote_en) = if ptype == "cash" && cash_amt > 0 {
+            (
+                format!("Thu tiền mặt: {} ₫", cash_amt),
+                format!("現金精算: {} VND", cash_amt),
+                format!("Cash: {} VND", cash_amt),
+            )
+        } else {
+            (
+                "Công nợ".to_string(),
+                "請求書払い".to_string(),
+                "Corporate Invoice".to_string(),
+            )
+        };
+        let rtype = match r.get::<String, _>("rental_type").as_str() {
+            "FIXED" => "fixed",
+            "SHARED" => "shared",
+            _ => "spot",
+        };
+        let dept = r.get::<String, _>("dept_name");
+        let dept_label = if dept.is_empty() {
+            "Lịch điều xe".to_string()
+        } else {
+            dept
+        };
+
+        bookings.push(json!({
+            "id": r.get::<String, _>("id"),
+            "bookingNo": r.get::<String, _>("booking_no"),
+            "date": r.get::<String, _>("start_date"),
+            "endDate": r.get::<String, _>("end_date"),
+            "start": r.get::<String, _>("start_time"),
+            "end": r.get::<String, _>("end_time"),
+            "cusId": r.get::<Option<String>, _>("contract_id").unwrap_or_default(),
+            "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
+            "userId": r.get::<Option<String>, _>("requester_account_id"),
+            "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
+            "guestPhone": r.get::<String, _>("guest_phone"),
+            "guestEmail": r.get::<String, _>("guest_email"),
+            "guestLang": r.get::<String, _>("guest_lang"),
+            "passenger": r.get::<String, _>("passenger_name"),
+            "dept_vi": dept_label,
+            "dept_ja": dept_label,
+            "dept_en": dept_label,
+            "branch": bcode,
+            "type": rtype,
+            "vehicleId": r.get::<Option<String>, _>("vehicle_id").unwrap_or_default(),
+            "driverId": r.get::<Option<String>, _>("driver_id").unwrap_or_default(),
+            "reqCarSeats": r.get::<i64, _>("requested_seats"),
+            "route_vi": r.get::<String, _>("route_vi"),
+            "route_ja": r.get::<String, _>("route_ja"),
+            "route_en": r.get::<String, _>("route_en"),
+            "mapsUrl": r.get::<String, _>("maps_url"),
+            "flightInfo": r.get::<String, _>("flight_info"),
+            "paymentType": ptype,
+            "cashAmount": cash_amt,
+            "paymentNote_vi": pnote_vi,
+            "paymentNote_ja": pnote_ja,
+            "paymentNote_en": pnote_en,
+            "reqLang": r.get::<String, _>("guest_lang").to_uppercase(),
+            "colorState": r.get::<String, _>("color_state").to_lowercase(),
+            "mailSent": r.get::<i64, _>("mail_sent") != 0,
+            "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,
+            "kmToday": r.get::<f64, _>("gps_service_km"),
+            "limitKm": r.get::<i64, _>("ct_limit_km"),
+            "status": r.get::<String, _>("status").to_lowercase(),
+            "tripStep": r.get::<String, _>("trip_step").to_lowercase(),
+            "fromCustomerRequest": r.get::<i64, _>("from_customer_request") != 0,
+        }));
+    }
+
+    // 8. Monthly Off Pool
+    let moff_rows = sqlx::query(
+        "SELECT m.*, COALESCE(c.name, 'Monthly Client') AS cus_name
+         FROM monthly_off_schedules m
+         LEFT JOIN contracts ct ON ct.id = m.contract_id
+         LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
+         ORDER BY m.off_date ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let monthly_off_pool: Vec<Value> = moff_rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String, _>("id"),
+                "date": r.get::<String, _>("off_date"),
+                "cusName": r.get::<String, _>("cus_name"),
+                "vehicleId": r.get::<String, _>("vehicle_id"),
+                "driverId": r.get::<Option<String>, _>("driver_id").unwrap_or_default(),
+                "note_vi": r.get::<String, _>("note_vi"),
+                "note_ja": r.get::<String, _>("note_ja"),
+                "note_en": r.get::<String, _>("note_en"),
+            })
+        })
+        .collect();
+
+    // 9. Member Requests
+    let mr_rows = sqlx::query("SELECT * FROM corporate_member_requests ORDER BY created_at DESC")
+        .fetch_all(&state.db)
+        .await?;
+    let member_requests: Vec<Value> = mr_rows
+        .into_iter()
+        .map(|r| {
+            let d = r.get::<String, _>("dept_vi");
+            json!({
+                "id": r.get::<String, _>("id"),
+                "companyCode": r.get::<String, _>("company_code"),
+                "name": r.get::<String, _>("full_name"),
+                "dept_vi": d,
+                "dept_ja": d,
+                "dept_en": d,
+                "phone": r.get::<String, _>("phone"),
+                "email": r.get::<String, _>("email"),
+                "createdAt": r.get::<String, _>("created_at"),
+                "status": r.get::<String, _>("status").to_lowercase(),
+            })
+        })
+        .collect();
+
+    // 10. Mileage Logs
+    let ml_rows = sqlx::query("SELECT * FROM daily_mileage_settlements ORDER BY service_date DESC")
+        .fetch_all(&state.db)
+        .await?;
+    let mileage_logs: Vec<Value> = ml_rows
+        .into_iter()
+        .map(|r| {
+            let gps: f64 = r.get("gps_km");
+            let eff = r.get::<Option<f64>, _>("adjusted_km").unwrap_or(gps);
+            json!({
+                "id": r.get::<String, _>("id"),
+                "date": r.get::<String, _>("service_date"),
+                "vehicleId": r.get::<String, _>("vehicle_id"),
+                "driverId": r.get::<String, _>("driver_id"),
+                "cusId": r.get::<Option<String>, _>("contract_id").unwrap_or_default(),
+                "gpsKm": eff,
+                "limitKm": r.get::<i64, _>("daily_limit_km"),
+                "overRate": r.get::<i64, _>("over_rate_vnd"),
+                "settled": r.get::<i64, _>("is_settled") != 0,
+                "adjustNote": r.get::<String, _>("adjust_reason"),
+            })
+        })
+        .collect();
+
+    // 11. Chat Rooms & Chat Messages
+    let rm_rows = sqlx::query("SELECT * FROM chat_rooms ORDER BY id ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let chat_rooms: Vec<Value> = rm_rows
+        .into_iter()
+        .map(|r| {
+            let bno: String = r.get("booking_no_label");
+            let clbl: String = r.get("customer_label");
+            let dlbl: String = r.get("driver_label");
+            let fallback_title = if !bno.is_empty() && !dlbl.is_empty() {
+                format!("{} · {} & {}", bno, clbl, dlbl)
+            } else if !clbl.is_empty() {
+                clbl.clone()
+            } else {
+                dlbl.clone()
+            };
+            let tvi = {
+                let s: String = r.get("title_vi");
+                if s.is_empty() { fallback_title.clone() } else { s }
+            };
+            let tja = {
+                let s: String = r.get("title_ja");
+                if s.is_empty() { tvi.clone() } else { s }
+            };
+            let ten = {
+                let s: String = r.get("title_en");
+                if s.is_empty() { tvi.clone() } else { s }
+            };
+            let svi: String = r.get("sub_vi");
+            let sja = {
+                let s: String = r.get("sub_ja");
+                if s.is_empty() { svi.clone() } else { s }
+            };
+            let sen = {
+                let s: String = r.get("sub_en");
+                if s.is_empty() { svi.clone() } else { s }
+            };
+            json!({
+                "id": r.get::<String, _>("id"),
+                "type": r.get::<String, _>("room_type").to_lowercase(),
+                "bookingNo": bno,
+                "title_vi": tvi,
+                "title_ja": tja,
+                "title_en": ten,
+                "sub_vi": svi,
+                "sub_ja": sja,
+                "sub_en": sen,
+            })
+        })
+        .collect();
+
+    let cm_rows = sqlx::query("SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let mut chat_messages = Vec::new();
+    for r in cm_rows {
+        let mid: String = r.get("id");
+        let olang: String = r.get("orig_lang");
+        let otext: String = r.get("orig_text");
+        let created_at: String = r.get("created_at");
+        let hhmm = if created_at.len() >= 16 && created_at.contains('T') {
+            created_at[11..16].to_string()
+        } else {
+            created_at.clone()
+        };
+
+        let tr_rows = sqlx::query(
+            "SELECT lang, translated_text FROM chat_message_translations WHERE message_id = ?",
+        )
+        .bind(&mid)
+        .fetch_all(&state.db)
+        .await?;
+        let mut tmap: HashMap<String, String> = HashMap::new();
+        tmap.insert(olang.clone(), otext.clone());
+        for tr in tr_rows {
+            tmap.insert(tr.get("lang"), tr.get("translated_text"));
+        }
+
+        let vi = tmap
+            .get("vi")
+            .cloned()
+            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"));
+        let ja = tmap
+            .get("ja")
+            .cloned()
+            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"));
+        let en = tmap
+            .get("en")
+            .cloned()
+            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"));
+
+        chat_messages.push(json!({
+            "id": mid,
+            "roomId": r.get::<String, _>("room_id"),
+            "sender": r.get::<String, _>("sender_role").to_lowercase(),
+            "origLang": olang,
+            "time": hhmm,
+            "vi": vi,
+            "ja": ja,
+            "en": en,
+        }));
+    }
+
+    // 12. Sub Reminders & Read Notifications
+    let sr_rows = sqlx::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
+        .fetch_all(&state.db)
+        .await?;
+    let sub_reminders: Vec<Value> = sr_rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String, _>("id"),
+                "bookingId": r.get::<String, _>("booking_id"),
+                "bookingNo": r.get::<String, _>("booking_no"),
+                "passenger": r.get::<String, _>("passenger"),
+                "date": r.get::<String, _>("service_date"),
+                "start": r.get::<String, _>("start_time"),
+                "end": r.get::<String, _>("end_time"),
+                "sentAt": r.get::<String, _>("sent_at"),
+            })
+        })
+        .collect();
+
+    let notif_read_ids: Vec<String> =
+        sqlx::query_scalar("SELECT COALESCE(ref_key, id) FROM web_notifications WHERE is_read = 1")
+            .fetch_all(&state.db)
+            .await?;
+
+    Ok(json!({
+        "today": state.demo_today,
+        "branches": branches,
+        "profiles": {
+            "cus": { "name": "Tanaka Kenji", "role": "R04", "email": "tanaka@sakura-vn.co.jp", "phone": "0901234567", "lang": "ja", "faceId": true },
+            "mgr": { "name": "Phạm Thu Hà", "role": "R03", "email": "ha.pham@sakura-vn.co.jp", "phone": "0908889999", "lang": "vi", "faceId": true },
+            "drv": { "name": "Nguyễn Văn Hùng", "role": "R02", "email": "hung.driver@nori-car.vn", "phone": "0912345678", "lang": "vi", "faceId": true },
+            "web": { "name": "Lê Hải Nam", "role": "R01", "email": "admin@nori-car.vn", "staffId": "ADMIN-01", "lang": "vi", "faceId": false }
+        },
+        "vehicles": vehicles,
+        "drivers": drivers,
+        "customerProfiles": customer_profiles,
+        "users": users,
+        "customers": contracts,
+        "contracts": contracts,
+        "bookings": bookings,
+        "monthlyOffPool": monthly_off_pool,
+        "memberRequests": member_requests,
+        "mileageLogs": mileage_logs,
+        "chatRooms": chat_rooms,
+        "chatMessages": chat_messages,
+        "notifReadIds": notif_read_ids,
+        "subReminders": sub_reminders,
+    }))
+}
+
+/// GET /api/v1/bootstrap — Unified live relational snapshot for Web Admin, Customer App & Driver App
+async fn get_bootstrap_snapshot(
+    State(state): State<AppState>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    let snap = build_full_snapshot(&state).await?;
+    Ok(api_ok(snap))
+}
+
+/// POST /api/v1/demo/reset — Resets & reseeds relational DB to NORI v0.2 initial state
+async fn post_demo_reset(
+    State(state): State<AppState>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    reset_and_reseed(&state.db).await?;
+    let _ = state.ws_tx.send(WsEvent::DatabaseReset {
+        today: state.demo_today.clone(),
+    });
+    let snap = build_full_snapshot(&state).await?;
+    Ok(api_ok(snap))
+}
+
+#[derive(Deserialize)]
+pub struct ValidateUniqueReq {
+    pub login_id: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub plate_no: Option<String>,
+    pub branch_code: Option<String>,
+    pub company_code: Option<String>,
+    pub exclude_account_id: Option<String>,
+    pub exclude_driver_id: Option<String>,
+    pub exclude_vehicle_id: Option<String>,
+    pub exclude_branch_id: Option<String>,
+}
+
+/// POST /api/v1/validate/unique — Real-time live SQL uniqueness & foreign-code validator for forms
+async fn post_validate_unique(
+    State(state): State<AppState>,
+    Json(req): Json<ValidateUniqueReq>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    let mut errors: HashMap<&'static str, &'static str> = HashMap::new();
+
+    // Resolve exclude_account_id if exclude_driver_id was passed
+    let mut excl_acc = req.exclude_account_id.unwrap_or_default();
+    if excl_acc.is_empty() {
+        if let Some(ref did) = req.exclude_driver_id {
+            if !did.is_empty() {
+                excl_acc = sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+                    .bind(did)
+                    .fetch_optional(&state.db)
+                    .await?
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    if let Some(ref lid) = req.login_id {
+        let clean = lid.trim();
+        if !clean.is_empty() {
+            let hit: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM accounts WHERE UPPER(login_id) = UPPER(?) AND id != ? LIMIT 1",
+            )
+            .bind(clean)
+            .bind(&excl_acc)
+            .fetch_optional(&state.db)
+            .await?;
+            if hit.is_some() {
+                errors.insert("login_id", "MSG-WEB-E07");
+            }
+        }
+    }
+
+    if let Some(ref ph) = req.phone {
+        if !ph.trim().is_empty() {
+            match normalize_phone(ph) {
+                Ok(np) => {
+                    let hit: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1",
+                    )
+                    .bind(&np)
+                    .bind(&excl_acc)
+                    .fetch_optional(&state.db)
+                    .await?;
+                    if hit.is_some() {
+                        errors.insert("phone", "MSG-WEB-E04");
+                    }
+                }
+                Err(_) => {
+                    errors.insert("phone", "MSG-COM-E04");
+                }
+            }
+        }
+    }
+
+    if let Some(ref em) = req.email {
+        if !em.trim().is_empty() {
+            match normalize_email(em) {
+                Ok(ne) => {
+                    let hit: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM accounts WHERE LOWER(email) = LOWER(?) AND id != ? LIMIT 1",
+                    )
+                    .bind(&ne)
+                    .bind(&excl_acc)
+                    .fetch_optional(&state.db)
+                    .await?;
+                    if hit.is_some() {
+                        errors.insert("email", "MSG-WEB-E06");
+                    }
+                }
+                Err(_) => {
+                    errors.insert("email", "MSG-COM-E03");
+                }
+            }
+        }
+    }
+
+    if let Some(ref plate) = req.plate_no {
+        let clean = plate.trim();
+        if !clean.is_empty() {
+            let excl_v = req.exclude_vehicle_id.unwrap_or_default();
+            let hit: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM vehicles WHERE UPPER(plate_no) = UPPER(?) AND id != ? LIMIT 1",
+            )
+            .bind(clean)
+            .bind(&excl_v)
+            .fetch_optional(&state.db)
+            .await?;
+            if hit.is_some() {
+                errors.insert("plate_no", "MSG-WEB-E03");
+            }
+        }
+    }
+
+    if let Some(ref bcode) = req.branch_code {
+        let clean = bcode.trim();
+        if !clean.is_empty() {
+            let excl_b = req.exclude_branch_id.unwrap_or_default();
+            let hit: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM branches WHERE UPPER(code) = UPPER(?) AND id != ? LIMIT 1",
+            )
+            .bind(clean)
+            .bind(&excl_b)
+            .fetch_optional(&state.db)
+            .await?;
+            if hit.is_some() {
+                errors.insert("branch_code", "MSG-WEB-E08");
+            }
+        }
+    }
+
+    if let Some(ref ccode) = req.company_code {
+        let clean = ccode.trim();
+        if !clean.is_empty() {
+            let hit: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM customer_profiles WHERE profile_type = 'CORP' AND UPPER(code) = UPPER(?) LIMIT 1",
+            )
+            .bind(clean)
+            .fetch_optional(&state.db)
+            .await?;
+            if hit.is_none() {
+                errors.insert("company_code", "MSG-AUTH-E02");
+            }
+        }
+    }
+
+    Ok(api_ok(json!({
+        "valid": errors.is_empty(),
+        "errors": errors,
+    })))
+}
+
+/// PUT /api/v1/sync/{collection} — Persists frontend reactive store collection updates into SQLite
+async fn put_sync_collection(
+    State(state): State<AppState>,
+    Path(collection): Path<String>,
+    Json(items): Json<Value>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    let br_rows = sqlx::query("SELECT id, code FROM branches")
+        .fetch_all(&state.db)
+        .await?;
+    let mut code_to_br: HashMap<String, String> = HashMap::new();
+    for r in br_rows {
+        code_to_br.insert(r.get("code"), r.get("id"));
+    }
+    let resolve_br = |code: &str| -> String {
+        code_to_br
+            .get(code)
+            .cloned()
+            .unwrap_or_else(|| "BR-01".to_string())
+    };
+
+    match collection.as_str() {
+        "branches" => {
+            if let Some(arr) = items.as_array() {
+                for b in arr {
+                    let id = b["id"].as_str().unwrap_or("");
+                    let code = b["code"].as_str().unwrap_or("");
+                    if id.is_empty() || code.is_empty() {
+                        continue;
+                    }
+                    let st = if b["status"].as_str() == Some("inactive") {
+                        "INACTIVE"
+                    } else {
+                        "ACTIVE"
+                    };
+                    sqlx::query(
+                        "INSERT INTO branches (id, code, name_vi, name_ja, name_en, region_vi, region_ja, region_en, address, manager_name, phone, status)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            code = excluded.code, name_vi = excluded.name_vi, name_ja = excluded.name_ja, name_en = excluded.name_en,
+                            region_vi = excluded.region_vi, region_ja = excluded.region_ja, region_en = excluded.region_en,
+                            address = excluded.address, manager_name = excluded.manager_name, phone = excluded.phone, status = excluded.status",
+                    )
+                    .bind(id)
+                    .bind(code)
+                    .bind(b["name_vi"].as_str().unwrap_or(code))
+                    .bind(b["name_ja"].as_str().unwrap_or(code))
+                    .bind(b["name_en"].as_str().unwrap_or(code))
+                    .bind(b["region_vi"].as_str().unwrap_or(""))
+                    .bind(b["region_ja"].as_str().unwrap_or(""))
+                    .bind(b["region_en"].as_str().unwrap_or(""))
+                    .bind(b["address"].as_str().unwrap_or(""))
+                    .bind(b["manager"].as_str().unwrap_or(""))
+                    .bind(b["phone"].as_str().unwrap_or(""))
+                    .bind(st)
+                    .execute(&state.db)
+                    .await?;
+                }
+            }
+        }
+        "vehicles" => {
+            if let Some(arr) = items.as_array() {
+                let mut keep_ids = Vec::new();
+                for v in arr {
+                    let id = v["id"].as_str().unwrap_or("");
+                    let plate = v["plate"].as_str().unwrap_or("");
+                    if id.is_empty() || plate.is_empty() {
+                        continue;
+                    }
+                    keep_ids.push(id.to_string());
+                    let br_id = resolve_br(v["branch"].as_str().unwrap_or("HN"));
+                    sqlx::query(
+                        "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, idle_days)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            branch_id = excluded.branch_id, plate_no = excluded.plate_no, model_name = excluded.model_name,
+                            seats = excluded.seats, min_license = excluded.min_license,
+                            color_vi = excluded.color_vi, color_ja = excluded.color_ja, color_en = excluded.color_en,
+                            current_odo_km = excluded.current_odo_km, idle_days = excluded.idle_days",
+                    )
+                    .bind(id)
+                    .bind(&br_id)
+                    .bind(plate)
+                    .bind(v["model"].as_str().unwrap_or(""))
+                    .bind(v["seats"].as_i64().unwrap_or(7))
+                    .bind(v["minLicense"].as_str().unwrap_or("B2"))
+                    .bind(v["color_vi"].as_str().unwrap_or(""))
+                    .bind(v["color_ja"].as_str().unwrap_or(""))
+                    .bind(v["color_en"].as_str().unwrap_or(""))
+                    .bind(v["odo"].as_i64().unwrap_or(0))
+                    .bind(v["idleDays"].as_i64().unwrap_or(0))
+                    .execute(&state.db)
+                    .await?;
+
+                    sqlx::query("DELETE FROM vehicle_maintenance_periods WHERE vehicle_id = ?")
+                        .bind(id)
+                        .execute(&state.db)
+                        .await?;
+                    if let Some(mps) = v["maintPeriods"].as_array() {
+                        for m in mps {
+                            let mid = m["id"]
+                                .as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| format!("MT-{}", Uuid::new_v4()));
+                            let mtype = match m["type"].as_str().unwrap_or("Repair") {
+                                "Registry" | "REGISTRY" => "REGISTRY",
+                                "Repaint" | "REPAINT" => "REPAINT",
+                                _ => "REPAIR",
+                            };
+                            sqlx::query(
+                                "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
+                                 VALUES (?, ?, ?, ?, ?, ?)",
+                            )
+                            .bind(&mid)
+                            .bind(id)
+                            .bind(mtype)
+                            .bind(m["from"].as_str().unwrap_or(&state.demo_today))
+                            .bind(m["to"].as_str().unwrap_or(&state.demo_today))
+                            .bind(m["note"].as_str().unwrap_or(""))
+                            .execute(&state.db)
+                            .await?;
+                        }
+                    }
+                }
+                let existing_vids: Vec<String> =
+                    sqlx::query_scalar("SELECT id FROM vehicles")
+                        .fetch_all(&state.db)
+                        .await?;
+                for evid in existing_vids {
+                    if !keep_ids.contains(&evid) {
+                        sqlx::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM vehicles WHERE id = ?")
+                            .bind(&evid)
+                            .execute(&state.db)
+                            .await?;
+                    }
+                }
+            }
+        }
+        "drivers" => {
+            if let Some(arr) = items.as_array() {
+                let default_pw = hash_password("Nori@2026")?;
+                for d in arr {
+                    let did = d["id"].as_str().unwrap_or("");
+                    if did.is_empty() {
+                        continue;
+                    }
+                    let br_id = resolve_br(d["branch"].as_str().unwrap_or("HN"));
+                    let existing_acc: Option<String> = sqlx::query_scalar(
+                        "SELECT account_id FROM driver_profiles WHERE id = ?",
+                    )
+                    .bind(did)
+                    .fetch_optional(&state.db)
+                    .await?;
+
+                    let acc_id = if let Some(aid) = existing_acc {
+                        sqlx::query(
+                            "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ? WHERE id = ?",
+                        )
+                        .bind(d["name"].as_str().unwrap_or(""))
+                        .bind(d["phone"].as_str().unwrap_or(""))
+                        .bind(d["email"].as_str().unwrap_or(""))
+                        .bind(&br_id)
+                        .bind(d["appLang"].as_str().unwrap_or("vi"))
+                        .bind(&aid)
+                        .execute(&state.db)
+                        .await?;
+                        aid
+                    } else {
+                        let aid = format!("DRV-ACC-{}", did);
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
+                             VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+                        )
+                        .bind(&aid)
+                        .bind(d["phone"].as_str().unwrap_or(""))
+                        .bind(d["email"].as_str().unwrap_or(""))
+                        .bind(&default_pw)
+                        .bind(d["name"].as_str().unwrap_or(""))
+                        .bind(&br_id)
+                        .bind(d["appLang"].as_str().unwrap_or("vi"))
+                        .execute(&state.db)
+                        .await?;
+                        aid
+                    };
+
+                    let langs_csv = d["langs"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        })
+                        .unwrap_or_else(|| "VI".to_string());
+                    let def_veh = d["defaultVeh"].as_str().filter(|s| !s.is_empty());
+                    let today_veh = d["todayVeh"].as_str().filter(|s| !s.is_empty());
+
+                    sqlx::query(
+                        "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, today_vehicle_id, exp_vi, exp_ja, exp_en)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            branch_id = excluded.branch_id, license_class = excluded.license_class,
+                            spoken_langs_csv = excluded.spoken_langs_csv, default_vehicle_id = excluded.default_vehicle_id,
+                            today_vehicle_id = excluded.today_vehicle_id",
+                    )
+                    .bind(did)
+                    .bind(&acc_id)
+                    .bind(&br_id)
+                    .bind(d["license"].as_str().unwrap_or("B2"))
+                    .bind(&langs_csv)
+                    .bind(def_veh)
+                    .bind(today_veh)
+                    .bind(d["exp_vi"].as_str().unwrap_or(""))
+                    .bind(d["exp_ja"].as_str().unwrap_or(""))
+                    .bind(d["exp_en"].as_str().unwrap_or(""))
+                    .execute(&state.db)
+                    .await?;
+
+                    sqlx::query("DELETE FROM driver_leave_periods WHERE driver_id = ?")
+                        .bind(did)
+                        .execute(&state.db)
+                        .await?;
+                    if let Some(lvs) = d["leaves"].as_array() {
+                        for lv in lvs {
+                            let lid = lv["id"]
+                                .as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| format!("LV-{}", Uuid::new_v4()));
+                            sqlx::query(
+                                "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            )
+                            .bind(&lid)
+                            .bind(did)
+                            .bind(lv["from"].as_str().unwrap_or(&state.demo_today))
+                            .bind(lv["to"].as_str().unwrap_or(&state.demo_today))
+                            .bind(lv["session"].as_str().unwrap_or("all").to_uppercase())
+                            .bind(lv["type"].as_str().unwrap_or("annual").to_uppercase())
+                            .bind(lv["note"].as_str().unwrap_or(""))
+                            .execute(&state.db)
+                            .await?;
+                        }
+                    }
+                }
+                let keep_dids: Vec<String> = arr
+                    .iter()
+                    .filter_map(|d| d["id"].as_str().map(String::from))
+                    .collect();
+                let existing_dids: Vec<(String, String)> =
+                    sqlx::query_as("SELECT id, account_id FROM driver_profiles")
+                        .fetch_all(&state.db)
+                        .await?;
+                for (edid, eaid) in existing_dids {
+                    if !keep_dids.contains(&edid) {
+                        sqlx::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
+                            .bind(&edid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
+                            .bind(&edid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
+                            .bind(&edid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
+                            .bind(&edid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM driver_profiles WHERE id = ?")
+                            .bind(&edid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+                            .bind(&eaid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM accounts WHERE id = ?")
+                            .bind(&eaid)
+                            .execute(&state.db)
+                            .await?;
+                    }
+                }
+            }
+        }
+        "customerProfiles" => {
+            if let Some(arr) = items.as_array() {
+                let mut keep_cpids = Vec::new();
+                for cp in arr {
+                    let id = cp["id"].as_str().unwrap_or("");
+                    let code = cp["code"].as_str().unwrap_or("");
+                    if id.is_empty() || code.is_empty() {
+                        continue;
+                    }
+                    keep_cpids.push(id.to_string());
+                    let ptype = if cp["type"].as_str() == Some("individual") {
+                        "INDIVIDUAL"
+                    } else {
+                        "CORP"
+                    };
+                    sqlx::query(
+                        "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            code = excluded.code, name = excluded.name, contact_info = excluded.contact_info,
+                            address = excluded.address, general_note = excluded.general_note,
+                            driver_notes_vi = excluded.driver_notes_vi, driver_notes_ja = excluded.driver_notes_ja, driver_notes_en = excluded.driver_notes_en",
+                    )
+                    .bind(id)
+                    .bind(ptype)
+                    .bind(code)
+                    .bind(cp["name"].as_str().unwrap_or(""))
+                    .bind(cp["contact"].as_str().unwrap_or(""))
+                    .bind(cp["address"].as_str().unwrap_or(""))
+                    .bind(cp["note"].as_str().unwrap_or(""))
+                    .bind(cp["driverNotes_vi"].as_str().unwrap_or(""))
+                    .bind(cp["driverNotes_ja"].as_str().unwrap_or(""))
+                    .bind(cp["driverNotes_en"].as_str().unwrap_or(""))
+                    .execute(&state.db)
+                    .await?;
+                }
+                let existing_cpids: Vec<String> =
+                    sqlx::query_scalar("SELECT id FROM customer_profiles")
+                        .fetch_all(&state.db)
+                        .await?;
+                for ecpid in existing_cpids {
+                    if !keep_cpids.contains(&ecpid) {
+                        sqlx::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+                            .bind(&ecpid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+                            .bind(&ecpid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
+                            .bind(&ecpid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM contracts WHERE customer_profile_id = ?")
+                            .bind(&ecpid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM customer_profiles WHERE id = ?")
+                            .bind(&ecpid)
+                            .execute(&state.db)
+                            .await?;
+                    }
+                }
+            }
+        }
+        "users" => {
+            if let Some(arr) = items.as_array() {
+                let default_pw = hash_password("Nori@2026")?;
+                for u in arr {
+                    let id = u["id"].as_str().unwrap_or("");
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let role = u["role"].as_str().unwrap_or("R04");
+                    let lid = u["loginId"].as_str().filter(|s| !s.trim().is_empty());
+                    let br_id = resolve_br(u["branch"].as_str().unwrap_or("HN"));
+                    let comp_code = u["companyCode"].as_str().unwrap_or("");
+                    let cprof_id: Option<String> = if !comp_code.is_empty() {
+                        sqlx::query_scalar(
+                            "SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?)",
+                        )
+                        .bind(comp_code)
+                        .fetch_optional(&state.db)
+                        .await?
+                    } else {
+                        None
+                    };
+                    let pw_hash = if let Some(raw_pw) = u["password"].as_str().filter(|s| !s.is_empty()) {
+                        hash_password(raw_pw).unwrap_or_else(|_| default_pw.clone())
+                    } else {
+                        sqlx::query_scalar::<_, String>("SELECT password_hash FROM accounts WHERE id = ?")
+                            .bind(id)
+                            .fetch_optional(&state.db)
+                            .await?
+                            .unwrap_or_else(|| default_pw.clone())
+                    };
+                    let st = u["status"].as_str().unwrap_or("active").to_uppercase();
+
+                    sqlx::query(
+                        "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id, dept_vi, dept_ja, dept_en, status)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            role = excluded.role, login_id = excluded.login_id, phone = excluded.phone, email = excluded.email,
+                            password_hash = excluded.password_hash, full_name = excluded.full_name, branch_id = excluded.branch_id,
+                            customer_profile_id = excluded.customer_profile_id, dept_vi = excluded.dept_vi, status = excluded.status",
+                    )
+                    .bind(id)
+                    .bind(role)
+                    .bind(lid)
+                    .bind(u["phone"].as_str().unwrap_or(""))
+                    .bind(u["email"].as_str().unwrap_or(""))
+                    .bind(&pw_hash)
+                    .bind(u["name"].as_str().unwrap_or(""))
+                    .bind(&br_id)
+                    .bind(&cprof_id)
+                    .bind(u["dept_vi"].as_str().unwrap_or(""))
+                    .bind(u["dept_ja"].as_str().unwrap_or(""))
+                    .bind(u["dept_en"].as_str().unwrap_or(""))
+                    .bind(&st)
+                    .execute(&state.db)
+                    .await?;
+                }
+                let keep_uids: Vec<String> = arr
+                    .iter()
+                    .filter_map(|u| u["id"].as_str().map(String::from))
+                    .collect();
+                let existing_uids: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05')",
+                )
+                .fetch_all(&state.db)
+                .await?;
+                for euid in existing_uids {
+                    if !keep_uids.contains(&euid) {
+                        sqlx::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
+                            .bind(&euid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
+                            .bind(&euid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
+                            .bind(&euid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+                            .bind(&euid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM accounts WHERE id = ?")
+                            .bind(&euid)
+                            .execute(&state.db)
+                            .await?;
+                    }
+                }
+            }
+        }
+        "customers" => {
+            if let Some(arr) = items.as_array() {
+                let mut keep_cids = Vec::new();
+                for c in arr {
+                    let id = c["id"].as_str().unwrap_or("");
+                    if id.is_empty() {
+                        continue;
+                    }
+                    keep_cids.push(id.to_string());
+                    let code = c["code"].as_str().unwrap_or("");
+                    let cprof_id: Option<String> = if let Some(pid) = c["cusProfileId"].as_str().filter(|s| !s.is_empty()) {
+                        Some(pid.to_string())
+                    } else {
+                        sqlx::query_scalar("SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?)")
+                            .bind(code)
+                            .fetch_optional(&state.db)
+                            .await?
+                    };
+                    let Some(cprof_id) = cprof_id else { continue };
+                    let model = c["model"].as_str().unwrap_or("fixed").to_uppercase();
+                    let wdays = c["weekdays"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
+                        .unwrap_or_else(|| "mon,tue,wed,thu,fri".to_string());
+                    let pdrv = c["pairDriver"].as_str().filter(|s| !s.is_empty());
+                    let pveh: Option<String> = if let Some(pv) = c["pairVehicle"].as_str().filter(|s| !s.is_empty()) {
+                        Some(pv.to_string())
+                    } else if let Some(did) = pdrv {
+                        sqlx::query_scalar("SELECT default_vehicle_id FROM driver_profiles WHERE id = ?")
+                            .bind(did)
+                            .fetch_optional(&state.db)
+                            .await?
+                            .flatten()
+                    } else {
+                        None
+                    };
+
+                    sqlx::query(
+                        "INSERT INTO contracts (id, customer_profile_id, name, rental_model, start_date, end_date, auto_renew, operating_weekdays_csv, fixed_start_time, fixed_end_time, fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, approver_account_id, paired_driver_id, paired_vehicle_id, daily_km_limit, excess_km_rate_vnd, contract_note)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            customer_profile_id = excluded.customer_profile_id, name = excluded.name, rental_model = excluded.rental_model,
+                            start_date = excluded.start_date, end_date = excluded.end_date, auto_renew = excluded.auto_renew,
+                            operating_weekdays_csv = excluded.operating_weekdays_csv, fixed_start_time = excluded.fixed_start_time,
+                            fixed_end_time = excluded.fixed_end_time, paired_driver_id = excluded.paired_driver_id,
+                            paired_vehicle_id = excluded.paired_vehicle_id, daily_km_limit = excluded.daily_km_limit,
+                            excess_km_rate_vnd = excluded.excess_km_rate_vnd, contract_note = excluded.contract_note",
+                    )
+                    .bind(id)
+                    .bind(&cprof_id)
+                    .bind(c["name"].as_str().unwrap_or(""))
+                    .bind(&model)
+                    .bind(c["contractStart"].as_str().unwrap_or(""))
+                    .bind(c["contractEnd"].as_str().unwrap_or(""))
+                    .bind(if c["autoRenew"].as_bool().unwrap_or(false) { 1 } else { 0 })
+                    .bind(&wdays)
+                    .bind(c["fixedStart"].as_str().unwrap_or("07:30"))
+                    .bind(c["fixedEnd"].as_str().unwrap_or("17:30"))
+                    .bind(c["fixedSchedule_vi"].as_str().unwrap_or(""))
+                    .bind(c["fixedSchedule_ja"].as_str().unwrap_or(""))
+                    .bind(c["fixedSchedule_en"].as_str().unwrap_or(""))
+                    .bind(c["approverId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(pdrv)
+                    .bind(&pveh)
+                    .bind(c["limitKm"].as_i64().unwrap_or(100))
+                    .bind(c["overRate"].as_i64().unwrap_or(12000))
+                    .bind(c["contractNote"].as_str().unwrap_or(""))
+                    .execute(&state.db)
+                    .await?;
+                }
+                let existing_cids: Vec<String> =
+                    sqlx::query_scalar("SELECT id FROM contracts")
+                        .fetch_all(&state.db)
+                        .await?;
+                for ecid in existing_cids {
+                    if !keep_cids.contains(&ecid) {
+                        sqlx::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
+                            .bind(&ecid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
+                            .bind(&ecid)
+                            .execute(&state.db)
+                            .await?;
+                        sqlx::query("DELETE FROM contracts WHERE id = ?")
+                            .bind(&ecid)
+                            .execute(&state.db)
+                            .await?;
+                    }
+                }
+            }
+        }
+        "bookings" => {
+            if let Some(arr) = items.as_array() {
+                let mut keep_bids = Vec::new();
+                for b in arr {
+                    let id = b["id"].as_str().unwrap_or("");
+                    let bno = b["bookingNo"].as_str().unwrap_or("");
+                    if id.is_empty() || bno.is_empty() {
+                        continue;
+                    }
+                    keep_bids.push(id.to_string());
+                    let br_id = resolve_br(b["branch"].as_str().unwrap_or("HN"));
+                    let rtype = match b["type"].as_str().unwrap_or("spot") {
+                        "fixed" => "FIXED",
+                        "shared" => "SHARED",
+                        _ => "SPOT",
+                    };
+                    let st = match b["status"].as_str().unwrap_or("confirmed") {
+                        "draft" | "unassigned" => "DRAFT",
+                        "pending_corp" => "PENDING_CORP",
+                        "need_sub" => "NEED_SUB",
+                        "sub_assigned" => "SUB_ASSIGNED",
+                        "rejected" => "REJECTED",
+                        "cancelled" => "CANCELLED",
+                        _ => "CONFIRMED",
+                    };
+                    let color = match b["colorState"].as_str().unwrap_or("green") {
+                        "yellow" => "YELLOW",
+                        "keep" => "KEEP",
+                        _ => "GREEN",
+                    };
+                    let tstep = b["tripStep"].as_str().unwrap_or("waiting").to_uppercase();
+                    let ptype = b["paymentType"].as_str().unwrap_or("invoice").to_uppercase();
+
+                    sqlx::query(
+                        "INSERT INTO bookings (
+                            id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                            rental_type, is_walk_in, passenger_name, guest_phone, guest_email,
+                            dept_name, start_date, end_date, start_time, end_time, requested_seats,
+                            driver_id, vehicle_id, color_state, status, trip_step,
+                            payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en,
+                            maps_url, mail_sent, from_customer_request, gps_service_km
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            branch_id = excluded.branch_id, passenger_name = excluded.passenger_name,
+                            start_date = excluded.start_date, end_date = excluded.end_date,
+                            start_time = excluded.start_time, end_time = excluded.end_time,
+                            driver_id = excluded.driver_id, vehicle_id = excluded.vehicle_id,
+                            color_state = excluded.color_state, status = excluded.status, trip_step = excluded.trip_step,
+                            payment_type = excluded.payment_type, cash_amount_vnd = excluded.cash_amount_vnd,
+                            flight_info = excluded.flight_info, route_vi = excluded.route_vi,
+                            maps_url = excluded.maps_url, mail_sent = excluded.mail_sent,
+                            gps_service_km = excluded.gps_service_km",
+                    )
+                    .bind(id)
+                    .bind(bno)
+                    .bind(&br_id)
+                    .bind(b["cusId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(b["cusProfileId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(b["userId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(rtype)
+                    .bind(if b["isWalkIn"].as_bool().unwrap_or(false) { 1 } else { 0 })
+                    .bind(b["passenger"].as_str().unwrap_or(""))
+                    .bind(b["guestPhone"].as_str().unwrap_or(""))
+                    .bind(b["guestEmail"].as_str().unwrap_or(""))
+                    .bind(b["dept_vi"].as_str().unwrap_or(""))
+                    .bind(b["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(b["endDate"].as_str().unwrap_or(&state.demo_today))
+                    .bind(b["start"].as_str().unwrap_or("08:00"))
+                    .bind(b["end"].as_str().unwrap_or("17:00"))
+                    .bind(b["reqCarSeats"].as_i64().unwrap_or(7))
+                    .bind(b["driverId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(b["vehicleId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(color)
+                    .bind(st)
+                    .bind(&tstep)
+                    .bind(&ptype)
+                    .bind(b["cashAmount"].as_i64().unwrap_or(0))
+                    .bind(b["flightInfo"].as_str().unwrap_or(""))
+                    .bind(b["route_vi"].as_str().unwrap_or(""))
+                    .bind(b["route_ja"].as_str().unwrap_or(""))
+                    .bind(b["route_en"].as_str().unwrap_or(""))
+                    .bind(b["mapsUrl"].as_str().unwrap_or(""))
+                    .bind(if b["mailSent"].as_bool().unwrap_or(false) { 1 } else { 0 })
+                    .bind(if b["fromCustomerRequest"].as_bool().unwrap_or(false) { 1 } else { 0 })
+                    .bind(b["kmToday"].as_f64().unwrap_or(0.0))
+                    .execute(&state.db)
+                    .await?;
+                }
+                let existing_bids: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT id, status FROM bookings WHERE status != 'CANCELLED'",
+                )
+                .fetch_all(&state.db)
+                .await?;
+                for (ebid, est) in existing_bids {
+                    if !keep_bids.contains(&ebid) {
+                        if est == "DRAFT" {
+                            sqlx::query("DELETE FROM bookings WHERE id = ?")
+                                .bind(&ebid)
+                                .execute(&state.db)
+                                .await?;
+                        } else {
+                            sqlx::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
+                                .bind(&ebid)
+                                .execute(&state.db)
+                                .await?;
+                        }
+                    }
+                }
+            }
+        }
+        "mileageLogs" => {
+            if let Some(arr) = items.as_array() {
+                for m in arr {
+                    let id = m["id"].as_str().unwrap_or("");
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let gps_km = m["gpsKm"].as_f64().unwrap_or(0.0);
+                    let limit = m["limitKm"].as_i64().unwrap_or(100);
+                    let rate = m["overRate"].as_i64().unwrap_or(15000);
+                    let excess = (gps_km - limit as f64).max(0.0);
+                    let fee = (excess * rate as f64).round() as i64;
+                    sqlx::query(
+                        "INSERT INTO daily_mileage_settlements (id, service_date, vehicle_id, driver_id, contract_id, gps_km, adjust_reason, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            gps_km = excluded.gps_km, adjust_reason = excluded.adjust_reason,
+                            excess_km = excluded.excess_km, excess_fee_vnd = excluded.excess_fee_vnd,
+                            is_settled = excluded.is_settled",
+                    )
+                    .bind(id)
+                    .bind(m["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(m["vehicleId"].as_str().unwrap_or("V01"))
+                    .bind(m["driverId"].as_str().unwrap_or("D01"))
+                    .bind(m["cusId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(gps_km)
+                    .bind(m["adjustNote"].as_str().unwrap_or(""))
+                    .bind(limit)
+                    .bind(rate)
+                    .bind(excess)
+                    .bind(fee)
+                    .bind(if m["settled"].as_bool().unwrap_or(false) { 1 } else { 0 })
+                    .execute(&state.db)
+                    .await?;
+                }
+            }
+        }
+        "monthlyOffPool" => {
+            if let Some(arr) = items.as_array() {
+                sqlx::query("DELETE FROM monthly_off_schedules")
+                    .execute(&state.db)
+                    .await?;
+                for m in arr {
+                    let id = m["id"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("MO-{}", Uuid::new_v4()));
+                    let vid = m["vehicleId"].as_str().unwrap_or("");
+                    if vid.is_empty() {
+                        continue;
+                    }
+                    sqlx::query(
+                        "INSERT OR REPLACE INTO monthly_off_schedules (id, vehicle_id, driver_id, off_date, note_vi, note_ja, note_en)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&id)
+                    .bind(vid)
+                    .bind(m["driverId"].as_str().filter(|s| !s.is_empty()))
+                    .bind(m["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(m["note_vi"].as_str().unwrap_or(""))
+                    .bind(m["note_ja"].as_str().unwrap_or(""))
+                    .bind(m["note_en"].as_str().unwrap_or(""))
+                    .execute(&state.db)
+                    .await?;
+                }
+            }
+        }
+        "chatMessages" => {
+            if let Some(arr) = items.as_array() {
+                for cm in arr {
+                    let id = cm["id"].as_str().unwrap_or("");
+                    let room_id = cm["roomId"].as_str().unwrap_or("");
+                    if id.is_empty() || room_id.is_empty() {
+                        continue;
+                    }
+                    let olang = cm["origLang"].as_str().unwrap_or("vi");
+                    let otext = cm[olang]
+                        .as_str()
+                        .or_else(|| cm["vi"].as_str())
+                        .unwrap_or("");
+                    let srole = cm["sender"].as_str().unwrap_or("admin").to_uppercase();
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO chat_messages (id, room_id, sender_role, sender_name, orig_lang, orig_text, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(id)
+                    .bind(room_id)
+                    .bind(&srole)
+                    .bind(&srole)
+                    .bind(olang)
+                    .bind(otext)
+                    .bind(cm["time"].as_str().unwrap_or("08:00"))
+                    .execute(&state.db)
+                    .await?;
+
+                    for l in ["vi", "ja", "en"] {
+                        if let Some(txt) = cm[l].as_str() {
+                            sqlx::query(
+                                "INSERT OR REPLACE INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?)",
+                            )
+                            .bind(id)
+                            .bind(l)
+                            .bind(txt)
+                            .execute(&state.db)
+                            .await?;
+                        }
+                    }
+                }
+            }
+        }
+        "memberRequests" => {
+            if let Some(arr) = items.as_array() {
+                for mr in arr {
+                    let id = mr["id"].as_str().unwrap_or("");
+                    if id.is_empty() {
+                        continue;
+                    }
+                    let ccode = mr["companyCode"].as_str().unwrap_or("SAKURA-VN");
+                    let cprof_id: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM customer_profiles WHERE UPPER(code) = UPPER(?) LIMIT 1",
+                    )
+                    .bind(ccode)
+                    .fetch_optional(&state.db)
+                    .await?;
+                    let Some(cprof_id) = cprof_id else { continue };
+                    let phone = mr["phone"].as_str().unwrap_or("");
+                    let acc_id: Option<String> =
+                        sqlx::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
+                            .bind(phone)
+                            .fetch_optional(&state.db)
+                            .await?;
+                    let st = mr["status"].as_str().unwrap_or("pending").to_uppercase();
+                    sqlx::query(
+                        "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
+                         VALUES (?, ?, ?, UPPER(?), ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET status = excluded.status, dept_vi = excluded.dept_vi",
+                    )
+                    .bind(id)
+                    .bind(&cprof_id)
+                    .bind(&acc_id)
+                    .bind(ccode)
+                    .bind(mr["name"].as_str().unwrap_or(""))
+                    .bind(phone)
+                    .bind(mr["email"].as_str().unwrap_or(""))
+                    .bind(mr["dept_vi"].as_str().unwrap_or(""))
+                    .bind(&st)
+                    .execute(&state.db)
+                    .await?;
+                }
+            }
+        }
+        "subReminders" => {
+            if let Some(arr) = items.as_array() {
+                sqlx::query("DELETE FROM sub_reminders")
+                    .execute(&state.db)
+                    .await?;
+                for sr in arr {
+                    let id = sr["id"]
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("REM-{}", Uuid::new_v4()));
+                    let bid = sr["bookingId"].as_str().unwrap_or("");
+                    if bid.is_empty() {
+                        continue;
+                    }
+                    sqlx::query(
+                        "INSERT OR REPLACE INTO sub_reminders (id, booking_id, booking_no, passenger, service_date, start_time, end_time, sent_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&id)
+                    .bind(bid)
+                    .bind(sr["bookingNo"].as_str().unwrap_or(bid))
+                    .bind(sr["passenger"].as_str().unwrap_or(""))
+                    .bind(sr["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(sr["start"].as_str().unwrap_or(""))
+                    .bind(sr["end"].as_str().unwrap_or(""))
+                    .bind(sr["sentAt"].as_str().unwrap_or(""))
+                    .execute(&state.db)
+                    .await?;
+                }
+            }
+        }
+        "notifReadIds" => {
+            if let Some(arr) = items.as_array() {
+                if arr.is_empty() {
+                    sqlx::query("UPDATE web_notifications SET is_read = 0")
+                        .execute(&state.db)
+                        .await?;
+                } else {
+                    for val in arr {
+                        let Some(nid) = val.as_str().filter(|s| !s.trim().is_empty()) else {
+                            continue;
+                        };
+                        let updated = sqlx::query(
+                            "UPDATE web_notifications SET is_read = 1 WHERE id = ? OR ref_key = ?",
+                        )
+                        .bind(nid)
+                        .bind(nid)
+                        .execute(&state.db)
+                        .await?
+                        .rows_affected();
+                        if updated == 0 {
+                            sqlx::query(
+                                "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, is_read, ref_key)
+                                 VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, 1, ?)",
+                            )
+                            .bind(nid)
+                            .bind(nid)
+                            .bind(nid)
+                            .bind(nid)
+                            .bind(nid)
+                            .execute(&state.db)
+                            .await?;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: collection.clone(),
+    });
+
+    Ok(api_ok(json!({ "synced": collection })))
+}
+
+async fn delete_branch(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE branches SET status = 'INACTIVE' WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "branches".to_string(),
+    });
+    Ok(api_ok_msg("MSG-WEB-S05", json!({ "id": id })))
+}
+
+async fn delete_vehicle(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM vehicles WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn delete_driver(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    let acc_id: Option<String> =
+        sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    sqlx::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM driver_profiles WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    if let Some(aid) = acc_id {
+        sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+            .bind(&aid)
+            .execute(&state.db)
+            .await?;
+        sqlx::query("DELETE FROM accounts WHERE id = ?")
+            .bind(aid)
+            .execute(&state.db)
+            .await?;
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn delete_customer(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM contracts WHERE customer_profile_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM customer_profiles WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customerProfiles".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn delete_contract(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE bookings SET contract_id = NULL WHERE contract_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE daily_mileage_settlements SET contract_id = NULL WHERE contract_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM contracts WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customers".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn delete_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE contracts SET approver_account_id = NULL WHERE approver_account_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE chat_rooms SET customer_account_id = NULL WHERE customer_account_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE chat_messages SET sender_account_id = NULL WHERE sender_account_id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("DELETE FROM accounts WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "users".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}

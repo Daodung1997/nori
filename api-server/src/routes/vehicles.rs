@@ -1,0 +1,565 @@
+use axum::{
+    extract::{Path, Query, State},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    auth_guard::AuthUser,
+    domain::validation::{resolve_branch_id, suggested_min_license, validate_date_range},
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    state::{AppState, WsEvent},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/vehicles", get(list_vehicles).post(create_vehicle))
+        .route("/vehicles/{id}", get(get_vehicle).put(update_vehicle))
+        .route("/vehicles/{id}/maintenance", post(add_maintenance))
+        .route(
+            "/vehicles/{id}/maintenance/{maint_id}",
+            delete(remove_maintenance),
+        )
+        .route("/vehicles/{id}/warmup", post(schedule_warmup))
+}
+
+#[derive(Deserialize)]
+pub struct VehicleQuery {
+    pub branch: Option<String>,
+    pub branch_id: Option<String>,
+    pub status: Option<String>, // ready | maint | idle | spare
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct MaintPeriodItem {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub maint_kind: String,
+    pub maint_type: String,
+    pub from: String,
+    pub to: String,
+    pub note: String,
+}
+
+#[derive(Serialize)]
+pub struct VehicleItemDto {
+    pub id: String,
+    pub branch: String,
+    pub branch_id: String,
+    pub plate: String,
+    pub plate_no: String,
+    pub model: String,
+    pub model_name: String,
+    pub seats: i64,
+    #[serde(rename = "minLicense")]
+    pub min_license: String,
+    pub color_vi: String,
+    pub color_ja: String,
+    pub color_en: String,
+    pub odo: i64,
+    pub current_odo_km: i64,
+    #[serde(rename = "idleDays")]
+    pub idle_days: i64,
+    pub needs_warmup: bool,
+    pub paired_driver_id: Option<String>,
+    pub paired_driver_name: Option<String>,
+    pub paired_driver_phone: Option<String>,
+    pub active_maint: Option<MaintPeriodItem>,
+    pub next_maint: Option<MaintPeriodItem>,
+    #[serde(rename = "maintPeriods")]
+    pub maint_periods: Vec<MaintPeriodItem>,
+}
+
+fn norm_maint_kind(raw: &str) -> String {
+    match raw.to_uppercase().as_str() {
+        "REGISTRY" => "Registry".to_string(),
+        "REPAINT" => "Repaint".to_string(),
+        _ => "Repair".to_string(),
+    }
+}
+
+async fn hydrate_vehicle_item(
+    state: &AppState,
+    r: sqlx::sqlite::SqliteRow,
+    idle_threshold: i64,
+) -> Result<VehicleItemDto, ApiError> {
+    let vid: String = r.get("id");
+    let today = &state.demo_today;
+
+    let maints: Vec<MaintPeriodItem> = sqlx::query(
+        "SELECT id, maint_type, from_date, to_date, note
+         FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
+    )
+    .bind(&vid)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|m| {
+        let mt: String = m.get("maint_type");
+        MaintPeriodItem {
+            id: m.get("id"),
+            maint_kind: norm_maint_kind(&mt),
+            maint_type: mt,
+            from: m.get("from_date"),
+            to: m.get("to_date"),
+            note: m.get("note"),
+        }
+    })
+    .collect();
+
+    let active_maint = maints
+        .iter()
+        .find(|m| today.as_str() >= m.from.as_str() && today.as_str() <= m.to.as_str())
+        .cloned();
+    let next_maint = maints
+        .iter()
+        .find(|m| m.to.as_str() >= today.as_str())
+        .cloned();
+
+    let plate: String = r.get("plate_no");
+    let model: String = r.get("model_name");
+    let odo: i64 = r.get("current_odo_km");
+    let idle_days: i64 = r.get("idle_days");
+
+    Ok(VehicleItemDto {
+        id: vid,
+        branch: r.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+        branch_id: r.get("branch_id"),
+        plate: plate.clone(),
+        plate_no: plate,
+        model: model.clone(),
+        model_name: model,
+        seats: r.get("seats"),
+        min_license: r.get("min_license"),
+        color_vi: r.get("color_vi"),
+        color_ja: r.get("color_ja"),
+        color_en: r.get("color_en"),
+        odo,
+        current_odo_km: odo,
+        idle_days,
+        needs_warmup: idle_days >= idle_threshold && active_maint.is_none(),
+        paired_driver_id: r.get("paired_driver_id"),
+        paired_driver_name: r.get("paired_driver_name"),
+        paired_driver_phone: r.get("paired_driver_phone"),
+        active_maint,
+        next_maint,
+        maint_periods: maints,
+    })
+}
+
+async fn list_vehicles(
+    State(state): State<AppState>,
+    Query(query): Query<VehicleQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let idle_threshold: i64 = sqlx::query_scalar::<_, String>(
+        "SELECT config_value FROM system_configs WHERE config_key = 'vehicle_idle_threshold_days'",
+    )
+    .fetch_optional(&state.db)
+    .await?
+    .and_then(|s| s.parse().ok())
+    .unwrap_or(5);
+
+    let br_filter = query
+        .branch
+        .or(query.branch_id)
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    let st_filter = query.status.unwrap_or_default().trim().to_lowercase();
+    let kw = query.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+    let today = &state.demo_today;
+
+    let where_sql = "
+        FROM vehicles v
+        LEFT JOIN branches b ON b.id = v.branch_id
+        LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
+        LEFT JOIN accounts a ON a.id = d.account_id
+        WHERE (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
+          AND (? = ''
+               OR LOWER(v.plate_no) LIKE ?
+               OR LOWER(v.model_name) LIKE ?
+               OR LOWER(COALESCE(a.full_name, '')) LIKE ?)
+          AND (
+               ? = ''
+               OR (? = 'ready' AND NOT EXISTS (
+                   SELECT 1 FROM vehicle_maintenance_periods mp
+                   WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
+               ))
+               OR (? = 'maint' AND EXISTS (
+                   SELECT 1 FROM vehicle_maintenance_periods mp
+                   WHERE mp.vehicle_id = v.id AND mp.to_date >= ?
+               ))
+               OR (? = 'idle' AND v.idle_days >= ?)
+               OR (? = 'spare' AND d.id IS NULL)
+          )
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&st_filter)
+        .bind(idle_threshold)
+        .bind(&st_filter)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT v.*, b.code AS branch_code,
+                d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
+         {}
+         GROUP BY v.id
+         ORDER BY v.id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&st_filter)
+    .bind(idle_threshold)
+    .bind(&st_filter)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(hydrate_vehicle_item(&state, r, idle_threshold).await?);
+    }
+
+    // Separate lightweight query for top Idle Alert Banner on SCR_WEB_006
+    let idle_rows = sqlx::query(
+        "SELECT v.id, v.plate_no, v.model_name, v.idle_days
+         FROM vehicles v
+         WHERE v.idle_days >= ?
+           AND NOT EXISTS (
+               SELECT 1 FROM vehicle_maintenance_periods mp
+               WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
+           )
+         ORDER BY v.idle_days DESC",
+    )
+    .bind(idle_threshold)
+    .bind(today)
+    .fetch_all(&state.db)
+    .await?;
+
+    let idle_vehicles: Vec<serde_json::Value> = idle_rows
+        .into_iter()
+        .map(|ir| {
+            serde_json::json!({
+                "id": ir.get::<String, _>("id"),
+                "plate": ir.get::<String, _>("plate_no"),
+                "model": ir.get::<String, _>("model_name"),
+                "idleDays": ir.get::<i64, _>("idle_days"),
+            })
+        })
+        .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "idle_vehicles": idle_vehicles
+    })))
+}
+
+async fn get_vehicle(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<VehicleItemDto>>, ApiError> {
+    let row = sqlx::query(
+        "SELECT v.*, b.code AS branch_code,
+                d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
+         FROM vehicles v
+         LEFT JOIN branches b ON b.id = v.branch_id
+         LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
+         LEFT JOIN accounts a ON a.id = d.account_id
+         WHERE v.id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+
+    Ok(api_ok(hydrate_vehicle_item(&state, row, 5).await?))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertVehicleReq {
+    pub branch_id: String,
+    pub plate_no: String,
+    pub model_name: String,
+    pub seats: i64,
+    pub min_license: Option<String>,
+    pub color_vi: Option<String>,
+    pub current_odo_km: Option<i64>,
+}
+
+async fn create_vehicle(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpsertVehicleReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let plate = req.plate_no.trim().to_uppercase();
+    if plate.is_empty() || req.model_name.trim().is_empty() || req.seats <= 0 {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    let dup: Option<String> =
+        sqlx::query_scalar("SELECT id FROM vehicles WHERE UPPER(plate_no) = ? LIMIT 1")
+            .bind(&plate)
+            .fetch_optional(&state.db)
+            .await?;
+    if dup.is_some() {
+        return Err(ApiError::conflict("MSG-WEB-E03", "Duplicate plate_no"));
+    }
+
+    let min_lic = req
+        .min_license
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_uppercase())
+        .unwrap_or_else(|| suggested_min_license(req.seats).to_string());
+    let color = req.color_vi.as_deref().unwrap_or("");
+    let id = format!("V-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
+
+    sqlx::query(
+        "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, last_active_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&branch_id)
+    .bind(&plate)
+    .bind(req.model_name.trim())
+    .bind(req.seats)
+    .bind(&min_lic)
+    .bind(color)
+    .bind(color)
+    .bind(color)
+    .bind(req.current_odo_km.unwrap_or(0))
+    .bind(&state.demo_today)
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "id": id, "plate_no": plate, "min_license": min_lic }),
+    ))
+}
+
+async fn update_vehicle(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertVehicleReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let plate = req.plate_no.trim().to_uppercase();
+    let dup: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM vehicles WHERE UPPER(plate_no) = ? AND id != ? LIMIT 1",
+    )
+    .bind(&plate)
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?;
+    if dup.is_some() {
+        return Err(ApiError::conflict("MSG-WEB-E03", "Duplicate plate_no"));
+    }
+
+    let min_lic = req
+        .min_license
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_uppercase())
+        .unwrap_or_else(|| suggested_min_license(req.seats).to_string());
+    let color = req.color_vi.as_deref().unwrap_or("");
+    let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
+
+    sqlx::query(
+        "UPDATE vehicles
+         SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
+             color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?
+         WHERE id = ?",
+    )
+    .bind(&branch_id)
+    .bind(&plate)
+    .bind(req.model_name.trim())
+    .bind(req.seats)
+    .bind(&min_lic)
+    .bind(color)
+    .bind(color)
+    .bind(color)
+    .bind(req.current_odo_km.unwrap_or(0))
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct AddMaintReq {
+    pub maint_type: String,
+    pub from_date: String,
+    pub to_date: String,
+    pub note: Option<String>,
+}
+
+async fn add_maintenance(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(vehicle_id): Path<String>,
+    Json(req): Json<AddMaintReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    validate_date_range(&req.from_date, &req.to_date)?;
+    let mtype = match req.maint_type.trim().to_uppercase().as_str() {
+        "REGISTRY" => "REGISTRY",
+        "REPAINT" => "REPAINT",
+        _ => "REPAIR",
+    };
+
+    let id = format!("MNT-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&vehicle_id)
+    .bind(mtype)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .bind(req.note.as_deref().unwrap_or(""))
+    .execute(&state.db)
+    .await?;
+
+    let affected = sqlx::query(
+        "UPDATE bookings
+         SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
+         WHERE vehicle_id = ?
+           AND status = 'CONFIRMED'
+           AND NOT (end_date < ? OR start_date > ?)",
+    )
+    .bind(&vehicle_id)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "maintenance_id": id,
+            "affected_bookings_flagged_need_sub": affected
+        }),
+    ))
+}
+
+async fn remove_maintenance(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((vehicle_id, maint_id)): Path<(String, String)>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("DELETE FROM vehicle_maintenance_periods WHERE id = ? AND vehicle_id = ?")
+        .bind(&maint_id)
+        .bind(&vehicle_id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "deleted": maint_id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ScheduleWarmupReq {
+    pub scheduled_date: String,
+    pub note: Option<String>,
+}
+
+async fn schedule_warmup(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(vehicle_id): Path<String>,
+    Json(req): Json<ScheduleWarmupReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let id = format!("WRM-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO vehicle_warmup_schedules (id, vehicle_id, scheduled_date, created_by_account_id, note)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&vehicle_id)
+    .bind(req.scheduled_date.trim())
+    .bind(&auth.0.sub)
+    .bind(req.note.as_deref().unwrap_or("Nổ máy bảo quản ắc-quy 15 phút tại bãi"))
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query("UPDATE vehicles SET idle_days = 0, last_active_date = ? WHERE id = ?")
+        .bind(req.scheduled_date.trim())
+        .bind(&vehicle_id)
+        .execute(&state.db)
+        .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "warmup_id": id, "vehicle_id": vehicle_id }),
+    ))
+}

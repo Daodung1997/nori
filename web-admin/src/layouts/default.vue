@@ -1,0 +1,43 @@
+<template>
+  <div class="min-h-screen flex flex-col">
+    <NoriWebHeader v-if="authReady" />
+    <div v-if="authReady" class="flex-1">
+      <slot />
+    </div>
+    <NoriToastContainer />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
+import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
+import { getAuthToken, restoreAuthSession } from '~/lib/noriApi'
+
+const route = useRoute()
+const router = useRouter()
+const authReady = ref(false)
+
+function checkGuard(): void {
+  if (!import.meta.client) return
+  restoreAuthSession()
+  if (!getAuthToken()) {
+    authReady.value = false
+    void router.replace('/login')
+    return
+  }
+  authReady.value = true
+}
+
+onMounted(() => {
+  checkGuard()
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    checkGuard()
+  }
+)
+</script>

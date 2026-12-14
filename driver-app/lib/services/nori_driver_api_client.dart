@@ -1,0 +1,361 @@
+import 'dart:async';
+import 'dart:convert';
+
+import '../repositories/driver_repository.dart';
+import 'nori_transport.dart';
+
+class DriverApiResult<T> {
+  const DriverApiResult({
+    required this.statusCode,
+    required this.ok,
+    this.code,
+    this.data,
+  });
+
+  final int statusCode;
+  final bool ok;
+  final String? code;
+  final T? data;
+}
+
+/// Pure-Dart REST + WebSocket client connecting Driver App (iOS & Android)
+/// to the Rust Axum API server (`http://localhost:8088/api/v1`).
+/// Falls back cleanly to offline mode when unreachable or during `flutter test`.
+class NoriDriverApiClient {
+  NoriDriverApiClient({String? baseUrl})
+      : _configuredBaseUrl = baseUrl ??
+            const String.fromEnvironment(
+              'NORI_API_BASE',
+              defaultValue: 'http://localhost:8088/api/v1',
+            );
+
+  final String _configuredBaseUrl;
+  String? _resolvedBaseUrl;
+  String? authToken;
+  String? lastOtpPreview;
+  bool isOnline = false;
+
+  NoriWsSubscription? _ws;
+  Timer? _reconnectTimer;
+  bool _disposed = false;
+  int _suppressWsUntilMs = 0;
+
+  static bool get isTestEnv => isFlutterTestEnv;
+
+  String get activeBaseUrl =>
+      resolveWebAwareBaseUrl(_resolvedBaseUrl ?? _configuredBaseUrl);
+
+  void markLocalMutation() {
+    _suppressWsUntilMs = DateTime.now().millisecondsSinceEpoch + 900;
+  }
+
+  Future<DriverApiResult<Map<String, dynamic>>> requestJson(
+    String path, {
+    String method = 'GET',
+    Object? body,
+    Duration timeout = const Duration(milliseconds: 2800),
+  }) async {
+    if (isTestEnv || _disposed) {
+      return const DriverApiResult(statusCode: 0, ok: false);
+    }
+
+    final candidates = <String>[activeBaseUrl];
+    if (_resolvedBaseUrl == null &&
+        isAndroidPlatform &&
+        activeBaseUrl.contains('localhost')) {
+      candidates.add(activeBaseUrl.replaceFirst('localhost', '10.0.2.2'));
+    }
+
+    for (final base in candidates) {
+      try {
+        final uri = Uri.parse('$base$path');
+        final headers = <String, String>{
+          'Accept': 'application/json',
+        };
+        if (authToken != null && authToken!.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $authToken';
+        }
+        String? encodedBody;
+        if (body != null) {
+          encodedBody = jsonEncode(body);
+          headers['Content-Type'] = 'application/json; charset=utf-8';
+        }
+        final resp = await transportHttpRequest(
+          method: method,
+          uri: uri,
+          headers: headers,
+          body: encodedBody,
+          timeout: timeout,
+        );
+        _resolvedBaseUrl = base;
+        isOnline = true;
+
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map<String, dynamic>) {
+          final ok = decoded['ok'] == true;
+          final code = decoded['code']?.toString();
+          final dataField = decoded['data'];
+          return DriverApiResult<Map<String, dynamic>>(
+            statusCode: resp.statusCode,
+            ok: ok,
+            code: code,
+            data: dataField is Map<String, dynamic>
+                ? dataField
+                : <String, dynamic>{'value': dataField},
+          );
+        }
+      } catch (_) {
+        // try next candidate
+      }
+    }
+
+    isOnline = false;
+    return const DriverApiResult(statusCode: 0, ok: false);
+  }
+
+  Future<DriverSeedSnapshot?> fetchBootstrapSnapshot() async {
+    final res = await requestJson('/bootstrap');
+    if (res.ok && res.data != null) {
+      return DriverSeedSnapshot.fromBootstrapJson(res.data!);
+    }
+    return null;
+  }
+
+  Future<DriverSeedSnapshot?> resetDemoRemote() async {
+    markLocalMutation();
+    final res = await requestJson('/demo/reset', method: 'POST');
+    if (res.ok && res.data != null) {
+      return DriverSeedSnapshot.fromBootstrapJson(res.data!);
+    }
+    return null;
+  }
+
+  Future<DriverApiResult<Map<String, dynamic>>> loginDriver({
+    required String identifier,
+    String? password,
+    bool useFaceId = false,
+  }) async {
+    final res = await requestJson(
+      '/auth/driver/login',
+      method: 'POST',
+      body: {
+        'identifier': identifier,
+        'password': ?password,
+        'use_face_id': useFaceId,
+      },
+    );
+    if (res.ok && res.data != null) {
+      final tok = res.data!['token']?.toString();
+      if (tok != null && tok.isNotEmpty) {
+        authToken = tok;
+      }
+    }
+    return res;
+  }
+
+  Future<DriverApiResult<Map<String, dynamic>>> requestOtp({
+    required String email,
+    String purpose = 'RESET_PW',
+    String uiLang = 'vi',
+  }) async {
+    final res = await requestJson(
+      '/auth/otp/request',
+      method: 'POST',
+      body: {
+        'email': email,
+        'purpose': purpose,
+        'ui_lang': uiLang,
+      },
+    );
+    if (res.ok && res.data != null) {
+      final preview = res.data!['otp_preview']?.toString();
+      if (preview != null && preview.isNotEmpty) {
+        lastOtpPreview = preview;
+      }
+    }
+    return res;
+  }
+
+  Future<DriverApiResult<Map<String, dynamic>>> resetPassword({
+    required String email,
+    required String otpCode,
+    required String newPassword,
+    required String confirmPassword,
+    String purpose = 'RESET_PW',
+  }) {
+    markLocalMutation();
+    return requestJson(
+      '/auth/password/reset',
+      method: 'POST',
+      body: {
+        'email': email,
+        'otp_code': otpCode,
+        'new_password': newPassword,
+        'confirm_password': confirmPassword,
+        'purpose': purpose,
+      },
+    );
+  }
+
+  Future<void> updateSettings({
+    String? uiLang,
+    bool? faceIdEnabled,
+  }) async {
+    if (authToken == null) return;
+    await requestJson(
+      '/auth/settings',
+      method: 'PATCH',
+      body: {
+        'ui_lang': ?uiLang,
+        'face_id_enabled': ?faceIdEnabled,
+      },
+    );
+  }
+
+  Future<Map<String, String>?> validateUnique({
+    String? email,
+    String? phone,
+    String? excludeDriverId,
+  }) async {
+    final res = await requestJson(
+      '/validate/unique',
+      method: 'POST',
+      body: {
+        'email': ?email,
+        'phone': ?phone,
+        'exclude_driver_id': ?excludeDriverId,
+      },
+      timeout: const Duration(milliseconds: 2000),
+    );
+    if (res.ok && res.data != null) {
+      final rawErrs = res.data!['errors'];
+      if (rawErrs is Map) {
+        return rawErrs.map(
+          (k, v) => MapEntry(k.toString(), v.toString()),
+        );
+      }
+    }
+    return null;
+  }
+
+  Future<bool> advanceTripStepRemote({
+    required String bookingId,
+    required String nextStepUpper,
+    required double gpsServiceKm,
+  }) async {
+    markLocalMutation();
+    if (authToken != null) {
+      final res = await requestJson(
+        '/driver/trips/${Uri.encodeComponent(bookingId)}/step',
+        method: 'POST',
+        body: {
+          'next_step': nextStepUpper,
+          'gps_service_km': gpsServiceKm,
+        },
+      );
+      return res.ok;
+    }
+    return false;
+  }
+
+  Future<bool> pushGpsTelemetryRemote({
+    required String vehicleId,
+    required double lat,
+    required double lng,
+    double speedKmh = 42.0,
+  }) async {
+    if (authToken == null || vehicleId.isEmpty) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/gps',
+      method: 'POST',
+      body: {
+        'vehicle_id': vehicleId,
+        'lat': lat,
+        'lng': lng,
+        'speed_kmh': speedKmh,
+      },
+    );
+    return res.ok;
+  }
+
+  Future<bool> sendChatMessageRemote({
+    required String roomId,
+    required String text,
+    required String origLang,
+  }) async {
+    if (authToken == null) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/chat/rooms/${Uri.encodeComponent(roomId)}/messages',
+      method: 'POST',
+      body: {
+        'text': text,
+        'orig_lang': origLang,
+      },
+    );
+    return res.ok;
+  }
+
+  Future<void> syncCollection(
+    String collection,
+    List<Map<String, dynamic>> items,
+  ) async {
+    markLocalMutation();
+    await requestJson(
+      '/sync/$collection',
+      method: 'PUT',
+      body: items,
+    );
+  }
+
+  void connectRealtimeWs(void Function() onExternalChange) {
+    if (isTestEnv || _disposed || _ws != null) return;
+    final wsUrl =
+        '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat';
+    transportConnectWs(
+      wsUrl,
+      timeout: const Duration(milliseconds: 2500),
+      onMessage: (raw) {
+        if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs) {
+          return;
+        }
+        try {
+          final parsed = jsonDecode(raw);
+          if (parsed is Map && parsed['event'] != null) {
+            onExternalChange();
+          }
+        } catch (_) {}
+      },
+      onDisconnected: () {
+        _ws = null;
+        _scheduleReconnect(onExternalChange);
+      },
+    ).then((sub) {
+      if (_disposed) {
+        sub.close();
+        return;
+      }
+      _ws = sub;
+      isOnline = true;
+    }).catchError((_) {
+      _ws = null;
+      _scheduleReconnect(onExternalChange);
+    });
+  }
+
+  void _scheduleReconnect(void Function() onExternalChange) {
+    if (isTestEnv || _disposed) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 6), () {
+      if (!_disposed) connectRealtimeWs(onExternalChange);
+    });
+  }
+
+  void dispose() {
+    _disposed = true;
+    _reconnectTimer?.cancel();
+    _ws?.close();
+    _ws = null;
+  }
+}

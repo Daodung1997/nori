@@ -1,0 +1,149 @@
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Serialize;
+
+use crate::messages::{lookup_message, LocalizedText};
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub detail: Option<String>,
+}
+
+impl ApiError {
+    pub fn bad_request(code: &'static str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            detail: None,
+        }
+    }
+
+    pub fn bad_request_detail(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn conflict(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn unauthorized(code: &'static str) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code,
+            detail: None,
+        }
+    }
+
+    pub fn forbidden(code: &'static str) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code,
+            detail: None,
+        }
+    }
+
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "MSG-COM-E01",
+            detail: Some(detail.into()),
+        }
+    }
+
+    pub fn internal(err: impl std::fmt::Display) -> Self {
+        tracing::error!("Internal API error: {}", err);
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "MSG-SYS-ERR",
+            detail: Some(err.to_string()),
+        }
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(err: sqlx::Error) -> Self {
+        let msg = err.to_string();
+        if msg.contains("accounts.phone") {
+            return Self::conflict("MSG-WEB-E04", "Duplicate phone across accounts");
+        }
+        if msg.contains("accounts.email") {
+            return Self::conflict("MSG-WEB-E06", "Duplicate email across accounts");
+        }
+        if msg.contains("accounts.login_id") {
+            return Self::conflict("MSG-WEB-E07", "Duplicate login_id");
+        }
+        if msg.contains("vehicles.plate_no") {
+            return Self::conflict("MSG-WEB-E03", "Duplicate plate_no");
+        }
+        if msg.contains("branches.code") {
+            return Self::conflict("MSG-WEB-E08", "Duplicate branch code");
+        }
+        Self::internal(err)
+    }
+}
+
+#[derive(Serialize)]
+pub struct ErrorEnvelope {
+    pub ok: bool,
+    pub code: &'static str,
+    pub msg_type: &'static str,
+    pub message: LocalizedText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let spec = lookup_message(self.code);
+        let body = ErrorEnvelope {
+            ok: false,
+            code: spec.code,
+            msg_type: spec.msg_type,
+            message: spec.text,
+            detail: self.detail,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}
+
+#[derive(Serialize)]
+pub struct SuccessEnvelope<T: Serialize> {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<LocalizedText>,
+    pub data: T,
+}
+
+pub fn api_ok<T: Serialize>(data: T) -> Json<SuccessEnvelope<T>> {
+    Json(SuccessEnvelope {
+        ok: true,
+        code: None,
+        message: None,
+        data,
+    })
+}
+
+pub fn api_ok_msg<T: Serialize>(code: &'static str, data: T) -> Json<SuccessEnvelope<T>> {
+    let spec = lookup_message(code);
+    Json(SuccessEnvelope {
+        ok: true,
+        code: Some(spec.code),
+        message: Some(spec.text),
+        data,
+    })
+}

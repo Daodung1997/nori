@@ -1,0 +1,866 @@
+use axum::{
+    extract::{Path, Query, State},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::{Duration, NaiveDate};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    auth_guard::AuthUser,
+    domain::validation::{
+        dates_between, ensure_driver_license, next_booking_no, parse_date, resolve_branch_id,
+        validate_date_range, weekday_code,
+    },
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    state::{AppState, WsEvent},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/contracts", get(list_contracts).post(create_contract))
+        .route("/contracts/form-options", get(get_contract_form_options))
+        .route("/contracts/{id}", get(get_contract).put(update_contract))
+        .route("/contracts/{id}/clone", post(clone_contract))
+        .route(
+            "/contracts/{id}/generate-monthly-bookings",
+            post(generate_monthly_bookings),
+        )
+}
+
+#[derive(Deserialize)]
+pub struct ContractListQuery {
+    pub profile_type: Option<String>, // corp | individual
+    pub rental_model: Option<String>, // fixed | shared | spot
+    pub status: Option<String>,       // active | expiring | expired | spot
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct AssignedUserMini {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct ContractDto {
+    pub id: String,
+    pub customer_profile_id: String,
+    pub customer_code: String,
+    pub customer_name: String,
+    pub customer_type: String,
+    pub name: String,
+    pub model: String,
+    pub rental_model: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state_code: String,
+    pub days_remaining: Option<i64>,
+    pub operating_weekdays: Vec<String>,
+    pub fixed_start_time: String,
+    pub fixed_end_time: String,
+    pub target_dept: String,
+    pub approver_account_id: Option<String>,
+    pub approver_name: Option<String>,
+    pub paired_driver_id: Option<String>,
+    pub paired_driver_name: Option<String>,
+    pub paired_vehicle_id: Option<String>,
+    pub paired_vehicle_plate: Option<String>,
+    pub km_calc_mode: String,
+    pub daily_km_limit: i64,
+    pub monthly_km_limit: i64,
+    pub excess_km_rate_vnd: i64,
+    pub contract_note: String,
+    pub assigned_account_ids: Vec<String>,
+    pub assigned_users: Vec<AssignedUserMini>,
+    pub active_staff_count: i64,
+}
+
+async fn hydrate_contract(
+    state: &AppState,
+    r: sqlx::sqlite::SqliteRow,
+    today: NaiveDate,
+) -> Result<ContractDto, ApiError> {
+    let cid: String = r.get("id");
+    let rmodel: String = r.get("rental_model");
+    let sdate: String = r.get("start_date");
+    let edate: String = r.get("end_date");
+    let cprof_id: String = r.get("customer_profile_id");
+
+    let (state_code, days_rem) = if rmodel.eq_ignore_ascii_case("SPOT") {
+        ("spot".to_string(), None)
+    } else if let Ok(sd) = parse_date(&sdate) {
+        if today < sd {
+            ("upcoming".to_string(), None)
+        } else if let Ok(ed) = parse_date(&edate) {
+            let diff = (ed - today).num_days();
+            if diff < 0 {
+                ("expired".to_string(), Some(diff))
+            } else if diff <= 30 {
+                ("expiring".to_string(), Some(diff))
+            } else {
+                ("active".to_string(), Some(diff))
+            }
+        } else {
+            ("active".to_string(), None)
+        }
+    } else {
+        ("active".to_string(), None)
+    };
+
+    let assigned_rows = sqlx::query(
+        "SELECT a.id, a.full_name FROM contract_assigned_accounts ca
+         JOIN accounts a ON a.id = ca.account_id
+         WHERE ca.contract_id = ?",
+    )
+    .bind(&cid)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut assigned_ids = Vec::new();
+    let mut assigned_users = Vec::new();
+    for ar in assigned_rows {
+        let uid: String = ar.get("id");
+        let uname: String = ar.get("full_name");
+        assigned_ids.push(uid.clone());
+        assigned_users.push(AssignedUserMini { id: uid, name: uname });
+    }
+
+    let active_staff_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts WHERE customer_profile_id = ? AND status = 'ACTIVE'",
+    )
+    .bind(&cprof_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    let weekdays: Vec<String> = r
+        .get::<String, _>("operating_weekdays_csv")
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let ptype: String = r.get("customer_profile_type");
+    let ctype = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
+
+    Ok(ContractDto {
+        id: cid,
+        customer_profile_id: cprof_id,
+        customer_code: r.get("customer_code"),
+        customer_name: r.get("customer_name"),
+        customer_type: ctype,
+        name: r.get("name"),
+        model: rmodel.to_lowercase(),
+        rental_model: rmodel,
+        start_date: sdate,
+        end_date: edate,
+        state_code,
+        days_remaining: days_rem,
+        operating_weekdays: weekdays,
+        fixed_start_time: r.get("fixed_start_time"),
+        fixed_end_time: r.get("fixed_end_time"),
+        target_dept: r.get("target_dept"),
+        approver_account_id: r.get("approver_account_id"),
+        approver_name: r.get("approver_name"),
+        paired_driver_id: r.get("paired_driver_id"),
+        paired_driver_name: r.get("paired_driver_name"),
+        paired_vehicle_id: r.get("paired_vehicle_id"),
+        paired_vehicle_plate: r.get("paired_vehicle_plate"),
+        km_calc_mode: r.get("km_calc_mode"),
+        daily_km_limit: r.get("daily_km_limit"),
+        monthly_km_limit: r.get("monthly_km_limit"),
+        excess_km_rate_vnd: r.get("excess_km_rate_vnd"),
+        contract_note: r.get("contract_note"),
+        assigned_account_ids: assigned_ids,
+        assigned_users,
+        active_staff_count,
+    })
+}
+
+async fn list_contracts(
+    State(state): State<AppState>,
+    Query(q): Query<ContractListQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+        NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
+    });
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let plus_30_str = (today + Duration::days(30)).format("%Y-%m-%d").to_string();
+
+    let ptype_filter = match q.profile_type.as_deref().unwrap_or("").trim().to_lowercase().as_str() {
+        "corp" => "CORP".to_string(),
+        "individual" => "INDIVIDUAL".to_string(),
+        _ => String::new(),
+    };
+    let model_filter = q.rental_model.unwrap_or_default().trim().to_uppercase();
+    let st_filter = q.status.unwrap_or_default().trim().to_lowercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+
+    let where_sql = "
+        FROM contracts ct
+        JOIN customer_profiles c ON c.id = ct.customer_profile_id
+        LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+        LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+        LEFT JOIN accounts da ON da.id = dp.account_id
+        LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
+        WHERE (? = '' OR c.profile_type = ?)
+          AND (? = '' OR UPPER(ct.rental_model) = ?)
+          AND (
+              ? = ''
+              OR (? = 'spot' AND UPPER(ct.rental_model) = 'SPOT')
+              OR (? = 'expired' AND UPPER(ct.rental_model) != 'SPOT' AND ct.end_date != '' AND ct.end_date < ?)
+              OR (? = 'expiring' AND UPPER(ct.rental_model) != 'SPOT' AND ct.end_date >= ? AND ct.end_date <= ?)
+              OR (? = 'active' AND UPPER(ct.rental_model) != 'SPOT' AND (ct.end_date = '' OR ct.end_date > ?))
+          )
+          AND (
+              ? = ''
+              OR LOWER(ct.id) LIKE ?
+              OR LOWER(ct.name) LIKE ?
+              OR LOWER(c.code) LIKE ?
+              OR LOWER(c.name) LIKE ?
+              OR LOWER(COALESCE(v.plate_no, '')) LIKE ?
+              OR LOWER(COALESCE(da.full_name, '')) LIKE ?
+          )
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&ptype_filter)
+        .bind(&ptype_filter)
+        .bind(&model_filter)
+        .bind(&model_filter)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(&today_str)
+        .bind(&st_filter)
+        .bind(&today_str)
+        .bind(&plus_30_str)
+        .bind(&st_filter)
+        .bind(&plus_30_str)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
+                v.plate_no AS paired_vehicle_plate,
+                da.full_name AS paired_driver_name,
+                ap.full_name AS approver_name
+         {}
+         ORDER BY ct.id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&ptype_filter)
+    .bind(&ptype_filter)
+    .bind(&model_filter)
+    .bind(&model_filter)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(&today_str)
+    .bind(&st_filter)
+    .bind(&today_str)
+    .bind(&plus_30_str)
+    .bind(&st_filter)
+    .bind(&plus_30_str)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(hydrate_contract(&state, r, today).await?);
+    }
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    })))
+}
+
+async fn get_contract(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<ContractDto>>, ApiError> {
+    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+        NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
+    });
+    let r = sqlx::query(
+        "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
+                v.plate_no AS paired_vehicle_plate,
+                da.full_name AS paired_driver_name,
+                ap.full_name AS approver_name
+         FROM contracts ct
+         JOIN customer_profiles c ON c.id = ct.customer_profile_id
+         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
+         WHERE ct.id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+
+    Ok(api_ok(hydrate_contract(&state, r, today).await?))
+}
+
+/// Lightweight form options endpoint exclusively for SCR_WEB_011 Contract Create/Edit Form
+async fn get_contract_form_options(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+
+    let profiles: Vec<serde_json::Value> = sqlx::query(
+        "SELECT c.id, c.code, c.name, c.profile_type,
+                (SELECT a.id FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
+         FROM customer_profiles c ORDER BY c.code ASC",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        let pt: String = r.get("profile_type");
+        serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "code": r.get::<String, _>("code"),
+            "name": r.get::<String, _>("name"),
+            "type": if pt == "INDIVIDUAL" { "individual" } else { "corp" },
+            "primaryUserId": r.get::<Option<String>, _>("primary_user_id").unwrap_or_default(),
+        })
+    })
+    .collect();
+
+    let drivers: Vec<serde_json::Value> = sqlx::query(
+        "SELECT d.id, d.license_class, d.default_vehicle_id, a.full_name,
+                v.plate_no, v.model_name
+         FROM driver_profiles d
+         JOIN accounts a ON a.id = d.account_id
+         LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+         ORDER BY d.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "name": r.get::<String, _>("full_name"),
+            "license": r.get::<String, _>("license_class"),
+            "defaultVeh": r.get::<Option<String>, _>("default_vehicle_id").unwrap_or_default(),
+            "plate": r.get::<Option<String>, _>("plate_no").unwrap_or_default(),
+            "vehicleModel": r.get::<Option<String>, _>("model_name").unwrap_or_default(),
+        })
+    })
+    .collect();
+
+    let users: Vec<serde_json::Value> = sqlx::query(
+        "SELECT a.id, a.role, a.full_name, a.phone, a.dept_vi, a.dept_ja, a.dept_en, COALESCE(c.code, '') AS company_code
+         FROM accounts a
+         LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
+         WHERE a.role IN ('R03', 'R04', 'R05') AND a.status = 'ACTIVE'
+         ORDER BY a.role ASC, a.full_name ASC",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "role": r.get::<String, _>("role"),
+            "name": r.get::<String, _>("full_name"),
+            "phone": r.get::<String, _>("phone"),
+            "dept_vi": r.get::<String, _>("dept_vi"),
+            "dept_ja": r.get::<String, _>("dept_ja"),
+            "dept_en": r.get::<String, _>("dept_en"),
+            "companyCode": r.get::<String, _>("company_code"),
+        })
+    })
+    .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "today": state.demo_today,
+        "profiles": profiles,
+        "drivers": drivers,
+        "users": users
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertContractReq {
+    pub customer_profile_id: String,
+    pub name: String,
+    pub rental_model: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub operating_weekdays: Option<Vec<String>>,
+    pub fixed_start_time: Option<String>,
+    pub fixed_end_time: Option<String>,
+    pub target_dept: Option<String>,
+    pub approver_account_id: Option<String>,
+    pub paired_driver_id: Option<String>,
+    pub paired_vehicle_id: Option<String>,
+    pub km_calc_mode: Option<String>,
+    pub daily_km_limit: Option<i64>,
+    pub monthly_km_limit: Option<i64>,
+    pub excess_km_rate_vnd: Option<i64>,
+    pub contract_note: Option<String>,
+    pub assigned_account_ids: Option<Vec<String>>,
+}
+
+async fn validate_contract_pair(
+    state: &AppState,
+    driver_id: Option<&str>,
+    vehicle_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if let (Some(did), Some(vid)) = (driver_id, vehicle_id) {
+        if !did.is_empty() && !vid.is_empty() {
+            let dcls: Option<String> =
+                sqlx::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
+                    .bind(did)
+                    .fetch_optional(&state.db)
+                    .await?;
+            let vmin: Option<String> =
+                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                    .bind(vid)
+                    .fetch_optional(&state.db)
+                    .await?;
+            if let (Some(d), Some(v)) = (dcls, vmin) {
+                ensure_driver_license(&d, &v)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn create_contract(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpsertContractReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if req.name.trim().is_empty() || req.customer_profile_id.trim().is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    validate_date_range(&req.start_date, &req.end_date)?;
+    validate_contract_pair(
+        &state,
+        req.paired_driver_id.as_deref(),
+        req.paired_vehicle_id.as_deref(),
+    )
+    .await?;
+
+    let id = format!("C-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let model = match req.rental_model.trim().to_uppercase().as_str() {
+        "SHARED" => "SHARED",
+        "SPOT" => "SPOT",
+        _ => "FIXED",
+    };
+    let kmode = match req.km_calc_mode.as_deref() {
+        Some("MONTHLY_POOL") => "MONTHLY_POOL",
+        _ => "DAILY",
+    };
+    let days_csv = req
+        .operating_weekdays
+        .unwrap_or_else(|| {
+            vec![
+                "mon".into(),
+                "tue".into(),
+                "wed".into(),
+                "thu".into(),
+                "fri".into(),
+            ]
+        })
+        .join(",")
+        .to_lowercase();
+
+    sqlx::query(
+        "INSERT INTO contracts (
+            id, customer_profile_id, name, rental_model, start_date, end_date,
+            operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
+            approver_account_id, paired_driver_id, paired_vehicle_id,
+            km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd, contract_note
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&req.customer_profile_id)
+    .bind(req.name.trim())
+    .bind(model)
+    .bind(&req.start_date)
+    .bind(&req.end_date)
+    .bind(&days_csv)
+    .bind(req.fixed_start_time.as_deref().unwrap_or("07:30"))
+    .bind(req.fixed_end_time.as_deref().unwrap_or("17:30"))
+    .bind(req.target_dept.as_deref().unwrap_or(""))
+    .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(req.paired_vehicle_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(kmode)
+    .bind(req.daily_km_limit.unwrap_or(100))
+    .bind(req.monthly_km_limit.unwrap_or(2600))
+    .bind(req.excess_km_rate_vnd.unwrap_or(12000))
+    .bind(req.contract_note.as_deref().unwrap_or(""))
+    .execute(&state.db)
+    .await?;
+
+    if let Some(accs) = req.assigned_account_ids {
+        for aid in accs {
+            sqlx::query(
+                "INSERT OR IGNORE INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?)",
+            )
+            .bind(&id)
+            .bind(aid)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "contract_id": id }),
+    ))
+}
+
+async fn update_contract(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertContractReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    validate_date_range(&req.start_date, &req.end_date)?;
+    validate_contract_pair(
+        &state,
+        req.paired_driver_id.as_deref(),
+        req.paired_vehicle_id.as_deref(),
+    )
+    .await?;
+
+    let model = match req.rental_model.trim().to_uppercase().as_str() {
+        "SHARED" => "SHARED",
+        "SPOT" => "SPOT",
+        _ => "FIXED",
+    };
+
+    let days_csv = req
+        .operating_weekdays
+        .unwrap_or_else(|| {
+            vec![
+                "mon".into(),
+                "tue".into(),
+                "wed".into(),
+                "thu".into(),
+                "fri".into(),
+            ]
+        })
+        .join(",")
+        .to_lowercase();
+
+    sqlx::query(
+        "UPDATE contracts
+         SET customer_profile_id = ?, name = ?, rental_model = ?, start_date = ?, end_date = ?,
+             operating_weekdays_csv = ?, fixed_start_time = ?, fixed_end_time = ?, target_dept = ?,
+             approver_account_id = ?, paired_driver_id = ?, paired_vehicle_id = ?, km_calc_mode = ?,
+             daily_km_limit = ?, monthly_km_limit = ?, excess_km_rate_vnd = ?, contract_note = ?
+         WHERE id = ?",
+    )
+    .bind(&req.customer_profile_id)
+    .bind(req.name.trim())
+    .bind(model)
+    .bind(&req.start_date)
+    .bind(&req.end_date)
+    .bind(&days_csv)
+    .bind(req.fixed_start_time.as_deref().unwrap_or("07:30"))
+    .bind(req.fixed_end_time.as_deref().unwrap_or("17:30"))
+    .bind(req.target_dept.as_deref().unwrap_or(""))
+    .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(req.paired_vehicle_id.as_deref().filter(|s| !s.is_empty()))
+    .bind(req.km_calc_mode.as_deref().unwrap_or("DAILY"))
+    .bind(req.daily_km_limit.unwrap_or(100))
+    .bind(req.monthly_km_limit.unwrap_or(2600))
+    .bind(req.excess_km_rate_vnd.unwrap_or(12000))
+    .bind(req.contract_note.as_deref().unwrap_or(""))
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    if let Some(accs) = req.assigned_account_ids {
+        sqlx::query("DELETE FROM contract_assigned_accounts WHERE contract_id = ?")
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+        for aid in accs {
+            sqlx::query(
+                "INSERT OR IGNORE INTO contract_assigned_accounts (contract_id, account_id) VALUES (?, ?)",
+            )
+            .bind(&id)
+            .bind(aid)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "contract_id": id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CloneContractReq {
+    pub new_name: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub paired_vehicle_id: Option<String>,
+    pub paired_driver_id: Option<String>,
+}
+
+async fn clone_contract(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<CloneContractReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let src = sqlx::query("SELECT * FROM contracts WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Source contract not found"))?;
+
+    let new_id = format!("C-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let src_name: String = src.get("name");
+    let new_name = req
+        .new_name
+        .unwrap_or_else(|| format!("{} (Bản sao)", src_name));
+    let sd = req.start_date.unwrap_or_else(|| src.get("start_date"));
+    let ed = req.end_date.unwrap_or_else(|| src.get("end_date"));
+    validate_date_range(&sd, &ed)?;
+
+    sqlx::query(
+        "INSERT INTO contracts (
+            id, customer_profile_id, name, rental_model, start_date, end_date,
+            operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
+            approver_account_id, paired_driver_id, paired_vehicle_id,
+            km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd, contract_note
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&new_id)
+    .bind(src.get::<String, _>("customer_profile_id"))
+    .bind(&new_name)
+    .bind(src.get::<String, _>("rental_model"))
+    .bind(&sd)
+    .bind(&ed)
+    .bind(src.get::<String, _>("operating_weekdays_csv"))
+    .bind(src.get::<String, _>("fixed_start_time"))
+    .bind(src.get::<String, _>("fixed_end_time"))
+    .bind(src.get::<String, _>("target_dept"))
+    .bind(src.get::<Option<String>, _>("approver_account_id"))
+    .bind(req.paired_driver_id)
+    .bind(req.paired_vehicle_id)
+    .bind(src.get::<String, _>("km_calc_mode"))
+    .bind(src.get::<i64, _>("daily_km_limit"))
+    .bind(src.get::<i64, _>("monthly_km_limit"))
+    .bind(src.get::<i64, _>("excess_km_rate_vnd"))
+    .bind(src.get::<String, _>("contract_note"))
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-WEB-S08",
+        serde_json::json!({ "cloned_from": id, "contract_id": new_id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct GenerateMonthlyReq {
+    pub year_month: String,
+    pub route_vi: Option<String>,
+}
+
+async fn generate_monthly_bookings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(contract_id): Path<String>,
+    Json(req): Json<GenerateMonthlyReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let ct = sqlx::query(
+        "SELECT ct.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+                v.branch_id AS vehicle_branch_id, v.seats AS vehicle_seats
+         FROM contracts ct
+         JOIN customer_profiles c ON c.id = ct.customer_profile_id
+         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+         WHERE ct.id = ?",
+    )
+    .bind(&contract_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+
+    let parts: Vec<&str> = req.year_month.trim().split('-').collect();
+    if parts.len() != 2 {
+        return Err(ApiError::bad_request_detail("MSG-COM-E01", "Expected YYYY-MM"));
+    }
+    let year: i32 = parts[0].parse().map_err(|_| ApiError::bad_request("MSG-COM-E01"))?;
+    let month: u32 = parts[1].parse().map_err(|_| ApiError::bad_request("MSG-COM-E01"))?;
+    let month_start =
+        NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(|| ApiError::bad_request("MSG-COM-E01"))?;
+    let next_month = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    }
+    .ok_or_else(|| ApiError::bad_request("MSG-COM-E01"))?;
+    let month_end = next_month.pred_opt().unwrap_or(month_start);
+
+    let ct_start = parse_date(&ct.get::<String, _>("start_date"))?;
+    let ct_end = parse_date(&ct.get::<String, _>("end_date"))?;
+
+    let eff_start = month_start.max(ct_start);
+    let eff_end = month_end.min(ct_end);
+    if eff_end < eff_start {
+        return Err(ApiError::bad_request("MSG-CUS-E02"));
+    }
+
+    let days_csv: String = ct.get("operating_weekdays_csv");
+    let allowed: Vec<String> = days_csv
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let branch_id = match ct.get::<Option<String>, _>("vehicle_branch_id") {
+        Some(bid) => bid,
+        None => resolve_branch_id(&state.db, None).await?,
+    };
+    let seats = ct.get::<Option<i64>, _>("vehicle_seats").unwrap_or(7);
+    let vid: Option<String> = ct.get("paired_vehicle_id");
+    let did: Option<String> = ct.get("paired_driver_id");
+    let st_time: String = ct.get("fixed_start_time");
+    let et_time: String = ct.get("fixed_end_time");
+    let cprof_id: String = ct.get("customer_profile_id");
+    let cname: String = ct.get("customer_name");
+    let cphone: String = ct.get("customer_phone");
+    let cemail: String = ct.get("customer_email");
+    let rmodel: String = ct.get("rental_model");
+    let route = req
+        .route_vi
+        .unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
+
+    let mut generated_nos = Vec::new();
+    for day in dates_between(eff_start, eff_end) {
+        if !allowed.is_empty() && !allowed.iter().any(|w| w == weekday_code(day)) {
+            continue;
+        }
+        let day_str = day.format("%Y-%m-%d").to_string();
+
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM bookings WHERE contract_id = ? AND start_date = ? AND status != 'CANCELLED' LIMIT 1",
+        )
+        .bind(&contract_id)
+        .bind(&day_str)
+        .fetch_optional(&state.db)
+        .await?;
+        if exists.is_some() {
+            continue;
+        }
+
+        let bno = next_booking_no(&state.db, "CT", &day_str).await?;
+        let bid = format!("BK-{}", Uuid::new_v4());
+        let color = if vid.is_some() && did.is_some() {
+            "GREEN"
+        } else {
+            "YELLOW"
+        };
+
+        sqlx::query(
+            "INSERT INTO bookings (
+                id, booking_no, branch_id, contract_id, customer_profile_id,
+                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                start_date, end_date, start_time, end_time, requested_seats,
+                driver_id, vehicle_id, color_state, status, trip_step, payment_type,
+                route_vi, route_ja, route_en
+             ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'vi', ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', 'WAITING', 'INVOICE', ?, ?, ?)",
+        )
+        .bind(&bid)
+        .bind(&bno)
+        .bind(&branch_id)
+        .bind(&contract_id)
+        .bind(&cprof_id)
+        .bind(&rmodel)
+        .bind(&cname)
+        .bind(&cphone)
+        .bind(&cemail)
+        .bind(&day_str)
+        .bind(&day_str)
+        .bind(&st_time)
+        .bind(&et_time)
+        .bind(seats)
+        .bind(&did)
+        .bind(&vid)
+        .bind(color)
+        .bind(&route)
+        .bind(&route)
+        .bind(&route)
+        .execute(&state.db)
+        .await?;
+
+        generated_nos.push(bno);
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-WEB-S07",
+        serde_json::json!({
+            "contract_id": contract_id,
+            "generated_count": generated_nos.len(),
+            "booking_nos": generated_nos
+        }),
+    ))
+}

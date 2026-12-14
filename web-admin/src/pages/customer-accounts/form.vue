@@ -1,0 +1,535 @@
+<template>
+  <main class="nr-page narrow">
+    <div class="page-head">
+      <div>
+        <h1 data-testid="lbl_cus_user_form_title">
+          {{ curUserId ? bi('✏️ Sửa Tài khoản Khách hàng', '✏️ 顧客アカウント編集', '✏️ Edit Customer Account') : bi('🪪 Tạo Tài khoản Khách hàng', '🪪 顧客アカウント登録', '🪪 Create Customer Account') }}
+        </h1>
+      </div>
+      <div class="spacer" />
+      <NuxtLink class="btn" data-testid="lnk_back_cus_users" :to="backUrl">
+        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+      </NuxtLink>
+    </div>
+
+    <div class="card card-pad flex flex-col gap-4">
+      <div class="font-extrabold text-[14.5px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2">
+        {{ bi('Thông tin tài khoản', 'アカウント情報', 'Account Details') }}
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label class="req">{{ bi('Vai trò khách hàng', '顧客ロール・権限', 'Customer Role') }}</label>
+          <select v-model="form.role" class="input" data-testid="sel_cus_user_role">
+            <option value="R03">{{ bi('Quản lý doanh nghiệp', '法人管理者', 'Corporate Manager') }}</option>
+            <option value="R04">{{ bi('Nhân viên doanh nghiệp', '法人社員', 'Corporate Staff') }}</option>
+            <option value="R05">{{ bi('Khách hàng cá nhân', '個人顧客', 'Individual Customer') }}</option>
+          </select>
+        </div>
+
+        <div v-if="!isInd" class="field">
+          <label class="req">{{ bi('Mã công ty khách hàng', '企業コード', 'Customer Company Code') }}</label>
+          <input
+            v-model="form.companyCode"
+            class="input"
+            :class="{ invalid: Boolean(err('companyCode')) }"
+            data-testid="inp_cus_user_company"
+            list="dlCompanyCodes"
+            placeholder="SAKURA-VN"
+            maxlength="30"
+            @input="onCusUserUniqueInput('companyCode')"
+            @blur="touch('companyCode')"
+          >
+          <datalist id="dlCompanyCodes">
+            <option v-for="cp in corpCompanies" :key="cp.id" :value="cp.code">
+              {{ cp.name }}
+            </option>
+          </datalist>
+          <div v-if="err('companyCode')" class="field-error">{{ err('companyCode') }}</div>
+        </div>
+
+        <div class="field" :class="{ full: isInd }">
+          <label class="req">{{ bi('Họ và tên', '氏名', 'Full Name') }}</label>
+          <input
+            v-model="form.name"
+            class="input"
+            :class="{ invalid: Boolean(err('name')) }"
+            data-testid="inp_cus_user_name"
+            :placeholder="bi('Nhập họ và tên', '氏名を入力', 'Enter full name')"
+            maxlength="100"
+            @input="touch('name')"
+            @blur="touch('name')"
+          >
+          <div v-if="err('name')" class="field-error">{{ err('name') }}</div>
+        </div>
+
+        <div class="field">
+          <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
+          <input
+            v-model="form.phone"
+            class="input"
+            :class="{ invalid: Boolean(err('phone')) }"
+            data-testid="inp_cus_user_phone"
+            placeholder="090xxxxxxx"
+            maxlength="11"
+            @input="onCusUserUniqueInput('phone')"
+            @blur="touch('phone')"
+          >
+          <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
+        </div>
+
+        <div class="field">
+          <label class="req">{{ bi('Email', 'メールアドレス', 'Email') }}</label>
+          <input
+            v-model="form.email"
+            type="email"
+            class="input"
+            :class="{ invalid: Boolean(err('email')) }"
+            data-testid="inp_cus_user_email"
+            placeholder="user@company.vn"
+            maxlength="100"
+            @input="onCusUserUniqueInput('email')"
+            @blur="touch('email')"
+          >
+          <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
+        </div>
+
+        <div v-if="!isInd" class="field">
+          <label>{{ bi('Phòng ban / Chức vụ', '部署・役職', 'Department / Title') }}</label>
+          <input
+            v-model="form.dept"
+            class="input"
+            data-testid="inp_cus_user_dept"
+            :placeholder="bi('VD: Phòng Hành chính / Kinh doanh', '例: 総務部・営業部', 'e.g. Admin / Sales Dept')"
+            maxlength="100"
+          >
+        </div>
+
+        <template v-if="isInd">
+          <div class="field full">
+            <label>{{ bi('Địa chỉ', '住所', 'Address') }}</label>
+            <input
+              v-model="form.address"
+              class="input"
+              data-testid="inp_cus_user_address"
+              :placeholder="bi('VD: KCN Thăng Long, Hà Nội', '例: ハノイ・タンロン工業団地', 'e.g. Thang Long IP, Hanoi')"
+              maxlength="255"
+            >
+          </div>
+          <div class="field full">
+            <label>{{ bi('Ghi chú', '備考', 'Notes') }}</label>
+            <textarea
+              v-model="form.note"
+              class="input"
+              data-testid="txa_cus_user_note"
+              rows="2"
+              :placeholder="bi('Nhập ghi chú về khách hàng (nếu có)...', '顧客に関する備考を入力（任意）...', 'Enter customer notes (optional)...')"
+              maxlength="500"
+            />
+          </div>
+          <div class="field full">
+            <label>{{ bi('📌 Ghi chú phục vụ cho tài xế', '📌 運転手向け注意事項', '📌 Service Notes for Driver') }}</label>
+            <textarea
+              v-model="form.driverNotes"
+              class="input"
+              data-testid="txa_cus_user_driver_notes"
+              rows="3"
+              :placeholder="bi('VD: Không mở nhạc, điều hòa 25°C, đón cổng B...', '例: 音楽オフ・エアコン25℃・Bゲート迎え...', 'e.g. No music, AC 25°C, Gate B pickup...')"
+              maxlength="500"
+            />
+          </div>
+        </template>
+      </div>
+
+      <div v-if="isInd && !curUserId" class="pt-3.5 border-t border-dashed border-[var(--nr-border)]">
+        <label class="flex items-center gap-2 cursor-pointer text-[13.5px] font-extrabold text-[#1E3A8A] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2.5 rounded-lg">
+          <input v-model="form.autoContract" type="checkbox" data-testid="chk_cu_auto_contract" class="w-4 h-4 accent-[var(--nr-primary)]">
+          <span>{{ bi('📄 Tạo kèm Hợp đồng thuê xe', '📄 初回契約を同時作成', '📄 Also create Rental Contract') }}</span>
+        </label>
+        <div v-if="form.autoContract" class="form-grid mt-3 bg-[#F8FAFC] border border-[var(--nr-border)] rounded-[10px] p-3.5">
+          <div class="field">
+            <label class="req">{{ bi('Mô hình thuê', '契約形態', 'Rental Model') }}</label>
+            <select v-model="form.conModel" class="input" data-testid="sel_cu_con_model">
+              <option value="fixed">{{ bi('Thuê tháng · Xe riêng cố định', '月極・専属固定', 'Monthly · Dedicated Car') }}</option>
+              <option value="spot">{{ bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental') }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>{{ bi('Định mức Km / ngày', '基本距離上限 (km)', 'Daily Km Limit') }}</label>
+            <input v-model.number="form.conLimit" type="number" class="input" data-testid="inp_cu_con_limit">
+          </div>
+          <template v-if="form.conModel !== 'spot'">
+            <div class="field">
+              <label class="req">{{ bi('Ngày bắt đầu HĐ', '契約開始日', 'Contract Start Date') }}</label>
+              <input v-model="form.conStart" type="date" class="input" data-testid="inp_cu_con_start">
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Ngày kết thúc HĐ', '契約終了日', 'Contract End Date') }}</label>
+              <input v-model="form.conEnd" type="date" class="input" data-testid="inp_cu_con_end">
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Giờ đón cố định', '固定開始時刻', 'Fixed Start Time') }}</label>
+              <input v-model="form.conFixedStart" type="time" class="input" data-testid="inp_cu_fixed_start">
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time') }}</label>
+              <input v-model="form.conFixedEnd" type="time" class="input" data-testid="inp_cu_fixed_end">
+            </div>
+            <div class="field full">
+              <label class="req">{{ bi('Các ngày chạy cố định trong tuần', '運行曜日（複数選択可）', 'Operating Weekdays (Select Days)') }}</label>
+              <div class="flex gap-1.5 flex-wrap p-2 bg-white border border-[var(--nr-border)] rounded-lg" data-testid="grp_cu_weekdays">
+                <label
+                  v-for="wd in WEEKDAYS_META"
+                  :key="wd.key"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 border border-[#CBD5E1] rounded-full bg-white cursor-pointer text-xs font-bold"
+                >
+                  <input v-model="form.conWeekdays" type="checkbox" :value="wd.key" class="accent-[var(--nr-primary)]">
+                  <span>{{ bi(wd.vi, wd.ja, wd.en) }}</span>
+                </label>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
+        <NuxtLink class="btn btn-lg" data-testid="btn_cancel_cus_user" :to="backUrl">
+          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+        </NuxtLink>
+        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_cus_user" @click="saveCusUser">
+          {{ bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
+        </button>
+      </div>
+    </div>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import type { UserRole } from '~/types/nori'
+import { useNori } from '~/composables/useNori'
+import { useFormValidation } from '~/composables/useFormValidation'
+import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+
+interface CorpOptionDto {
+  id: string
+  code: string
+  name: string
+}
+
+interface LoadedCustomerAccountDto {
+  id: string
+  role: UserRole
+  full_name: string
+  phone: string
+  email: string
+  customer_profile_id?: string | null
+  customer_code: string
+  dept_vi: string
+  address: string
+  general_note: string
+  driver_notes_vi: string
+}
+
+const route = useRoute()
+const router = useRouter()
+const {
+  TODAY,
+  WEEKDAYS_META,
+  lang,
+  bi,
+  msgText,
+  toast
+} = useNori()
+
+const curUserId = computed(() => String(route.query.id || '').trim() || null)
+const presetCode = computed(() => String(route.query.code || '').trim().toUpperCase())
+const fromDetail = computed(() => route.query.back === 'detail')
+
+const corpCompanies = ref<CorpOptionDto[]>([])
+const loadedAccount = ref<LoadedCustomerAccountDto | null>(null)
+
+const form = reactive({
+  role: 'R03' as UserRole,
+  companyCode: 'SAKURA-VN',
+  name: '',
+  phone: '',
+  email: '',
+  dept: '',
+  address: '',
+  note: '',
+  driverNotes: '',
+  autoContract: false,
+  conModel: 'fixed' as 'fixed' | 'spot',
+  conLimit: 100,
+  conStart: '2026-12-07',
+  conEnd: '2027-12-07',
+  conFixedStart: '07:30',
+  conFixedEnd: '17:30',
+  conWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri'] as string[]
+})
+
+const isInd = computed(() => form.role === 'R05')
+
+const backUrl = computed(() => {
+  if (fromDetail.value) {
+    const cc = (form.companyCode || presetCode.value || '').toUpperCase()
+    if (cc) return `/customers/detail?code=${encodeURIComponent(cc)}`
+  }
+  return '/customer-accounts'
+})
+
+async function initForm(): Promise<void> {
+  try {
+    const corpRes = await apiRequest<{ items: CorpOptionDto[] }>('/customers?profile_type=corp&per_page=100')
+    if (corpRes.status === 200 && corpRes.envelope.ok && corpRes.envelope.data) {
+      corpCompanies.value = corpRes.envelope.data.items
+    }
+
+    if (curUserId.value) {
+      const accRes = await apiRequest<LoadedCustomerAccountDto>(
+        `/accounts/customers/${encodeURIComponent(curUserId.value)}`
+      )
+      if (accRes.status === 200 && accRes.envelope.ok && accRes.envelope.data) {
+        const u = accRes.envelope.data
+        loadedAccount.value = u
+        form.role = (['R03', 'R04', 'R05'].includes(u.role) ? u.role : 'R04') as UserRole
+        form.companyCode = u.customer_code || presetCode.value || ''
+        form.name = u.full_name || ''
+        form.phone = u.phone || ''
+        form.email = u.email || ''
+        form.dept = u.dept_vi || ''
+        form.address = u.address || ''
+        form.note = u.general_note || ''
+        form.driverNotes = u.driver_notes_vi || ''
+        return
+      }
+    }
+
+    form.role = presetCode.value ? 'R04' : 'R03'
+    form.companyCode = presetCode.value || corpCompanies.value[0]?.code || 'SAKURA-VN'
+  } catch {
+    // handled by apiRequest
+  }
+}
+
+onMounted(() => {
+  void initForm()
+})
+
+type CusAccField = 'companyCode' | 'name' | 'phone' | 'email'
+
+const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusAccField>(() => {
+  const ind = form.role === 'R05'
+  const ccode = form.companyCode.trim().toUpperCase()
+  const name = form.name.trim()
+  const phone = form.phone.trim()
+  const cleanPhone = phone.replace(/[-\s]/g, '')
+  const email = form.email.trim()
+  const corpExists = !ind && ccode && (
+    !corpCompanies.value.length || corpCompanies.value.some(c => c.code.toUpperCase() === ccode)
+  )
+
+  return {
+    companyCode: !ind
+      ? (!ccode
+          ? msgText('MSG-COM-E02', ['Mã công ty khách hàng', '企業コード', 'Customer Company Code'])
+          : !corpExists
+            ? msgText('MSG-AUTH-E02')
+            : '')
+      : '',
+    name: !name
+      ? msgText('MSG-COM-E02', ['Họ và tên', '氏名', 'Full Name'])
+      : '',
+    phone: !phone
+      ? msgText('MSG-COM-E02', ['Số điện thoại', '電話番号', 'Phone Number'])
+      : !/^[0-9]{9,11}$/.test(cleanPhone)
+        ? msgText('MSG-COM-E04')
+        : '',
+    email: !email
+      ? msgText('MSG-COM-E02', ['Email', 'メールアドレス', 'Email'])
+      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        ? msgText('MSG-COM-E03')
+        : ''
+  }
+})
+
+function onCusUserUniqueInput(f: CusAccField): void {
+  touch(f)
+  scheduleRemoteUniqueCheck(
+    () => ({
+      phone: form.phone.trim() || undefined,
+      email: form.email.trim() || undefined,
+      company_code: form.role !== 'R05' ? (form.companyCode.trim() || undefined) : undefined,
+      exclude_account_id: curUserId.value
+    }),
+    (key, msgId) => {
+      if (key === 'phone') return { field: 'phone', text: msgText(msgId) }
+      if (key === 'email') return { field: 'email', text: msgText(msgId) }
+      if (key === 'company_code') return { field: 'companyCode', text: msgText(msgId) }
+      return null
+    }
+  )
+}
+
+async function saveCusUser(): Promise<void> {
+  if (!validateAll()) return
+  const role = form.role
+  const ind = role === 'R05'
+  const name = form.name.trim()
+  const phone = form.phone.trim()
+  const email = form.email.trim()
+  const dept = ind ? 'Khách hàng cá nhân' : (form.dept.trim() || 'Nhân sự doanh nghiệp')
+  let companyCode = ind ? '' : form.companyCode.trim().toUpperCase()
+
+  const autoCon = ind && !curUserId.value && form.autoContract
+  if (autoCon && form.conModel !== 'spot') {
+    if (!form.conStart) {
+      toast('MSG-COM-E02', 'Error', ['Ngày bắt đầu hợp đồng', '契約開始日', 'Contract Start Date'])
+      return
+    }
+    if (!form.conWeekdays.length) {
+      toast('MSG-COM-E02', 'Error', ['Ngày chạy trong tuần', '運行曜日', 'Operating Weekdays'])
+      return
+    }
+    if (!form.conFixedStart || !form.conFixedEnd || form.conFixedEnd <= form.conFixedStart) {
+      toast('MSG-COM-E02', 'Error', ['Khung giờ phục vụ hợp lệ', '有効な運行時間帯', 'Valid Operating Hours'])
+      return
+    }
+    if (form.conEnd && form.conEnd < form.conStart) {
+      toast('MSG-WEB-E03', 'Error')
+      return
+    }
+  }
+
+  try {
+    markLocalSyncActivity()
+    if (ind) {
+      const existingProfId = loadedAccount.value?.customer_profile_id || null
+      companyCode = loadedAccount.value?.customer_code || `IND-${String(Date.now()).slice(-5)}`
+      const profPath = existingProfId ? `/customers/${encodeURIComponent(existingProfId)}` : '/customers'
+      const profMethod = existingProfId ? 'PUT' : 'POST'
+      const drvNotes = form.driverNotes.trim()
+
+      const profRes = await apiRequest<{
+        customer_profile_id?: string
+        created_account_id?: string | null
+        id?: string
+      }>(profPath, {
+        method: profMethod,
+        body: {
+          profile_type: 'INDIVIDUAL',
+          code: companyCode,
+          name,
+          contact_info: `${phone} · ${email}`,
+          phone,
+          email,
+          address: form.address.trim(),
+          general_note: form.note.trim(),
+          driver_notes_vi: drvNotes,
+          driver_notes_ja: drvNotes,
+          driver_notes_en: drvNotes,
+          create_individual_account: !curUserId.value,
+          ui_lang: lang.value
+        }
+      })
+
+      if (profRes.status !== 200 || !profRes.envelope.ok || !profRes.envelope.data) {
+        toast(profRes.envelope.code || 'MSG-WEB-E04', 'Error')
+        return
+      }
+
+      const profileId = profRes.envelope.data.customer_profile_id || profRes.envelope.data.id || existingProfId
+      const createdAccId = profRes.envelope.data.created_account_id
+
+      if (curUserId.value && profileId) {
+        const patchRes = await apiRequest(`/accounts/customers/${encodeURIComponent(curUserId.value)}`, {
+          method: 'PATCH',
+          body: {
+            role: 'R05',
+            customer_profile_id: profileId,
+            full_name: name,
+            phone,
+            email,
+            dept_vi: dept
+          }
+        })
+        if (patchRes.status !== 200 || !patchRes.envelope.ok) {
+          toast(patchRes.envelope.code || 'MSG-WEB-E04', 'Error')
+          return
+        }
+      }
+
+      if (autoCon && profileId) {
+        await apiRequest('/contracts', {
+          method: 'POST',
+          body: {
+            customer_profile_id: profileId,
+            name: `${name} — ${form.conModel === 'fixed' ? 'Thuê tháng cố định' : 'Thuê theo chuyến'}`,
+            rental_model: form.conModel.toUpperCase(),
+            start_date: form.conModel === 'spot' ? TODAY : form.conStart,
+            end_date: form.conModel === 'spot' ? '2027-12-31' : form.conEnd,
+            operating_weekdays: form.conModel === 'spot' ? [] : [...form.conWeekdays],
+            fixed_start_time: form.conModel === 'spot' ? '07:30' : form.conFixedStart,
+            fixed_end_time: form.conModel === 'spot' ? '17:30' : form.conFixedEnd,
+            daily_km_limit: Number(form.conLimit) || 100,
+            excess_km_rate_vnd: 15000,
+            contract_note: '',
+            assigned_account_ids: createdAccId ? [createdAccId] : []
+          }
+        })
+      }
+    } else {
+      const corpProf = corpCompanies.value.find(c => c.code.toUpperCase() === companyCode)
+      if (!corpProf) {
+        toast('MSG-AUTH-E02', 'Error')
+        return
+      }
+      if (curUserId.value) {
+        const res = await apiRequest(`/accounts/customers/${encodeURIComponent(curUserId.value)}`, {
+          method: 'PATCH',
+          body: {
+            role,
+            customer_profile_id: corpProf.id,
+            full_name: name,
+            phone,
+            email,
+            dept_vi: dept
+          }
+        })
+        if (res.status !== 200 || !res.envelope.ok) {
+          toast(res.envelope.code || 'MSG-WEB-E04', 'Error')
+          return
+        }
+      } else {
+        const res = await apiRequest('/accounts/customers', {
+          method: 'POST',
+          body: {
+            role,
+            customer_profile_id: corpProf.id,
+            full_name: name,
+            phone,
+            email,
+            password: 'Nori@2026',
+            dept_vi: dept,
+            ui_lang: lang.value
+          }
+        })
+        if (res.status !== 200 || !res.envelope.ok) {
+          toast(res.envelope.code || 'MSG-WEB-E04', 'Error')
+          return
+        }
+      }
+    }
+
+    if (fromDetail.value && companyCode) {
+      await router.push({ path: '/customers/detail', query: { code: companyCode, saved_acc: '1' } })
+    } else {
+      await router.push({ path: '/customer-accounts', query: { saved: '1' } })
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+</script>

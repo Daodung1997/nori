@@ -1,0 +1,287 @@
+import 'package:flutter/material.dart';
+
+import '../core/i18n/nori_i18n.dart';
+import '../core/theme/nori_driver_theme.dart';
+import '../state/driver_store.dart';
+
+/// Driver App Teal Gradient Header (`#0F766E` → `#0D9488`) matching `.nr-app-header.drv`.
+class NoriDriverHeader extends StatelessWidget {
+  const NoriDriverHeader({
+    super.key,
+    required this.store,
+    required this.title,
+    this.subtitle,
+    this.showLogoMark = true,
+    this.showLangDropdown = true,
+    this.showSettingsButton = false,
+    this.trailing,
+  });
+
+  final DriverStore store;
+  final String title;
+  final String? subtitle;
+  final bool showLogoMark;
+  final bool showLangDropdown;
+  final bool showSettingsButton;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        gradient: NoriColors.driverHeaderGradient,
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x1F0F172A),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+          child: Row(
+            children: [
+              if (showLogoMark) ...[
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: const Color(0x88FFFFFF),
+                      width: 1.2,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.asset(
+                    'assets/logo/app_logo.png',
+                    width: 32,
+                    height: 32,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 9),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (subtitle != null && subtitle!.isNotEmpty)
+                      Text(
+                        subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xE6FFFFFF),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 6),
+                trailing!,
+              ],
+              if (showLangDropdown) ...[
+                const SizedBox(width: 8),
+                NoriLangDropdownPill(store: store),
+              ],
+              if (showSettingsButton) ...[
+                const SizedBox(width: 8),
+                InkWell(
+                  key: const ValueKey('btn_drv_header_settings'),
+                  onTap: () => store.navigateTo('SCR_DRV_007'),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: const Color(0x2EFFFFFF),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      '⚙️',
+                      style: TextStyle(fontSize: 15),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact language dropdown selector matching `.nr-lang-select`.
+class NoriLangDropdownPill extends StatelessWidget {
+  const NoriLangDropdownPill({
+    super.key,
+    required this.store,
+    this.lightSurface = false,
+  });
+
+  final DriverStore store;
+  final bool lightSurface;
+
+  @override
+  Widget build(BuildContext context) {
+    final fgColor = lightSurface ? NoriColors.text : Colors.white;
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      decoration: BoxDecoration(
+        color: lightSurface ? NoriColors.phoneBg : const Color(0x660F172A),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color:
+              lightSurface ? NoriColors.inputBorder : const Color(0x52FFFFFF),
+        ),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<AppLang>(
+          key: const ValueKey('sel_lang_switch'),
+          value: store.lang,
+          dropdownColor: lightSurface ? Colors.white : const Color(0xFF1E293B),
+          iconEnabledColor: fgColor,
+          iconSize: 16,
+          isDense: true,
+          style: TextStyle(
+            color: fgColor,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+          items: AppLang.values
+              .map(
+                (l) => DropdownMenuItem<AppLang>(
+                  value: l,
+                  child: Text('${l.flag} ${l.label}'),
+                ),
+              )
+              .toList(),
+          onChanged: (val) {
+            if (val != null) {
+              store.setLang(val);
+            }
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 3-column Driver Bottom Navigation Bar matching `NR.drvTabBarHtml`:
+/// - `SCR_DRV_004`: `📋 Lịch & Khách` / `予定・顧客メモ` / `Trips & Notes`
+/// - `SCR_DRV_005`: `🛣️ Chuyến & Km` / `運行・距離計測` / `Run & ODO`
+/// - `SCR_DRV_006`: `💬 Chat dịch` / `翻訳チャット` / `Chat`
+/// Active state uses `#0D9488` on `#F0FDFA` (`NoriColors.teal` on `NoriColors.tealLight`).
+class NoriDriverBottomNav extends StatelessWidget {
+  const NoriDriverBottomNav({
+    super.key,
+    required this.store,
+  });
+
+  final DriverStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeId = store.currentScreenId;
+    final items = [
+      (
+        'SCR_DRV_004',
+        '📋',
+        store.bi('Lịch & Khách', '予定・顧客メモ', 'Trips & Notes'),
+      ),
+      (
+        'SCR_DRV_005',
+        '🛣️',
+        store.bi('Chuyến & Km', '運行・距離計測', 'Run & ODO'),
+      ),
+      (
+        'SCR_DRV_006',
+        '💬',
+        store.bi('Chat dịch', '翻訳チャット', 'Chat'),
+      ),
+    ];
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: NoriColors.surface,
+        border: Border(top: BorderSide(color: NoriColors.border)),
+      ),
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
+      child: Row(
+        children: items.map((item) {
+          final id = item.$1;
+          final ico = item.$2;
+          final label = item.$3;
+          final isActive = activeId == id;
+
+          return Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: InkWell(
+                key: ValueKey('drv_tab_$id'),
+                onTap: () => store.navigateTo(id),
+                borderRadius: BorderRadius.circular(8),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 5,
+                    horizontal: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isActive ? NoriColors.tealLight : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        ico,
+                        style: const TextStyle(fontSize: 17, height: 1.15),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight:
+                              isActive ? FontWeight.w800 : FontWeight.w600,
+                          color: isActive
+                              ? NoriColors.teal
+                              : NoriColors.textSub,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}

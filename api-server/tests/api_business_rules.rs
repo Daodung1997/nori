@@ -1,0 +1,663 @@
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use nori_api_server::{build_app, init_state_with_sqlite_url};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+async fn setup_test_app() -> Router {
+    let state = init_state_with_sqlite_url(
+        "sqlite::memory:",
+        "test-jwt-secret".to_string(),
+        "2026-12-07".to_string(),
+    )
+    .await
+    .expect("init in-memory sqlite state");
+    build_app(state)
+}
+
+async fn send_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    payload: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header("Authorization", format!("Bearer {}", tok));
+    }
+    let body = if let Some(p) = payload {
+        builder = builder.header("Content-Type", "application/json");
+        Body::from(serde_json::to_vec(&p).unwrap())
+    } else {
+        Body::empty()
+    };
+
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json_val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    (status, json_val)
+}
+
+#[tokio::test]
+async fn test_platform_auth_separation_and_corporate_r03_approval_flow() {
+    let app = setup_test_app().await;
+
+    // 1. Web Admin R01 logs in via login_id
+    let (st, admin_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let admin_token = admin_res["data"]["token"].as_str().unwrap().to_string();
+
+    // 2. Pending R04 employee (U-P01 / 0977112233) cannot login before R03 approval -> MSG-AUTH-E03
+    let (st, pending_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0977112233", "password": "Nori@2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(pending_res["code"], "MSG-AUTH-E03");
+
+    // 3. Global cross-platform phone uniqueness: registering with Driver D01's phone fails -> MSG-WEB-E04
+    let (st, dup_phone) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/register",
+        None,
+        Some(json!({
+            "register_type": "INDIVIDUAL",
+            "full_name": "Dup Phone User",
+            "phone": "0912345678",
+            "email": "unique.new@gmail.com",
+            "password": "User@2026",
+            "confirm_password": "User@2026"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(dup_phone["code"], "MSG-WEB-E04");
+
+    // 4. R04 Staff (Tanaka) cannot approve member requests -> MSG-CUS-E01
+    let (_, tanaka_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0901234567", "password": "Nori2026" })),
+    )
+    .await;
+    let tanaka_token = tanaka_login["data"]["token"].as_str().unwrap();
+
+    let (st, forbidden_appr) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/corporate/member-requests/MR-01/review",
+        Some(tanaka_token),
+        Some(json!({ "decision": "APPROVE" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(forbidden_appr["code"], "MSG-CUS-E01");
+
+    // 5. R03 Corporate Manager (Ms. Ha) approves MR-01 -> unlocks R04 login + logs EML_CORP_001
+    let (_, r03_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0908889999", "password": "Nori@2026" })),
+    )
+    .await;
+    let r03_token = r03_login["data"]["token"].as_str().unwrap();
+
+    let (st, appr_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/corporate/member-requests/MR-01/review",
+        Some(r03_token),
+        Some(json!({ "decision": "APPROVE" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(appr_ok["code"], "MSG-CUS-S05");
+
+    // Now the approved R04 employee can sign in!
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0977112233", "password": "Nori@2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, outbox) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/emails/outbox",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(outbox["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["template_id"] == "EML_CORP_001"));
+}
+
+#[tokio::test]
+async fn test_otp_five_attempt_lockout_and_password_policy() {
+    let app = setup_test_app().await;
+
+    let (st, otp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/otp/request",
+        None,
+        Some(json!({ "email": "admin@nori-car.vn", "purpose": "RESET_PW" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(otp_res["code"], "MSG-AUTH-S03");
+    let real_otp = otp_res["data"]["dev_otp_preview"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Weak password without digits fails -> MSG-AUTH-E05
+    let (st, weak_pw) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/reset",
+        None,
+        Some(json!({
+            "email": "admin@nori-car.vn",
+            "otp_code": real_otp,
+            "new_password": "OnlyLettersPassword",
+            "confirm_password": "OnlyLettersPassword"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(weak_pw["code"], "MSG-AUTH-E05");
+
+    // Submit 5 wrong OTP attempts -> auto-invalidates OTP
+    for _ in 0..5 {
+        let (st, wrong) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/auth/password/reset",
+            None,
+            Some(json!({
+                "email": "admin@nori-car.vn",
+                "otp_code": "000000",
+                "new_password": "NewPass2026",
+                "confirm_password": "NewPass2026"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(wrong["code"], "MSG-AUTH-E04");
+    }
+
+    // 6th attempt even with the REAL OTP must be rejected!
+    let (st, locked_out) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/reset",
+        None,
+        Some(json!({
+            "email": "admin@nori-car.vn",
+            "otp_code": real_otp,
+            "new_password": "NewPass2026",
+            "confirm_password": "NewPass2026"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(locked_out["code"], "MSG-AUTH-E04");
+}
+
+#[tokio::test]
+async fn test_dispatch_license_hierarchy_conflicts_draft_promotion_and_monthly_off_pool() {
+    let app = setup_test_app().await;
+
+    let (_, admin_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_token = admin_res["data"]["token"].as_str().unwrap();
+
+    // 1. License mismatch: Driver D01 (B2) cannot drive 29-seat THACO County V07 (requires E) -> MSG-WEB-E02
+    let (st, lic_err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(admin_token),
+        Some(json!({
+            "passenger_name": "Group Tour 29S",
+            "start_date": "2026-12-20",
+            "start_time": "08:00",
+            "end_time": "17:00",
+            "requested_seats": 29,
+            "driver_id": "D01",
+            "vehicle_id": "V07",
+            "save_as_draft": false
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(lic_err["code"], "MSG-WEB-E02");
+
+    // 2. Maintenance conflict: V03 is under REPAIR 2026-12-07..2026-12-09 -> MSG-WEB-E01
+    let (st, maint_err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(admin_token),
+        Some(json!({
+            "passenger_name": "Maint Conflict Test",
+            "start_date": "2026-12-07",
+            "start_time": "09:00",
+            "end_time": "12:00",
+            "driver_id": "D08",
+            "vehicle_id": "V03",
+            "save_as_draft": false
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(maint_err["code"], "MSG-WEB-E01");
+
+    // 3. Time overlap conflict: V01 already has BK-101 on 2026-12-07 07:30-11:30 -> MSG-WEB-E01
+    let (st, overlap_err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(admin_token),
+        Some(json!({
+            "passenger_name": "Overlap Test",
+            "start_date": "2026-12-07",
+            "start_time": "09:00",
+            "end_time": "11:00",
+            "driver_id": "D08",
+            "vehicle_id": "V01",
+            "save_as_draft": false
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(overlap_err["code"], "MSG-WEB-E01");
+
+    // 4. Promoting seeded DRAFT BK-109 (BK-2612-0005) to CONFIRMED with D04 (D) & V04 (10-seat D) preserves exact booking_no!
+    let (st, promo_ok) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/bookings/BK-109",
+        Some(admin_token),
+        Some(json!({
+            "passenger_name": "OMORI KAISOTEN — Mr. Morita",
+            "start_date": "2026-12-07",
+            "end_date": "2026-12-08",
+            "start_time": "09:00",
+            "end_time": "18:00",
+            "driver_id": "D04",
+            "vehicle_id": "V04",
+            "save_as_draft": false,
+            "payment_type": "CASH",
+            "cash_amount_vnd": 2500000,
+            "route_vi": "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(promo_ok["code"], "MSG-WEB-S01");
+    assert_eq!(promo_ok["data"]["booking_no"], "BK-2612-0005");
+    assert_eq!(promo_ok["data"]["status"], "CONFIRMED");
+
+    // 5. Monthly-Off Pool: V01 was reported Monthly Off on 2026-12-16 -> appears as MONTHLY_OFF_POOL in Tab 5!
+    let (st, avail) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dispatch/available-vehicles?start_date=2026-12-16&min_seats=5",
+        Some(admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let v01_entry = avail["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["vehicle_id"] == "V01")
+        .expect("V01 must be available on Monthly Off date");
+    assert_eq!(v01_entry["availability_source"], "MONTHLY_OFF_POOL");
+}
+
+#[tokio::test]
+async fn test_driver_one_way_trip_steps_auto_gps_mileage_and_3party_chat_translation() {
+    let app = setup_test_app().await;
+
+    let (_, drv_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/driver/login",
+        None,
+        Some(json!({ "identifier": "0912345678", "password": "Nori2026" })),
+    )
+    .await;
+    let drv_token = drv_login["data"]["token"].as_str().unwrap();
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let adm_token = adm_login["data"]["token"].as_str().unwrap();
+
+    // BK-105 is currently at WAITING. Trying to skip directly to DONE must fail -> MSG-DRV-E01
+    let (st, skip_err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/driver/trips/BK-105/step",
+        Some(drv_token),
+        Some(json!({ "next_step": "DONE", "gps_service_km": 66.0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(skip_err["code"], "MSG-DRV-E01");
+
+    // Advance BK-105 1-way: WAITING -> PICKUP -> ONBOARD -> DONE (66.0 km)
+    // Combined with BK-101 (62.0 km on 2026-12-07 for V01), total = 128.0 km > 100 km limit -> MSG-DRV-W01!
+    for (step, km) in [("PICKUP", 0.0), ("ONBOARD", 0.0), ("DONE", 66.0)] {
+        let (st, res) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/driver/trips/BK-105/step",
+            Some(drv_token),
+            Some(json!({ "next_step": step, "gps_service_km": km })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if step == "DONE" {
+            assert_eq!(res["code"], "MSG-DRV-W01");
+            assert_eq!(res["data"]["excess_km"].as_f64().unwrap(), 28.0);
+        }
+    }
+
+    let (st, settle_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/mileage/settlements/ML-01/settle",
+        Some(adm_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(settle_ok["code"], "MSG-WEB-S03");
+
+    // 3-Party Chat Privacy & Auto-Translation Cache (BR-LANG-01):
+    let (st, drv_rooms) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat/rooms",
+        Some(drv_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rooms_arr = drv_rooms["data"].as_array().unwrap();
+    assert!(!rooms_arr.iter().any(|r| r["room_type"] == "CUS_ADMIN"));
+
+    let (st, msgs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat/rooms/ROOM-TRIP-101/messages?lang=vi",
+        Some(drv_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tanaka_msg = &msgs["data"].as_array().unwrap()[3];
+    assert_eq!(tanaka_msg["orig_lang"], "ja");
+    assert_eq!(tanaka_msg["display_text"], "Tôi đang xuống sảnh ngay bây giờ.");
+}
+
+#[tokio::test]
+async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
+    let app = setup_test_app().await;
+
+    // 1. Bootstrap returns unified 3-app relational snapshot
+    let (st, boot) = send_json(&app, Method::GET, "/api/v1/bootstrap", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(boot["data"]["today"], "2026-12-07");
+    assert_eq!(boot["data"]["vehicles"].as_array().unwrap().len(), 8);
+    assert_eq!(boot["data"]["drivers"].as_array().unwrap().len(), 8);
+    assert_eq!(boot["data"]["bookings"].as_array().unwrap().len(), 10);
+
+    // 2. Real-time unique validator catches duplicate phone, login_id, plate, and unknown company_code
+    let (st, val_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/validate/unique",
+        None,
+        Some(json!({
+            "login_id": "ADMIN-01",
+            "phone": "0912345678",
+            "email": "tanaka@sakura-vn.co.jp",
+            "plate_no": "29LD-321.10",
+            "company_code": "NO-SUCH-CORP"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val_res["data"]["valid"], false);
+    assert_eq!(val_res["data"]["errors"]["login_id"], "MSG-WEB-E07");
+    assert_eq!(val_res["data"]["errors"]["phone"], "MSG-WEB-E04");
+    assert_eq!(val_res["data"]["errors"]["email"], "MSG-WEB-E06");
+    assert_eq!(val_res["data"]["errors"]["plate_no"], "MSG-WEB-E03");
+    assert_eq!(val_res["data"]["errors"]["company_code"], "MSG-AUTH-E02");
+
+    // 3. Demo Reset restores database cleanly
+    let (st, reset_res) = send_json(&app, Method::POST, "/api/v1/demo/reset", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reset_res["data"]["vehicles"].as_array().unwrap().len(), 8);
+}
+
+#[tokio::test]
+async fn test_screen_sql_pagination_filtering_and_search() {
+    let app = setup_test_app().await;
+
+    let (_, admin_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = admin_login["data"]["token"].as_str().unwrap().to_string();
+
+    // 1. Vehicles SQL pagination (page=1&per_page=3 -> 3 items, total=8) + branch filter
+    let (st, veh_p1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/vehicles?page=1&per_page=3",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(veh_p1["data"]["total"], 8);
+    assert_eq!(veh_p1["data"]["page"], 1);
+    assert_eq!(veh_p1["data"]["per_page"], 3);
+    assert_eq!(veh_p1["data"]["items"].as_array().unwrap().len(), 3);
+
+    let (st, veh_search) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/vehicles?branch=HN&q=29LD-321.10&page=1&per_page=10",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(veh_search["data"]["total"], 1);
+    assert_eq!(veh_search["data"]["items"][0]["plate_no"], "29LD-321.10");
+
+    // 2. Drivers SQL pagination + language skill filter
+    let (st, drv_ja) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/drivers?lang=JA&page=1&per_page=2",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(drv_ja["data"]["total"].as_i64().unwrap() >= 2);
+    assert_eq!(drv_ja["data"]["items"].as_array().unwrap().len(), 2);
+
+    // 3. Customers & Customer Detail dual SQL pagination (SAKURA-VN code lookup)
+    let (st, cus_list) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/customers?profile_type=corp&q=SAKURA&page=1&per_page=5",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cus_list["data"]["total"], 1);
+    assert_eq!(cus_list["data"]["items"][0]["code"], "SAKURA-VN");
+
+    let (st, cus_detail) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/customers/SAKURA-VN?contracts_page=1&contracts_per_page=5&accounts_page=1&accounts_per_page=5",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cus_detail["data"]["profile"]["code"], "SAKURA-VN");
+    assert!(cus_detail["data"]["contracts_block"]["total"].as_i64().unwrap() >= 1);
+    assert!(cus_detail["data"]["accounts_block"]["total"].as_i64().unwrap() >= 1);
+
+    // 4. Dispatch Board & Matrix SQL pagination
+    let (st, board) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dispatch/board?date=2026-12-07&page=1&per_page=2",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(board["data"]["total"].as_i64().unwrap() >= 3);
+    assert_eq!(board["data"]["items"].as_array().unwrap().len(), 2);
+
+    let (st, mat) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dispatch/matrix?mode=vehicle&from_date=2026-12-01&days=30&page=1&per_page=3",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mat["data"]["total"], 8);
+    assert_eq!(mat["data"]["rows"].as_array().unwrap().len(), 3);
+
+    // 5. Contracts, Accounts, Mileage, Chat Rooms, and Notifications SQL pagination
+    let (st, cts) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/contracts?page=1&per_page=2",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(cts["data"]["total"].as_i64().unwrap() >= 3);
+    assert_eq!(cts["data"]["items"].as_array().unwrap().len(), 2);
+
+    let (st, mil) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/mileage/settlements?filter=over&page=1&per_page=5",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(mil["data"]["summary"]["over_count"].as_i64().unwrap() >= 1);
+
+    let (st, rooms_p) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat/rooms?page=1&per_page=2",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(rooms_p["data"]["total"].as_i64().unwrap() >= 2);
+    assert_eq!(rooms_p["data"]["items"].as_array().unwrap().len(), 2);
+
+    let (st, notifs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications?filter=all&page=1&per_page=5",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(notifs["data"]["total_all"].as_i64().unwrap() >= 1);
+    for item in notifs["data"]["items"].as_array().unwrap() {
+        let tr = item["target_route"].as_str().unwrap_or("");
+        assert!(!tr.starts_with("/scr_web_"), "expected English route, got {}", tr);
+    }
+
+    // 6. Single booking detail endpoint for Dispatch Edit Modal
+    let (st, bk_detail) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/bookings/BK-101",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bk_detail["data"]["id"], "BK-101");
+    assert_eq!(bk_detail["data"]["contract_code"], "C01");
+}

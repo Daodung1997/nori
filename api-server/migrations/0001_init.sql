@@ -1,0 +1,415 @@
+-- NORI (ノリ) v0.2 Relational Database Schema (SQLite 3NF — 21 Tables)
+-- Covers all 53 tabs of SPEC-BUS SUPPORT.xlsx, 12 Business Rules (BR-AUTH-01..BR-FLEET-01), and Open Issues Q-01..Q-04
+
+PRAGMA foreign_keys = ON;
+
+-- 1. Dynamic System Configurations (Solves Q-01..Q-04 & OTP policies)
+CREATE TABLE IF NOT EXISTS system_configs (
+  config_key TEXT PRIMARY KEY,
+  config_value TEXT NOT NULL,
+  description TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 2. Dynamic Branches (SCR_WEB_019, BR-FLEET-01)
+CREATE TABLE IF NOT EXISTS branches (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name_vi TEXT NOT NULL,
+  name_ja TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  region_vi TEXT NOT NULL DEFAULT '',
+  region_ja TEXT NOT NULL DEFAULT '',
+  region_en TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  manager_name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 3. Customer Profiles — Corporate & Individual (SCR_WEB_009 / 009-1 / 009-2, BR-NOTE-01)
+CREATE TABLE IF NOT EXISTS customer_profiles (
+  id TEXT PRIMARY KEY,
+  profile_type TEXT NOT NULL CHECK (profile_type IN ('CORP', 'INDIVIDUAL')),
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  contact_info TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  general_note TEXT NOT NULL DEFAULT '',
+  driver_notes_vi TEXT NOT NULL DEFAULT '',
+  driver_notes_ja TEXT NOT NULL DEFAULT '',
+  driver_notes_en TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 4. Unified Identity & Accounts across R01..R05 (BR-AUTH-01 Global Cross-Platform Uniqueness)
+CREATE TABLE IF NOT EXISTS accounts (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('R01', 'R02', 'R03', 'R04', 'R05')),
+  login_id TEXT UNIQUE,
+  phone TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  branch_id TEXT REFERENCES branches(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  admin_title TEXT NOT NULL DEFAULT '',
+  dept_vi TEXT NOT NULL DEFAULT '',
+  dept_ja TEXT NOT NULL DEFAULT '',
+  dept_en TEXT NOT NULL DEFAULT '',
+  ui_lang TEXT NOT NULL DEFAULT 'vi' CHECK (ui_lang IN ('vi', 'ja', 'en')),
+  face_id_enabled INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PENDING', 'LOCKED')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 5. Corporate Member Approval Requests (SCR_CUS_003 -> SCR_CUS_008, BR-CORP-01)
+CREATE TABLE IF NOT EXISTS corporate_member_requests (
+  id TEXT PRIMARY KEY,
+  customer_profile_id TEXT NOT NULL REFERENCES customer_profiles(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  company_code TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT NOT NULL,
+  dept_vi TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  reviewed_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  reject_reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  reviewed_at TEXT
+);
+
+-- 6. Fleet Vehicles (SCR_WEB_012 / 013, BR-FLEET-01)
+CREATE TABLE IF NOT EXISTS vehicles (
+  id TEXT PRIMARY KEY,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  plate_no TEXT NOT NULL UNIQUE,
+  model_name TEXT NOT NULL,
+  seats INTEGER NOT NULL CHECK (seats > 0),
+  min_license TEXT NOT NULL CHECK (min_license IN ('B2', 'C', 'D', 'D2', 'E')),
+  color_vi TEXT NOT NULL DEFAULT '',
+  color_ja TEXT NOT NULL DEFAULT '',
+  color_en TEXT NOT NULL DEFAULT '',
+  current_odo_km INTEGER NOT NULL DEFAULT 0,
+  idle_days INTEGER NOT NULL DEFAULT 0,
+  last_active_date TEXT NOT NULL DEFAULT '',
+  gps_lat REAL NOT NULL DEFAULT 21.0285,
+  gps_lng REAL NOT NULL DEFAULT 105.8542,
+  gps_speed_kmh REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 7. Vehicle Maintenance & Technical Lock Periods (SCR_WEB_012 / 013, BR-FLEET-01)
+CREATE TABLE IF NOT EXISTS vehicle_maintenance_periods (
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  maint_type TEXT NOT NULL CHECK (maint_type IN ('REPAIR', 'REGISTRY', 'REPAINT')),
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 8. Vehicle Engine Warm-up Schedules for Idle >= Threshold Days (SCR_WEB_012, Q-04)
+CREATE TABLE IF NOT EXISTS vehicle_warmup_schedules (
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  scheduled_date TEXT NOT NULL,
+  created_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 9. Driver Profiles extending R02 Accounts (SCR_WEB_014 / 015, BR-PAIR-01, BR-FLEET-01)
+CREATE TABLE IF NOT EXISTS driver_profiles (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  license_class TEXT NOT NULL CHECK (license_class IN ('B2', 'C', 'D', 'D2', 'E')),
+  spoken_langs_csv TEXT NOT NULL DEFAULT 'VI',
+  default_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  today_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  exp_vi TEXT NOT NULL DEFAULT '',
+  exp_ja TEXT NOT NULL DEFAULT '',
+  exp_en TEXT NOT NULL DEFAULT '',
+  rating REAL NOT NULL DEFAULT 5.0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 10. Driver Leave Periods (SCR_WEB_014 / 015, BR-FLEET-01)
+CREATE TABLE IF NOT EXISTS driver_leave_periods (
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES driver_profiles(id) ON DELETE CASCADE,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  session TEXT NOT NULL DEFAULT 'ALL' CHECK (session IN ('ALL', 'AM', 'PM')),
+  leave_type TEXT NOT NULL DEFAULT 'ANNUAL' CHECK (leave_type IN ('ANNUAL', 'SICK', 'PERSONAL', 'COMP')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 11. Rental Contracts — 1 Contract = 1 Vehicle Principle (SCR_WEB_010 / 011, BR-RENT-01, Q-01)
+CREATE TABLE IF NOT EXISTS contracts (
+  id TEXT PRIMARY KEY,
+  customer_profile_id TEXT NOT NULL REFERENCES customer_profiles(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  rental_model TEXT NOT NULL CHECK (rental_model IN ('FIXED', 'SHARED', 'SPOT')),
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  auto_renew INTEGER NOT NULL DEFAULT 0,
+  operating_weekdays_csv TEXT NOT NULL DEFAULT 'mon,tue,wed,thu,fri',
+  fixed_start_time TEXT NOT NULL DEFAULT '07:30',
+  fixed_end_time TEXT NOT NULL DEFAULT '17:30',
+  fixed_schedule_vi TEXT NOT NULL DEFAULT '',
+  fixed_schedule_ja TEXT NOT NULL DEFAULT '',
+  fixed_schedule_en TEXT NOT NULL DEFAULT '',
+  target_dept TEXT NOT NULL DEFAULT '',
+  approver_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  paired_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  paired_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  km_calc_mode TEXT NOT NULL DEFAULT 'DAILY' CHECK (km_calc_mode IN ('DAILY', 'MONTHLY_POOL')),
+  daily_km_limit INTEGER NOT NULL DEFAULT 100,
+  monthly_km_limit INTEGER NOT NULL DEFAULT 2600,
+  excess_km_rate_vnd INTEGER NOT NULL DEFAULT 12000,
+  contract_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 12. Contract Assigned Customer Accounts (M-N Join)
+CREATE TABLE IF NOT EXISTS contract_assigned_accounts (
+  contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  PRIMARY KEY (contract_id, account_id)
+);
+
+-- 13. Monthly Booking Sequence Generator (CT-YYMM-XXXX & BK-YYMM-XXXX, BR-SALES-01)
+CREATE TABLE IF NOT EXISTS booking_sequences (
+  prefix TEXT NOT NULL CHECK (prefix IN ('CT', 'BK')),
+  yymm TEXT NOT NULL,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (prefix, yymm)
+);
+
+-- 14. Bookings & Dispatch Schedules (SCR_WEB_004 / 006 / 007, SCR_CUS_006 / 008, SCR_DRV_004)
+CREATE TABLE IF NOT EXISTS bookings (
+  id TEXT PRIMARY KEY,
+  booking_no TEXT NOT NULL UNIQUE,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  requester_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  rental_type TEXT NOT NULL CHECK (rental_type IN ('FIXED', 'SHARED', 'SPOT', 'WALKIN')),
+  is_walk_in INTEGER NOT NULL DEFAULT 0,
+  passenger_name TEXT NOT NULL,
+  guest_phone TEXT NOT NULL DEFAULT '',
+  guest_email TEXT NOT NULL DEFAULT '',
+  guest_lang TEXT NOT NULL DEFAULT 'vi' CHECK (guest_lang IN ('vi', 'ja', 'en')),
+  dept_name TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT '',
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  requested_seats INTEGER NOT NULL DEFAULT 7,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  is_substitute_bu INTEGER NOT NULL DEFAULT 0,
+  original_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  original_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  color_state TEXT NOT NULL DEFAULT 'GREEN' CHECK (color_state IN ('GREEN', 'YELLOW', 'KEEP')),
+  status TEXT NOT NULL DEFAULT 'CONFIRMED' CHECK (status IN ('PENDING_CORP', 'DRAFT', 'CONFIRMED', 'NEED_SUB', 'SUB_ASSIGNED', 'REJECTED', 'CANCELLED')),
+  trip_step TEXT NOT NULL DEFAULT 'WAITING' CHECK (trip_step IN ('WAITING', 'PICKUP', 'ONBOARD', 'DONE')),
+  payment_type TEXT NOT NULL DEFAULT 'INVOICE' CHECK (payment_type IN ('INVOICE', 'CASH')),
+  cash_amount_vnd INTEGER NOT NULL DEFAULT 0,
+  flight_info TEXT NOT NULL DEFAULT '',
+  route_vi TEXT NOT NULL DEFAULT '',
+  route_ja TEXT NOT NULL DEFAULT '',
+  route_en TEXT NOT NULL DEFAULT '',
+  maps_url TEXT NOT NULL DEFAULT '',
+  dispatch_note TEXT NOT NULL DEFAULT '',
+  reject_reason TEXT NOT NULL DEFAULT '',
+  mail_sent INTEGER NOT NULL DEFAULT 0,
+  from_customer_request INTEGER NOT NULL DEFAULT 0,
+  gps_service_km REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookings_dates ON bookings(start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_vehicle ON bookings(vehicle_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_driver ON bookings(driver_id, start_date, end_date);
+
+-- 15. Monthly-Off Schedules — Unused Monthly Car Pool (SCR_CUS_005, SCR_WEB_004 Tab 5, BR-POOL-01)
+CREATE TABLE IF NOT EXISTS monthly_off_schedules (
+  id TEXT PRIMARY KEY,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE CASCADE,
+  booking_id TEXT REFERENCES bookings(id) ON DELETE CASCADE,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  off_date TEXT NOT NULL,
+  reported_by_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  note_vi TEXT NOT NULL DEFAULT '',
+  note_ja TEXT NOT NULL DEFAULT '',
+  note_en TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (vehicle_id, off_date)
+);
+
+-- 16. Daily GPS Mileage Settlements (SCR_WEB_017, SCR_CUS_007, SCR_DRV_005, BR-KM-01)
+CREATE TABLE IF NOT EXISTS daily_mileage_settlements (
+  id TEXT PRIMARY KEY,
+  service_date TEXT NOT NULL,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE RESTRICT,
+  driver_id TEXT NOT NULL REFERENCES driver_profiles(id) ON DELETE RESTRICT,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  gps_km REAL NOT NULL DEFAULT 0,
+  adjusted_km REAL,
+  adjust_reason TEXT NOT NULL DEFAULT '',
+  daily_limit_km INTEGER NOT NULL DEFAULT 100,
+  over_rate_vnd INTEGER NOT NULL DEFAULT 12000,
+  excess_km REAL NOT NULL DEFAULT 0,
+  excess_fee_vnd INTEGER NOT NULL DEFAULT 0,
+  is_settled INTEGER NOT NULL DEFAULT 0,
+  settled_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (service_date, vehicle_id)
+);
+
+-- 17. Chat Rooms — 3-Party & 1-1 Private Channels (SCR_WEB_016, SCR_CUS_009, SCR_DRV_006, BR-LANG-01)
+CREATE TABLE IF NOT EXISTS chat_rooms (
+  id TEXT PRIMARY KEY,
+  room_type TEXT NOT NULL CHECK (room_type IN ('TRIP_GROUP', 'CUS_ADMIN', 'DRV_ADMIN')),
+  booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+  customer_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  customer_label TEXT NOT NULL DEFAULT '',
+  driver_label TEXT NOT NULL DEFAULT '',
+  booking_no_label TEXT NOT NULL DEFAULT '',
+  plate_no_label TEXT NOT NULL DEFAULT '',
+  title_vi TEXT NOT NULL DEFAULT '',
+  title_ja TEXT NOT NULL DEFAULT '',
+  title_en TEXT NOT NULL DEFAULT '',
+  sub_vi TEXT NOT NULL DEFAULT '',
+  sub_ja TEXT NOT NULL DEFAULT '',
+  sub_en TEXT NOT NULL DEFAULT '',
+  is_substitute_bu INTEGER NOT NULL DEFAULT 0,
+  unread_admin INTEGER NOT NULL DEFAULT 0,
+  unread_cus INTEGER NOT NULL DEFAULT 0,
+  unread_drv INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 18. Chat Messages (Original Text + Source Language Permanent Storage)
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+  sender_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('CUS', 'DRV', 'ADMIN')),
+  sender_name TEXT NOT NULL,
+  orig_lang TEXT NOT NULL CHECK (orig_lang IN ('vi', 'ja', 'en')),
+  orig_text TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 19. Chat Message Translation Cache (Viewport Lazy Translation Cache — BR-LANG-01)
+CREATE TABLE IF NOT EXISTS chat_message_translations (
+  message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  lang TEXT NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
+  translated_text TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (message_id, lang)
+);
+
+-- 20. Email OTP Verifications (BR-AUTH-01: 5-min TTL, 60s Cooldown, Auto-invalidate at 5 wrong tries)
+CREATE TABLE IF NOT EXISTS otp_verifications (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('RESET_PW', 'CHANGE_PW')),
+  otp_code TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  is_invalidated INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  cooldown_until TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 21. Header Web Notification Bell & Single-Language Email Outbox Audit Logs
+CREATE TABLE IF NOT EXISTS web_notifications (
+  id TEXT PRIMARY KEY,
+  notif_type TEXT NOT NULL CHECK (notif_type IN ('SUB_REMINDER', 'NEW_BOOKING', 'DRIVER_LEAVE', 'VEHICLE_MAINT', 'MONTHLY_OFF')),
+  title_vi TEXT NOT NULL,
+  title_ja TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  desc_vi TEXT NOT NULL,
+  desc_ja TEXT NOT NULL,
+  desc_en TEXT NOT NULL,
+  target_route TEXT NOT NULL DEFAULT '/dispatch',
+  ref_key TEXT UNIQUE,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS email_outbox_logs (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  lang TEXT NOT NULL CHECK (lang IN ('vi', 'ja', 'en')),
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  related_entity_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sub_reminders (
+  id TEXT PRIMARY KEY,
+  booking_id TEXT NOT NULL,
+  booking_no TEXT NOT NULL,
+  passenger TEXT NOT NULL,
+  service_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 22. Mobile App Version Master & Release Package Registry (Android .apk / iOS .ipa)
+CREATE TABLE IF NOT EXISTS app_versions (
+  id TEXT PRIMARY KEY,
+  app_code TEXT NOT NULL CHECK (app_code IN ('CUSTOMER', 'DRIVER')),
+  platform TEXT NOT NULL CHECK (platform IN ('ANDROID', 'IOS')),
+  version_name TEXT NOT NULL,
+  build_number INTEGER NOT NULL DEFAULT 1,
+  min_supported_version TEXT NOT NULL DEFAULT '1.0.0',
+  force_update INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DRAFT', 'DEPRECATED')),
+  package_type TEXT NOT NULL DEFAULT 'APK',
+  bundle_id TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL DEFAULT '',
+  file_size_bytes INTEGER NOT NULL DEFAULT 0,
+  checksum_sha256 TEXT NOT NULL DEFAULT '',
+  download_url TEXT NOT NULL DEFAULT '',
+  ota_manifest_url TEXT NOT NULL DEFAULT '',
+  store_url TEXT NOT NULL DEFAULT '',
+  release_notes_vi TEXT NOT NULL DEFAULT '',
+  release_notes_ja TEXT NOT NULL DEFAULT '',
+  release_notes_en TEXT NOT NULL DEFAULT '',
+  released_by TEXT NOT NULL DEFAULT 'ADMIN-01',
+  released_at TEXT NOT NULL DEFAULT (datetime('now')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (app_code, platform, version_name, build_number)
+);

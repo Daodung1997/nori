@@ -1,0 +1,884 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../core/i18n/nori_i18n.dart';
+import '../models/nori_models.dart';
+import '../repositories/driver_repository.dart';
+import '../services/nori_driver_api_client.dart';
+
+class DriverToastEvent {
+  const DriverToastEvent({
+    required this.message,
+    required this.type,
+    required this.timestamp,
+  });
+
+  final String message;
+  final NoriMsgType type;
+  final DateTime timestamp;
+}
+
+class DriverStore extends ChangeNotifier {
+  DriverStore({
+    DriverRepository? repository,
+    NoriDriverApiClient? apiClient,
+  })  : _repository = repository ?? MockDriverRepository(),
+        _api = apiClient ?? NoriDriverApiClient() {
+    _applySnapshot(_repository.loadInitialSnapshot());
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(initRemoteSync());
+    }
+  }
+
+  final DriverRepository _repository;
+  final NoriDriverApiClient _api;
+  bool _disposed = false;
+
+  AppLang _lang = AppLang.vi;
+  String _currentScreenId = 'SCR_DRV_001';
+  String _previousMainScreenId = 'SCR_DRV_004';
+  String _loggedDriverId = 'D01';
+  String _selectedBookingId = 'BK-101';
+  String _activeChatRoomId = 'ROOM-TRIP-101';
+  String _pendingResetEmail = 'hung.driver@nori-car.vn';
+  bool _resetOtpSentBanner = false;
+
+  List<Vehicle> _vehicles = [];
+  List<Driver> _drivers = [];
+  List<CustomerContract> _contracts = [];
+  List<Booking> _bookings = [];
+  List<MileageLog> _mileageLogs = [];
+  List<ChatRoom> _chatRooms = [];
+  List<ChatMessage> _chatMessages = [];
+
+  DriverToastEvent? _latestToast;
+
+  AppLang get lang => _lang;
+  String get currentScreenId => _currentScreenId;
+  String get previousMainScreenId => _previousMainScreenId;
+  String get loggedDriverId => _loggedDriverId;
+  String get selectedBookingId => _selectedBookingId;
+  String get activeChatRoomId => _activeChatRoomId;
+  String get pendingResetEmail => _pendingResetEmail;
+  bool get resetOtpSentBanner => _resetOtpSentBanner;
+  DriverToastEvent? get latestToast => _latestToast;
+  bool get apiOnline => _api.isOnline;
+  NoriDriverApiClient get apiClient => _api;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _api.dispose();
+    super.dispose();
+  }
+
+  Future<void> initRemoteSync() async {
+    final snap = await _api.fetchBootstrapSnapshot();
+    if (_disposed) return;
+    if (snap != null) {
+      _applySnapshot(snap);
+      notifyListeners();
+    }
+    _api.connectRealtimeWs(() {
+      unawaited(refreshFromRemote());
+    });
+  }
+
+  Future<void> refreshFromRemote() async {
+    final snap = await _api.fetchBootstrapSnapshot();
+    if (_disposed || snap == null) return;
+    _applySnapshot(snap);
+    notifyListeners();
+  }
+
+  String? checkUniqueDriverEmail(String rawEmail, {String? excludeDriverId}) {
+    final ne = rawEmail.trim().toLowerCase();
+    if (ne.isEmpty) return null;
+    for (final d in _drivers) {
+      if (excludeDriverId != null && d.id == excludeDriverId) continue;
+      final all = [d.email, ...d.emailAliases].map((e) => e.trim().toLowerCase());
+      if (all.contains(ne)) return 'MSG-WEB-E06';
+    }
+    return null;
+  }
+
+  List<Vehicle> get vehicles => List.unmodifiable(_vehicles);
+  List<Driver> get drivers => List.unmodifiable(_drivers);
+  List<CustomerContract> get contracts => List.unmodifiable(_contracts);
+  List<Booking> get bookings => List.unmodifiable(_bookings);
+  List<MileageLog> get mileageLogs => List.unmodifiable(_mileageLogs);
+  List<ChatRoom> get chatRooms => List.unmodifiable(_chatRooms);
+
+  String bi(String vi, String ja, [String? en]) =>
+      NoriI18n.tr(_lang, vi, ja, en);
+
+  String msg(
+    String msgId, {
+    String? fieldVi,
+    String? fieldJa,
+    String? fieldEn,
+  }) {
+    return NoriI18n.msg(
+      msgId,
+      _lang,
+      fieldVi: fieldVi,
+      fieldJa: fieldJa,
+      fieldEn: fieldEn,
+    );
+  }
+
+  void _applySnapshot(DriverSeedSnapshot snap) {
+    _vehicles = List<Vehicle>.from(snap.vehicles);
+    _drivers = List<Driver>.from(snap.drivers);
+    _contracts = List<CustomerContract>.from(snap.contracts);
+    _bookings = List<Booking>.from(snap.bookings);
+    _mileageLogs = List<MileageLog>.from(snap.mileageLogs);
+    _chatRooms = List<ChatRoom>.from(snap.chatRooms);
+    _chatMessages = List<ChatMessage>.from(snap.chatMessages);
+  }
+
+  void emitToast(
+    String msgIdOrText, {
+    NoriMsgType? forceType,
+    String? fieldVi,
+    String? fieldJa,
+    String? fieldEn,
+  }) {
+    final spec = NoriI18n.messages[msgIdOrText];
+    final text = spec != null
+        ? msg(msgIdOrText, fieldVi: fieldVi, fieldJa: fieldJa, fieldEn: fieldEn)
+        : msgIdOrText;
+    final resolvedType = forceType ?? spec?.type ?? NoriMsgType.info;
+    _latestToast = DriverToastEvent(
+      message: text,
+      type: resolvedType,
+      timestamp: DateTime.now(),
+    );
+    notifyListeners();
+  }
+
+  void clearToast() {
+    _latestToast = null;
+  }
+
+  void setLang(AppLang nextLang, {bool silent = false}) {
+    if (_lang == nextLang && silent) return;
+    _lang = nextLang;
+    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    if (idx >= 0) {
+      _drivers[idx] = _drivers[idx].copyWith(appLang: nextLang.code);
+    }
+    if (!silent) {
+      emitToast('MSG-COM-S02', forceType: NoriMsgType.success);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void cycleLang() {
+    const order = [AppLang.vi, AppLang.ja, AppLang.en];
+    final next = order[(order.indexOf(_lang) + 1) % order.length];
+    setLang(next);
+  }
+
+  void navigateTo(
+    String screenId, {
+    String? bookingId,
+    String? chatRoomId,
+    String? resetEmail,
+    bool otpSent = false,
+  }) {
+    if (const {'SCR_DRV_004', 'SCR_DRV_005', 'SCR_DRV_006'}
+        .contains(_currentScreenId)) {
+      _previousMainScreenId = _currentScreenId;
+    }
+    if (bookingId != null && bookingId.isNotEmpty) {
+      _selectedBookingId = bookingId;
+      _activeChatRoomId = roomIdForBooking(bookingId);
+    }
+    if (chatRoomId != null && chatRoomId.isNotEmpty) {
+      _activeChatRoomId = chatRoomId;
+    }
+    if (resetEmail != null) {
+      _pendingResetEmail = resetEmail;
+    }
+    _resetOtpSentBanner = otpSent;
+    _currentScreenId = screenId;
+    notifyListeners();
+  }
+
+  void resetDemoData() {
+    _applySnapshot(_repository.resetDemoData());
+    _loggedDriverId = 'D01';
+    _selectedBookingId = 'BK-101';
+    _activeChatRoomId = 'ROOM-TRIP-101';
+    _pendingResetEmail = 'hung.driver@nori-car.vn';
+    _resetOtpSentBanner = false;
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.resetDemoRemote().then((remoteSnap) {
+          if (!_disposed && remoteSnap != null) {
+            _applySnapshot(remoteSnap);
+            notifyListeners();
+          }
+        }),
+      );
+    }
+    emitToast(
+      bi(
+        '🔄 Đã khôi phục toàn bộ dữ liệu mẫu NORI v0.2.',
+        '🔄 NORI v0.2 デモデータを初期状態にリセットしました。',
+        '🔄 NORI v0.2 demo data has been reset.',
+      ),
+      forceType: NoriMsgType.success,
+    );
+  }
+
+  Driver get currentDriver {
+    return _drivers.firstWhere(
+      (d) => d.id == _loggedDriverId,
+      orElse: () => _drivers.first,
+    );
+  }
+
+  Driver? driverById(String id) {
+    for (final d in _drivers) {
+      if (d.id == id) return d;
+    }
+    return null;
+  }
+
+  Vehicle? vehicleById(String id) {
+    if (id.isEmpty) return null;
+    for (final v in _vehicles) {
+      if (v.id == id) return v;
+    }
+    return null;
+  }
+
+  CustomerContract? contractById(String id) {
+    if (id.isEmpty) return null;
+    for (final c in _contracts) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  Vehicle? get currentDriverVehicle {
+    final drv = currentDriver;
+    final vehId = drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh;
+    return vehicleById(vehId);
+  }
+
+  /// Switch active demo driver (`D01` Hùng / `D06` Chiến / `D07` Tưởng) on SCR_DRV_004.
+  void switchDemoDriver(String driverId) {
+    final target = driverById(driverId);
+    if (target == null) return;
+    _loggedDriverId = target.id;
+    final trips = todayTripsForCurrentDriver;
+    if (trips.isNotEmpty) {
+      _selectedBookingId = trips.first.id;
+      _activeChatRoomId = roomIdForBooking(trips.first.id);
+    }
+    notifyListeners();
+  }
+
+  /// Toggle temporary vehicle swap indicator for demonstration (e.g. V01 <-> V08).
+  void toggleTempVehicleSwap() {
+    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    if (idx < 0) return;
+    final drv = _drivers[idx];
+    final nextVeh = drv.isTempVehicleSwapped ? drv.defaultVeh : 'V08';
+    _drivers[idx] = drv.copyWith(todayVeh: nextVeh);
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.syncCollection(
+          'drivers',
+          _drivers.map((e) => e.toJson()).toList(),
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
+  List<Booking> get todayTripsForCurrentDriver {
+    final allValid = _bookings
+        .where(
+          (b) =>
+              !b.monthlyOff &&
+              b.status != 'rejected' &&
+              b.status != 'unassigned' &&
+              b.status != 'draft' &&
+              b.date == NoriI18n.todayIso,
+        )
+        .toList();
+
+    final mine =
+        allValid.where((b) => b.driverId == _loggedDriverId).toList()
+          ..sort((a, b) => a.start.compareTo(b.start));
+    if (mine.isNotEmpty) return mine;
+
+    final anyDateMine = _bookings
+        .where(
+          (b) =>
+              b.driverId == _loggedDriverId &&
+              !b.monthlyOff &&
+              b.status != 'draft' &&
+              b.status != 'unassigned',
+        )
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    return anyDateMine.isNotEmpty ? anyDateMine : allValid;
+  }
+
+  Booking get activeBooking {
+    final trips = todayTripsForCurrentDriver;
+    return trips.firstWhere(
+      (b) => b.id == _selectedBookingId,
+      orElse: () => trips.isNotEmpty ? trips.first : _bookings.first,
+    );
+  }
+
+  void selectBooking(String bookingId) {
+    _selectedBookingId = bookingId;
+    notifyListeners();
+  }
+
+  List<Booking> sameDayLegsForVehicle(String vehicleId) {
+    if (vehicleId.isEmpty) return [activeBooking];
+    final legs = _bookings
+        .where(
+          (b) =>
+              b.date == NoriI18n.todayIso &&
+              b.vehicleId == vehicleId &&
+              !b.monthlyOff &&
+              b.status != 'draft' &&
+              b.status != 'unassigned',
+        )
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    return legs.isNotEmpty ? legs : [activeBooking];
+  }
+
+  /// Sequential 3-step trip status progression (`waiting` -> `pickup` -> `onboard` -> `done`).
+  bool advanceTripStep(String bookingId, TripStep targetStep) {
+    final idx = _bookings.indexWhere((b) => b.id == bookingId);
+    if (idx < 0) return false;
+    final current = _bookings[idx];
+    if (targetStep.order != current.tripStep.order + 1) {
+      return false;
+    }
+
+    final updated = current.copyWith(tripStep: targetStep);
+    _bookings[idx] = updated;
+
+    if (targetStep == TripStep.done) {
+      _syncDailyMileageForVehicle(updated.vehicleId, updated.cusId);
+      final contract = contractById(updated.cusId);
+      final limit = contract?.limitKm ?? updated.limitKm;
+      final totalKm = totalGpsKmTodayForVehicle(updated.vehicleId);
+      if (totalKm > limit) {
+        emitToast('MSG-DRV-W01', forceType: NoriMsgType.warning);
+      } else {
+        emitToast('MSG-DRV-S01', forceType: NoriMsgType.success);
+      }
+    } else {
+      emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    }
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(() async {
+        final ok = await _api.advanceTripStepRemote(
+          bookingId: bookingId,
+          nextStepUpper: targetStep.code.toUpperCase(),
+          gpsServiceKm: updated.kmToday,
+        );
+        if (ok) {
+          await refreshFromRemote();
+        } else {
+          await _api.syncCollection(
+            'bookings',
+            _bookings.map((e) => e.toJson()).toList(),
+          );
+          if (targetStep == TripStep.done) {
+            await _api.syncCollection(
+              'mileageLogs',
+              _mileageLogs.map((e) => e.toJson()).toList(),
+            );
+          }
+        }
+      }());
+    }
+    return true;
+  }
+
+  double totalGpsKmTodayForVehicle(String vehicleId) {
+    final legs = sameDayLegsForVehicle(vehicleId);
+    final sum = legs.fold<double>(0, (acc, b) => acc + b.kmToday);
+    return sum > 0 ? sum : 128.0;
+  }
+
+  /// Simulate "+ Chạy thêm 15 km" on SCR_DRV_005.
+  void simulateAdd15Km() {
+    final cur = activeBooking;
+    final idx = _bookings.indexWhere((b) => b.id == cur.id);
+    if (idx < 0) return;
+    _bookings[idx] = _bookings[idx].copyWith(kmToday: cur.kmToday + 15);
+    _syncDailyMileageForVehicle(cur.vehicleId, cur.cusId);
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.pushGpsTelemetryRemote(
+          vehicleId: cur.vehicleId,
+          lat: 21.0285 + ((cur.kmToday % 100) * 0.0005),
+          lng: 105.8542 + ((cur.kmToday % 100) * 0.0004),
+          speedKmh: 45.0,
+        ),
+      );
+      unawaited(
+        _api.syncCollection(
+          'bookings',
+          _bookings.map((e) => e.toJson()).toList(),
+        ),
+      );
+      unawaited(
+        _api.syncCollection(
+          'mileageLogs',
+          _mileageLogs.map((e) => e.toJson()).toList(),
+        ),
+      );
+    }
+    final contract = contractById(cur.cusId);
+    final limit = contract?.limitKm ?? cur.limitKm;
+    final total = totalGpsKmTodayForVehicle(cur.vehicleId);
+    if (total > limit) {
+      emitToast('MSG-DRV-W01', forceType: NoriMsgType.warning);
+    } else {
+      emitToast('MSG-DRV-S01', forceType: NoriMsgType.success);
+    }
+  }
+
+  /// Save & confirm daily ODO meter values on SCR_DRV_005.
+  /// Returns null on success or an error message string if validation fails.
+  String? confirmDailyOdo({
+    required int startOdo,
+    required int endOdo,
+  }) {
+    if (endOdo < startOdo) {
+      final err = msg('MSG-DRV-E01');
+      emitToast('MSG-DRV-E01', forceType: NoriMsgType.error);
+      return err;
+    }
+
+    final cur = activeBooking;
+    final vehIdx = _vehicles.indexWhere((v) => v.id == cur.vehicleId);
+    if (vehIdx >= 0) {
+      _vehicles[vehIdx] = _vehicles[vehIdx].copyWith(odo: endOdo);
+    }
+
+    final odoDistance = (endOdo - startOdo).toDouble();
+    final gpsTotal = totalGpsKmTodayForVehicle(cur.vehicleId);
+    final recordedKm = odoDistance > 0 ? odoDistance : gpsTotal;
+
+    _syncDailyMileageForVehicle(
+      cur.vehicleId,
+      cur.cusId,
+      overrideKm: recordedKm,
+      odoStart: startOdo,
+      odoEnd: endOdo,
+    );
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.syncCollection(
+          'vehicles',
+          _vehicles.map((e) => e.toJson()).toList(),
+        ),
+      );
+      unawaited(
+        _api.syncCollection(
+          'mileageLogs',
+          _mileageLogs.map((e) => e.toJson()).toList(),
+        ),
+      );
+    }
+
+    final contract = contractById(cur.cusId);
+    final limit = contract?.limitKm ?? cur.limitKm;
+    if (recordedKm > limit) {
+      emitToast('MSG-DRV-W01', forceType: NoriMsgType.warning);
+    } else {
+      emitToast('MSG-DRV-S01', forceType: NoriMsgType.success);
+    }
+    return null;
+  }
+
+  void _syncDailyMileageForVehicle(
+    String vehicleId,
+    String cusId, {
+    double? overrideKm,
+    int? odoStart,
+    int? odoEnd,
+  }) {
+    final total = overrideKm ?? totalGpsKmTodayForVehicle(vehicleId);
+    final contract = contractById(cusId);
+    final limit = contract?.limitKm ?? 100;
+    final rate = contract?.overRate ?? 15000;
+    final existingIdx = _mileageLogs.indexWhere(
+      (m) => m.date == NoriI18n.todayIso && m.vehicleId == vehicleId,
+    );
+    if (existingIdx >= 0) {
+      final existing = _mileageLogs[existingIdx];
+      _mileageLogs[existingIdx] = existing.copyWith(
+        gpsKm: total,
+        odoStart: odoStart ?? existing.odoStart,
+        odoEnd: odoEnd ?? existing.odoEnd,
+      );
+    } else {
+      _mileageLogs.insert(
+        0,
+        MileageLog(
+          id: 'ML-${(_mileageLogs.length + 1).toString().padLeft(2, '0')}',
+          date: NoriI18n.todayIso,
+          vehicleId: vehicleId,
+          driverId: _loggedDriverId,
+          cusId: cusId,
+          gpsKm: total,
+          limitKm: limit,
+          overRate: rate,
+          odoStart: odoStart,
+          odoEnd: odoEnd,
+        ),
+      );
+    }
+  }
+
+  MileageLog? todayMileageLogForVehicle(String vehicleId) {
+    for (final m in _mileageLogs) {
+      if (m.date == NoriI18n.todayIso && m.vehicleId == vehicleId) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  // ---------------- Authentication & Settings ----------------
+
+  Future<String?> signInWithCredentials({
+    required String identifier,
+    required String password,
+  }) async {
+    final cleanId = identifier.trim();
+    final cleanPw = password.trim();
+    if (cleanId.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Số điện thoại hoặc Email',
+        fieldJa: '電話番号またはメールアドレス',
+        fieldEn: 'Phone Number or Email',
+      );
+    }
+    final isEmail = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(cleanId);
+    final normPhone = cleanId.replaceAll(RegExp(r'[\s\-().]'), '');
+    final isPhone = RegExp(r'^\d{9,11}$').hasMatch(normPhone);
+    if (!isEmail && !isPhone) {
+      return msg('MSG-COM-E04');
+    }
+    if (cleanPw.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Mật khẩu',
+        fieldJa: 'パスワード',
+        fieldEn: 'Password',
+      );
+    }
+
+    final matched = await _repository.authenticateDriver(
+      identifier: cleanId,
+      password: cleanPw,
+      currentDrivers: _drivers,
+    );
+    if (matched == null) {
+      return msg('MSG-AUTH-E02');
+    }
+
+    _loggedDriverId = matched.id;
+    final trips = todayTripsForCurrentDriver;
+    if (trips.isNotEmpty) {
+      _selectedBookingId = trips.first.id;
+      _activeChatRoomId = roomIdForBooking(trips.first.id);
+    }
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.loginDriver(
+          identifier: cleanId,
+          password: cleanPw,
+        ),
+      );
+    }
+    _currentScreenId = 'SCR_DRV_004';
+    notifyListeners();
+    return null;
+  }
+
+  void signInWithFaceId() {
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.loginDriver(
+          identifier: currentDriver.phone,
+          useFaceId: true,
+        ),
+      );
+    }
+    emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    _currentScreenId = 'SCR_DRV_004';
+    notifyListeners();
+  }
+
+  Future<String?> requestForgotPasswordOtp(String email) async {
+    final clean = email.trim();
+    if (clean.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Email đã đăng ký',
+        fieldJa: '登録メールアドレス',
+        fieldEn: 'Registered Email',
+      );
+    }
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(clean)) {
+      return msg('MSG-COM-E03');
+    }
+    await _repository.sendPasswordResetOtp(clean);
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.requestOtp(
+          email: clean,
+          purpose: 'RESET_PW',
+          uiLang: _lang.code,
+        ),
+      );
+    }
+    _pendingResetEmail = clean;
+    _resetOtpSentBanner = true;
+    _currentScreenId = 'SCR_DRV_003';
+    emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+    return null;
+  }
+
+  void resendResetOtp() {
+    _resetOtpSentBanner = true;
+    if (!NoriDriverApiClient.isTestEnv && _pendingResetEmail.isNotEmpty) {
+      unawaited(
+        _api.requestOtp(
+          email: _pendingResetEmail,
+          purpose: 'RESET_PW',
+          uiLang: _lang.code,
+        ),
+      );
+    }
+    emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+  }
+
+  bool verifyOtp(String otp) =>
+      _repository.verifyOtpCode(otp) ||
+      (_api.lastOtpPreview != null && otp.trim() == _api.lastOtpPreview);
+
+  String? completePasswordReset({
+    required String otp,
+    required String newPassword,
+    required String confirmPassword,
+  }) {
+    if (otp.trim().isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Mã xác thực (6 số)',
+        fieldJa: '認証コード（6桁）',
+        fieldEn: 'Verification Code (6 digits)',
+      );
+    }
+    if (!verifyOtp(otp)) {
+      return msg('MSG-AUTH-E04');
+    }
+    if (newPassword.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Mật khẩu mới',
+        fieldJa: '新しいパスワード',
+        fieldEn: 'New Password',
+      );
+    }
+    if (!NoriI18n.isValidPassword(newPassword)) {
+      return msg('MSG-AUTH-E05');
+    }
+    if (confirmPassword.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Xác nhận mật khẩu mới',
+        fieldJa: '新しいパスワード（確認）',
+        fieldEn: 'Confirm New Password',
+      );
+    }
+    if (newPassword != confirmPassword) {
+      return msg('MSG-AUTH-E06');
+    }
+
+    final targetNorm = _pendingResetEmail.trim().toLowerCase();
+    for (var i = 0; i < _drivers.length; i++) {
+      final d = _drivers[i];
+      final emails =
+          [d.email, ...d.emailAliases].map((e) => e.trim().toLowerCase());
+      if (emails.contains(targetNorm)) {
+        _drivers[i] = d.copyWith(password: newPassword);
+        break;
+      }
+    }
+    if (!NoriDriverApiClient.isTestEnv && targetNorm.isNotEmpty) {
+      unawaited(
+        _api.resetPassword(
+          email: targetNorm,
+          otpCode: otp.trim(),
+          newPassword: newPassword,
+          confirmPassword: confirmPassword,
+          purpose: 'RESET_PW',
+        ),
+      );
+    }
+    emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    return null;
+  }
+
+  String? saveAccountSettings({
+    required String email,
+    required AppLang selectedLang,
+    required bool faceIdEnabled,
+    required String otp,
+    required String newPassword,
+  }) {
+    final cleanEmail = email.trim();
+    if (cleanEmail.isEmpty) {
+      final err = msg(
+        'MSG-COM-E02',
+        fieldVi: 'Email xác thực',
+        fieldJa: '登録メールアドレス',
+        fieldEn: 'Registered Email',
+      );
+      emitToast(err, forceType: NoriMsgType.error);
+      return err;
+    }
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(cleanEmail)) {
+      final err = msg('MSG-COM-E03');
+      emitToast('MSG-COM-E03', forceType: NoriMsgType.error);
+      return err;
+    }
+
+    if (newPassword.isNotEmpty) {
+      if (!NoriI18n.isValidPassword(newPassword)) {
+        final err = msg('MSG-AUTH-E05');
+        emitToast('MSG-AUTH-E05', forceType: NoriMsgType.error);
+        return err;
+      }
+      if (!verifyOtp(otp)) {
+        final err = msg('MSG-AUTH-E04');
+        emitToast('MSG-AUTH-E04', forceType: NoriMsgType.error);
+        return err;
+      }
+    }
+
+    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    if (idx >= 0) {
+      _drivers[idx] = _drivers[idx].copyWith(
+        email: cleanEmail,
+        appLang: selectedLang.code,
+        faceIdEnabled: faceIdEnabled,
+        password: newPassword.isNotEmpty ? newPassword : _drivers[idx].password,
+      );
+    }
+    _lang = selectedLang;
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api.updateSettings(
+          uiLang: selectedLang.code,
+          faceIdEnabled: faceIdEnabled,
+        ),
+      );
+      unawaited(
+        _api.syncCollection(
+          'drivers',
+          _drivers.map((e) => e.toJson()).toList(),
+        ),
+      );
+      if (newPassword.isNotEmpty) {
+        unawaited(
+          _api.resetPassword(
+            email: cleanEmail,
+            otpCode: otp.trim(),
+            newPassword: newPassword,
+            confirmPassword: newPassword,
+            purpose: 'CHANGE_PW',
+          ),
+        );
+      }
+    }
+    emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    return null;
+  }
+
+  void signOut() {
+    _api.authToken = null;
+    _currentScreenId = 'SCR_DRV_001';
+    notifyListeners();
+  }
+
+  // ---------------- 3-Party Auto-Translated Chat ----------------
+
+  static String roomIdForBooking(String bookingId) {
+    final suffix = bookingId.replaceFirst(RegExp(r'^BK-'), '');
+    return 'ROOM-TRIP-$suffix';
+  }
+
+  void selectChatRoom(String roomId) {
+    _activeChatRoomId = roomId;
+    notifyListeners();
+  }
+
+  List<ChatMessage> messagesForRoom(String roomId) {
+    return _chatMessages.where((m) => m.roomId == roomId).toList();
+  }
+
+  void sendDriverChatMessage(String roomId, String rawText) {
+    final clean = rawText.trim();
+    if (clean.isEmpty) return;
+
+    final translated = NoriI18n.translateMessage(clean);
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+
+    _chatMessages.add(
+      ChatMessage(
+        id: 'CM-${now.millisecondsSinceEpoch}',
+        roomId: roomId,
+        sender: 'drv',
+        origLang: translated.origLang,
+        time: '$hh:$mm',
+        vi: translated.vi,
+        ja: translated.ja,
+        en: translated.en,
+      ),
+    );
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(() async {
+        final ok = await _api.sendChatMessageRemote(
+          roomId: roomId,
+          text: clean,
+          origLang: translated.origLang,
+        );
+        if (!ok) {
+          await _api.syncCollection(
+            'chatMessages',
+            _chatMessages.map((e) => e.toJson()).toList(),
+          );
+        }
+      }());
+    }
+    emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);
+  }
+}

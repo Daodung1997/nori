@@ -1,0 +1,1708 @@
+use axum::{
+    extract::{Path, Query, State},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::{NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    auth_guard::AuthUser,
+    domain::{
+        email_templates::send_and_log_email,
+        validation::{
+            ensure_account_unique, hash_password, normalize_email, normalize_phone, parse_date,
+            resolve_branch_id, validate_password_level1,
+        },
+    },
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    state::{AppState, WsEvent},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/customers", get(list_customers).post(create_customer))
+        .route("/customers/{id}", get(get_customer_detail).put(update_customer))
+        .route(
+            "/accounts/customers",
+            get(list_customer_accounts).post(create_customer_account),
+        )
+        .route(
+            "/accounts/customers/{id}",
+            get(get_customer_account).patch(update_customer_account),
+        )
+        .route(
+            "/accounts/admins",
+            get(list_admin_accounts).post(create_admin_account),
+        )
+        .route(
+            "/accounts/admins/{id}",
+            get(get_admin_account).patch(update_admin_account),
+        )
+        .route("/corporate/approvals", get(list_corporate_approvals))
+        .route(
+            "/corporate/member-requests/{id}/review",
+            post(review_member_request),
+        )
+        .route(
+            "/corporate/booking-requests/{id}/review",
+            post(review_booking_request),
+        )
+}
+
+#[derive(Deserialize)]
+pub struct CustomerListQuery {
+    pub profile_type: Option<String>, // corp | individual
+    pub rental_model: Option<String>, // fixed | shared | spot
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct CustomerProfileDto {
+    pub id: String,
+    pub profile_type: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub code: String,
+    pub name: String,
+    pub contact_info: String,
+    pub phone: String,
+    pub email: String,
+    pub address: String,
+    pub general_note: String,
+    pub driver_notes_vi: String,
+    pub driver_notes_ja: String,
+    pub driver_notes_en: String,
+    pub contract_count: i64,
+    pub account_count: i64,
+    pub has_expiring: bool,
+    pub has_expired: bool,
+}
+
+fn compute_contract_state(
+    rental_model: &str,
+    start_date: &str,
+    end_date: &str,
+    today: NaiveDate,
+) -> (&'static str, Option<i64>) {
+    if rental_model.eq_ignore_ascii_case("SPOT") {
+        return ("spot", None);
+    }
+    if let Ok(sd) = parse_date(start_date) {
+        if today < sd {
+            return ("upcoming", None);
+        }
+    }
+    if end_date.trim().is_empty() {
+        return ("active", None);
+    }
+    if let Ok(ed) = parse_date(end_date) {
+        let diff = (ed - today).num_days();
+        if diff < 0 {
+            return ("expired", Some(diff));
+        }
+        if diff <= 30 {
+            return ("expiring", Some(diff));
+        }
+        return ("active", Some(diff));
+    }
+    ("active", None)
+}
+
+async fn list_customers(
+    State(state): State<AppState>,
+    Query(q): Query<CustomerListQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let ptype_filter = match q.profile_type.as_deref().unwrap_or("").trim().to_lowercase().as_str() {
+        "corp" => "CORP".to_string(),
+        "individual" => "INDIVIDUAL".to_string(),
+        _ => String::new(),
+    };
+    let model_filter = q.rental_model.unwrap_or_default().trim().to_uppercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+        NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date")
+    });
+
+    let where_sql = "
+        FROM customer_profiles c
+        WHERE (? = '' OR c.profile_type = ?)
+          AND (
+              ? = ''
+              OR EXISTS (
+                  SELECT 1 FROM contracts ct
+                  WHERE ct.customer_profile_id = c.id AND UPPER(ct.rental_model) = ?
+              )
+              OR (? = 'SPOT' AND c.profile_type = 'INDIVIDUAL' AND NOT EXISTS (
+                  SELECT 1 FROM contracts ct WHERE ct.customer_profile_id = c.id
+              ))
+          )
+          AND (
+              ? = ''
+              OR LOWER(c.code) LIKE ?
+              OR LOWER(c.name) LIKE ?
+              OR LOWER(c.contact_info) LIKE ?
+              OR LOWER(c.phone) LIKE ?
+              OR LOWER(c.email) LIKE ?
+              OR LOWER(c.address) LIKE ?
+              OR EXISTS (
+                  SELECT 1 FROM accounts a
+                  WHERE a.customer_profile_id = c.id
+                    AND (LOWER(a.full_name) LIKE ? OR LOWER(a.phone) LIKE ?)
+              )
+          )
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&ptype_filter)
+        .bind(&ptype_filter)
+        .bind(&model_filter)
+        .bind(&model_filter)
+        .bind(&model_filter)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT c.*,
+                (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
+                (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
+                (SELECT a.phone FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_phone,
+                (SELECT a.email FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_email
+         {}
+         ORDER BY c.id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&ptype_filter)
+    .bind(&ptype_filter)
+    .bind(&model_filter)
+    .bind(&model_filter)
+    .bind(&model_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        let cid: String = r.get("id");
+        let ptype: String = r.get("profile_type");
+        let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
+
+        let ct_dates = sqlx::query(
+            "SELECT rental_model, start_date, end_date FROM contracts WHERE customer_profile_id = ?",
+        )
+        .bind(&cid)
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut has_expiring = false;
+        let mut has_expired = false;
+        for ct in ct_dates {
+            let (st_code, _) = compute_contract_state(
+                &ct.get::<String, _>("rental_model"),
+                &ct.get::<String, _>("start_date"),
+                &ct.get::<String, _>("end_date"),
+                today,
+            );
+            if st_code == "expiring" {
+                has_expiring = true;
+            } else if st_code == "expired" {
+                has_expired = true;
+            }
+        }
+
+        let raw_phone: String = r.get("phone");
+        let raw_email: String = r.get("email");
+        let phone = if !raw_phone.is_empty() {
+            raw_phone
+        } else {
+            r.get::<Option<String>, _>("first_acc_phone").unwrap_or_default()
+        };
+        let email = if !raw_email.is_empty() {
+            raw_email
+        } else {
+            r.get::<Option<String>, _>("first_acc_email").unwrap_or_default()
+        };
+
+        items.push(CustomerProfileDto {
+            id: cid,
+            profile_type: ptype,
+            kind,
+            code: r.get("code"),
+            name: r.get("name"),
+            contact_info: r.get("contact_info"),
+            phone,
+            email,
+            address: r.get("address"),
+            general_note: r.get("general_note"),
+            driver_notes_vi: r.get("driver_notes_vi"),
+            driver_notes_ja: r.get("driver_notes_ja"),
+            driver_notes_en: r.get("driver_notes_en"),
+            contract_count: r.get("contract_count"),
+            account_count: r.get("account_count"),
+            has_expiring,
+            has_expired,
+        });
+    }
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CustomerDetailQuery {
+    pub contracts_page: Option<i64>,
+    pub contracts_per_page: Option<i64>,
+    pub accounts_page: Option<i64>,
+    pub accounts_per_page: Option<i64>,
+}
+
+/// SCR_WEB_009-1 — Flat 3-Block Customer Detail with 2 independent SQL pagination controls (accepts ID or Code)
+async fn get_customer_detail(
+    State(state): State<AppState>,
+    Path(id_or_code): Path<String>,
+    Query(q): Query<CustomerDetailQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let row = sqlx::query(
+        "SELECT c.*,
+                (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
+                (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
+                (SELECT a.phone FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_phone,
+                (SELECT a.email FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_email,
+                (SELECT a.id FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
+         FROM customer_profiles c
+         WHERE c.id = ? OR UPPER(c.code) = UPPER(?)
+         LIMIT 1",
+    )
+    .bind(&id_or_code)
+    .bind(&id_or_code)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Customer profile not found"))?;
+
+    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+        NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date")
+    });
+
+    let prof_id: String = row.get("id");
+    let ptype: String = row.get("profile_type");
+    let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
+    let raw_phone: String = row.get("phone");
+    let raw_email: String = row.get("email");
+    let phone = if !raw_phone.is_empty() {
+        raw_phone
+    } else {
+        row.get::<Option<String>, _>("first_acc_phone").unwrap_or_default()
+    };
+    let email = if !raw_email.is_empty() {
+        raw_email
+    } else {
+        row.get::<Option<String>, _>("first_acc_email").unwrap_or_default()
+    };
+    let contract_count: i64 = row.get("contract_count");
+    let account_count: i64 = row.get("account_count");
+    let active_staff_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts WHERE customer_profile_id = ? AND status = 'ACTIVE'",
+    )
+    .bind(&prof_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    let c_page = q.contracts_page.unwrap_or(1).max(1);
+    let c_per = q.contracts_per_page.unwrap_or(10).clamp(1, 100);
+    let c_offset = (c_page - 1) * c_per;
+
+    let ct_rows = sqlx::query(
+        "SELECT ct.*,
+                v.plate_no,
+                da.full_name AS driver_name,
+                ap.full_name AS approver_name
+         FROM contracts ct
+         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
+         WHERE ct.customer_profile_id = ?
+         ORDER BY ct.id ASC LIMIT ? OFFSET ?",
+    )
+    .bind(&prof_id)
+    .bind(c_per)
+    .bind(c_offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut contracts = Vec::new();
+    for r in ct_rows {
+        let cid: String = r.get("id");
+        let rmodel: String = r.get("rental_model");
+        let sdate: String = r.get("start_date");
+        let edate: String = r.get("end_date");
+        let (state_code, days_left) = compute_contract_state(&rmodel, &sdate, &edate, today);
+
+        let weekdays: Vec<String> = r
+            .get::<String, _>("operating_weekdays_csv")
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let assigned_users: Vec<serde_json::Value> = sqlx::query(
+            "SELECT a.id, a.full_name FROM contract_assigned_accounts ca
+             JOIN accounts a ON a.id = ca.account_id
+             WHERE ca.contract_id = ?",
+        )
+        .bind(&cid)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|u| {
+            serde_json::json!({
+                "id": u.get::<String, _>("id"),
+                "name": u.get::<String, _>("full_name"),
+            })
+        })
+        .collect();
+
+        contracts.push(serde_json::json!({
+            "id": cid,
+            "name": r.get::<String, _>("name"),
+            "model": rmodel.to_lowercase(),
+            "rental_model": rmodel,
+            "start_date": sdate,
+            "end_date": edate,
+            "weekdays": weekdays,
+            "fixed_start_time": r.get::<String, _>("fixed_start_time"),
+            "fixed_end_time": r.get::<String, _>("fixed_end_time"),
+            "daily_km_limit": r.get::<i64, _>("daily_km_limit"),
+            "excess_km_rate_vnd": r.get::<i64, _>("excess_km_rate_vnd"),
+            "contract_note": r.get::<String, _>("contract_note"),
+            "plate_no": r.get::<Option<String>, _>("plate_no"),
+            "driver_name": r.get::<Option<String>, _>("driver_name"),
+            "approver_name": r.get::<Option<String>, _>("approver_name"),
+            "assigned_users": assigned_users,
+            "active_staff_count": active_staff_count,
+            "state_code": state_code,
+            "days_left": days_left,
+        }));
+    }
+
+    let a_page = q.accounts_page.unwrap_or(1).max(1);
+    let a_per = q.accounts_per_page.unwrap_or(10).clamp(1, 100);
+    let a_offset = (a_page - 1) * a_per;
+
+    let acc_rows = sqlx::query(
+        "SELECT id, role, full_name, phone, email, dept_vi, dept_ja, dept_en, ui_lang, status
+         FROM accounts
+         WHERE customer_profile_id = ?
+         ORDER BY role ASC, full_name ASC LIMIT ? OFFSET ?",
+    )
+    .bind(&prof_id)
+    .bind(a_per)
+    .bind(a_offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut accounts = Vec::new();
+    for r in acc_rows {
+        let uid: String = r.get("id");
+        let st_upper: String = r.get("status");
+        let linked: Vec<serde_json::Value> = sqlx::query(
+            "SELECT ct.id, ct.rental_model FROM contracts ct
+             WHERE ct.customer_profile_id = ?
+               AND (
+                   (ct.rental_model = 'SHARED' AND (ct.approver_account_id = ? OR ? = 'ACTIVE'))
+                   OR EXISTS (SELECT 1 FROM contract_assigned_accounts ca WHERE ca.contract_id = ct.id AND ca.account_id = ?)
+               )
+             ORDER BY ct.id ASC",
+        )
+        .bind(&prof_id)
+        .bind(&uid)
+        .bind(&st_upper)
+        .bind(&uid)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|lc| {
+            serde_json::json!({
+                "id": lc.get::<String, _>("id"),
+                "model": lc.get::<String, _>("rental_model").to_lowercase(),
+            })
+        })
+        .collect();
+
+        accounts.push(serde_json::json!({
+            "id": uid,
+            "role": r.get::<String, _>("role"),
+            "name": r.get::<String, _>("full_name"),
+            "full_name": r.get::<String, _>("full_name"),
+            "phone": r.get::<String, _>("phone"),
+            "email": r.get::<String, _>("email"),
+            "dept_vi": r.get::<String, _>("dept_vi"),
+            "dept_ja": r.get::<String, _>("dept_ja"),
+            "dept_en": r.get::<String, _>("dept_en"),
+            "ui_lang": r.get::<String, _>("ui_lang"),
+            "status": st_upper.to_lowercase(),
+            "linked_contracts": linked,
+        }));
+    }
+
+    Ok(api_ok(serde_json::json!({
+        "profile": {
+            "id": prof_id,
+            "profile_type": ptype,
+            "type": kind,
+            "code": row.get::<String, _>("code"),
+            "name": row.get::<String, _>("name"),
+            "contact_info": row.get::<String, _>("contact_info"),
+            "phone": phone,
+            "email": email,
+            "address": row.get::<String, _>("address"),
+            "general_note": row.get::<String, _>("general_note"),
+            "driver_notes_vi": row.get::<String, _>("driver_notes_vi"),
+            "driver_notes_ja": row.get::<String, _>("driver_notes_ja"),
+            "driver_notes_en": row.get::<String, _>("driver_notes_en"),
+            "primary_user_id": row.get::<Option<String>, _>("primary_user_id"),
+            "contract_count": contract_count,
+            "account_count": account_count,
+            "active_staff_count": active_staff_count,
+        },
+        "contracts_block": {
+            "page": c_page,
+            "per_page": c_per,
+            "total": contract_count,
+            "items": contracts
+        },
+        "accounts_block": {
+            "page": a_page,
+            "per_page": a_per,
+            "total": account_count,
+            "items": accounts
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertCustomerReq {
+    pub profile_type: String,
+    pub code: String,
+    pub name: String,
+    pub contact_info: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+    pub general_note: Option<String>,
+    pub driver_notes_vi: Option<String>,
+    pub driver_notes_ja: Option<String>,
+    pub driver_notes_en: Option<String>,
+    #[serde(default)]
+    pub create_individual_account: bool,
+    pub initial_password: Option<String>,
+    pub ui_lang: Option<String>,
+}
+
+async fn create_customer(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpsertCustomerReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if req.name.trim().is_empty() || req.code.trim().is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    let ptype = if req.profile_type.eq_ignore_ascii_case("INDIVIDUAL") {
+        "INDIVIDUAL"
+    } else {
+        "CORP"
+    };
+    let code = req.code.trim().to_uppercase();
+    let prof_id = format!("CUS-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let dn_vi = req.driver_notes_vi.as_deref().unwrap_or("");
+    let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
+    let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
+
+    let mut created_acc_id: Option<String> = None;
+
+    if ptype == "INDIVIDUAL" && req.create_individual_account {
+        let phone = normalize_phone(req.phone.as_deref().unwrap_or(""))?;
+        let email = normalize_email(req.email.as_deref().unwrap_or(""))?;
+        let pw = req.initial_password.as_deref().unwrap_or("Nori@2026");
+        validate_password_level1(pw)?;
+        ensure_account_unique(&state.db, None, &phone, &email, None).await?;
+
+        sqlx::query(
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&prof_id)
+        .bind(ptype)
+        .bind(&code)
+        .bind(req.name.trim())
+        .bind(req.contact_info.as_deref().unwrap_or(req.name.trim()))
+        .bind(&phone)
+        .bind(&email)
+        .bind(req.address.as_deref().unwrap_or(""))
+        .bind(req.general_note.as_deref().unwrap_or(""))
+        .bind(dn_vi)
+        .bind(dn_ja)
+        .bind(dn_en)
+        .execute(&state.db)
+        .await?;
+
+        let acc_id = format!("ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+        let pw_hash = hash_password(pw)?;
+        let lang = match req.ui_lang.as_deref() {
+            Some("ja") => "ja",
+            Some("en") => "en",
+            _ => "vi",
+        };
+
+        sqlx::query(
+            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+             VALUES (?, 'R05', ?, ?, ?, ?, ?, 'Khách hàng cá nhân', '個人顧客', 'Individual Customer', ?, 'ACTIVE')",
+        )
+        .bind(&acc_id)
+        .bind(&phone)
+        .bind(&email)
+        .bind(&pw_hash)
+        .bind(req.name.trim())
+        .bind(&prof_id)
+        .bind(lang)
+        .execute(&state.db)
+        .await?;
+
+        send_and_log_email(
+            &state.db,
+            "EML_AUTH_003",
+            &email,
+            lang,
+            &acc_id,
+            &[
+                ("full_name", req.name.trim()),
+                ("login_key", &phone),
+                ("temp_password", pw),
+            ],
+        )
+        .await?;
+
+        created_acc_id = Some(acc_id);
+    } else {
+        sqlx::query(
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&prof_id)
+        .bind(ptype)
+        .bind(&code)
+        .bind(req.name.trim())
+        .bind(req.contact_info.as_deref().unwrap_or(""))
+        .bind(req.phone.as_deref().unwrap_or(""))
+        .bind(req.email.as_deref().unwrap_or(""))
+        .bind(req.address.as_deref().unwrap_or(""))
+        .bind(req.general_note.as_deref().unwrap_or(""))
+        .bind(dn_vi)
+        .bind(dn_ja)
+        .bind(dn_en)
+        .execute(&state.db)
+        .await?;
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customerProfiles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "customer_profile_id": prof_id,
+            "code": code,
+            "created_account_id": created_acc_id
+        }),
+    ))
+}
+
+async fn update_customer(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpsertCustomerReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let dn_vi = req.driver_notes_vi.as_deref().unwrap_or("");
+    let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
+    let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
+
+    sqlx::query(
+        "UPDATE customer_profiles
+         SET code = UPPER(?), name = ?, contact_info = ?, phone = ?, email = ?, address = ?,
+             general_note = ?, driver_notes_vi = ?, driver_notes_ja = ?, driver_notes_en = ?
+         WHERE id = ?",
+    )
+    .bind(req.code.trim())
+    .bind(req.name.trim())
+    .bind(req.contact_info.as_deref().unwrap_or(""))
+    .bind(req.phone.as_deref().unwrap_or(""))
+    .bind(req.email.as_deref().unwrap_or(""))
+    .bind(req.address.as_deref().unwrap_or(""))
+    .bind(req.general_note.as_deref().unwrap_or(""))
+    .bind(dn_vi)
+    .bind(dn_ja)
+    .bind(dn_en)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customerProfiles".to_string(),
+    });
+
+    Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct CusAccQuery {
+    pub profile_type: Option<String>, // corp | individual
+    pub company_code: Option<String>,
+    pub role: Option<String>,
+    pub status: Option<String>, // active | pending | locked
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+async fn list_customer_accounts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<CusAccQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let ptype_filter = match q.profile_type.as_deref().unwrap_or("").trim().to_lowercase().as_str() {
+        "corp" => "CORP".to_string(),
+        "individual" => "INDIVIDUAL".to_string(),
+        _ => String::new(),
+    };
+    let ccode_filter = q.company_code.unwrap_or_default().trim().to_uppercase();
+    let role_filter = q.role.unwrap_or_default().trim().to_uppercase();
+    let st_filter = q.status.unwrap_or_default().trim().to_uppercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+
+    let where_sql = "
+        FROM accounts a
+        LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
+        WHERE a.role IN ('R03', 'R04', 'R05')
+          AND (? = '' OR COALESCE(c.profile_type, CASE WHEN a.role = 'R05' THEN 'INDIVIDUAL' ELSE 'CORP' END) = ?)
+          AND (? = '' OR UPPER(COALESCE(c.code, '')) = ?)
+          AND (? = '' OR a.role = ?)
+          AND (? = '' OR UPPER(a.status) = ?)
+          AND (? = ''
+               OR LOWER(a.full_name) LIKE ?
+               OR LOWER(a.phone) LIKE ?
+               OR LOWER(a.email) LIKE ?
+               OR LOWER(COALESCE(c.code, '')) LIKE ?
+               OR LOWER(COALESCE(c.name, '')) LIKE ?
+               OR LOWER(a.dept_vi) LIKE ?)
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&ptype_filter)
+        .bind(&ptype_filter)
+        .bind(&ccode_filter)
+        .bind(&ccode_filter)
+        .bind(&role_filter)
+        .bind(&role_filter)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT a.id, a.role, a.full_name, a.phone, a.email, a.customer_profile_id,
+                a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status,
+                c.name AS customer_name, c.code AS customer_code, c.profile_type
+         {}
+         ORDER BY a.id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&ptype_filter)
+    .bind(&ptype_filter)
+    .bind(&ccode_filter)
+    .bind(&ccode_filter)
+    .bind(&role_filter)
+    .bind(&role_filter)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        let uid: String = r.get("id");
+        let role: String = r.get("role");
+        let st_upper: String = r.get("status");
+        let cprof_id: Option<String> = r.get("customer_profile_id");
+        let ptype = r
+            .get::<Option<String>, _>("profile_type")
+            .unwrap_or_else(|| if role == "R05" { "INDIVIDUAL".into() } else { "CORP".into() });
+        let pkind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" };
+
+        let linked_contracts: Vec<serde_json::Value> = if let Some(ref cpid) = cprof_id {
+            sqlx::query(
+                "SELECT ct.id, ct.rental_model FROM contracts ct
+                 WHERE ct.customer_profile_id = ?
+                   AND (
+                       (ct.rental_model = 'SHARED' AND (ct.approver_account_id = ? OR ? = 'ACTIVE'))
+                       OR EXISTS (SELECT 1 FROM contract_assigned_accounts ca WHERE ca.contract_id = ct.id AND ca.account_id = ?)
+                   )
+                 ORDER BY ct.id ASC",
+            )
+            .bind(cpid)
+            .bind(&uid)
+            .bind(&st_upper)
+            .bind(&uid)
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .map(|lc| {
+                serde_json::json!({
+                    "id": lc.get::<String, _>("id"),
+                    "model": lc.get::<String, _>("rental_model").to_lowercase(),
+                })
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+
+        items.push(serde_json::json!({
+            "id": uid,
+            "role": role,
+            "name": r.get::<String, _>("full_name"),
+            "full_name": r.get::<String, _>("full_name"),
+            "phone": r.get::<String, _>("phone"),
+            "email": r.get::<String, _>("email"),
+            "customer_profile_id": cprof_id,
+            "customer_name": r.get::<Option<String>, _>("customer_name"),
+            "customer_code": r.get::<Option<String>, _>("customer_code"),
+            "profile_type": pkind,
+            "dept_vi": r.get::<String, _>("dept_vi"),
+            "dept_ja": r.get::<String, _>("dept_ja"),
+            "dept_en": r.get::<String, _>("dept_en"),
+            "ui_lang": r.get::<String, _>("ui_lang"),
+            "status": st_upper.to_lowercase(),
+            "linked_contracts": linked_contracts,
+        }));
+    }
+
+    let corp_companies: Vec<serde_json::Value> = sqlx::query(
+        "SELECT id, code, name FROM customer_profiles WHERE profile_type = 'CORP' ORDER BY code ASC",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|c| {
+        serde_json::json!({
+            "id": c.get::<String, _>("id"),
+            "code": c.get::<String, _>("code"),
+            "name": c.get::<String, _>("name"),
+        })
+    })
+    .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "corp_companies": corp_companies
+    })))
+}
+
+async fn get_customer_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let r = sqlx::query(
+        "SELECT a.id, a.role, a.full_name, a.phone, a.email, a.customer_profile_id,
+                a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status,
+                c.code AS customer_code, c.name AS customer_name, c.profile_type,
+                c.address, c.general_note, c.driver_notes_vi
+         FROM accounts a
+         LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
+         WHERE a.id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Customer account not found"))?;
+
+    Ok(api_ok(serde_json::json!({
+        "id": r.get::<String, _>("id"),
+        "role": r.get::<String, _>("role"),
+        "full_name": r.get::<String, _>("full_name"),
+        "phone": r.get::<String, _>("phone"),
+        "email": r.get::<String, _>("email"),
+        "customer_profile_id": r.get::<Option<String>, _>("customer_profile_id"),
+        "customer_code": r.get::<Option<String>, _>("customer_code").unwrap_or_default(),
+        "customer_name": r.get::<Option<String>, _>("customer_name").unwrap_or_default(),
+        "profile_type": r.get::<Option<String>, _>("profile_type").unwrap_or_default(),
+        "dept_vi": r.get::<String, _>("dept_vi"),
+        "address": r.get::<Option<String>, _>("address").unwrap_or_default(),
+        "general_note": r.get::<Option<String>, _>("general_note").unwrap_or_default(),
+        "driver_notes_vi": r.get::<Option<String>, _>("driver_notes_vi").unwrap_or_default(),
+        "status": r.get::<String, _>("status").to_lowercase(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateCusAccReq {
+    pub role: String,
+    pub customer_profile_id: String,
+    pub full_name: String,
+    pub phone: String,
+    pub email: String,
+    pub password: String,
+    pub dept_vi: Option<String>,
+    pub ui_lang: Option<String>,
+}
+
+async fn create_customer_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateCusAccReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let role = match req.role.as_str() {
+        "R03" => "R03",
+        "R04" => "R04",
+        _ => "R05",
+    };
+    validate_password_level1(&req.password)?;
+    let phone = normalize_phone(&req.phone)?;
+    let email = normalize_email(&req.email)?;
+    ensure_account_unique(&state.db, None, &phone, &email, None).await?;
+
+    let id = format!("ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let pw_hash = hash_password(&req.password)?;
+    let lang = match req.ui_lang.as_deref() {
+        Some("ja") => "ja",
+        Some("en") => "en",
+        _ => "vi",
+    };
+    let dept = req.dept_vi.as_deref().unwrap_or("");
+
+    sqlx::query(
+        "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+    )
+    .bind(&id)
+    .bind(role)
+    .bind(&phone)
+    .bind(&email)
+    .bind(&pw_hash)
+    .bind(req.full_name.trim())
+    .bind(&req.customer_profile_id)
+    .bind(dept)
+    .bind(dept)
+    .bind(dept)
+    .bind(lang)
+    .execute(&state.db)
+    .await?;
+
+    send_and_log_email(
+        &state.db,
+        "EML_AUTH_003",
+        &email,
+        lang,
+        &id,
+        &[
+            ("full_name", req.full_name.trim()),
+            ("login_key", &phone),
+            ("temp_password", &req.password),
+        ],
+    )
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "users".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "account_id": id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct PatchAccReq {
+    pub full_name: Option<String>,
+    pub login_id: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub branch_id: Option<String>,
+    pub customer_profile_id: Option<String>,
+    pub dept_vi: Option<String>,
+    pub admin_title: Option<String>,
+    pub ui_lang: Option<String>,
+    pub status: Option<String>,
+    pub role: Option<String>,
+    pub password: Option<String>,
+}
+
+async fn update_customer_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<PatchAccReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if let Some(ref fname) = req.full_name {
+        sqlx::query("UPDATE accounts SET full_name = ? WHERE id = ?")
+            .bind(fname.trim())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref ph) = req.phone {
+        if !ph.trim().is_empty() {
+            let np = normalize_phone(ph)?;
+            sqlx::query("UPDATE accounts SET phone = ? WHERE id = ?")
+                .bind(&np)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref em) = req.email {
+        if !em.trim().is_empty() {
+            let ne = normalize_email(em)?;
+            sqlx::query("UPDATE accounts SET email = ? WHERE id = ?")
+                .bind(&ne)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref cpid) = req.customer_profile_id {
+        if !cpid.trim().is_empty() {
+            sqlx::query("UPDATE accounts SET customer_profile_id = ? WHERE id = ?")
+                .bind(cpid.trim())
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref dept) = req.dept_vi {
+        sqlx::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ?")
+            .bind(dept.trim())
+            .bind(dept.trim())
+            .bind(dept.trim())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref ul) = req.ui_lang {
+        sqlx::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
+            .bind(ul.trim().to_lowercase())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref st) = req.status {
+        sqlx::query("UPDATE accounts SET status = ? WHERE id = ?")
+            .bind(st.trim().to_uppercase())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref r) = req.role {
+        if matches!(r.as_str(), "R03" | "R04" | "R05") {
+            sqlx::query("UPDATE accounts SET role = ? WHERE id = ?")
+                .bind(r)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref pw) = req.password {
+        if !pw.is_empty() {
+            validate_password_level1(pw)?;
+            let h = hash_password(pw)?;
+            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+                .bind(&h)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "users".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminAccQuery {
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+async fn list_admin_accounts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AdminAccQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let st_filter = q.status.unwrap_or_default().trim().to_uppercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+
+    let where_sql = "
+        FROM accounts a
+        LEFT JOIN branches b ON b.id = a.branch_id
+        WHERE a.role = 'R01'
+          AND (? = '' OR UPPER(a.status) = ?)
+          AND (? = ''
+               OR LOWER(COALESCE(a.login_id, '')) LIKE ?
+               OR LOWER(a.full_name) LIKE ?
+               OR LOWER(a.phone) LIKE ?
+               OR LOWER(a.email) LIKE ?
+               OR LOWER(a.dept_vi) LIKE ?)
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT a.id, a.login_id, a.full_name, a.phone, a.email, a.branch_id,
+                COALESCE(b.code, 'HN') AS branch_code,
+                a.admin_title, a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status
+         {}
+         ORDER BY a.login_id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let lid = r.get::<Option<String>, _>("login_id").unwrap_or_default();
+            serde_json::json!({
+                "id": r.get::<String, _>("id"),
+                "loginId": lid,
+                "login_id": lid,
+                "name": r.get::<String, _>("full_name"),
+                "full_name": r.get::<String, _>("full_name"),
+                "role": "R01",
+                "phone": r.get::<String, _>("phone"),
+                "email": r.get::<String, _>("email"),
+                "branch": r.get::<String, _>("branch_code"),
+                "branch_id": r.get::<Option<String>, _>("branch_id"),
+                "admin_title": r.get::<String, _>("admin_title"),
+                "dept_vi": r.get::<String, _>("dept_vi"),
+                "dept_ja": r.get::<String, _>("dept_ja"),
+                "dept_en": r.get::<String, _>("dept_en"),
+                "ui_lang": r.get::<String, _>("ui_lang"),
+                "status": r.get::<String, _>("status").to_lowercase(),
+            })
+        })
+        .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    })))
+}
+
+async fn get_admin_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let r = sqlx::query(
+        "SELECT id, login_id, full_name, phone, email, branch_id, admin_title, dept_vi, ui_lang, status
+         FROM accounts WHERE id = ? AND role = 'R01' LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Admin account not found"))?;
+
+    Ok(api_ok(serde_json::json!({
+        "id": r.get::<String, _>("id"),
+        "login_id": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
+        "full_name": r.get::<String, _>("full_name"),
+        "phone": r.get::<String, _>("phone"),
+        "email": r.get::<String, _>("email"),
+        "branch_id": r.get::<Option<String>, _>("branch_id"),
+        "admin_title": r.get::<String, _>("admin_title"),
+        "dept_vi": r.get::<String, _>("dept_vi"),
+        "ui_lang": r.get::<String, _>("ui_lang"),
+        "status": r.get::<String, _>("status").to_lowercase(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateAdminReq {
+    pub login_id: String,
+    pub full_name: String,
+    pub phone: String,
+    pub email: String,
+    pub password: String,
+    pub branch_id: Option<String>,
+    pub admin_title: Option<String>,
+    pub dept_vi: Option<String>,
+}
+
+async fn create_admin_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateAdminReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let lid = req.login_id.trim().to_uppercase();
+    if lid.is_empty() || req.full_name.trim().is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    validate_password_level1(&req.password)?;
+    let phone = normalize_phone(&req.phone)?;
+    let email = normalize_email(&req.email)?;
+    ensure_account_unique(&state.db, Some(&lid), &phone, &email, None).await?;
+
+    let id = format!("ADM-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let pw_hash = hash_password(&req.password)?;
+    let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
+    let dept = req.dept_vi.as_deref().unwrap_or("");
+
+    sqlx::query(
+        "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, status)
+         VALUES (?, 'R01', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vi', 'ACTIVE')",
+    )
+    .bind(&id)
+    .bind(&lid)
+    .bind(&phone)
+    .bind(&email)
+    .bind(&pw_hash)
+    .bind(req.full_name.trim())
+    .bind(&branch_id)
+    .bind(req.admin_title.as_deref().unwrap_or(""))
+    .bind(dept)
+    .bind(dept)
+    .bind(dept)
+    .execute(&state.db)
+    .await?;
+
+    send_and_log_email(
+        &state.db,
+        "EML_AUTH_003",
+        &email,
+        "vi",
+        &id,
+        &[
+            ("full_name", req.full_name.trim()),
+            ("login_key", &lid),
+            ("temp_password", &req.password),
+        ],
+    )
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "users".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "account_id": id, "login_id": lid }),
+    ))
+}
+
+async fn update_admin_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<PatchAccReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if let Some(ref st) = req.status {
+        sqlx::query("UPDATE accounts SET status = ? WHERE id = ? AND role = 'R01'")
+            .bind(st.trim().to_uppercase())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref fname) = req.full_name {
+        sqlx::query("UPDATE accounts SET full_name = ? WHERE id = ? AND role = 'R01'")
+            .bind(fname.trim())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref lid) = req.login_id {
+        if !lid.trim().is_empty() {
+            sqlx::query("UPDATE accounts SET login_id = UPPER(?) WHERE id = ? AND role = 'R01'")
+                .bind(lid.trim())
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref ph) = req.phone {
+        if !ph.trim().is_empty() {
+            let np = normalize_phone(ph)?;
+            sqlx::query("UPDATE accounts SET phone = ? WHERE id = ? AND role = 'R01'")
+                .bind(&np)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref em) = req.email {
+        if !em.trim().is_empty() {
+            let ne = normalize_email(em)?;
+            sqlx::query("UPDATE accounts SET email = ? WHERE id = ? AND role = 'R01'")
+                .bind(&ne)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref bid) = req.branch_id {
+        if !bid.trim().is_empty() {
+            let resolved = resolve_branch_id(&state.db, Some(bid)).await?;
+            sqlx::query("UPDATE accounts SET branch_id = ? WHERE id = ? AND role = 'R01'")
+                .bind(&resolved)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    if let Some(ref dept) = req.dept_vi {
+        sqlx::query("UPDATE accounts SET dept_vi = ?, dept_ja = ?, dept_en = ? WHERE id = ? AND role = 'R01'")
+            .bind(dept.trim())
+            .bind(dept.trim())
+            .bind(dept.trim())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref atitle) = req.admin_title {
+        sqlx::query("UPDATE accounts SET admin_title = ? WHERE id = ? AND role = 'R01'")
+            .bind(atitle.trim())
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    if let Some(ref pw) = req.password {
+        if !pw.is_empty() {
+            validate_password_level1(pw)?;
+            let h = hash_password(pw)?;
+            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ? AND role = 'R01'")
+                .bind(&h)
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "users".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
+}
+
+async fn list_corporate_approvals(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_customer()?;
+    let corp_id = auth.0.customer_profile_id.clone().unwrap_or_default();
+    let is_manager = auth.0.role == "R03";
+
+    let member_requests: Vec<serde_json::Value> = if is_manager {
+        sqlx::query(
+            "SELECT id, account_id, company_code, full_name, phone, email, dept_vi, status, reject_reason, created_at
+             FROM corporate_member_requests WHERE customer_profile_id = ? ORDER BY created_at DESC",
+        )
+        .bind(&corp_id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<String, _>("id"),
+                "account_id": r.get::<String, _>("account_id"),
+                "company_code": r.get::<String, _>("company_code"),
+                "full_name": r.get::<String, _>("full_name"),
+                "phone": r.get::<String, _>("phone"),
+                "email": r.get::<String, _>("email"),
+                "dept_vi": r.get::<String, _>("dept_vi"),
+                "status": r.get::<String, _>("status"),
+                "reject_reason": r.get::<String, _>("reject_reason"),
+                "created_at": r.get::<String, _>("created_at"),
+            })
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+
+    let booking_requests: Vec<serde_json::Value> = sqlx::query(
+        "SELECT id, booking_no, passenger_name, start_date, end_date, start_time, end_time,
+                requested_seats, route_vi, status, reject_reason
+         FROM bookings
+         WHERE customer_profile_id = ?
+           AND (? = 1 OR requester_account_id = ?)
+           AND status IN ('PENDING_CORP', 'DRAFT', 'CONFIRMED', 'REJECTED')
+         ORDER BY created_at DESC",
+    )
+    .bind(&corp_id)
+    .bind(if is_manager { 1 } else { 0 })
+    .bind(&auth.0.sub)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "booking_no": r.get::<String, _>("booking_no"),
+            "passenger_name": r.get::<String, _>("passenger_name"),
+            "start_date": r.get::<String, _>("start_date"),
+            "end_date": r.get::<String, _>("end_date"),
+            "start_time": r.get::<String, _>("start_time"),
+            "end_time": r.get::<String, _>("end_time"),
+            "requested_seats": r.get::<i64, _>("requested_seats"),
+            "route_vi": r.get::<String, _>("route_vi"),
+            "status": r.get::<String, _>("status"),
+            "reject_reason": r.get::<String, _>("reject_reason"),
+        })
+    })
+    .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "can_approve": is_manager,
+        "member_requests": member_requests,
+        "booking_requests": booking_requests
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ReviewReq {
+    pub decision: String,
+    pub reason: Option<String>,
+}
+
+async fn review_member_request(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(req_id): Path<String>,
+    Json(body): Json<ReviewReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let manager_corp_id = auth.require_corp_manager()?.to_string();
+
+    let row = sqlx::query(
+        "SELECT m.*, a.ui_lang
+         FROM corporate_member_requests m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.id = ? AND m.customer_profile_id = ?",
+    )
+    .bind(&req_id)
+    .bind(&manager_corp_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Member request not found"))?;
+
+    let acc_id: String = row.get("account_id");
+    let email: String = row.get("email");
+    let fname: String = row.get("full_name");
+    let comp_code: String = row.get("company_code");
+    let lang: String = row.get("ui_lang");
+    let approve = body.decision.eq_ignore_ascii_case("APPROVE");
+    let now_str = Utc::now().to_rfc3339();
+    let reason = body.reason.as_deref().unwrap_or("");
+
+    if approve {
+        sqlx::query(
+            "UPDATE corporate_member_requests
+             SET status = 'APPROVED', reviewed_by_account_id = ?, reviewed_at = ?
+             WHERE id = ?",
+        )
+        .bind(&auth.0.sub)
+        .bind(&now_str)
+        .bind(&req_id)
+        .execute(&state.db)
+        .await?;
+
+        sqlx::query("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?")
+            .bind(&acc_id)
+            .execute(&state.db)
+            .await?;
+
+        send_and_log_email(
+            &state.db,
+            "EML_CORP_001",
+            &email,
+            &lang,
+            &req_id,
+            &[
+                ("full_name", &fname),
+                ("company_code", &comp_code),
+                ("decision", "APPROVED"),
+                ("note", "Account activated"),
+            ],
+        )
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "memberRequests".to_string(),
+        });
+
+        Ok(api_ok_msg(
+            "MSG-CUS-S05",
+            serde_json::json!({ "member_request_id": req_id, "account_status": "ACTIVE" }),
+        ))
+    } else {
+        sqlx::query(
+            "UPDATE corporate_member_requests
+             SET status = 'REJECTED', reviewed_by_account_id = ?, reject_reason = ?, reviewed_at = ?
+             WHERE id = ?",
+        )
+        .bind(&auth.0.sub)
+        .bind(reason)
+        .bind(&now_str)
+        .bind(&req_id)
+        .execute(&state.db)
+        .await?;
+
+        sqlx::query("UPDATE accounts SET status = 'LOCKED' WHERE id = ?")
+            .bind(&acc_id)
+            .execute(&state.db)
+            .await?;
+
+        send_and_log_email(
+            &state.db,
+            "EML_CORP_001",
+            &email,
+            &lang,
+            &req_id,
+            &[
+                ("full_name", &fname),
+                ("company_code", &comp_code),
+                ("decision", "REJECTED"),
+                ("note", reason),
+            ],
+        )
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "memberRequests".to_string(),
+        });
+
+        Ok(api_ok_msg(
+            "MSG-CUS-S07",
+            serde_json::json!({ "member_request_id": req_id, "account_status": "LOCKED" }),
+        ))
+    }
+}
+
+async fn review_booking_request(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(booking_id): Path<String>,
+    Json(body): Json<ReviewReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let manager_corp_id = auth.require_corp_manager()?.to_string();
+
+    let row = sqlx::query(
+        "SELECT b.id, b.booking_no, b.passenger_name, b.guest_email, b.guest_lang, b.start_date,
+                a.email AS req_email, a.ui_lang AS req_lang
+         FROM bookings b
+         LEFT JOIN accounts a ON a.id = b.requester_account_id
+         WHERE b.id = ? AND b.customer_profile_id = ? AND b.status = 'PENDING_CORP'",
+    )
+    .bind(&booking_id)
+    .bind(&manager_corp_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Pending corporate booking not found"))?;
+
+    let bno: String = row.get("booking_no");
+    let pname: String = row.get("passenger_name");
+    let sdate: String = row.get("start_date");
+    let email = row
+        .get::<Option<String>, _>("req_email")
+        .unwrap_or_else(|| row.get("guest_email"));
+    let lang = row
+        .get::<Option<String>, _>("req_lang")
+        .unwrap_or_else(|| row.get("guest_lang"));
+    let approve = body.decision.eq_ignore_ascii_case("APPROVE");
+    let reason = body.reason.as_deref().unwrap_or("");
+
+    if approve {
+        sqlx::query("UPDATE bookings SET status = 'DRAFT' WHERE id = ?")
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!("Đơn DN đã duyệt chờ xếp xe ({})", bno);
+        sqlx::query(
+            "INSERT OR IGNORE INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'NEW_BOOKING', ?, ?, ?, ?, ?, ?, '/dispatch?view=draft', ?)",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("企業承認済リクエスト（{}）", bno))
+        .bind(format!("Corp-approved booking awaiting dispatch ({})", bno))
+        .bind(format!("{} — ngày {}", pname, sdate))
+        .bind(format!("{} — {}", pname, sdate))
+        .bind(format!("{} — {}", pname, sdate))
+        .bind(format!("CORP_APPR:{}", booking_id))
+        .execute(&state.db)
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "NEW_BOOKING".to_string(),
+            title_vi,
+        });
+
+        send_and_log_email(
+            &state.db,
+            "EML_CORP_002",
+            &email,
+            &lang,
+            &booking_id,
+            &[
+                ("full_name", &pname),
+                ("booking_no", &bno),
+                ("start_date", &sdate),
+                ("decision", "APPROVED"),
+                ("note", "Forwarded to Dispatch"),
+            ],
+        )
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+
+        Ok(api_ok_msg(
+            "MSG-CUS-S06",
+            serde_json::json!({ "booking_id": booking_id, "booking_no": bno, "status": "DRAFT" }),
+        ))
+    } else {
+        sqlx::query("UPDATE bookings SET status = 'REJECTED', reject_reason = ? WHERE id = ?")
+            .bind(reason)
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+
+        send_and_log_email(
+            &state.db,
+            "EML_CORP_002",
+            &email,
+            &lang,
+            &booking_id,
+            &[
+                ("full_name", &pname),
+                ("booking_no", &bno),
+                ("start_date", &sdate),
+                ("decision", "REJECTED"),
+                ("note", reason),
+            ],
+        )
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+
+        Ok(api_ok_msg(
+            "MSG-CUS-S07",
+            serde_json::json!({ "booking_id": booking_id, "status": "REJECTED" }),
+        ))
+    }
+}

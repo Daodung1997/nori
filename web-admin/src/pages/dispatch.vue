@@ -1,0 +1,1689 @@
+<template>
+  <main class="nr-page">
+    <div class="page-head">
+      <div>
+        <h1 data-testid="lbl_page_title">
+          {{ bi('📅 Điều phối Lịch chạy', '📅 配車スケジュール', '📅 Dispatch Schedule') }}
+        </h1>
+      </div>
+      <div class="spacer" />
+      <button
+        type="button"
+        class="btn btn-primary"
+        data-testid="btn_new_dispatch"
+        @click="openModal(null)"
+      >
+        {{ bi('＋ Tạo lịch điều xe mới', '＋ 新規配車を登録', '＋ New Dispatch') }}
+      </button>
+    </div>
+
+    <!-- 5 KPI Cards -->
+    <div class="kpi-grid cols-5">
+      <div class="kpi-card ok">
+        <div class="k">{{ bi('Chuyến chạy hôm nay', '本日の運行便数', 'Active Trips Today') }}</div>
+        <div class="v" data-testid="kpi_active_trips">{{ kpi.active_trips }}</div>
+      </div>
+      <div class="kpi-card warn">
+        <div class="k">{{ bi('Chuyến cần xe thay thế', '代替手配が必要な便', 'Trips Needing Replacement') }}</div>
+        <div class="v" data-testid="kpi_need_sub">{{ kpi.need_sub_count }}</div>
+      </div>
+      <div class="kpi-card warn clickable" @click="switchView('draft')">
+        <div class="k">{{ bi('Đơn nháp ➔', '下書き予約 ➔', 'Draft Bookings ➔') }}</div>
+        <div class="v" data-testid="kpi_unassigned">{{ kpi.draft_count }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="k">{{ bi('Xe chung chờ khách duyệt', '法人共有・顧客承認待ち', 'Shared Bookings Pending Approval') }}</div>
+        <div class="v" data-testid="kpi_pending_corp">{{ kpi.pending_corp_count }}</div>
+      </div>
+      <NuxtLink to="/mileage" class="kpi-card danger clickable !no-underline !text-inherit">
+        <div class="k">{{ bi('Xe vượt định mức Km ➔', '距離超過車両 ➔', 'Vehicles Over Km Limit ➔') }}</div>
+        <div class="v" data-testid="kpi_over_km_today">{{ kpi.over_km_today }}</div>
+      </NuxtLink>
+    </div>
+
+    <div class="card">
+      <!-- 5 Synchronized View Tabs -->
+      <div class="tabs bg-[#F8FAFC] px-3" data-testid="tab_board_view">
+        <button type="button" :class="{ active: curView === 'day' }" @click="switchView('day')">
+          {{ bi('📋 Lịch trong ngày', '📋 日次スケジュール', '📋 Daily Schedule') }}
+        </button>
+        <button type="button" :class="{ active: curView === 'draft' }" @click="switchView('draft')">
+          📝 {{ bi('Đơn nháp', '下書き', 'Drafts') }} ({{ kpi.draft_count }})
+        </button>
+        <button type="button" :class="{ active: curView === 'mat_veh' }" @click="switchView('mat_veh')">
+          {{ bi('🚘 Lưới 30 ngày · Theo Xe', '🚘 30日表 · 車両別', '🚘 30-Day · By Vehicle') }}
+        </button>
+        <button type="button" :class="{ active: curView === 'mat_drv' }" @click="switchView('mat_drv')">
+          {{ bi('👤 Lưới 30 ngày · Theo Tài xế', '👤 30日表 · 運転手別', '👤 30-Day · By Driver') }}
+        </button>
+        <button type="button" :class="{ active: curView === 'avail' }" @click="switchView('avail')">
+          {{ bi('🟢 Xe trống theo thời gian', '🟢 空き車両検索', '🟢 Available Vehicles') }}
+        </button>
+      </div>
+
+      <!-- Filter Bar -->
+      <div class="filter-bar border-b border-[var(--nr-border)]">
+        <div v-if="curView !== 'avail'" class="field w-[160px]">
+          <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
+          <input v-model="filterDate" type="date" class="input" data-testid="inp_filter_date" @change="onFilterChange">
+        </div>
+
+        <div class="field w-[200px]">
+          <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
+          <select v-model="filterBranch" class="input" data-testid="sel_branch_filter" @change="onFilterChange">
+            <option value="">{{ bi('Tất cả chi nhánh', '全拠点', 'All Branches') }}</option>
+            <option v-for="b in branchList" :key="b.id" :value="b.code">
+              {{ tri(b, 'name') }}{{ b.status === 'inactive' ? ` (${bi('Tạm ngưng', '停止中', 'Inactive')})` : '' }}
+            </option>
+          </select>
+        </div>
+
+        <div v-if="curView === 'day' || curView === 'draft'" class="field w-[220px]">
+          <label>{{ bi('Loại thuê / Trạng thái', '契約区分・ステータス', 'Rental Type / Status') }}</label>
+          <select v-model="filterType" class="input" data-testid="sel_filter_type" @change="onFilterChange">
+            <option value="">{{ bi('Tất cả', 'すべて', 'All') }}</option>
+            <option value="fixed">{{ bi('Xe riêng cố định', '月極・専属固定', 'Dedicated Monthly') }}</option>
+            <option value="shared">{{ bi('Xe chung phòng ban', '月極・部署共有', 'Shared Monthly') }}</option>
+            <option value="spot">{{ bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental') }}</option>
+            <option value="c_green">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</option>
+            <option value="c_yellow">{{ bi('🟡 Chờ bổ sung', '🟡 情報未確定', '🟡 Pending Info') }}</option>
+            <option value="c_keep">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative Hold') }}</option>
+          </select>
+        </div>
+
+        <div v-if="curView !== 'avail'" class="field w-[240px]">
+          <label>{{ bi('Tìm kiếm', '検索', 'Search') }}</label>
+          <input
+            v-model="searchKw"
+            type="search"
+            class="input"
+            data-testid="inp_search_disp"
+            :placeholder="bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
+            maxlength="100"
+            @input="onSearchInput"
+          >
+        </div>
+
+        <!-- Available Vehicles Specific Filters -->
+        <div v-if="curView === 'avail'" class="flex gap-2.5 flex-wrap items-end">
+          <div class="field w-[150px]">
+            <label class="req">{{ bi('Từ ngày', '開始日', 'From Date') }}</label>
+            <input v-model="availFrom" type="date" class="input" data-testid="inp_avail_from" @change="onFilterChange">
+          </div>
+          <div class="field w-[150px]">
+            <label class="req">{{ bi('Đến ngày', '終了日', 'To Date') }}</label>
+            <input v-model="availTo" type="date" class="input" data-testid="inp_avail_to" @change="onFilterChange">
+          </div>
+          <div class="field w-[120px]">
+            <label class="req">{{ bi('Giờ bắt đầu', '開始時刻', 'Start Time') }}</label>
+            <input v-model="availStart" type="time" class="input" data-testid="inp_avail_start" @change="onFilterChange">
+          </div>
+          <div class="field w-[120px]">
+            <label class="req">{{ bi('Giờ kết thúc', '終了時刻', 'End Time') }}</label>
+            <input v-model="availEnd" type="time" class="input" data-testid="inp_avail_end" @change="onFilterChange">
+          </div>
+          <div class="field w-[165px]">
+            <label>{{ bi('Số chỗ tối thiểu', '最低定員', 'Min Seats') }}</label>
+            <select v-model.number="availMinSeats" class="input" data-testid="sel_avail_seats" @change="onFilterChange">
+              <option :value="0">{{ bi('Tất cả dòng xe', 'すべての車種', 'All Vehicle Sizes') }}</option>
+              <option :value="4">{{ bi('Từ 4–7 chỗ', '4〜7人乗り以上', '4–7 Seats+') }}</option>
+              <option :value="10">{{ bi('Từ 10–16 chỗ', '10〜16人乗り以上', '10–16 Seats+') }}</option>
+              <option :value="29">{{ bi('Từ 29–34 chỗ', '29〜34人乗り', '29–34 Seats') }}</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Status Legend -->
+        <div v-if="curView !== 'avail'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
+          <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
+          <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
+          <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>
+          <span class="badge danger">{{ bi('🔴 Bảo dưỡng / Đăng kiểm', '🔴 整備・車検', '🔴 Maintenance') }}</span>
+          <span class="badge orange">{{ bi('🟠 Nghỉ phép', '🟠 休暇', '🟠 On Leave') }}</span>
+          <span class="badge teal">{{ bi('+ Chạy nối chuyến (Nhiều chuyến/ngày)', '+ 同日複数便（連続運行）', '+ Multi-leg trips same day') }}</span>
+        </div>
+      </div>
+
+      <!-- VIEW 1: DAILY SCHEDULE -->
+      <div v-if="curView === 'day'" class="table-wrap">
+        <table class="tbl" data-testid="tbl_dispatch_board">
+          <thead>
+            <tr>
+              <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+              <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
+              <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
+              <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
+              <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
+              <th>{{ bi('Chuyến bay', '空港便', 'Flight Info') }}</th>
+              <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
+              <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+              <th>{{ bi('Loại hình thuê', '契約区分', 'Rental Type') }}</th>
+              <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
+              <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+              <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
+              <th>{{ bi('Email xác nhận', '確定メール', 'Confirmation Email') }}</th>
+              <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!dayRows.length">
+              <td colspan="14" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+            </tr>
+            <tr
+              v-for="b in dayRows"
+              :key="b.id"
+              :class="[
+                b.ui_status === 'need_sub' && !b.is_monthly_off ? 'row-warn' : '',
+                b.is_monthly_off ? 'bg-[#F0FDFA] opacity-90' : ''
+              ]"
+            >
+              <td class="whitespace-nowrap">
+                <span class="badge info">{{ b.bookingNo || b.id }}</span>
+                <span
+                  v-if="b.is_multi_leg && !b.is_monthly_off"
+                  class="badge teal ml-1"
+                  :title="bi('Xe chạy nối chuyến (nhiều chuyến trong ngày)', '同日に複数便（連続運行）あり', 'Multi-leg vehicle with multiple trips today')"
+                >+</span>
+              </td>
+              <td class="whitespace-nowrap">{{ b.date }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
+              <td class="whitespace-nowrap"><b>{{ b.start }} – {{ b.end }}</b></td>
+              <td class="whitespace-nowrap">
+                <b>{{ b.passenger }}</b>
+                <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
+              </td>
+              <td class="min-w-[170px]">{{ tri(b, 'route') }}</td>
+              <td class="whitespace-nowrap">
+                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold">{{ b.flightInfo }}</span>
+                <span v-else class="muted">—</span>
+              </td>
+              <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+                {{ paymentDisplay(b) }}
+              </td>
+              <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
+              <td>
+                <span class="badge" :class="b.type === 'fixed' ? 'info' : 'teal'">
+                  {{ b.isWalkIn ? bi('Khách vãng lai', 'ビジター', 'Walk-in') : b.type === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : b.type === 'shared' ? bi('Xe chung', '部署共有', 'Shared') : bi('Theo chuyến', 'スポット', 'Per-Trip') }}
+                </span>
+              </td>
+              <td class="whitespace-nowrap">
+                <b>{{ b.driver_name || '—' }}</b>
+                <span v-if="b.driver_on_leave" class="badge orange ml-1">🟠</span>
+              </td>
+              <td class="whitespace-nowrap">
+                <b>{{ b.plate_no || '—' }}</b>
+                <span v-if="b.vehicle_on_maint" class="badge danger ml-1">🔴</span>
+              </td>
+              <td>
+                <span v-if="b.is_monthly_off" class="badge teal">
+                  🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}
+                </span>
+                <span v-else-if="b.ui_status === 'need_sub'" class="badge warn">
+                  🟡 {{ bi('Cần xe thay thế', '代替手配要', 'Needs Replacement') }}
+                </span>
+                <span v-else-if="b.colorState === 'keep'" class="badge">
+                  ⚪ {{ bi('Giữ chỗ tạm', '仮予約', 'Tentative Hold') }}
+                </span>
+                <span v-else-if="b.colorState === 'yellow' || b.ui_status === 'pending_corp'" class="badge warn">
+                  🟡 {{ bi('Chờ bổ sung', '要確認', 'Pending') }}
+                </span>
+                <span v-else class="badge ok">
+                  🟢 {{ bi('Đủ thông tin', '手配完了', 'Confirmed') }}
+                </span>
+              </td>
+              <td class="whitespace-nowrap">
+                <template v-if="b.type === 'fixed'">
+                  <template v-if="b.ui_status === 'sub_assigned'">
+                    <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi (BU)', '送信済 (BU)', 'Sent (BU)') }}</span>
+                    <button v-else type="button" class="btn btn-sm !h-6 !text-[11px]" @click="sendMailM(b.id)">
+                      📧 {{ bi('Gửi TB đổi xe', '代替通知送信', 'Send BU Notice') }}
+                    </button>
+                  </template>
+                  <span v-else class="muted">—</span>
+                </template>
+                <template v-else-if="b.isWalkIn && !b.guestEmail">
+                  <span class="muted">—</span>
+                </template>
+                <template v-else>
+                  <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi', '送信済', 'Sent') }}</span>
+                  <button v-else type="button" class="btn btn-sm !h-6 !text-[11px]" @click="sendMailM(b.id)">
+                    📧 {{ bi('Gửi xác nhận', '確定通知', 'Send Email') }}
+                  </button>
+                </template>
+              </td>
+              <td class="whitespace-nowrap">
+                <div class="flex gap-1.5 flex-nowrap">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="b.ui_status === 'need_sub' && !b.is_monthly_off ? 'btn-warn' : ''"
+                    @click="openModal(b.id)"
+                  >
+                    {{ b.ui_status === 'need_sub' && !b.is_monthly_off ? bi('🔄 Đổi xe', '🔄 車両変更', '🔄 Reassign') : bi('✏️ Sửa', '✏️ 編集', '✏️ Edit') }}
+                  </button>
+                  <button
+                    v-if="b.type === 'fixed' && b.vehicleId"
+                    type="button"
+                    class="btn btn-sm"
+                    :class="b.is_monthly_off ? 'btn-teal' : ''"
+                    @click="toggleMonthlyOff(b)"
+                  >
+                    {{ b.is_monthly_off ? bi('↩️ Hủy nghỉ', '運休解除', 'Undo Off') : bi('🏖️ Báo nghỉ', '運休登録', 'Report Off') }}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- VIEW 2: DRAFTS -->
+      <div v-else-if="curView === 'draft'" class="table-wrap">
+        <table class="tbl" data-testid="tbl_dispatch_board">
+          <thead>
+            <tr>
+              <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+              <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
+              <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
+              <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
+              <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
+              <th>{{ bi('Chuyến bay', '空港便', 'Flight Info') }}</th>
+              <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
+              <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+              <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
+              <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+              <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
+              <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!draftRows.length">
+              <td colspan="12" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+            </tr>
+            <tr v-for="b in draftRows" :key="b.id" class="row-warn">
+              <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
+              <td class="whitespace-nowrap">{{ b.date || '—' }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
+              <td class="whitespace-nowrap"><b>{{ b.start && b.end ? `${b.start} – ${b.end}` : '—' }}</b></td>
+              <td class="whitespace-nowrap">
+                <b v-if="b.passenger">{{ b.passenger }}</b>
+                <span v-else class="muted">—</span>
+                <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
+              </td>
+              <td class="min-w-[170px]">{{ tri(b, 'route') || '—' }}</td>
+              <td class="whitespace-nowrap">
+                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold">{{ b.flightInfo }}</span>
+                <span v-else class="muted">—</span>
+              </td>
+              <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+                {{ paymentDisplay(b) }}
+              </td>
+              <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
+              <td class="whitespace-nowrap">
+                <b v-if="b.driver_name">{{ b.driver_name }}</b>
+                <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+              </td>
+              <td class="whitespace-nowrap">
+                <b v-if="b.plate_no">{{ b.plate_no }}</b>
+                <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+              </td>
+              <td><span class="badge warn">📝 {{ bi('Đơn nháp', '下書き', 'Draft') }}</span></td>
+              <td class="whitespace-nowrap">
+                <div class="flex gap-1.5 flex-nowrap">
+                  <button type="button" class="btn btn-sm btn-primary" @click="openModal(b.id)">
+                    ✏️ {{ bi('Hoàn thiện', '編集・確定', 'Complete') }}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-danger" @click="deleteDraft(b.id)">
+                    🗑️ {{ bi('Xóa', '削除', 'Delete') }}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- VIEW 3 & 4: 30-DAY MATRIX (BY VEHICLE / BY DRIVER) -->
+      <div v-else-if="curView === 'mat_veh' || curView === 'mat_drv'" class="table-wrap">
+        <table class="tbl" data-testid="tbl_dispatch_board">
+          <thead>
+            <tr>
+              <th class="sticky left-0 z-10 min-w-[210px] !bg-[#EFF6FF]">
+                {{ curView === 'mat_veh' ? bi('🚘 Xe', '🚘 車両', '🚘 Vehicle') : bi('👤 Tài xế', '👤 運転手', '👤 Driver') }}
+              </th>
+              <th
+                v-for="day in matrixDays"
+                :key="day.iso"
+                class="min-w-[96px] !text-center"
+                :class="day.iso === filterDate ? '!bg-[#1D4ED8] !text-white' : ''"
+              >
+                {{ day.label }}{{ day.iso === filterDate ? ' ★' : '' }}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!matrixRows.length">
+              <td colspan="31" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+            </tr>
+            <tr v-for="row in matrixRows" :key="row.id">
+              <td class="sticky left-0 bg-white border-r-2 border-[var(--nr-border)]">
+                <template v-if="curView === 'mat_veh'">
+                  <b>{{ row.plate }}</b>
+                  <span class="badge text-[10px] ml-1">{{ row.branch }}</span>
+                  <div class="muted text-[11px]">{{ row.model }} (≥{{ row.minLicense }})</div>
+                </template>
+                <template v-else>
+                  <b>{{ row.name }}</b>
+                  <span class="badge info text-[10px] ml-1">{{ row.license }}</span>
+                  <div class="mt-0.5 flex gap-1 flex-wrap">
+                    <span v-for="lg in (row.langs || [])" :key="lg" class="badge teal text-[10px]">{{ lg }}</span>
+                  </div>
+                  <div class="muted text-[11px]">
+                    {{ row.branch }} · {{ row.default_plate || bi('Dự phòng', '予備', 'Backup') }}
+                  </div>
+                </template>
+              </td>
+              <td
+                v-for="cell in row.cells"
+                :key="cell.date"
+                class="text-[11px] align-top !p-1.5"
+                :class="matrixCellClass(row, cell)"
+              >
+                <template v-if="curView === 'mat_veh' && cell.maint">
+                  <div class="font-bold text-[10.5px]">
+                    🔴 {{ maintTypeLabel(cell.maint.type) }}
+                  </div>
+                  <div class="text-[9.5px]">
+                    {{ shortDate(cell.maint.from) }}→{{ shortDate(cell.maint.to) }}
+                  </div>
+                </template>
+                <template v-else-if="curView === 'mat_veh' && (row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length">
+                  <div class="font-bold text-[10.5px]">🔑 {{ bi('Nổ máy', '始動要', 'Warm-up') }} ({{ row.idleDays }}d)</div>
+                </template>
+                <template v-else-if="curView === 'mat_drv' && cell.leave">
+                  <div class="font-bold text-[10.5px]">
+                    🟠 {{ leaveTypeLabel(cell.leave.type) }}
+                  </div>
+                  <div class="text-[9.5px]">
+                    {{ leaveSessionLabel(cell.leave.session) }}
+                  </div>
+                </template>
+                <template v-else-if="cell.trips.length">
+                  <div
+                    v-for="(bk, idx) in cell.trips"
+                    :key="bk.id"
+                  >
+                    <div
+                      v-if="idx > 0"
+                      class="border-t border-dashed border-[#94A3B8] my-0.5 text-[9.5px] font-extrabold text-[#1D4ED8]"
+                    >
+                      {{ bi('+ chuyến kế', '+ 次便', '+ next trip') }}
+                    </div>
+                    <div class="cursor-pointer mb-0.5" @click="openModal(bk.id)">
+                      <b>
+                        {{ bk.bookingNo || bk.id }} {{ (bk.passenger || '').split(' ')[0] }}
+                        <span v-if="bk.mailSent && (bk.type !== 'fixed' || bk.status === 'sub_assigned')">✉️</span>
+                        <span v-if="bk.status === 'sub_assigned'">🔄</span>
+                      </b>
+                      <div class="text-[10px] opacity-85">
+                        {{ curView === 'mat_veh' ? (bk.driverName || '') : (bk.vehiclePlate || '') }}
+                      </div>
+                    </div>
+                  </div>
+                </template>
+                <template v-else-if="cell.monthlyOff">
+                  <div class="font-bold text-[10.5px]">🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}</div>
+                </template>
+                <template v-else>
+                  <div class="muted text-center">—</div>
+                </template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- VIEW 5: AVAILABLE VEHICLES FINDER -->
+      <div v-else class="table-wrap">
+        <table class="tbl" data-testid="tbl_dispatch_board">
+          <thead>
+            <tr>
+              <th>{{ bi('Mã xe', '車両ID', 'Vehicle ID') }}</th>
+              <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+              <th>{{ bi('Dòng xe', '車種', 'Vehicle Model') }}</th>
+              <th>{{ bi('Số chỗ', '乗車定員', 'Seats') }}</th>
+              <th>{{ bi('Bằng lái tối thiểu', '必要免許', 'Min License') }}</th>
+              <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+              <th>{{ bi('Tài xế mặc định', '担当運転手', 'Default Driver') }}</th>
+              <th>{{ bi('Ngoại ngữ TX', '対応言語', 'Driver Languages') }}</th>
+              <th>{{ bi('Lịch đã có trong ngày', '同日の既存予定', 'Other Trips Same Day') }}</th>
+              <th>{{ bi('Tình trạng trống', '空き区分', 'Availability Type') }}</th>
+              <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="availRangeInvalid">
+              <td colspan="11" class="text-center py-7 text-[#B91C1C] font-semibold">
+                ⚠️ {{ msgText('MSG-COM-E02', ['Khoảng ngày / giờ hợp lệ', '有効な日時範囲', 'Valid Date / Time Range']) }}
+              </td>
+            </tr>
+            <tr v-else-if="!availRows.length">
+              <td colspan="11" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+            </tr>
+            <tr v-for="item in availRows" :key="item.vehicle_id">
+              <td><b>{{ item.vehicle_id }}</b></td>
+              <td class="whitespace-nowrap"><b>🚘 {{ item.plate_no }}</b></td>
+              <td class="whitespace-nowrap">{{ item.model_name }}</td>
+              <td class="whitespace-nowrap"><b>{{ item.seats }} {{ bi('chỗ', '席', 'seats') }}</b></td>
+              <td><span class="badge info">≥{{ item.min_license }}</span></td>
+              <td><span class="badge">{{ branchName(item.branch, branchList) }}</span></td>
+              <td class="whitespace-nowrap">
+                <template v-if="item.paired_driver_name">
+                  <b>{{ item.paired_driver_name }}</b>
+                  <span v-if="item.paired_driver_license" class="badge info text-[10px] ml-1">{{ item.paired_driver_license }}</span>
+                  <span v-if="item.drv_on_leave" class="badge orange ml-1">🟠 {{ bi('Đang nghỉ', '休暇中', 'On Leave') }}</span>
+                </template>
+                <span v-else class="muted">{{ bi('Chưa gắn cố định', '未割当', 'Unassigned') }}</span>
+              </td>
+              <td>
+                <div v-if="item.paired_driver_langs && item.paired_driver_langs.length" class="flex gap-1 flex-nowrap">
+                  <span v-for="lg in item.paired_driver_langs" :key="lg" class="badge teal text-[10.5px]">{{ lg }}</span>
+                </div>
+                <span v-else class="muted">—</span>
+              </td>
+              <td>
+                <template v-if="item.same_day_trips && item.same_day_trips.length">
+                  <span v-for="bk in item.same_day_trips" :key="bk.id" class="badge mr-1">{{ bk.start }}–{{ bk.end }}</span>
+                </template>
+                <span v-else class="muted">{{ bi('Không có lịch', '予定なし', 'None') }}</span>
+              </td>
+              <td class="whitespace-nowrap">
+                <span v-if="item.has_mo_pool" class="badge teal">🏖️ {{ bi('Trống do Monthly Off', '月極運休空き', 'Monthly Off Pool') }}</span>
+                <span v-else-if="!item.paired_driver_id" class="badge info">🚘 {{ bi('Xe dự phòng', '予備車両', 'Spare Pool') }}</span>
+                <span v-else-if="item.same_day_trips && item.same_day_trips.length" class="badge warn">⏱️ {{ bi('Trống khung giờ này', '指定時間帯空き', 'Free in Time Slot') }}</span>
+                <span v-else class="badge ok">🟢 {{ bi('Trống cả ngày', '終日空き', 'Free All Day') }}</span>
+              </td>
+              <td class="whitespace-nowrap">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  @click="dispatchFromAvail(item.vehicle_id, item.paired_driver_id && !item.drv_on_leave ? item.paired_driver_id : '')"
+                >
+                  ＋ {{ bi('Điều xe ngay', 'この車両で配車', 'Dispatch Now') }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <NoriPagination
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        :total="totalCount"
+      />
+    </div>
+
+    <!-- Modal Create / Edit Dispatch -->
+    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_dispatch_form" @click.self="modalOpen = false">
+      <div class="nr-modal !max-w-[900px] !w-[94vw]">
+        <div class="nr-modal-head">
+          <span>{{ bi('Tạo / Sửa Lịch điều xe', '配車登録・編集', 'Create / Edit Dispatch') }}</span>
+          <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>
+        </div>
+        <div class="nr-modal-body">
+          <div v-if="formErr" class="alert error">{{ formErr }}</div>
+          <div class="form-grid">
+            <div class="field">
+              <label class="req">{{ bi('Khách hàng', '顧客', 'Customer') }}</label>
+              <select
+                v-model="form.cusSelect"
+                class="input"
+                data-testid="sel_disp_cus"
+                :disabled="form.lockedContract"
+                @change="onFormCustomerChange"
+              >
+                <option value="WALKIN">👤 {{ bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)') }}</option>
+                <optgroup :label="bi('🏢 Khách hàng Doanh nghiệp', '🏢 法人顧客', '🏢 Corporate Customers')">
+                  <option v-for="p in formOptions.corp_profiles" :key="p.id" :value="`PROF:${p.id}`">
+                    🏢 {{ p.name }} ({{ p.code }})
+                  </option>
+                </optgroup>
+                <optgroup :label="bi('👤 Khách hàng Cá nhân', '👤 個人顧客', '👤 Individual Customers')">
+                  <option v-for="p in formOptions.ind_profiles" :key="p.id" :value="`PROF:${p.id}`">
+                    👤 {{ p.name }}
+                  </option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="req">{{ bi('Tên hành khách / Đoàn', '乗客名・団体名', 'Passenger / Group Name') }}</label>
+              <input
+                v-model="form.passenger"
+                class="input"
+                :class="{ invalid: Boolean(err('passenger')) }"
+                data-testid="inp_disp_passenger"
+                :placeholder="bi('VD: Mr. Morita (OMORI)', '例: Mr. Morita (OMORI)', 'e.g. Mr. Morita (OMORI)')"
+                maxlength="120"
+                @input="touch('passenger')"
+                @blur="touch('passenger')"
+              >
+              <div v-if="err('passenger')" class="field-error">{{ err('passenger') }}</div>
+            </div>
+
+            <div v-if="selectedCorpMembers.length" class="field">
+              <label>{{ bi('Người sử dụng (Tài khoản trực thuộc)', '利用アカウント（任意）', 'Affiliated Account (Optional)') }}</label>
+              <select
+                v-model="form.userId"
+                class="input"
+                data-testid="sel_disp_user"
+                :disabled="form.lockedContract"
+                @change="onFormUserSelect"
+              >
+                <option value="">— {{ bi('Chọn người sử dụng', '利用者を選択', 'Select user') }} —</option>
+                <option v-for="u in selectedCorpMembers" :key="u.id" :value="u.id">
+                  👤 {{ u.name }} ({{ u.phone }}) · {{ tri(u, 'dept') }}
+                </option>
+              </select>
+            </div>
+
+            <div v-if="form.lockedContract" class="field full">
+              <label>{{ bi('Hợp đồng (Đã cố định)', '対象契約（変更不可）', 'Contract (Locked)') }}</label>
+              <div
+                class="input !bg-[#F1F5F9] !text-[#334155] flex items-center font-semibold cursor-not-allowed"
+                data-testid="lbl_disp_contract_ro"
+              >
+                {{ form.contractRoLabel }}
+              </div>
+            </div>
+
+            <template v-if="form.cusSelect === 'WALKIN'">
+              <div class="field">
+                <label class="req">{{ bi('Số điện thoại khách', '顧客電話番号', 'Guest Phone Number') }}</label>
+                <input
+                  v-model="form.guestPhone"
+                  class="input"
+                  :class="{ invalid: Boolean(err('guestPhone')) }"
+                  data-testid="inp_disp_guest_phone"
+                  placeholder="090xxxxxxx"
+                  maxlength="11"
+                  @input="touch('guestPhone')"
+                  @blur="touch('guestPhone')"
+                >
+                <div v-if="err('guestPhone')" class="field-error">{{ err('guestPhone') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Email nhận xác nhận', '確認メール宛先', 'Confirmation Email') }}</label>
+                <input
+                  v-model="form.guestEmail"
+                  class="input"
+                  :class="{ invalid: Boolean(err('guestEmail')) }"
+                  type="email"
+                  data-testid="inp_disp_guest_email"
+                  placeholder="guest@email.com"
+                  maxlength="100"
+                  @input="touch('guestEmail')"
+                  @blur="touch('guestEmail')"
+                >
+                <div v-if="err('guestEmail')" class="field-error">{{ err('guestEmail') }}</div>
+              </div>
+              <div class="field full">
+                <label>{{ bi('Ngôn ngữ gửi Email xác nhận', '確認メール送信言語', 'Confirmation Email Language') }}</label>
+                <select v-model="form.guestLang" class="input" data-testid="sel_disp_guest_lang">
+                  <option value="vi">🇻🇳 Tiếng Việt (VI)</option>
+                  <option value="ja">🇯🇵 日本語 (JA)</option>
+                  <option value="en">🇬🇧 English (EN)</option>
+                </select>
+              </div>
+            </template>
+
+            <div class="field">
+              <label class="req">{{ bi('Ngày bắt đầu', '開始日', 'Start Date') }}</label>
+              <input
+                v-model="form.date"
+                type="date"
+                class="input"
+                :class="{ invalid: Boolean(err('date')) }"
+                data-testid="inp_disp_start_date"
+                @input="onModalWindowChange('date')"
+                @blur="touch('date')"
+              >
+              <div v-if="err('date')" class="field-error">{{ err('date') }}</div>
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Ngày kết thúc', '終了日', 'End Date') }}</label>
+              <input
+                v-model="form.endDate"
+                type="date"
+                class="input"
+                :class="{ invalid: Boolean(err('endDate')) }"
+                data-testid="inp_disp_end_date"
+                @input="onModalWindowChange('endDate')"
+                @blur="touch('endDate')"
+              >
+              <div v-if="err('endDate')" class="field-error">{{ err('endDate') }}</div>
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Giờ đón', '開始時刻', 'Pickup Time') }}</label>
+              <input
+                v-model="form.start"
+                type="time"
+                class="input"
+                :class="{ invalid: Boolean(err('start')) }"
+                data-testid="inp_disp_start_time"
+                @input="onModalWindowChange('start')"
+                @blur="touch('start')"
+              >
+              <div v-if="err('start')" class="field-error">{{ err('start') }}</div>
+            </div>
+            <div class="field">
+              <label class="req">{{ bi('Giờ kết thúc', '終了時刻', 'End Time') }}</label>
+              <input
+                v-model="form.end"
+                type="time"
+                class="input"
+                :class="{ invalid: Boolean(err('end')) }"
+                data-testid="inp_disp_end_time"
+                @input="onModalWindowChange('end')"
+                @blur="touch('end')"
+              >
+              <div v-if="err('end')" class="field-error">{{ err('end') }}</div>
+            </div>
+
+            <div class="field full">
+              <label class="req">{{ bi('Tài xế – Xe mặc định', '運転手・担当車両', 'Driver & Paired Vehicle') }}</label>
+              <select
+                v-model="form.driverId"
+                class="input"
+                :class="{ invalid: Boolean(err('driverId')) }"
+                data-testid="sel_disp_driver"
+                @change="onFormDriverChange(); touch('driverId'); touch('vehicleId')"
+              >
+                <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
+                <option v-for="d in formOptions.available_drivers" :key="d.id" :value="d.id">
+                  👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}]{{ d.langs.length ? ` (${d.langs.join('/')})` : '' }} — 🚘 {{ d.defaultPlate || bi('Xe dự phòng', '予備車', 'Spare') }} · {{ d.branch }}
+                </option>
+              </select>
+              <div v-if="err('driverId')" class="field-error">{{ err('driverId') }}</div>
+            </div>
+
+            <div class="field full">
+              <label class="req">{{ bi('Xe sử dụng (Mặc định theo tài xế / Có thể đổi xe BU)', '使用車両（運転手の標準車／代替車へ変更可）', 'Vehicle (Paired Default / Override for BU)') }}</label>
+              <select
+                v-model="form.vehicleId"
+                class="input"
+                :class="{ invalid: Boolean(err('vehicleId')) }"
+                data-testid="sel_disp_vehicle"
+                @change="touch('vehicleId')"
+              >
+                <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
+                <option v-for="v in formOptions.available_vehicles" :key="v.id" :value="v.id">
+                  🚘 {{ v.plate }} · {{ v.model }} ({{ v.seats }}c · ≥{{ v.minLicense }}) · {{ v.branch }}{{ v.hasMonthlyOff ? ` [🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}]` : '' }}
+                </option>
+              </select>
+              <div v-if="err('vehicleId')" class="field-error">{{ err('vehicleId') }}</div>
+            </div>
+
+            <div class="field">
+              <label>{{ bi('Trạng thái', 'ステータス', 'Status') }}</label>
+              <select v-model="form.colorState" class="input" data-testid="sel_disp_color_state">
+                <option value="green">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</option>
+                <option value="yellow">{{ bi('🟡 Chờ bổ sung', '🟡 情報未確定', '🟡 Pending Info') }}</option>
+                <option value="keep">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative Hold') }}</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>{{ bi('Thanh toán / Thu tiền', '決済方法', 'Payment') }}</label>
+              <select v-model="form.paymentType" class="input" data-testid="sel_disp_payment">
+                <option value="invoice">{{ bi('Công nợ', '請求書払い', 'Corporate Invoice') }}</option>
+                <option value="cash">{{ bi('Thu tiền mặt', '現金精算', 'Cash Payment') }}</option>
+              </select>
+            </div>
+
+            <div v-if="form.paymentType === 'cash'" class="field full">
+              <label class="req">{{ bi('Số tiền cần thu (VND)', '回収金額 (VND)', 'Cash Amount to Collect (VND)') }}</label>
+              <input
+                v-model="form.cashAmount"
+                type="number"
+                class="input"
+                :class="{ invalid: Boolean(err('cashAmount')) }"
+                data-testid="inp_disp_cash_amount"
+                min="1000"
+                step="1000"
+                placeholder="VD: 2500000"
+                @input="touch('cashAmount')"
+                @blur="touch('cashAmount')"
+              >
+              <div v-if="err('cashAmount')" class="field-error">{{ err('cashAmount') }}</div>
+            </div>
+
+            <div class="field full">
+              <label>{{ bi('✈️ Thông tin Sân bay', '✈️ 空港便情報', '✈️ Flight Info') }}</label>
+              <input
+                v-model="form.flightInfo"
+                class="input"
+                data-testid="inp_disp_flight"
+                :placeholder="bi('VD: JL751 · ETA 14:30 · Mr. MORITA', '例: JL751 · ETA 14:30 · Mr. MORITA', 'e.g. JL751 · ETA 14:30 · Mr. MORITA')"
+                maxlength="150"
+              >
+            </div>
+
+            <div class="field full">
+              <label class="req">{{ bi('Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route') }}</label>
+              <input
+                v-model="form.route"
+                class="input"
+                :class="{ invalid: Boolean(err('route')) }"
+                data-testid="inp_disp_route"
+                :placeholder="bi('VD: Sân bay Nội Bài T2 -> Azumaya Linh Lang', '例: ノイバイ空港T2 -> リンラン', 'e.g. Noi Bai Airport T2 -> Azumaya Linh Lang')"
+                maxlength="255"
+                @input="touch('route')"
+                @blur="touch('route')"
+              >
+              <div v-if="err('route')" class="field-error">{{ err('route') }}</div>
+            </div>
+
+            <div class="field full">
+              <label>{{ bi('🗺️ Link Google Maps điểm đón', '🗺️ 迎車地点 GoogleマップURL', '🗺️ Pickup Google Maps Link') }}</label>
+              <input
+                v-model="form.mapsUrl"
+                class="input"
+                :class="{ invalid: Boolean(err('mapsUrl')) }"
+                data-testid="inp_disp_maps"
+                placeholder="https://maps.google.com/?q=Noi+Bai+International+Airport"
+                maxlength="500"
+                @input="touch('mapsUrl')"
+                @blur="touch('mapsUrl')"
+              >
+              <div v-if="err('mapsUrl')" class="field-error">{{ err('mapsUrl') }}</div>
+            </div>
+          </div>
+        </div>
+        <div class="nr-modal-foot">
+          <button type="button" class="btn" data-testid="btn_disp_cancel" @click="modalOpen = false">
+            {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+          </button>
+          <button
+            v-if="form.canSaveDraft"
+            type="button"
+            class="btn btn-warn"
+            data-testid="btn_disp_save_draft"
+            @click="saveDispatch(true)"
+          >
+            {{ bi('📝 Lưu nháp', '📝 下書き保存', '📝 Save Draft') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-testid="btn_disp_save"
+            @click="saveDispatch(false)"
+          >
+            {{ bi('💾 Lưu lịch điều phối', '💾 配車を保存', '💾 Save Dispatch') }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
+import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { useFormValidation } from '~/composables/useFormValidation'
+import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriPagination from '~/components/nori/NoriPagination.vue'
+
+type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'avail'
+
+interface BranchRow {
+  id: string
+  code: string
+  name_vi: string
+  name_ja: string
+  name_en: string
+  status: string
+}
+
+interface DispatchKpi {
+  active_trips: number
+  confirmed_count: number
+  draft_count: number
+  need_sub_count: number
+  pending_corp_count: number
+  monthly_off_count: number
+  over_km_today: number
+}
+
+interface BookingRowDto {
+  id: string
+  bookingNo: string
+  branch: string
+  contract_id?: string | null
+  customer_profile_id?: string | null
+  requester_account_id?: string | null
+  type: 'fixed' | 'shared' | 'spot'
+  isWalkIn: boolean
+  passenger: string
+  guestPhone: string
+  guestEmail: string
+  guestLang: string
+  date: string
+  endDate: string
+  start: string
+  end: string
+  driverId: string
+  driver_name?: string | null
+  driver_on_leave: boolean
+  vehicleId: string
+  plate_no?: string | null
+  vehicle_on_maint: boolean
+  is_multi_leg: boolean
+  is_monthly_off: boolean
+  monthly_off_id?: string | null
+  colorState: DispatchColorState
+  status: string
+  ui_status: string
+  paymentType: 'invoice' | 'cash'
+  cashAmount: number
+  flightInfo: string
+  route_vi: string
+  route_ja: string
+  route_en: string
+  mapsUrl: string
+  mailSent: boolean
+}
+
+interface MatrixTripCell {
+  id: string
+  bookingNo: string
+  passenger: string
+  type: string
+  status: string
+  colorState: string
+  mailSent: boolean
+  driverName?: string
+  vehiclePlate?: string
+}
+
+interface MatrixCell {
+  date: string
+  state: string
+  maint?: { type: string, from: string, to: string } | null
+  leave?: { type: string, session: string } | null
+  monthlyOff: boolean
+  trips: MatrixTripCell[]
+}
+
+interface MatrixRowDto {
+  id: string
+  branch: string
+  plate?: string
+  model?: string
+  seats?: number
+  minLicense?: string
+  idleDays?: number
+  name?: string
+  license?: string
+  langs?: string[]
+  default_plate?: string | null
+  cells: MatrixCell[]
+}
+
+interface AvailRowDto {
+  vehicle_id: string
+  branch: string
+  plate_no: string
+  model_name: string
+  seats: number
+  min_license: string
+  paired_driver_id?: string | null
+  paired_driver_name?: string | null
+  paired_driver_license?: string | null
+  paired_driver_langs?: string[]
+  drv_on_leave: boolean
+  has_mo_pool: boolean
+  same_day_trips: Array<{ id: string, booking_no: string, start: string, end: string }>
+}
+
+interface FormProfileOption {
+  id: string
+  code: string
+  name: string
+  type: 'corp' | 'individual'
+  primaryUserId: string
+}
+
+interface FormMemberOption {
+  id: string
+  name: string
+  phone: string
+  dept_vi: string
+  dept_ja: string
+  dept_en: string
+  companyCode: string
+  customerProfileId: string
+}
+
+interface FormDriverOption {
+  id: string
+  name: string
+  license: LicenseClass
+  langs: string[]
+  branch: string
+  defaultVeh: string
+  defaultPlate: string
+  hasConflict: boolean
+}
+
+interface FormVehicleOption {
+  id: string
+  plate: string
+  model: string
+  seats: number
+  minLicense: LicenseClass
+  branch: string
+  hasMonthlyOff: boolean
+  hasConflict: boolean
+}
+
+interface BookingDetailDto {
+  id: string
+  booking_no: string
+  branch: string
+  contract_id?: string | null
+  contract_code?: string | null
+  contract_start?: string | null
+  contract_end?: string | null
+  contract_model?: string | null
+  customer_profile_id?: string | null
+  customer_name?: string | null
+  requester_account_id?: string | null
+  type: 'fixed' | 'shared' | 'spot'
+  is_walk_in: boolean
+  passenger_name: string
+  guest_phone: string
+  guest_email: string
+  guest_lang: NoriLang
+  start_date: string
+  end_date: string
+  start_time: string
+  end_time: string
+  driver_id?: string | null
+  vehicle_id?: string | null
+  color_state: DispatchColorState
+  status: string
+  payment_type: 'invoice' | 'cash'
+  cash_amount_vnd: number
+  flight_info: string
+  route_vi: string
+  route_ja: string
+  route_en: string
+  maps_url: string
+}
+
+const route = useRoute()
+const {
+  TODAY,
+  bi,
+  tri,
+  shortDate,
+  msgText,
+  toast,
+  branchName,
+  canDrive,
+  leaveTypeLabel,
+  leaveSessionLabel,
+  maintTypeLabel
+} = useNori()
+
+const branchList = ref<BranchRow[]>([])
+const kpi = ref<DispatchKpi>({
+  active_trips: 0,
+  confirmed_count: 0,
+  draft_count: 0,
+  need_sub_count: 0,
+  pending_corp_count: 0,
+  monthly_off_count: 0,
+  over_km_today: 0
+})
+
+const dayRows = ref<BookingRowDto[]>([])
+const draftRows = ref<BookingRowDto[]>([])
+const matrixRows = ref<MatrixRowDto[]>([])
+const matrixDates = ref<string[]>([])
+const availRows = ref<AvailRowDto[]>([])
+const totalCount = ref(0)
+
+const curView = ref<BoardView>('day')
+const filterDate = ref(TODAY)
+const filterBranch = ref('')
+const filterType = ref('')
+const searchKw = ref('')
+
+const availFrom = ref(TODAY)
+const availTo = ref(TODAY)
+const availStart = ref('08:00')
+const availEnd = ref('17:00')
+const availMinSeats = ref(0)
+
+const page = ref(1)
+const pageSize = ref(10)
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+let modalOptTimer: ReturnType<typeof setTimeout> | null = null
+
+const matrixDays = computed(() => {
+  if (matrixDates.value.length) {
+    return matrixDates.value.map(iso => ({
+      iso,
+      label: `${Number(iso.slice(8, 10))}/${Number(iso.slice(5, 7))}`
+    }))
+  }
+  return Array.from({ length: 30 }, (_, i) => {
+    const day = i + 1
+    const iso = `2026-12-${String(day).padStart(2, '0')}`
+    return { iso, label: `${day}/12` }
+  })
+})
+
+const availRangeInvalid = computed(() => {
+  const f = availFrom.value || TODAY
+  const t = availTo.value || f
+  return t < f || (availEnd.value || '17:00') <= (availStart.value || '08:00')
+})
+
+async function loadBranches(): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<{ items: BranchRow[] }>('/branches?per_page=100')
+    if (status === 200 && envelope.ok && envelope.data) {
+      branchList.value = envelope.data.items
+    }
+  } catch {
+    // handled by apiRequest
+  }
+}
+
+async function loadActiveView(): Promise<void> {
+  try {
+    if (curView.value === 'day') {
+      const qs = buildQuery({
+        date: filterDate.value || TODAY,
+        branch: filterBranch.value,
+        filter_type: filterType.value,
+        q: searchKw.value.trim(),
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        kpi: DispatchKpi
+        items: BookingRowDto[]
+        total: number
+      }>(`/dispatch/board${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        kpi.value = envelope.data.kpi
+        dayRows.value = envelope.data.items
+        totalCount.value = envelope.data.total
+      }
+    } else if (curView.value === 'draft') {
+      const qs = buildQuery({
+        date: filterDate.value || TODAY,
+        branch: filterBranch.value,
+        filter_type: filterType.value,
+        q: searchKw.value.trim(),
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        kpi: DispatchKpi
+        items: BookingRowDto[]
+        total: number
+      }>(`/dispatch/drafts${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        kpi.value = envelope.data.kpi
+        draftRows.value = envelope.data.items
+        totalCount.value = envelope.data.total
+      }
+    } else if (curView.value === 'mat_veh' || curView.value === 'mat_drv') {
+      const ym = (filterDate.value || TODAY).slice(0, 7)
+      const qs = buildQuery({
+        mode: curView.value === 'mat_veh' ? 'vehicle' : 'driver',
+        from_date: `${ym}-01`,
+        date: filterDate.value || TODAY,
+        days: 30,
+        branch: filterBranch.value,
+        q: searchKw.value.trim(),
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        kpi: DispatchKpi
+        dates: string[]
+        rows: MatrixRowDto[]
+        total: number
+      }>(`/dispatch/matrix${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        kpi.value = envelope.data.kpi
+        matrixDates.value = envelope.data.dates || []
+        matrixRows.value = envelope.data.rows
+        totalCount.value = envelope.data.total
+      }
+    } else {
+      if (availRangeInvalid.value) {
+        availRows.value = []
+        totalCount.value = 0
+        return
+      }
+      const qs = buildQuery({
+        start_date: availFrom.value || TODAY,
+        end_date: availTo.value || availFrom.value || TODAY,
+        start_time: availStart.value || '08:00',
+        end_time: availEnd.value || '17:00',
+        min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
+        branch: filterBranch.value,
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        kpi: DispatchKpi
+        items: AvailRowDto[]
+        total: number
+      }>(`/dispatch/available-vehicles${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        kpi.value = envelope.data.kpi
+        availRows.value = envelope.data.items
+        totalCount.value = envelope.data.total
+      }
+    }
+  } catch {
+    // handled by apiRequest
+  }
+}
+
+function switchView(v: BoardView): void {
+  curView.value = v
+  page.value = 1
+  void loadActiveView()
+}
+
+function onFilterChange(): void {
+  page.value = 1
+  void loadActiveView()
+}
+
+function onSearchInput(): void {
+  page.value = 1
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    void loadActiveView()
+  }, 250)
+}
+
+watch([page, pageSize], () => {
+  void loadActiveView()
+})
+
+onMounted(() => {
+  const v = String(route.query.view || '')
+  if (['day', 'draft', 'mat_veh', 'mat_drv', 'avail'].includes(v)) {
+    curView.value = v as BoardView
+  }
+  const qd = String(route.query.date || '')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(qd)) {
+    filterDate.value = qd
+    availFrom.value = qd
+    availTo.value = qd
+  }
+  void loadBranches()
+  void loadActiveView()
+})
+
+onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers'], () => {
+  void loadActiveView()
+})
+
+function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
+  if (curView.value === 'mat_veh') {
+    if (cell.maint) return 'bg-[#FEE2E2] text-[#991B1B]'
+    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return 'bg-[#FEF3C7] text-[#92400E]'
+  } else {
+    if (cell.leave) return 'bg-[#FFEDD5] text-[#9A3412]'
+  }
+  if (!cell.trips.length) {
+    if (cell.monthlyOff) return 'bg-[#CCFBF1] text-[#0F766E]'
+    return ''
+  }
+  if (cell.trips.some(x => x.status === 'need_sub' || x.colorState === 'yellow' || x.status === 'pending_corp')) {
+    return 'bg-[#FEF9C3]'
+  }
+  if (cell.trips.some(x => x.colorState === 'keep')) return 'bg-[#F1F5F9]'
+  return 'bg-[#DCFCE7]'
+}
+
+function paymentDisplay(b: BookingRowDto): string {
+  if (b.paymentType === 'cash') {
+    const amt = b.cashAmount || 0
+    if (amt > 0) {
+      const fmt = amt.toLocaleString('en-US')
+      return bi(`Thu tiền mặt: ${fmt} ₫`, `現金精算: ${fmt} VND`, `Cash: ${fmt} VND`)
+    }
+    return bi('Thu tiền mặt', '現金精算', 'Cash Payment')
+  }
+  return bi('Công nợ', '請求書払い', 'Corporate Invoice')
+}
+
+async function toggleMonthlyOff(b: BookingRowDto): Promise<void> {
+  if (b.type !== 'fixed' || !b.vehicleId) return
+  const d = filterDate.value || TODAY
+  try {
+    markLocalSyncActivity()
+    if (b.is_monthly_off && b.monthly_off_id) {
+      await apiRequest(`/monthly-off/${encodeURIComponent(b.monthly_off_id)}`, { method: 'DELETE' })
+    } else {
+      await apiRequest('/monthly-off', {
+        method: 'POST',
+        body: {
+          contract_id: b.contract_id || undefined,
+          vehicle_id: b.vehicleId,
+          off_date: d,
+          note_vi: 'Admin ghi nhận khách báo nghỉ dùng xe'
+        }
+      })
+    }
+    await loadActiveView()
+    toast('MSG-COM-S01', 'Success')
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+
+async function sendMailM(id: string): Promise<void> {
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}/send-confirmation-email`, {
+      method: 'POST'
+    })
+    if (status === 200 && envelope.ok) {
+      await loadActiveView()
+      toast('MSG-WEB-S04', 'Success')
+    } else {
+      toast(envelope.code || 'MSG-COM-E04', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+
+async function deleteDraft(id: string): Promise<void> {
+  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (status === 200 && envelope.ok) {
+      await loadActiveView()
+      toast('MSG-COM-S01', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+
+// Modal logic
+const modalOpen = ref(false)
+const editId = ref<string | null>(null)
+const editingBooking = ref<BookingDetailDto | null>(null)
+const formErr = ref('')
+
+const formOptions = reactive({
+  corp_profiles: [] as FormProfileOption[],
+  ind_profiles: [] as FormProfileOption[],
+  corp_members: [] as FormMemberOption[],
+  available_drivers: [] as FormDriverOption[],
+  available_vehicles: [] as FormVehicleOption[]
+})
+
+const form = reactive({
+  cusSelect: 'WALKIN',
+  userId: '',
+  passenger: '',
+  lockedContract: false,
+  contractRoLabel: '',
+  canSaveDraft: true,
+  guestPhone: '',
+  guestEmail: '',
+  guestLang: 'vi' as NoriLang,
+  date: TODAY,
+  endDate: TODAY,
+  start: '08:00',
+  end: '17:00',
+  driverId: '',
+  vehicleId: '',
+  colorState: 'green' as DispatchColorState,
+  paymentType: 'invoice' as 'invoice' | 'cash',
+  cashAmount: '',
+  flightInfo: '',
+  route: '',
+  mapsUrl: ''
+})
+
+const selectedFormProfile = computed<FormProfileOption | null>(() => {
+  if (!form.cusSelect.startsWith('PROF:')) return null
+  const pid = form.cusSelect.slice(5)
+  return (
+    formOptions.corp_profiles.find(p => p.id === pid)
+    || formOptions.ind_profiles.find(p => p.id === pid)
+    || null
+  )
+})
+
+const selectedCorpMembers = computed(() => {
+  const p = selectedFormProfile.value
+  if (!p || p.type !== 'corp') return []
+  return formOptions.corp_members.filter(m => m.customerProfileId === p.id || m.companyCode === p.code)
+})
+
+async function loadFormOptions(): Promise<void> {
+  try {
+    const qs = buildQuery({
+      start_date: form.date || TODAY,
+      end_date: form.endDate || form.date || TODAY,
+      start_time: form.start || '08:00',
+      end_time: form.end || '17:00',
+      exclude_booking_id: editId.value || undefined,
+      include_driver_id: form.driverId || undefined,
+      include_vehicle_id: form.vehicleId || undefined
+    })
+    const { status, envelope } = await apiRequest<{
+      corp_profiles: FormProfileOption[]
+      ind_profiles: FormProfileOption[]
+      corp_members: FormMemberOption[]
+      available_drivers: FormDriverOption[]
+      available_vehicles: FormVehicleOption[]
+    }>(`/dispatch/form-options${qs}`)
+    if (status === 200 && envelope.ok && envelope.data) {
+      formOptions.corp_profiles = envelope.data.corp_profiles
+      formOptions.ind_profiles = envelope.data.ind_profiles
+      formOptions.corp_members = envelope.data.corp_members
+      formOptions.available_drivers = envelope.data.available_drivers
+      formOptions.available_vehicles = envelope.data.available_vehicles
+    }
+  } catch {
+    // handled by apiRequest
+  }
+}
+
+type DispField = 'passenger' | 'guestPhone' | 'guestEmail' | 'date' | 'endDate' | 'start' | 'end' | 'driverId' | 'vehicleId' | 'cashAmount' | 'route' | 'mapsUrl'
+const draftSaveMode = ref(false)
+
+const { touch, err, resetValidation, validateAll } = useFormValidation<DispField>(() => {
+  const isDraft = draftSaveMode.value
+  const isWalkIn = !form.lockedContract && form.cusSelect === 'WALKIN'
+  const gPhone = form.guestPhone.trim()
+  const cleanGPhone = gPhone.replace(/[-\s]/g, '')
+  const gEmail = form.guestEmail.trim()
+  const date = form.date
+  const endDate = form.endDate || date
+  const cashRaw = String(form.cashAmount || '').trim()
+  const cashNum = Number(cashRaw)
+  const dObj = form.driverId ? formOptions.available_drivers.find(d => d.id === form.driverId) || null : null
+  const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
+  const maps = form.mapsUrl.trim()
+
+  let vehConflictErr = ''
+  if (dObj && vObj && !canDrive(dObj.license, vObj.minLicense)) {
+    vehConflictErr = `${msgText('MSG-WEB-E02')} (${dObj.name}: ${dObj.license} < ${vObj.plate}: ≥${vObj.minLicense})`
+  } else if (!isDraft && (vObj?.hasConflict || dObj?.hasConflict)) {
+    vehConflictErr = msgText('MSG-WEB-E01')
+  }
+
+  return {
+    passenger: !isDraft && !form.passenger.trim()
+      ? msgText('MSG-COM-E02', ['Tên hành khách', '乗客名', 'Passenger Name'])
+      : '',
+    guestPhone: isWalkIn
+      ? (!isDraft && !gPhone
+          ? msgText('MSG-COM-E02', ['Số điện thoại khách', '顧客電話番号', 'Guest Phone Number'])
+          : (gPhone && !/^[0-9]{9,11}$/.test(cleanGPhone) ? msgText('MSG-COM-E04') : ''))
+      : '',
+    guestEmail: isWalkIn && gEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gEmail)
+      ? msgText('MSG-COM-E03')
+      : '',
+    date: !isDraft && !date
+      ? msgText('MSG-COM-E02', ['Ngày đón', '乗車日', 'Pickup Date'])
+      : '',
+    endDate: date && endDate && endDate < date
+      ? bi('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
+      : '',
+    start: !isDraft && !form.start
+      ? msgText('MSG-COM-E02', ['Giờ đón', '開始時刻', 'Pickup Time'])
+      : '',
+    end: !isDraft && (!form.end || (form.start && form.end <= form.start))
+      ? bi('Giờ kết thúc phải lớn hơn giờ đón.', '終了時刻は開始時刻より後にしてください。', 'End time must be after pickup time.')
+      : '',
+    driverId: !isDraft && !form.driverId
+      ? msgText('MSG-COM-E02', ['Tài xế', '運転手', 'Driver'])
+      : '',
+    vehicleId: !isDraft && !form.vehicleId
+      ? msgText('MSG-COM-E02', ['Xe sử dụng', '車両', 'Vehicle'])
+      : vehConflictErr,
+    cashAmount: form.paymentType === 'cash'
+      ? ((!isDraft && !cashRaw) || (cashRaw && (!Number.isFinite(cashNum) || cashNum <= 0))
+          ? bi('Vui lòng nhập số tiền mặt hợp lệ (> 0 VND).', '有効な回収金額(> 0 VND)を入力してください。', 'Please enter a valid cash amount (> 0 VND).')
+          : '')
+      : '',
+    route: !isDraft && form.colorState !== 'keep' && !form.route.trim()
+      ? msgText('MSG-COM-E02', ['Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route'])
+      : '',
+    mapsUrl: maps && !/^https?:\/\/\S+$/i.test(maps)
+      ? bi('Link Google Maps phải bắt đầu bằng http:// hoặc https://', 'URLは http:// または https:// で始まる必要があります。', 'Maps URL must start with http:// or https://')
+      : ''
+  }
+})
+
+function onModalWindowChange(field: 'date' | 'endDate' | 'start' | 'end'): void {
+  touch(field)
+  if (field === 'date' || field === 'start') touch(field === 'date' ? 'endDate' : 'end')
+  touch('vehicleId')
+  if (modalOptTimer) clearTimeout(modalOptTimer)
+  modalOptTimer = setTimeout(() => {
+    void loadFormOptions()
+  }, 220)
+}
+
+function onFormCustomerChange(): void {
+  form.userId = ''
+  if (!editId.value) {
+    const p = selectedFormProfile.value
+    form.passenger = p && p.type === 'individual' ? p.name : ''
+  }
+}
+
+function onFormUserSelect(): void {
+  const u = formOptions.corp_members.find(m => m.id === form.userId)
+  if (u) form.passenger = u.name
+}
+
+function onFormDriverChange(): void {
+  const d = formOptions.available_drivers.find(x => x.id === form.driverId)
+  if (d?.defaultVeh && formOptions.available_vehicles.some(v => v.id === d.defaultVeh)) {
+    form.vehicleId = d.defaultVeh
+  }
+}
+
+async function openModal(id: string | null): Promise<void> {
+  resetValidation()
+  draftSaveMode.value = false
+  formErr.value = ''
+  editId.value = id
+  editingBooking.value = null
+
+  if (id) {
+    try {
+      const { status, envelope } = await apiRequest<BookingDetailDto>(`/bookings/${encodeURIComponent(id)}`)
+      if (status !== 200 || !envelope.ok || !envelope.data) return
+      const b = envelope.data
+      editingBooking.value = b
+      form.date = b.start_date
+      form.endDate = b.end_date || b.start_date
+      form.start = b.start_time || '08:00'
+      form.end = b.end_time || '17:00'
+      form.driverId = b.driver_id || ''
+      form.vehicleId = b.vehicle_id || ''
+      await loadFormOptions()
+
+      form.cusSelect = !b.is_walk_in && b.customer_profile_id ? `PROF:${b.customer_profile_id}` : 'WALKIN'
+      form.userId = b.requester_account_id || ''
+      const isDraftRow = b.status === 'draft'
+      const isContractTrip = Boolean(!isDraftRow && b.contract_id && (b.type === 'fixed' || b.type === 'shared'))
+      form.lockedContract = isContractTrip
+      form.contractRoLabel = isContractTrip
+        ? `📄 ${b.contract_code || b.contract_id}${b.customer_name ? ` · ${b.customer_name}` : ''}`
+        : ''
+      form.canSaveDraft = isDraftRow
+      form.guestPhone = b.guest_phone || ''
+      form.guestEmail = b.guest_email || ''
+      form.guestLang = b.guest_lang || 'vi'
+      form.passenger = b.passenger_name
+      form.colorState = b.color_state || 'green'
+      form.paymentType = b.payment_type === 'cash' ? 'cash' : 'invoice'
+      form.cashAmount = b.payment_type === 'cash' && b.cash_amount_vnd > 0 ? String(b.cash_amount_vnd) : ''
+      form.flightInfo = b.flight_info || ''
+      form.route = tri(b, 'route')
+      form.mapsUrl = b.maps_url || ''
+    } catch {
+      return
+    }
+  } else {
+    const defDate = filterDate.value || TODAY
+    form.date = defDate
+    form.endDate = defDate
+    form.start = '08:00'
+    form.end = '17:00'
+    form.driverId = ''
+    form.vehicleId = ''
+    await loadFormOptions()
+
+    const firstCorp = formOptions.corp_profiles[0]
+    form.cusSelect = firstCorp ? `PROF:${firstCorp.id}` : 'WALKIN'
+    form.userId = ''
+    form.lockedContract = false
+    form.contractRoLabel = ''
+    form.canSaveDraft = true
+    form.passenger = ''
+    form.colorState = 'green'
+    form.paymentType = 'invoice'
+    form.cashAmount = ''
+    form.flightInfo = ''
+    form.route = ''
+    form.mapsUrl = ''
+    form.guestPhone = ''
+    form.guestEmail = ''
+    form.guestLang = 'vi'
+  }
+  modalOpen.value = true
+}
+
+async function dispatchFromAvail(vehId: string, drvId: string): Promise<void> {
+  await openModal(null)
+  form.date = availFrom.value || TODAY
+  form.endDate = availTo.value || form.date
+  form.start = availStart.value || '08:00'
+  form.end = availEnd.value || '17:00'
+  form.driverId = drvId
+  form.vehicleId = vehId
+  await loadFormOptions()
+}
+
+async function saveDispatch(isDraft: boolean): Promise<void> {
+  draftSaveMode.value = isDraft
+  formErr.value = ''
+  if (!validateAll()) return
+
+  const existing = editingBooking.value
+  const lockedContract = Boolean(
+    existing && existing.status !== 'draft' && existing.contract_id && (existing.type === 'fixed' || existing.type === 'shared')
+  )
+  const isWalkIn = lockedContract ? false : form.cusSelect === 'WALKIN'
+  const cusProfileId = isWalkIn
+    ? ''
+    : form.cusSelect.startsWith('PROF:')
+      ? form.cusSelect.slice(5)
+      : (existing?.customer_profile_id || '')
+  const profObj = selectedFormProfile.value
+  const userId = isWalkIn
+    ? ''
+    : profObj && profObj.type === 'individual'
+      ? (profObj.primaryUserId || '')
+      : (form.userId || (lockedContract && existing ? (existing.requester_account_id || '') : ''))
+  const contractId = lockedContract && existing ? (existing.contract_id || '') : ''
+  const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
+  const cashRaw = String(form.cashAmount || '').trim()
+  const cashAmount = form.paymentType === 'cash' && cashRaw ? Number(cashRaw) : 0
+  const wasSub = Boolean(existing && existing.status === 'need_sub')
+
+  if (!isDraft && lockedContract && existing?.contract_start && existing?.contract_end) {
+    const sd = form.date
+    const ed = form.endDate || sd
+    if (sd < existing.contract_start || ed > existing.contract_end) {
+      formErr.value = `${msgText('MSG-CUS-E02')} (${existing.contract_start} → ${existing.contract_end})`
+      return
+    }
+  }
+
+  try {
+    markLocalSyncActivity()
+    const path = editId.value ? `/bookings/${encodeURIComponent(editId.value)}` : '/bookings'
+    const method = editId.value ? 'PUT' : 'POST'
+    const { status, envelope } = await apiRequest(path, {
+      method,
+      body: {
+        branch_id: vObj ? vObj.branch : (existing?.branch || filterBranch.value || 'HN'),
+        contract_id: contractId || undefined,
+        customer_profile_id: cusProfileId || undefined,
+        requester_account_id: userId || undefined,
+        rental_type: lockedContract && existing ? existing.type.toUpperCase() : (isWalkIn ? 'WALKIN' : 'SPOT'),
+        is_walk_in: isWalkIn,
+        passenger_name: form.passenger.trim() || 'Khách đặt xe',
+        guest_phone: isWalkIn ? (form.guestPhone.trim() || undefined) : undefined,
+        guest_email: isWalkIn ? (form.guestEmail.trim() || undefined) : undefined,
+        guest_lang: isWalkIn ? form.guestLang : undefined,
+        start_date: form.date || TODAY,
+        end_date: form.endDate || form.date || TODAY,
+        start_time: form.start || '08:00',
+        end_time: form.end || '17:00',
+        requested_seats: vObj ? vObj.seats : 7,
+        driver_id: form.driverId || undefined,
+        vehicle_id: form.vehicleId || undefined,
+        is_substitute_bu: wasSub,
+        color_state: form.colorState.toUpperCase(),
+        save_as_draft: isDraft,
+        payment_type: form.paymentType.toUpperCase(),
+        cash_amount_vnd: form.paymentType === 'cash' ? cashAmount : 0,
+        flight_info: form.flightInfo.trim(),
+        route_vi: form.route.trim(),
+        maps_url: form.mapsUrl.trim()
+      }
+    })
+    if (status !== 200 || !envelope.ok) {
+      const code = envelope.code || 'MSG-WEB-E01'
+      formErr.value = msgText(code)
+      return
+    }
+    modalOpen.value = false
+    if (isDraft) {
+      switchView('draft')
+      toast('MSG-WEB-S06', 'Success')
+    } else {
+      if (curView.value === 'draft') {
+        switchView('day')
+      } else {
+        await loadActiveView()
+      }
+      toast('MSG-WEB-S01', 'Success')
+    }
+  } catch {
+    formErr.value = msgText('MSG-COM-E01')
+  }
+}
+</script>

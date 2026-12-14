@@ -1,0 +1,798 @@
+use axum::{
+    extract::{Path, Query, State},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{
+    auth_guard::AuthUser,
+    domain::{
+        email_templates::send_and_log_email,
+        validation::{
+            ensure_account_unique, ensure_driver_license, hash_password, normalize_email,
+            normalize_phone, parse_date, resolve_branch_id, validate_date_range,
+            validate_password_level1,
+        },
+    },
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    state::{AppState, WsEvent},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/drivers", get(list_drivers).post(create_driver))
+        .route("/drivers/leaves", get(list_monthly_leaves))
+        .route("/drivers/{id}", get(get_driver).put(update_driver))
+        .route("/drivers/{id}/leaves", post(add_driver_leave))
+        .route(
+            "/drivers/{id}/leaves/{leave_id}",
+            delete(remove_driver_leave),
+        )
+}
+
+#[derive(Deserialize)]
+pub struct DriverQuery {
+    pub branch: Option<String>,
+    pub branch_id: Option<String>,
+    pub license_class: Option<String>,
+    pub lang: Option<String>,
+    pub status: Option<String>, // on | off | pool
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct DriverLeaveItemDto {
+    pub id: String,
+    pub driver_id: String,
+    pub driver_name: String,
+    pub driver_phone: String,
+    pub branch: String,
+    pub from: String,
+    pub to: String,
+    pub session: String,
+    #[serde(rename = "type")]
+    pub leave_type: String,
+    pub note: String,
+    pub days_count: i64,
+    pub is_now: bool,
+    pub is_past: bool,
+    pub diff_days: i64,
+    pub is_alert_3d: bool,
+}
+
+#[derive(Serialize)]
+pub struct DriverItemDto {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub full_name: String,
+    pub phone: String,
+    pub email: String,
+    pub branch: String,
+    pub branch_id: String,
+    pub license: String,
+    pub license_class: String,
+    pub langs: Vec<String>,
+    #[serde(rename = "appLang")]
+    pub app_lang: String,
+    #[serde(rename = "defaultVeh")]
+    pub default_veh: String,
+    pub default_vehicle_plate: Option<String>,
+    pub default_vehicle_model: Option<String>,
+    pub default_vehicle_seats: Option<i64>,
+    pub today_vehicle_id: Option<String>,
+    pub today_vehicle_plate: Option<String>,
+    pub today_vehicle_model: Option<String>,
+    pub rating: String,
+    pub status: String,
+    pub active_leave: Option<DriverLeaveItemDto>,
+    pub upcoming_leaves: Vec<DriverLeaveItemDto>,
+    pub leaves: Vec<DriverLeaveItemDto>,
+}
+
+fn build_leave_item(
+    today_str: &str,
+    lid: String,
+    did: String,
+    dname: String,
+    dphone: String,
+    bcode: String,
+    from_str: String,
+    to_str: String,
+    sess: String,
+    ltype: String,
+    note: String,
+) -> DriverLeaveItemDto {
+    let today_dt = parse_date(today_str).ok();
+    let from_dt = parse_date(&from_str).ok();
+    let to_dt = parse_date(&to_str).ok().or(from_dt);
+
+    let days_count = match (from_dt, to_dt) {
+        (Some(a), Some(b)) => ((b - a).num_days() + 1).max(1),
+        _ => 1,
+    };
+    let diff_days = match (today_dt, from_dt) {
+        (Some(t), Some(f)) => (f - t).num_days(),
+        _ => 99,
+    };
+    let is_now = today_str >= from_str.as_str() && today_str <= to_str.as_str();
+    let is_past = to_str.as_str() < today_str;
+    let is_alert_3d = !is_past && !is_now && (0..=3).contains(&diff_days);
+
+    DriverLeaveItemDto {
+        id: lid,
+        driver_id: did,
+        driver_name: dname,
+        driver_phone: dphone,
+        branch: bcode,
+        from: from_str,
+        to: to_str,
+        session: sess.to_lowercase(),
+        leave_type: ltype.to_lowercase(),
+        note,
+        days_count,
+        is_now,
+        is_past,
+        diff_days,
+        is_alert_3d,
+    }
+}
+
+async fn hydrate_driver_item(
+    state: &AppState,
+    r: sqlx::sqlite::SqliteRow,
+) -> Result<DriverItemDto, ApiError> {
+    let did: String = r.get("id");
+    let dname: String = r.get("full_name");
+    let dphone: String = r.get("phone");
+    let bcode = r
+        .get::<Option<String>, _>("branch_code")
+        .unwrap_or_else(|| "HN".to_string());
+    let today = &state.demo_today;
+
+    let csv: String = r.get("spoken_langs_csv");
+    let langs: Vec<String> = csv
+        .split(',')
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let leaves: Vec<DriverLeaveItemDto> = sqlx::query(
+        "SELECT id, from_date, to_date, session, leave_type, note
+         FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
+    )
+    .bind(&did)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|lv| {
+        build_leave_item(
+            today,
+            lv.get("id"),
+            did.clone(),
+            dname.clone(),
+            dphone.clone(),
+            bcode.clone(),
+            lv.get("from_date"),
+            lv.get("to_date"),
+            lv.get("session"),
+            lv.get("leave_type"),
+            lv.get("note"),
+        )
+    })
+    .collect();
+
+    let active_leave = leaves.iter().find(|l| l.is_now).cloned();
+    let upcoming_leaves: Vec<DriverLeaveItemDto> = leaves
+        .iter()
+        .filter(|l| !l.is_past)
+        .cloned()
+        .collect();
+
+    // Check today's assigned vehicle from active bookings, fallback to default_vehicle_id
+    let today_bk_veh = sqlx::query(
+        "SELECT v.id, v.plate_no, v.model_name
+         FROM bookings bk
+         JOIN vehicles v ON v.id = bk.vehicle_id
+         WHERE bk.driver_id = ?
+           AND bk.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+           AND ? BETWEEN bk.start_date AND bk.end_date
+         ORDER BY bk.start_time ASC LIMIT 1",
+    )
+    .bind(&did)
+    .bind(today)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let def_veh_id: Option<String> = r.get("default_vehicle_id");
+    let def_plate: Option<String> = r.get("default_vehicle_plate");
+    let def_model: Option<String> = r.get("default_vehicle_model");
+
+    let (today_vid, today_plate, today_model) = if let Some(tv) = today_bk_veh {
+        (
+            Some(tv.get::<String, _>("id")),
+            Some(tv.get::<String, _>("plate_no")),
+            Some(tv.get::<String, _>("model_name")),
+        )
+    } else {
+        (def_veh_id.clone(), def_plate.clone(), def_model.clone())
+    };
+
+    let lic: String = r.get("license_class");
+    let rating_num: f64 = r.get("rating");
+
+    Ok(DriverItemDto {
+        id: did,
+        account_id: r.get("account_id"),
+        name: dname.clone(),
+        full_name: dname,
+        phone: dphone,
+        email: r.get("email"),
+        branch: bcode,
+        branch_id: r.get("branch_id"),
+        license: lic.clone(),
+        license_class: lic,
+        langs,
+        app_lang: r.get("ui_lang"),
+        default_veh: def_veh_id.unwrap_or_default(),
+        default_vehicle_plate: def_plate,
+        default_vehicle_model: def_model,
+        default_vehicle_seats: r.get("default_vehicle_seats"),
+        today_vehicle_id: today_vid,
+        today_vehicle_plate: today_plate,
+        today_vehicle_model: today_model,
+        rating: format!("{:.1}", rating_num),
+        status: r.get::<String, _>("status").to_lowercase(),
+        active_leave,
+        upcoming_leaves,
+        leaves,
+    })
+}
+
+async fn list_drivers(
+    State(state): State<AppState>,
+    Query(q): Query<DriverQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let br_filter = q
+        .branch
+        .or(q.branch_id)
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    let lic_filter = q.license_class.unwrap_or_default().trim().to_uppercase();
+    let lang_filter = q.lang.unwrap_or_default().trim().to_uppercase();
+    let lang_like = format!("%{}%", lang_filter);
+    let st_filter = q.status.unwrap_or_default().trim().to_lowercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+    let today = &state.demo_today;
+
+    let where_sql = "
+        FROM driver_profiles d
+        JOIN accounts a ON a.id = d.account_id
+        LEFT JOIN branches b ON b.id = d.branch_id
+        LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+        WHERE (? = '' OR UPPER(b.code) = ? OR UPPER(d.branch_id) = ?)
+          AND (? = '' OR UPPER(d.license_class) = ?)
+          AND (? = '' OR UPPER(d.spoken_langs_csv) LIKE ?)
+          AND (? = ''
+               OR LOWER(a.full_name) LIKE ?
+               OR LOWER(a.phone) LIKE ?
+               OR LOWER(a.email) LIKE ?
+               OR LOWER(COALESCE(v.plate_no, '')) LIKE ?)
+          AND (
+               ? = ''
+               OR (? = 'on' AND NOT EXISTS (
+                   SELECT 1 FROM driver_leave_periods lv
+                   WHERE lv.driver_id = d.id AND ? BETWEEN lv.from_date AND lv.to_date
+               ))
+               OR (? = 'off' AND EXISTS (
+                   SELECT 1 FROM driver_leave_periods lv
+                   WHERE lv.driver_id = d.id AND lv.to_date >= ?
+               ))
+               OR (? = 'pool' AND (d.default_vehicle_id IS NULL OR d.default_vehicle_id = ''))
+          )
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&lic_filter)
+        .bind(&lic_filter)
+        .bind(&lang_filter)
+        .bind(&lang_like)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&st_filter)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
+                d.default_vehicle_id, d.rating,
+                a.full_name, a.phone, a.email, a.ui_lang, a.status,
+                b.code AS branch_code,
+                v.plate_no AS default_vehicle_plate,
+                v.model_name AS default_vehicle_model,
+                v.seats AS default_vehicle_seats
+         {}
+         ORDER BY d.id ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&lic_filter)
+    .bind(&lic_filter)
+    .bind(&lang_filter)
+    .bind(&lang_like)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&st_filter)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut items = Vec::new();
+    for r in rows {
+        items.push(hydrate_driver_item(&state, r).await?);
+    }
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    })))
+}
+
+async fn get_driver(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<DriverItemDto>>, ApiError> {
+    let r = sqlx::query(
+        "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
+                d.default_vehicle_id, d.rating,
+                a.full_name, a.phone, a.email, a.ui_lang, a.status,
+                b.code AS branch_code,
+                v.plate_no AS default_vehicle_plate,
+                v.model_name AS default_vehicle_model,
+                v.seats AS default_vehicle_seats
+         FROM driver_profiles d
+         JOIN accounts a ON a.id = d.account_id
+         LEFT JOIN branches b ON b.id = d.branch_id
+         LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+         WHERE d.id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Driver not found"))?;
+
+    Ok(api_ok(hydrate_driver_item(&state, r).await?))
+}
+
+#[derive(Deserialize)]
+pub struct LeaveMonthQuery {
+    pub year_month: Option<String>,
+    pub branch: Option<String>,
+    pub branch_id: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+async fn list_monthly_leaves(
+    State(state): State<AppState>,
+    Query(q): Query<LeaveMonthQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let ym = q.year_month.unwrap_or_else(|| state.demo_today[..7].to_string());
+    let from_prefix = format!("{}-01", ym);
+    let to_prefix = format!("{}-31", ym);
+    let br_filter = q
+        .branch
+        .or(q.branch_id)
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+
+    let where_sql = "
+        FROM driver_leave_periods l
+        JOIN driver_profiles d ON d.id = l.driver_id
+        JOIN accounts a ON a.id = d.account_id
+        LEFT JOIN branches b ON b.id = d.branch_id
+        WHERE NOT (l.to_date < ? OR l.from_date > ?)
+          AND (? = '' OR UPPER(b.code) = ? OR UPPER(d.branch_id) = ?)
+          AND (? = ''
+               OR LOWER(a.full_name) LIKE ?
+               OR LOWER(a.phone) LIKE ?
+               OR LOWER(l.note) LIKE ?)
+    ";
+
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&from_prefix)
+        .bind(&to_prefix)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&kw)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .bind(&kw_like)
+        .fetch_one(&state.db)
+        .await?;
+
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let rows = sqlx::query(&format!(
+        "SELECT l.id, l.driver_id, a.full_name AS driver_name, a.phone AS driver_phone,
+                COALESCE(b.code, 'HN') AS branch_code,
+                l.from_date, l.to_date, l.session, l.leave_type, l.note
+         {}
+         ORDER BY l.from_date ASC, a.full_name ASC
+         LIMIT ? OFFSET ?",
+        where_sql
+    ))
+    .bind(&from_prefix)
+    .bind(&to_prefix)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let items: Vec<DriverLeaveItemDto> = rows
+        .into_iter()
+        .map(|lv| {
+            build_leave_item(
+                &state.demo_today,
+                lv.get("id"),
+                lv.get("driver_id"),
+                lv.get("driver_name"),
+                lv.get("driver_phone"),
+                lv.get("branch_code"),
+                lv.get("from_date"),
+                lv.get("to_date"),
+                lv.get("session"),
+                lv.get("leave_type"),
+                lv.get("note"),
+            )
+        })
+        .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertDriverReq {
+    pub full_name: String,
+    pub phone: String,
+    pub email: String,
+    pub password: Option<String>,
+    pub branch_id: String,
+    pub license_class: String,
+    pub spoken_langs: Vec<String>,
+    pub ui_lang: Option<String>,
+    pub default_vehicle_id: Option<String>,
+    pub status: Option<String>,
+}
+
+async fn create_driver(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpsertDriverReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if req.full_name.trim().is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    let phone = normalize_phone(&req.phone)?;
+    let email = normalize_email(&req.email)?;
+    ensure_account_unique(&state.db, None, &phone, &email, None).await?;
+
+    let init_pw = req.password.as_deref().filter(|s| !s.is_empty()).unwrap_or("Nori@2026");
+    validate_password_level1(init_pw)?;
+    let pw_hash = hash_password(init_pw)?;
+
+    let lic = req.license_class.trim().to_uppercase();
+    if let Some(ref vid) = req.default_vehicle_id {
+        if !vid.trim().is_empty() {
+            let vmin: Option<String> =
+                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                    .bind(vid)
+                    .fetch_optional(&state.db)
+                    .await?;
+            if let Some(vm) = vmin {
+                ensure_driver_license(&lic, &vm)?;
+            }
+        }
+    }
+
+    let acc_id = format!("DRV-ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let drv_id = format!("D-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
+    let ui_lang = match req.ui_lang.as_deref() {
+        Some("ja") => "ja",
+        Some("en") => "en",
+        _ => "vi",
+    };
+    let langs_csv = if req.spoken_langs.is_empty() {
+        "VI".to_string()
+    } else {
+        req.spoken_langs.join(",").to_uppercase()
+    };
+
+    sqlx::query(
+        "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
+         VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+    )
+    .bind(&acc_id)
+    .bind(&phone)
+    .bind(&email)
+    .bind(&pw_hash)
+    .bind(req.full_name.trim())
+    .bind(&branch_id)
+    .bind(ui_lang)
+    .execute(&state.db)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&drv_id)
+    .bind(&acc_id)
+    .bind(&branch_id)
+    .bind(&lic)
+    .bind(&langs_csv)
+    .bind(req.default_vehicle_id.as_deref().filter(|s| !s.trim().is_empty()))
+    .execute(&state.db)
+    .await?;
+
+    send_and_log_email(
+        &state.db,
+        "EML_AUTH_003",
+        &email,
+        ui_lang,
+        &acc_id,
+        &[
+            ("full_name", req.full_name.trim()),
+            ("login_key", &phone),
+            ("temp_password", init_pw),
+        ],
+    )
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "driver_id": drv_id, "account_id": acc_id }),
+    ))
+}
+
+async fn update_driver(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(driver_id): Path<String>,
+    Json(req): Json<UpsertDriverReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let acc_id: String =
+        sqlx::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
+            .bind(&driver_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Driver not found"))?;
+
+    let phone = normalize_phone(&req.phone)?;
+    let email = normalize_email(&req.email)?;
+    ensure_account_unique(&state.db, None, &phone, &email, Some(&acc_id)).await?;
+
+    let lic = req.license_class.trim().to_uppercase();
+    if let Some(ref vid) = req.default_vehicle_id {
+        if !vid.trim().is_empty() {
+            let vmin: Option<String> =
+                sqlx::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
+                    .bind(vid)
+                    .fetch_optional(&state.db)
+                    .await?;
+            if let Some(vm) = vmin {
+                ensure_driver_license(&lic, &vm)?;
+            }
+        }
+    }
+
+    let status = match req.status.as_deref() {
+        Some("LOCKED") => "LOCKED",
+        _ => "ACTIVE",
+    };
+    let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
+    let ui_lang = match req.ui_lang.as_deref() {
+        Some("ja") => "ja",
+        Some("en") => "en",
+        _ => "vi",
+    };
+
+    sqlx::query(
+        "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ?, status = ? WHERE id = ?",
+    )
+    .bind(req.full_name.trim())
+    .bind(&phone)
+    .bind(&email)
+    .bind(&branch_id)
+    .bind(ui_lang)
+    .bind(status)
+    .bind(&acc_id)
+    .execute(&state.db)
+    .await?;
+
+    if let Some(ref pw) = req.password {
+        if !pw.is_empty() {
+            validate_password_level1(pw)?;
+            let h = hash_password(pw)?;
+            sqlx::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
+                .bind(&h)
+                .bind(&acc_id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
+
+    let langs_csv = req.spoken_langs.join(",").to_uppercase();
+    sqlx::query(
+        "UPDATE driver_profiles SET branch_id = ?, license_class = ?, spoken_langs_csv = ?, default_vehicle_id = ? WHERE id = ?",
+    )
+    .bind(&branch_id)
+    .bind(&lic)
+    .bind(&langs_csv)
+    .bind(req.default_vehicle_id.as_deref().filter(|s| !s.trim().is_empty()))
+    .bind(&driver_id)
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "driver_id": driver_id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct AddLeaveReq {
+    pub from_date: String,
+    pub to_date: String,
+    pub session: Option<String>,
+    pub leave_type: Option<String>,
+    pub note: Option<String>,
+}
+
+async fn add_driver_leave(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(driver_id): Path<String>,
+    Json(req): Json<AddLeaveReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    validate_date_range(&req.from_date, &req.to_date)?;
+    let session = match req.session.as_deref().map(|s| s.to_uppercase()).as_deref() {
+        Some("AM") => "AM",
+        Some("PM") => "PM",
+        _ => "ALL",
+    };
+    let ltype = match req.leave_type.as_deref().map(|s| s.to_uppercase()).as_deref() {
+        Some("SICK") => "SICK",
+        Some("PERSONAL") => "PERSONAL",
+        Some("COMP") => "COMP",
+        _ => "ANNUAL",
+    };
+
+    let id = format!("LV-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&driver_id)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .bind(session)
+    .bind(ltype)
+    .bind(req.note.as_deref().unwrap_or(""))
+    .execute(&state.db)
+    .await?;
+
+    let affected = sqlx::query(
+        "UPDATE bookings
+         SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
+         WHERE driver_id = ?
+           AND status = 'CONFIRMED'
+           AND NOT (end_date < ? OR start_date > ?)",
+    )
+    .bind(&driver_id)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "leave_id": id,
+            "affected_bookings_flagged_need_sub": affected
+        }),
+    ))
+}
+
+async fn remove_driver_leave(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((driver_id, leave_id)): Path<(String, String)>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("DELETE FROM driver_leave_periods WHERE id = ? AND driver_id = ?")
+        .bind(&leave_id)
+        .bind(&driver_id)
+        .execute(&state.db)
+        .await?;
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "deleted": leave_id }),
+    ))
+}

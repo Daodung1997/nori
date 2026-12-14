@@ -1,0 +1,581 @@
+<template>
+  <main class="nr-page narrow">
+    <div class="page-head">
+      <div>
+        <h1 data-testid="lbl_contract_form_title">
+          {{ pageTitle }}
+        </h1>
+      </div>
+      <div class="spacer" />
+      <NuxtLink class="btn" data-testid="lnk_back_contracts" :to="backUrl">
+        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+      </NuxtLink>
+    </div>
+
+    <div class="card card-pad flex flex-col gap-4">
+      <div class="form-grid">
+        <div class="field">
+          <label class="req">{{ bi('Loại khách hàng', '顧客種別', 'Customer Type') }}</label>
+          <select v-model="form.cusType" class="input" data-testid="sel_cus_type" @change="onCusTypeChange">
+            <option value="corp">{{ bi('🏢 Doanh nghiệp', '🏢 法人', '🏢 Corporate') }}</option>
+            <option value="individual">{{ bi('👤 Cá nhân', '👤 個人', '👤 Individual') }}</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label class="req">{{ bi('Mô hình thuê', '契約形態', 'Rental Model') }}</label>
+          <select v-model="form.model" class="input" data-testid="sel_cus_model" @change="autoFillTitle">
+            <option value="fixed">{{ bi('Thuê tháng · Xe riêng cố định', '月極・専属固定', 'Monthly · Dedicated Car') }}</option>
+            <option v-if="form.cusType !== 'individual'" value="shared">
+              {{ bi('Thuê tháng · Xe chung phòng ban', '月極・部署共有', 'Monthly · Shared Car') }}
+            </option>
+            <option value="spot">{{ bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental') }}</option>
+          </select>
+        </div>
+
+        <div class="field full">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label class="req">{{ bi('Chọn Khách hàng / Công ty', '顧客・法人を選択', 'Select Customer / Company') }}</label>
+            <NuxtLink to="/customers/form" class="text-[11.5px] font-bold">
+              {{ bi('＋ Tạo Khách hàng mới', '＋ 新規顧客を作成', '+ New Customer') }}
+            </NuxtLink>
+          </div>
+          <select v-model="form.profileCode" class="input" data-testid="sel_cus_profile" @change="onProfileChange">
+            <option v-for="p in matchingProfiles" :key="p.id" :value="p.code">
+              {{ p.type === 'corp' ? `🏢 ${p.name} (${p.code})` : `👤 ${p.name}` }}
+            </option>
+          </select>
+        </div>
+
+        <div v-if="isShared" class="field full">
+          <label>{{ bi('Phòng ban áp dụng', '対象部署', 'Department') }}</label>
+          <input
+            v-model="form.sharedDept"
+            class="input"
+            data-testid="inp_shared_dept"
+            :placeholder="bi('VD: Phòng Kinh doanh, Phòng Kỹ thuật', '例: 営業部・技術部', 'e.g. Sales Dept, Engineering Dept')"
+            maxlength="100"
+          >
+        </div>
+
+        <div class="field full">
+          <label class="req">{{ bi('Tên gói Hợp đồng / Mô tả', '契約名称・パッケージ名', 'Contract Title / Package Name') }}</label>
+          <input
+            v-model="form.name"
+            class="input"
+            :class="{ invalid: Boolean(err('name')) }"
+            data-testid="inp_cus_name"
+            maxlength="150"
+            @input="touch('name')"
+            @blur="touch('name')"
+          >
+          <div v-if="err('name')" class="field-error">{{ err('name') }}</div>
+        </div>
+
+        <template v-if="!isSpot">
+          <div class="field">
+            <label class="req">{{ bi('Ngày bắt đầu HĐ', '契約開始日', 'Contract Start Date') }}</label>
+            <input
+              v-model="form.contractStart"
+              type="date"
+              class="input"
+              :class="{ invalid: Boolean(err('contractStart')) }"
+              data-testid="inp_contract_start"
+              @input="touch('contractStart'); touch('contractEnd')"
+              @blur="touch('contractStart')"
+            >
+            <div v-if="err('contractStart')" class="field-error">{{ err('contractStart') }}</div>
+          </div>
+          <div class="field">
+            <label class="req">{{ bi('Ngày kết thúc HĐ', '契約終了日', 'Contract End Date') }}</label>
+            <input
+              v-model="form.contractEnd"
+              type="date"
+              class="input"
+              :class="{ invalid: Boolean(err('contractEnd')) }"
+              data-testid="inp_contract_end"
+              @input="touch('contractEnd')"
+              @blur="touch('contractEnd')"
+            >
+            <div v-if="err('contractEnd')" class="field-error">{{ err('contractEnd') }}</div>
+          </div>
+
+          <div class="field full">
+            <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
+              <label class="req">{{ bi('Các ngày chạy cố định trong tuần', '運行曜日（複数選択可）', 'Operating Weekdays (Select Days)') }}</label>
+              <div class="flex gap-1">
+                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri']; touch('weekdays')">
+                  {{ bi('T2 – T6', '月〜金', 'Mon – Fri') }}
+                </button>
+                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']; touch('weekdays')">
+                  {{ bi('T2 – T7', '月〜土', 'Mon – Sat') }}
+                </button>
+                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']; touch('weekdays')">
+                  {{ bi('Cả tuần', '毎日', 'All Week') }}
+                </button>
+              </div>
+            </div>
+            <div class="flex gap-1.5 flex-wrap p-2.5 bg-[#F8FAFC] border border-[var(--nr-border)] rounded-lg" data-testid="grp_weekdays">
+              <label
+                v-for="wd in WEEKDAYS_META"
+                :key="wd.key"
+                class="inline-flex items-center gap-1 px-2.5 py-1 border border-[#CBD5E1] rounded-full bg-white cursor-pointer text-xs font-bold"
+              >
+                <input v-model="form.weekdays" type="checkbox" :value="wd.key" class="accent-[var(--nr-primary)]" @change="touch('weekdays')">
+                <span>{{ bi(wd.vi, wd.ja, wd.en) }}</span>
+              </label>
+            </div>
+            <div v-if="err('weekdays')" class="field-error">{{ err('weekdays') }}</div>
+          </div>
+
+          <div class="field">
+            <label class="req">{{ bi('Giờ đón cố định', '固定開始時刻', 'Fixed Start Time') }}</label>
+            <input
+              v-model="form.fixedStart"
+              type="time"
+              class="input"
+              :class="{ invalid: Boolean(err('fixedStart')) }"
+              data-testid="inp_fixed_start"
+              @input="touch('fixedStart'); touch('fixedEnd')"
+              @blur="touch('fixedStart')"
+            >
+            <div v-if="err('fixedStart')" class="field-error">{{ err('fixedStart') }}</div>
+          </div>
+          <div class="field">
+            <label class="req">{{ bi('Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time') }}</label>
+            <input
+              v-model="form.fixedEnd"
+              type="time"
+              class="input"
+              :class="{ invalid: Boolean(err('fixedEnd')) }"
+              data-testid="inp_fixed_end"
+              @input="touch('fixedEnd')"
+              @blur="touch('fixedEnd')"
+            >
+            <div v-if="err('fixedEnd')" class="field-error">{{ err('fixedEnd') }}</div>
+          </div>
+        </template>
+
+        <div v-if="isShared" class="field full">
+          <label class="req">{{ bi('Người phê duyệt', '承認担当者', 'Approver') }}</label>
+          <select
+            v-model="form.approverId"
+            class="input"
+            :class="{ invalid: Boolean(err('approverId')) }"
+            data-testid="sel_cus_approver"
+            @change="touch('approverId')"
+          >
+            <option value="">— {{ bi('Chọn người phê duyệt', '承認担当者を選択', 'Select Approver') }} —</option>
+            <option v-for="ap in matchingApprovers" :key="ap.id" :value="ap.id">
+              {{ ap.name }} · {{ tri(ap, 'dept') }} ({{ ap.phone }})
+            </option>
+          </select>
+          <div v-if="err('approverId')" class="field-error">{{ err('approverId') }}</div>
+          <div class="muted text-[11.5px] mt-1">
+            🏢 {{ bi(
+              `Áp dụng tự động cho ${activeCorpMemberCount} tài khoản nhân viên đang hoạt động của ${selectedProfileObj?.name || form.profileCode}.`,
+              `法人 ${selectedProfileObj?.name || form.profileCode} の有効な社員アカウント ${activeCorpMemberCount}名 に自動適用されます。`,
+              `Auto-applied to ${activeCorpMemberCount} active employee accounts of ${selectedProfileObj?.name || form.profileCode}.`
+            ) }}
+          </div>
+        </div>
+
+        <div v-if="!isSpot" class="field full">
+          <label>{{ bi('Tài xế – Xe mặc định', '担当運転手・車両', 'Default Driver & Vehicle') }}</label>
+          <select v-model="form.pairDriver" class="input" data-testid="sel_pair_driver">
+            <option value="">— {{ bi('Chưa gán tài xế', '運転手未設定', 'No Driver Assigned') }} —</option>
+            <option v-for="d in driverList" :key="d.id" :value="d.id">
+              👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}] — 🚘 {{ d.plate || bi('Xe dự phòng', '予備車', 'Spare') }}
+            </option>
+          </select>
+        </div>
+
+        <div v-if="!isShared" class="field full">
+          <label :class="{ req: form.model === 'fixed' }">{{ isSpot ? bi('Tài khoản đại diện', '代表アカウント', 'Representative Account') : bi('Tài khoản sử dụng', '利用アカウント', 'Assigned Accounts') }}</label>
+          <div class="flex gap-1.5 flex-wrap p-2.5 bg-[#F8FAFC] border border-[var(--nr-border)] rounded-lg max-h-[170px] overflow-y-auto" data-testid="grp_linked_users">
+            <label
+              v-for="u in matchingCustomerUsers"
+              :key="u.id"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 border border-[#CBD5E1] rounded-full bg-white cursor-pointer text-[11.5px] font-semibold"
+            >
+              <input v-model="form.assignedUserIds" type="checkbox" :value="u.id" class="accent-[var(--nr-primary)]" @change="touch('assignedUserIds')">
+              <span>👤 {{ u.name }} ({{ u.phone }})</span>
+            </label>
+          </div>
+          <div v-if="err('assignedUserIds')" class="field-error">{{ err('assignedUserIds') }}</div>
+        </div>
+
+        <div class="field">
+          <label>{{ bi('Định mức Km / ngày', '基本距離上限 (km)', 'Daily Km Limit') }}</label>
+          <input
+            v-model.number="form.limitKm"
+            type="number"
+            class="input"
+            :class="{ invalid: Boolean(err('limitKm')) }"
+            data-testid="inp_limit_km"
+            @input="touch('limitKm')"
+            @blur="touch('limitKm')"
+          >
+          <div v-if="err('limitKm')" class="field-error">{{ err('limitKm') }}</div>
+        </div>
+        <div class="field">
+          <label>{{ bi('Đơn giá vượt Km (₫/km)', '超過単価 (₫/km)', 'Excess Km Rate (VND/km)') }}</label>
+          <input
+            v-model.number="form.overRate"
+            type="number"
+            class="input"
+            :class="{ invalid: Boolean(err('overRate')) }"
+            data-testid="inp_over_rate"
+            @input="touch('overRate')"
+            @blur="touch('overRate')"
+          >
+          <div v-if="err('overRate')" class="field-error">{{ err('overRate') }}</div>
+        </div>
+
+        <div class="field full">
+          <label>{{ bi('Ghi chú hợp đồng', '契約備考', 'Contract Notes') }}</label>
+          <textarea
+            v-model="form.contractNote"
+            class="input"
+            data-testid="txa_contract_note"
+            rows="3"
+            :placeholder="bi('Nhập ghi chú về hợp đồng (điều khoản, thanh toán, phụ phí...)...', '契約に関する備考を入力（条件・請求・追加料金など）...', 'Enter contract notes (terms, billing, surcharges...)...')"
+            maxlength="500"
+          />
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
+        <NuxtLink class="btn btn-lg" :to="backUrl">
+          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+        </NuxtLink>
+        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_contract" @click="saveContract">
+          {{ bi('💾 Lưu Hợp đồng', '💾 契約を保存', '💾 Save Contract') }}
+        </button>
+      </div>
+    </div>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import type { CustomerType, RentalModel } from '~/types/nori'
+import { useNori } from '~/composables/useNori'
+import { useFormValidation } from '~/composables/useFormValidation'
+import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+
+interface ProfileOptionDto {
+  id: string
+  code: string
+  name: string
+  type: CustomerType
+  primaryUserId: string
+}
+
+interface DriverOptionDto {
+  id: string
+  name: string
+  license: string
+  defaultVeh: string
+  plate: string
+  vehicleModel: string
+}
+
+interface UserOptionDto {
+  id: string
+  role: string
+  name: string
+  phone: string
+  dept_vi: string
+  dept_ja: string
+  dept_en: string
+  companyCode: string
+}
+
+interface LoadedContractDto {
+  id: string
+  customer_code: string
+  customer_type: CustomerType
+  name: string
+  model: RentalModel
+  start_date: string
+  end_date: string
+  operating_weekdays: string[]
+  fixed_start_time: string
+  fixed_end_time: string
+  target_dept: string
+  approver_account_id?: string | null
+  paired_driver_id?: string | null
+  daily_km_limit: number
+  excess_km_rate_vnd: number
+  contract_note: string
+  assigned_account_ids: string[]
+}
+
+const route = useRoute()
+const router = useRouter()
+const {
+  TODAY,
+  WEEKDAYS_META,
+  bi,
+  tri,
+  msgText,
+  toast,
+  addMonthsIso
+} = useNori()
+
+const editId = computed(() => String(route.query.id || '').trim() || null)
+const cloneId = computed(() => String(route.query.clone || '').trim() || null)
+const presetCode = computed(() => String(route.query.code || '').trim().toUpperCase())
+const backMode = computed(() => String(route.query.back || ''))
+
+const profileList = ref<ProfileOptionDto[]>([])
+const driverList = ref<DriverOptionDto[]>([])
+const userList = ref<UserOptionDto[]>([])
+
+const form = reactive({
+  cusType: 'corp' as CustomerType,
+  model: 'fixed' as RentalModel,
+  profileCode: 'SAKURA-VN',
+  sharedDept: '',
+  name: '',
+  contractStart: TODAY,
+  contractEnd: addMonthsIso(TODAY, 12),
+  weekdays: ['mon', 'tue', 'wed', 'thu', 'fri'] as string[],
+  fixedStart: '07:30',
+  fixedEnd: '17:30',
+  approverId: '',
+  pairDriver: '',
+  assignedUserIds: [] as string[],
+  limitKm: 100,
+  overRate: 15000,
+  contractNote: ''
+})
+
+const pageTitle = computed(() => {
+  if (editId.value) {
+    return bi(`✏️ Chỉnh sửa Hợp đồng: ${editId.value}`, `✏️ 顧客契約を編集: ${editId.value}`, `✏️ Edit Customer Contract: ${editId.value}`)
+  }
+  if (cloneId.value) {
+    return bi(`📋 Nhân bản Hợp đồng ${cloneId.value}`, `📋 契約 ${cloneId.value} を複製`, `📋 Clone Contract ${cloneId.value}`)
+  }
+  return bi('📝 Tạo Hợp đồng mới', '📝 新規契約を登録', '📝 New Contract')
+})
+
+const backUrl = computed(() => {
+  if (backMode.value === 'detail') {
+    const cc = form.profileCode || presetCode.value || 'SAKURA-VN'
+    return `/customers/detail?code=${encodeURIComponent(cc)}`
+  }
+  return '/contracts'
+})
+
+const isSpot = computed(() => form.model === 'spot')
+const isShared = computed(() => form.model === 'shared' && form.cusType !== 'individual')
+
+const matchingProfiles = computed(() => profileList.value.filter(p => p.type === form.cusType))
+const selectedProfileObj = computed(() =>
+  profileList.value.find(p => p.code.toUpperCase() === form.profileCode.toUpperCase()) || null
+)
+
+const activeCorpMemberCount = computed(() =>
+  userList.value.filter(u => u.companyCode.toUpperCase() === form.profileCode.toUpperCase()).length
+)
+
+const matchingApprovers = computed(() => {
+  const all = userList.value.filter(u => u.role === 'R03')
+  const hits = form.profileCode
+    ? all.filter(a => a.companyCode.toUpperCase() === form.profileCode.toUpperCase())
+    : all
+  return hits.length ? hits : all
+})
+
+const matchingCustomerUsers = computed(() => {
+  const p = selectedProfileObj.value
+  if (!p) return userList.value
+  const hits = userList.value.filter(
+    u => u.companyCode.toUpperCase() === p.code.toUpperCase() || u.id === p.primaryUserId
+  )
+  return hits.length ? hits : userList.value
+})
+
+function autoFillTitle(): void {
+  if (editId.value) return
+  const p = selectedProfileObj.value
+  if (!p) return
+  const suffix = form.model === 'shared'
+    ? bi('Xe chung phòng ban', '部署共有車両', 'Shared Car')
+    : form.model === 'fixed'
+      ? bi('Thuê tháng cố định', '月極専属車両', 'Dedicated Monthly')
+      : bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental')
+  form.name = `${p.name} — ${suffix}`
+}
+
+function onCusTypeChange(): void {
+  if (form.cusType === 'individual' && form.model === 'shared') {
+    form.model = 'fixed'
+  }
+  const first = matchingProfiles.value[0]
+  form.profileCode = first ? first.code : ''
+  onProfileChange()
+}
+
+function onProfileChange(): void {
+  const p = selectedProfileObj.value
+  form.approverId = matchingApprovers.value.length === 1 ? matchingApprovers.value[0]!.id : ''
+  form.assignedUserIds = p && p.type === 'individual' && p.primaryUserId ? [p.primaryUserId] : []
+  autoFillTitle()
+}
+
+async function initForm(): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<{
+      profiles: ProfileOptionDto[]
+      drivers: DriverOptionDto[]
+      users: UserOptionDto[]
+    }>('/contracts/form-options')
+    if (status === 200 && envelope.ok && envelope.data) {
+      profileList.value = envelope.data.profiles
+      driverList.value = envelope.data.drivers
+      userList.value = envelope.data.users
+    }
+
+    const srcId = editId.value || cloneId.value
+    if (srcId) {
+      const res = await apiRequest<LoadedContractDto>(`/contracts/${encodeURIComponent(srcId)}`)
+      if (res.status === 200 && res.envelope.ok && res.envelope.data) {
+        const c = res.envelope.data
+        form.cusType = c.customer_type || 'corp'
+        form.profileCode = c.customer_code
+        form.name = cloneId.value ? `${c.name} (${bi('Xe bổ sung', '追加車両', 'Extra Vehicle')})` : c.name
+        form.model = c.model
+        form.sharedDept = c.target_dept || ''
+        form.limitKm = c.daily_km_limit
+        form.overRate = c.excess_km_rate_vnd
+        form.approverId = c.approver_account_id || ''
+        form.pairDriver = c.paired_driver_id || ''
+        form.assignedUserIds = [...(c.assigned_account_ids || [])]
+        form.contractStart = cloneId.value ? TODAY : (c.start_date || TODAY)
+        form.contractEnd = cloneId.value ? addMonthsIso(TODAY, 12) : (c.end_date || '2027-06-30')
+        form.weekdays = c.operating_weekdays?.length ? [...c.operating_weekdays] : ['mon', 'tue', 'wed', 'thu', 'fri']
+        form.fixedStart = c.fixed_start_time || '07:30'
+        form.fixedEnd = c.fixed_end_time || '17:30'
+        form.contractNote = c.contract_note || ''
+        return
+      }
+    }
+
+    const presetProf = presetCode.value
+      ? profileList.value.find(p => p.code.toUpperCase() === presetCode.value) || null
+      : null
+    form.cusType = presetProf ? presetProf.type : 'corp'
+    form.profileCode = presetProf ? presetProf.code : (matchingProfiles.value[0]?.code || 'SAKURA-VN')
+    form.pairDriver = driverList.value[0]?.id || ''
+    onProfileChange()
+  } catch {
+    // handled by apiRequest
+  }
+}
+
+onMounted(() => {
+  void initForm()
+})
+
+type ContractField = 'name' | 'contractStart' | 'contractEnd' | 'weekdays' | 'fixedStart' | 'fixedEnd' | 'approverId' | 'assignedUserIds' | 'limitKm' | 'overRate'
+
+const { touch, err, validateAll } = useFormValidation<ContractField>(() => {
+  const nonSpot = form.model !== 'spot'
+  const lim = Number(form.limitKm)
+  const rate = Number(form.overRate)
+  return {
+    name: !form.name.trim()
+      ? msgText('MSG-COM-E02', ['Tên gói hợp đồng', '契約プラン名', 'Contract Package Name'])
+      : '',
+    contractStart: nonSpot && !form.contractStart
+      ? msgText('MSG-COM-E02', ['Ngày bắt đầu hợp đồng', '契約開始日', 'Contract Start Date'])
+      : '',
+    contractEnd: nonSpot
+      ? (!form.contractEnd
+          ? msgText('MSG-COM-E02', ['Ngày kết thúc hợp đồng', '契約終了日', 'Contract End Date'])
+          : (form.contractStart && form.contractEnd < form.contractStart
+              ? bi('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
+              : ''))
+      : '',
+    weekdays: nonSpot && !form.weekdays.length
+      ? msgText('MSG-COM-E02', ['Ngày chạy trong tuần', '運行曜日', 'Operating Weekdays'])
+      : '',
+    fixedStart: nonSpot && !form.fixedStart
+      ? msgText('MSG-COM-E02', ['Giờ đón cố định', '固定開始時刻', 'Fixed Start Time'])
+      : '',
+    fixedEnd: nonSpot
+      ? (!form.fixedEnd
+          ? msgText('MSG-COM-E02', ['Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time'])
+          : (form.fixedStart && form.fixedEnd <= form.fixedStart
+              ? bi('Giờ kết thúc phải lớn hơn giờ bắt đầu.', '終了時刻は開始時刻より後にしてください。', 'End time must be after start time.')
+              : ''))
+      : '',
+    approverId: form.model === 'shared' && !form.approverId
+      ? msgText('MSG-COM-E02', ['Người phê duyệt xe dùng chung', '共用車承認者', 'Shared-Car Approver'])
+      : '',
+    assignedUserIds: form.model === 'fixed' && !form.assignedUserIds.length
+      ? msgText('MSG-COM-E02', ['Người sử dụng xe cố định', '固定車利用者', 'Assigned User(s)'])
+      : '',
+    limitKm: Number.isNaN(lim) || lim <= 0
+      ? bi('Định mức Km phải lớn hơn 0.', '距離上限は1以上で入力してください。', 'Daily Km limit must be greater than 0.')
+      : '',
+    overRate: Number.isNaN(rate) || rate < 0
+      ? bi('Đơn giá vượt Km không được âm.', '超過単価は0以上で入力してください。', 'Excess Km rate cannot be negative.')
+      : ''
+  }
+})
+
+async function saveContract(): Promise<void> {
+  if (!validateAll()) return
+  const p = selectedProfileObj.value
+  if (!p) return
+  const name = form.name.trim()
+  const pairedDrvObj = form.model !== 'spot' && form.pairDriver
+    ? driverList.value.find(d => d.id === form.pairDriver) || null
+    : null
+  const pairedVehId = pairedDrvObj ? pairedDrvObj.defaultVeh : ''
+
+  try {
+    markLocalSyncActivity()
+    const path = editId.value ? `/contracts/${encodeURIComponent(editId.value)}` : '/contracts'
+    const method = editId.value ? 'PUT' : 'POST'
+    const { status, envelope } = await apiRequest(path, {
+      method,
+      body: {
+        customer_profile_id: p.id,
+        name,
+        rental_model: form.model.toUpperCase(),
+        start_date: form.model === 'spot' ? TODAY : form.contractStart,
+        end_date: form.model === 'spot' ? addMonthsIso(TODAY, 12) : form.contractEnd,
+        operating_weekdays: form.model === 'spot' ? [] : [...form.weekdays],
+        fixed_start_time: form.model === 'spot' ? '07:30' : form.fixedStart,
+        fixed_end_time: form.model === 'spot' ? '17:30' : form.fixedEnd,
+        target_dept: form.model === 'shared' ? form.sharedDept.trim() : '',
+        approver_account_id: form.model === 'shared' ? (form.approverId || undefined) : undefined,
+        paired_driver_id: form.model === 'spot' ? undefined : (form.pairDriver || undefined),
+        paired_vehicle_id: pairedVehId || undefined,
+        daily_km_limit: Number(form.limitKm) || 100,
+        excess_km_rate_vnd: Number(form.overRate) || 15000,
+        contract_note: form.contractNote.trim(),
+        assigned_account_ids: form.model === 'shared' ? [] : [...form.assignedUserIds]
+      }
+    })
+    if (status !== 200 || !envelope.ok) {
+      toast(envelope.code || 'MSG-COM-E01', 'Error')
+      return
+    }
+    if (backMode.value === 'detail') {
+      await router.push({ path: '/customers/detail', query: { code: p.code, saved_contract: '1' } })
+    } else {
+      await router.push({ path: '/contracts', query: { saved_contract: '1' } })
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+</script>

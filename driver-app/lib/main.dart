@@ -1,0 +1,196 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import 'core/i18n/nori_i18n.dart';
+import 'core/theme/nori_driver_theme.dart';
+import 'screens/scr_drv_001_login.dart';
+import 'screens/scr_drv_002_forgot_password.dart';
+import 'screens/scr_drv_003_reset_password.dart';
+import 'screens/scr_drv_004_home.dart';
+import 'screens/scr_drv_005_mileage.dart';
+import 'screens/scr_drv_006_chat.dart';
+import 'screens/scr_drv_007_settings.dart';
+import 'state/driver_store.dart';
+
+void main() {
+  runApp(const NoriDriverApp());
+}
+
+class NoriDriverApp extends StatefulWidget {
+  const NoriDriverApp({super.key, this.store});
+
+  final DriverStore? store;
+
+  @override
+  State<NoriDriverApp> createState() => _NoriDriverAppState();
+}
+
+class _NoriDriverAppState extends State<NoriDriverApp> {
+  late final DriverStore _store;
+  late final bool _ownsStore;
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
+  DateTime? _lastShownToastAt;
+  String? _lastScreenId;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsStore = widget.store == null;
+    _store = widget.store ?? DriverStore();
+    _lastScreenId = _store.currentScreenId;
+    _store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void dispose() {
+    _store.removeListener(_onStoreChanged);
+    if (_ownsStore) {
+      _store.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (_lastScreenId != _store.currentScreenId) {
+      _lastScreenId = _store.currentScreenId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _messengerKey.currentState?.hideCurrentSnackBar();
+      });
+    }
+    final toast = _store.latestToast;
+    if (toast != null && toast.timestamp != _lastShownToastAt) {
+      _lastShownToastAt = toast.timestamp;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final messenger = _messengerKey.currentState;
+        if (messenger == null) return;
+        messenger.hideCurrentSnackBar();
+
+        final (borderColor, prefixIcon) = switch (toast.type) {
+          NoriMsgType.success => (NoriColors.success, '✅ '),
+          NoriMsgType.warning => (NoriColors.warning, '🔔 '),
+          NoriMsgType.error => (NoriColors.danger, '⚠️ '),
+          NoriMsgType.info => (NoriColors.teal, '💬 '),
+        };
+
+        final isAuthScreen = const {
+          'SCR_DRV_001',
+          'SCR_DRV_002',
+          'SCR_DRV_003',
+        }.contains(_store.currentScreenId);
+
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(milliseconds: 2600),
+            backgroundColor: Colors.white,
+            elevation: 6,
+            margin: EdgeInsets.fromLTRB(14, 0, 14, isAuthScreen ? 14 : 68),
+            padding: EdgeInsets.zero,
+            content: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border(
+                  left: BorderSide(color: borderColor, width: 5),
+                ),
+              ),
+              child: Text(
+                '$prefixIcon${toast.message}',
+                style: const TextStyle(
+                  color: NoriColors.text,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        );
+      });
+    }
+  }
+
+  Widget _buildActiveScreen() {
+    return switch (_store.currentScreenId) {
+      'SCR_DRV_001' => ScrDrv001Login(store: _store),
+      'SCR_DRV_002' => ScrDrv002ForgotPassword(store: _store),
+      'SCR_DRV_003' => ScrDrv003ResetPassword(store: _store),
+      'SCR_DRV_004' => ScrDrv004Home(store: _store),
+      'SCR_DRV_005' => ScrDrv005Mileage(store: _store),
+      'SCR_DRV_006' => ScrDrv006Chat(store: _store),
+      'SCR_DRV_007' => ScrDrv007Settings(store: _store),
+      _ => ScrDrv001Login(store: _store),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _store,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'NORI Partner',
+          debugShowCheckedModeBanner: false,
+          scaffoldMessengerKey: _messengerKey,
+          theme: NoriDriverTheme.light(),
+          builder: (context, child) {
+            if (!kIsWeb || child == null) {
+              return child ?? const SizedBox.shrink();
+            }
+            final mq = MediaQuery.of(context);
+            if (mq.size.width <= 560) return child;
+            const phoneW = 430.0;
+            final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+            return ColoredBox(
+              color: const Color(0xFF0F172A),
+              child: Center(
+                child: Container(
+                  width: phoneW,
+                  height: phoneH,
+                  decoration: BoxDecoration(
+                    color: NoriColors.bg,
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: const Color(0xFF334155),
+                      width: 3,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x88000000),
+                        blurRadius: 36,
+                        offset: Offset(0, 16),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: MediaQuery(
+                    data: mq.copyWith(size: Size(phoneW, phoneH)),
+                    child: child,
+                  ),
+                ),
+              ),
+            );
+          },
+          home: Builder(
+            builder: (innerContext) {
+              final isAuthScreen = const {
+                'SCR_DRV_001',
+                'SCR_DRV_002',
+                'SCR_DRV_003',
+              }.contains(_store.currentScreenId);
+              return Scaffold(
+                backgroundColor:
+                    isAuthScreen ? NoriColors.protoBar : NoriColors.bg,
+                body: SafeArea(
+                  top: isAuthScreen,
+                  child: _buildActiveScreen(),
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+}

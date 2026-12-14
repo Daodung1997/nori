@@ -1,0 +1,512 @@
+/// Trilingual i18n engine (VI / JA / EN), system messages (`MSG-*`),
+/// screen catalog, and smart 3-way chat translator for NORI Driver App.
+enum AppLang {
+  vi('vi', '🇻🇳', 'Tiếng Việt', 'VI'),
+  ja('ja', '🇯🇵', '日本語', 'JA'),
+  en('en', '🇬🇧', 'English', 'EN');
+
+  const AppLang(this.code, this.flag, this.label, this.shortLabel);
+
+  final String code;
+  final String flag;
+  final String label;
+  final String shortLabel;
+
+  static AppLang fromCode(String? raw) {
+    switch (raw?.toLowerCase()) {
+      case 'ja':
+      case 'jp':
+        return AppLang.ja;
+      case 'en':
+        return AppLang.en;
+      default:
+        return AppLang.vi;
+    }
+  }
+}
+
+enum NoriMsgType { info, success, warning, error }
+
+class NoriSystemMessage {
+  const NoriSystemMessage({
+    required this.id,
+    required this.type,
+    required this.vi,
+    required this.ja,
+    required this.en,
+  });
+
+  final String id;
+  final NoriMsgType type;
+  final String vi;
+  final String ja;
+  final String en;
+
+  String text(AppLang lang, {String? fieldName}) {
+    var raw = switch (lang) {
+      AppLang.vi => vi,
+      AppLang.ja => ja,
+      AppLang.en => en,
+    };
+    if (fieldName != null && fieldName.isNotEmpty) {
+      raw = raw
+          .replaceAll('[Tên trường]', fieldName)
+          .replaceAll('[項目名]', fieldName)
+          .replaceAll('[Field name]', fieldName);
+    }
+    return raw;
+  }
+}
+
+class TranslatedPayload {
+  const TranslatedPayload({
+    required this.origLang,
+    required this.vi,
+    required this.ja,
+    required this.en,
+  });
+
+  final String origLang;
+  final String vi;
+  final String ja;
+  final String en;
+}
+
+class DriverScreenMeta {
+  const DriverScreenMeta({
+    required this.id,
+    required this.shortNum,
+    required this.titleVi,
+    required this.titleJa,
+    required this.titleEn,
+    required this.subtitleVi,
+    required this.subtitleJa,
+    required this.subtitleEn,
+    required this.isAuth,
+  });
+
+  final String id;
+  final String shortNum;
+  final String titleVi;
+  final String titleJa;
+  final String titleEn;
+  final String subtitleVi;
+  final String subtitleJa;
+  final String subtitleEn;
+  final bool isAuth;
+
+  String title(AppLang lang) => switch (lang) {
+        AppLang.vi => titleVi,
+        AppLang.ja => titleJa,
+        AppLang.en => titleEn,
+      };
+
+  String subtitle(AppLang lang) => switch (lang) {
+        AppLang.vi => subtitleVi,
+        AppLang.ja => subtitleJa,
+        AppLang.en => subtitleEn,
+      };
+}
+
+class NoriI18n {
+  NoriI18n._();
+
+  static const String todayIso = '2026-12-07';
+
+  static String tr(AppLang lang, String vi, String ja, [String? en]) {
+    return switch (lang) {
+      AppLang.vi => vi,
+      AppLang.ja => ja,
+      AppLang.en => en ?? vi,
+    };
+  }
+
+  /// Format integer VND amount matching `NR.vnd(n)` -> `2.500.000 ₫` or `2,500,000 ₫`.
+  static String formatVnd(num amount, {AppLang lang = AppLang.vi}) {
+    final rounded = amount.round();
+    final isNeg = rounded < 0;
+    final digits = rounded.abs().toString();
+    final buf = StringBuffer();
+    final sep = lang == AppLang.vi ? '.' : ',';
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) {
+        buf.write(sep);
+      }
+      buf.write(digits[i]);
+    }
+    return '${isNeg ? '-' : ''}$buf ₫';
+  }
+
+  static const List<DriverScreenMeta> driverScreens = [
+    DriverScreenMeta(
+      id: 'SCR_DRV_001',
+      shortNum: '001',
+      titleVi: 'Đăng nhập App Tài xế',
+      titleJa: '運転手アプリログイン',
+      titleEn: 'Driver App Login',
+      subtitleVi: 'Face ID · Số điện thoại / Email',
+      subtitleJa: 'Face ID・電話番号・メール',
+      subtitleEn: 'Face ID · Phone / Email',
+      isAuth: true,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_002',
+      shortNum: '002',
+      titleVi: 'Quên mật khẩu (Bước 1)',
+      titleJa: 'パスワード忘れ（認証送信）',
+      titleEn: 'Forgot Password (Step 1)',
+      subtitleVi: 'Gửi mã OTP 6 số qua Email',
+      subtitleJa: '登録メールへ6桁OTP送信',
+      subtitleEn: 'Send 6-digit Email OTP',
+      isAuth: true,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_003',
+      shortNum: '003',
+      titleVi: 'Đặt lại mật khẩu (Bước 2)',
+      titleJa: '新パスワード設定（OTP認証）',
+      titleEn: 'Reset Password (Step 2)',
+      subtitleVi: 'Xác thực OTP & Mật khẩu mới',
+      subtitleJa: 'OTP確認・新しいパスワード',
+      subtitleEn: 'Verify OTP & New Password',
+      isAuth: true,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_004',
+      shortNum: '004',
+      titleVi: 'Lịch chạy & Ghi chú Khách',
+      titleJa: '運転手ホーム（予定・顧客メモ）',
+      titleEn: 'Driver Home: Trips & Notes',
+      subtitleVi: 'Nối chuyến (+) · Sân bay · Maps · 3 bước',
+      subtitleJa: '複数便(+)・空港・Maps・3段階確認',
+      subtitleEn: 'Multi-leg (+) · Airport · Maps · 3-Step',
+      isAuth: false,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_005',
+      shortNum: '005',
+      titleVi: 'Chuyến & Đo Km GPS / ODO',
+      titleJa: '本日のGPS走行距離・ODO記録',
+      titleEn: 'Daily GPS Mileage & ODO',
+      subtitleVi: 'Tự động cộng dồn Km & chốt ODO ngày',
+      subtitleJa: 'GPS自動合算・超過km・ODO確認',
+      subtitleEn: 'Auto GPS total, excess Km & daily ODO',
+      isAuth: false,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_006',
+      shortNum: '006',
+      titleVi: 'Chat 3 bên Tự động dịch',
+      titleJa: '3者自動翻訳チャット',
+      titleEn: '3-Party Auto-Translated Chat',
+      subtitleVi: 'Khách hàng ⇄ Tài xế ⇄ Điều phối (VI/JA/EN)',
+      subtitleJa: '顧客 ⇄ 運転手 ⇄ 配車デスク',
+      subtitleEn: 'Customer ⇄ Driver ⇄ Admin Dispatch',
+      isAuth: false,
+    ),
+    DriverScreenMeta(
+      id: 'SCR_DRV_007',
+      shortNum: '007',
+      titleVi: 'Cài đặt Ngôn ngữ & Bảo mật',
+      titleJa: 'アカウント・言語・セキュリティ設定',
+      titleEn: 'Driver Language & Security Settings',
+      subtitleVi: '3 ngôn ngữ · Face ID · Đổi mật khẩu OTP',
+      subtitleJa: '3言語切替・Face ID・パスワード変更',
+      subtitleEn: '3 Languages · Face ID · OTP Password',
+      isAuth: false,
+    ),
+  ];
+
+  static DriverScreenMeta screenMeta(String screenId) {
+    return driverScreens.firstWhere(
+      (s) => s.id == screenId,
+      orElse: () => driverScreens.first,
+    );
+  }
+
+  static const Map<String, NoriSystemMessage> messages = {
+    'MSG-COM-E01': NoriSystemMessage(
+      id: 'MSG-COM-E01',
+      type: NoriMsgType.error,
+      vi: 'Đã xảy ra lỗi kết nối mạng. Vui lòng thử lại sau.',
+      ja: '通信エラーが発生しました。しばらくしてから再度お試しください。',
+      en: 'Network connection error. Please try again later.',
+    ),
+    'MSG-COM-E02': NoriSystemMessage(
+      id: 'MSG-COM-E02',
+      type: NoriMsgType.error,
+      vi: 'Vui lòng nhập [Tên trường].',
+      ja: '[項目名]を入力してください。',
+      en: 'Please enter [Field name].',
+    ),
+    'MSG-COM-E03': NoriSystemMessage(
+      id: 'MSG-COM-E03',
+      type: NoriMsgType.error,
+      vi: 'Định dạng địa chỉ email không hợp lệ.',
+      ja: 'メールアドレスの形式が正しくありません。',
+      en: 'Invalid email address format.',
+    ),
+    'MSG-COM-E04': NoriSystemMessage(
+      id: 'MSG-COM-E04',
+      type: NoriMsgType.error,
+      vi: 'Định dạng số điện thoại không hợp lệ (9–11 chữ số).',
+      ja: '電話番号の形式が正しくありません（9〜11桁の数字）。',
+      en: 'Invalid phone number format (9–11 digits).',
+    ),
+    'MSG-COM-S01': NoriSystemMessage(
+      id: 'MSG-COM-S01',
+      type: NoriMsgType.success,
+      vi: 'Đã lưu thay đổi thành công.',
+      ja: '変更内容を保存しました。',
+      en: 'Changes saved successfully.',
+    ),
+    'MSG-COM-S02': NoriSystemMessage(
+      id: 'MSG-COM-S02',
+      type: NoriMsgType.success,
+      vi: 'Đã chuyển đổi ngôn ngữ hiển thị và ngôn ngữ dịch Chat.',
+      ja: '表示言語およびチャット翻訳言語を切り替えました。',
+      en: 'Display and chat translation language updated.',
+    ),
+    'MSG-AUTH-E02': NoriSystemMessage(
+      id: 'MSG-AUTH-E02',
+      type: NoriMsgType.error,
+      vi: 'Số điện thoại / Email hoặc mật khẩu không đúng.',
+      ja: '電話番号・メールアドレスまたはパスワードが正しくありません。',
+      en: 'Incorrect phone number / email or password.',
+    ),
+    'MSG-AUTH-E04': NoriSystemMessage(
+      id: 'MSG-AUTH-E04',
+      type: NoriMsgType.error,
+      vi: 'Mã xác thực Email không đúng hoặc đã hết hạn.',
+      ja: 'メール認証コードが正しくないか、有効期限が切れています。',
+      en: 'Email verification code is invalid or expired.',
+    ),
+    'MSG-AUTH-E05': NoriSystemMessage(
+      id: 'MSG-AUTH-E05',
+      type: NoriMsgType.error,
+      vi: 'Mật khẩu phải từ 8–64 ký tự, không chứa khoảng trắng và gồm ít nhất 1 chữ cái và 1 chữ số.',
+      ja: 'パスワードは半角英字と数字を含む8〜64文字（空白不可）で入力してください。',
+      en: 'Password must be 8–64 characters with no spaces and include at least 1 letter and 1 number.',
+    ),
+    'MSG-AUTH-E06': NoriSystemMessage(
+      id: 'MSG-AUTH-E06',
+      type: NoriMsgType.error,
+      vi: 'Mật khẩu xác nhận không khớp với mật khẩu mới.',
+      ja: '確認用パスワードが新しいパスワードと一致しません。',
+      en: 'Confirm password does not match the new password.',
+    ),
+    'MSG-AUTH-S01': NoriSystemMessage(
+      id: 'MSG-AUTH-S01',
+      type: NoriMsgType.success,
+      vi: 'Đã gửi hướng dẫn và mã xác thực đặt lại mật khẩu về địa chỉ Email đã đăng ký.',
+      ja: '登録メールアドレス宛にパスワード再設定・認証案内を送信しました。',
+      en: 'Password reset instructions sent to your registered email.',
+    ),
+    'MSG-AUTH-S02': NoriSystemMessage(
+      id: 'MSG-AUTH-S02',
+      type: NoriMsgType.success,
+      vi: 'Đã đăng nhập thành công bằng Face ID.',
+      ja: 'Face ID（顔認証）でログインしました。',
+      en: 'Signed in successfully with Face ID.',
+    ),
+    'MSG-DRV-E01': NoriSystemMessage(
+      id: 'MSG-DRV-E01',
+      type: NoriMsgType.error,
+      vi: 'Số ODO kết thúc phải lớn hơn hoặc bằng số ODO bắt đầu.',
+      ja: '終了メーター値は開始メーター値以上の数値を入力してください。',
+      en: 'End odometer must be greater than or equal to start odometer.',
+    ),
+    'MSG-DRV-W01': NoriSystemMessage(
+      id: 'MSG-DRV-W01',
+      type: NoriMsgType.warning,
+      vi: 'Quãng đường đi hôm nay đã vượt định mức hợp đồng. Hệ thống tự động tính phí vượt km.',
+      ja: '本日の走行距離が契約上限を超過しました。超過料金が自動計算されます。',
+      en: 'Today mileage exceeded the contract limit. Overage fee calculated automatically.',
+    ),
+    'MSG-DRV-S01': NoriSystemMessage(
+      id: 'MSG-DRV-S01',
+      type: NoriMsgType.success,
+      vi: 'Đã cập nhật trạng thái chuyến đi và ghi nhận quãng đường hôm nay.',
+      ja: '運行ステータスと本日の走行距離を記録しました。',
+      en: 'Trip status and today mileage recorded.',
+    ),
+    'MSG-CHT-S01': NoriSystemMessage(
+      id: 'MSG-CHT-S01',
+      type: NoriMsgType.info,
+      vi: 'Đã gửi tin nhắn kèm bản dịch tự động theo ngôn ngữ cài đặt của người nhận.',
+      ja: '相手の言語設定に合わせてメッセージを自動翻訳して送信しました。',
+      en: 'Message sent and auto-translated to the recipient language.',
+    ),
+  };
+
+  static String msg(
+    String msgId,
+    AppLang lang, {
+    String? fieldVi,
+    String? fieldJa,
+    String? fieldEn,
+  }) {
+    final spec = messages[msgId];
+    if (spec == null) return msgId;
+    String? fieldName;
+    if (fieldVi != null) {
+      fieldName = tr(lang, fieldVi, fieldJa ?? fieldVi, fieldEn ?? fieldVi);
+    }
+    return spec.text(lang, fieldName: fieldName);
+  }
+
+  /// Password Level-1 rule checker matching `NR.isValidPassword(pw)`.
+  static bool isValidPassword(String pw) {
+    if (pw.length < 8 || pw.length > 64) return false;
+    if (RegExp(r'\s').hasMatch(pw)) return false;
+    if (!RegExp(r'[A-Za-z]').hasMatch(pw)) return false;
+    if (!RegExp(r'\d').hasMatch(pw)) return false;
+    return true;
+  }
+
+  // ---------------- Smart 3-Way Translator (VI ⇄ JA ⇄ EN) ----------------
+  static const List<List<String>> _dictPairs = [
+    [
+      'Tôi đã đến điểm đón trước sảnh ạ.',
+      '正面ロビーの迎車場所に到着しました。',
+      'I have arrived at the main lobby pickup point.',
+    ],
+    [
+      'Đường đang kẹt xe nhẹ, em đến trễ khoảng 5 phút ạ.',
+      '少し渋滞しているため、到着が5分ほど遅れます。',
+      'There is light traffic, so I will be about 5 minutes late.',
+    ],
+    [
+      'Anh/chị vui lòng đợi ở cổng chính giúp em nhé.',
+      '正門の前でお待ちいただけますでしょうか。',
+      'Could you please wait in front of the main gate?',
+    ],
+    [
+      'Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!',
+      'ありがとうございます。本日もよろしくお願いいたします！',
+      'Thank you, have a great day!',
+    ],
+    [
+      'Tôi đang xuống sảnh ngay bây giờ.',
+      '今からロビーへ降ります。',
+      'I am coming down to the lobby right now.',
+    ],
+    [
+      'Hôm nay nhờ anh đi đường cao tốc nhé.',
+      '本日は高速道路ルートでお願いします。',
+      'Please take the expressway route today.',
+    ],
+    [
+      'Khoảng 10 phút nữa tôi xong việc, nhờ anh chuẩn bị xe nhé.',
+      'あと10分ほどで終わりますので、お車の準備をお願いします。',
+      'I will be done in about 10 minutes, please have the car ready.',
+    ],
+    [
+      'Cảm ơn tài xế nhiều nhé!',
+      '運転手さん、ありがとうございます！',
+      'Thank you very much, driver!',
+    ],
+    [
+      'Admin đã tiếp nhận yêu cầu và đang xử lý ngay ạ.',
+      '管理者にて承りました。直ちに対応いたします。',
+      'Admin has received your request and is handling it right away.',
+    ],
+    [
+      'Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.',
+      '管理者よりスケジュール・代替車両をシステムへ更新いたしました。',
+      'Admin has updated the schedule and substitute vehicle on the system.',
+    ],
+    [
+      'Nhờ Admin hỗ trợ điều chỉnh lịch chạy giúp tôi nhé.',
+      '管理者様、配車スケジュールの調整をお願いできますでしょうか。',
+      'Hi Admin, could you help adjust my trip schedule?',
+    ],
+    [
+      'Admin ơi, nhờ hỗ trợ xác nhận thông tin chuyến tiếp theo giúp em ạ.',
+      '管理者様、次の便の詳細確認をお願いできますでしょうか。',
+      'Hi Admin, please help confirm the details for my next trip.',
+    ],
+    [
+      'Em đã thu đủ tiền mặt của khách và đang về bãi ạ.',
+      '現金回収を完了し、車庫へ戻っております。',
+      'Cash collected and heading back to the depot.',
+    ],
+  ];
+
+  static final RegExp _jaRegex = RegExp(
+    r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]',
+  );
+  static final RegExp _viRegex = RegExp(
+    r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
+    caseSensitive: false,
+  );
+
+  static TranslatedPayload translateMessage(String rawText) {
+    final clean = rawText.trim();
+    for (final triple in _dictPairs) {
+      final vi = triple[0];
+      final ja = triple[1];
+      final en = triple[2];
+      if (clean == vi) {
+        return TranslatedPayload(origLang: 'vi', vi: vi, ja: ja, en: en);
+      }
+      if (clean == ja) {
+        return TranslatedPayload(origLang: 'ja', vi: vi, ja: ja, en: en);
+      }
+      if (clean.toLowerCase() == en.toLowerCase()) {
+        return TranslatedPayload(origLang: 'en', vi: vi, ja: ja, en: en);
+      }
+    }
+
+    if (_jaRegex.hasMatch(clean)) {
+      var vi = clean
+          .replaceAll('おはようございます', 'Chào buổi sáng')
+          .replaceAll('こんにちは', 'Xin chào')
+          .replaceAll('ありがとうございます', 'Cảm ơn anh')
+          .replaceAll('ロビー', 'sảnh lễ tân')
+          .replaceAll('到着', 'đến nơi')
+          .replaceAll('遅れます', 'sẽ đến trễ một chút')
+          .replaceAll('お願いします', 'nhờ anh hỗ trợ nhé');
+      if (vi == clean) vi = '[Dịch từ tiếng Nhật] $clean';
+      final en = clean.contains('ありがとう')
+          ? 'Thank you very much.'
+          : '[Translated from JA] $clean';
+      return TranslatedPayload(origLang: 'ja', vi: vi, ja: clean, en: en);
+    }
+
+    if (_viRegex.hasMatch(clean)) {
+      final lower = clean.toLowerCase();
+      var ja = '【自動翻訳】$clean';
+      var en = '[Translated from VI] $clean';
+      if (lower.contains('đến') || lower.contains('tới')) {
+        ja = '迎車場所へ到着しました。';
+        en = 'I have arrived at the pickup location.';
+      } else if (lower.contains('kẹt xe') || lower.contains('trễ')) {
+        ja = '交通渋滞のため少し遅れております。';
+        en = 'I am slightly delayed due to traffic.';
+      } else if (lower.contains('cảm ơn') || lower.contains('dạ')) {
+        ja = 'かしこまりました。ありがとうございます！';
+        en = 'Understood, thank you!';
+      }
+      return TranslatedPayload(origLang: 'vi', vi: clean, ja: ja, en: en);
+    }
+
+    final lower = clean.toLowerCase();
+    var vi = '[Dịch từ tiếng Anh] $clean';
+    var ja = '【英語より翻訳】$clean';
+    if (lower.contains('lobby') || lower.contains('down')) {
+      vi = 'Tôi đang xuống sảnh ngay bây giờ.';
+      ja = '今からロビーへ降ります。';
+    } else if (lower.contains('late') || lower.contains('traffic')) {
+      vi = 'Đang kẹt xe, sẽ đến trễ vài phút.';
+      ja = '渋滞のため数分遅れます。';
+    } else if (lower.contains('thank')) {
+      vi = 'Cảm ơn rất nhiều!';
+      ja = 'ありがとうございます！';
+    } else if (lower.contains('highway') || lower.contains('expressway')) {
+      vi = 'Nhờ anh đi đường cao tốc nhé.';
+      ja = '高速道路ルートでお願いします。';
+    }
+    return TranslatedPayload(origLang: 'en', vi: vi, ja: ja, en: clean);
+  }
+}

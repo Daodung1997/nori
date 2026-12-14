@@ -1,0 +1,149 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:nori_customer/core/i18n/nori_i18n.dart';
+import 'package:nori_customer/main.dart';
+import 'package:nori_customer/state/customer_store.dart';
+import 'package:nori_customer/widgets/nori_app_header.dart';
+import 'package:nori_customer/widgets/nori_proto_bar.dart';
+
+void main() {
+  testWidgets(
+    'NORI Customer App smoke test: SCR_CUS_001 renders without top header, language switching VI/JA/EN works, and all 10 screens mount cleanly',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      // 1. Verify SCR_CUS_001 Login renders in Vietnamese default with NO top header bar
+      expect(find.text('SCR_CUS_001 ▾'), findsNothing);
+      expect(find.text('NORI · App Khách hàng'), findsOneWidget);
+      expect(find.text('🔓 Đăng nhập bằng Face ID'), findsOneWidget);
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // 2. Switch language to Japanese (JA) via in-card dropdown / store
+      await tester.tap(find.byKey(const Key('sel_cus_auth_lang')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日本語').last);
+      await tester.pumpAndSettle();
+      expect(find.text('NORI · 顧客アプリ'), findsOneWidget);
+      expect(find.text('🔓 Face IDでログイン'), findsOneWidget);
+
+      // 3. Switch language to English (EN)
+      await tester.tap(find.byKey(const Key('sel_cus_auth_lang')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('English').last);
+      await tester.pumpAndSettle();
+      expect(find.text('NORI · Customer App'), findsOneWidget);
+      expect(find.text('🔓 Sign In with Face ID'), findsOneWidget);
+
+      // Switch back to Vietnamese (VI)
+      await tester.tap(find.byKey(const Key('sel_cus_auth_lang')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tiếng Việt').last);
+      await tester.pumpAndSettle();
+      expect(find.text('NORI · App Khách hàng'), findsOneWidget);
+
+      // 4. Sign in via Face ID -> navigates to SCR_CUS_005 Home (app header appears, prototype bar is absent)
+      await tester.tap(find.byKey(const Key('btn_face_id')));
+      await tester.pumpAndSettle();
+      expect(find.byType(NoriProtoBar), findsNothing);
+      expect(find.byType(NoriAppHeader), findsOneWidget);
+      expect(find.textContaining('Nguyễn Văn Hùng'), findsOneWidget);
+      expect(find.text('🔄 Cập nhật GPS'), findsOneWidget);
+
+      // 5. Verify all 10 screens render without errors across VI / JA / EN (zero prototype bar anywhere)
+      for (final lang in AppLang.values) {
+        store.setLang(lang, silent: true);
+        for (final scr in CustomerScreenId.values) {
+          store.navigate(scr);
+          await tester.pumpAndSettle();
+          expect(find.byType(NoriProtoBar), findsNothing);
+          if (scr.isAuth) {
+            expect(find.byType(NoriAppHeader), findsNothing);
+          } else {
+            expect(find.byType(NoriAppHeader), findsOneWidget);
+          }
+        }
+      }
+
+      // 6. Verify Smart 3-Way Auto-Translation in SCR_CUS_009 Chat
+      store.setLang(AppLang.ja, silent: true);
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('inp_cus_chat_text')),
+        'Tôi đang xuống sảnh ngay bây giờ.',
+      );
+      await tester.tap(find.byKey(const Key('btn_cus_send_chat')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('今からロビーへ降ります。'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'NORI Customer business flows: overlap conflict check, Monthly Off calendar, and R03 approvals',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // Overlap check on V02 (booked 08:30-11:00 and 14:00-16:30 on 2026-12-07)
+      final conflictHit = store.findConflict(
+        date: '2026-12-07',
+        vehicleId: 'V02',
+        driverId: 'D02',
+        start: '09:00',
+        end: '10:30',
+      );
+      expect(conflictHit, isNotNull);
+
+      final freeSlot = store.findConflict(
+        date: '2026-12-07',
+        vehicleId: 'V02',
+        driverId: 'D02',
+        start: '11:15',
+        end: '13:15',
+      );
+      expect(freeSlot, isNull);
+
+      // R03 Corporate Manager approves pending member request MR-01 (Đỗ Minh Khôi)
+      final initialBadge = store.pendingApprovalsBadgeCount;
+      expect(initialBadge, equals(3)); // MR-01, MR-02 + BK-104
+      store.updateMemberRequestStatus('MR-01', 'approved');
+      expect(store.pendingApprovalsBadgeCount, equals(2));
+
+      // Newly approved corporate member can now sign in
+      final loginOutcome =
+          store.loginWithCredentials('0977112233', 'Nori2026');
+      expect(loginOutcome.ok, isTrue);
+      expect(store.currentScreen, equals(CustomerScreenId.scrCus005));
+    },
+  );
+
+  testWidgets(
+    'Realtime inline validation shows error message directly below input fields on typing',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      // Type invalid phone/email on SCR_CUS_001 -> inline error renders below inp_phone immediately
+      await tester.enterText(find.byKey(const Key('inp_phone')), 'abc');
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('9–11'),
+        findsOneWidget,
+      );
+
+      // Type valid phone -> inline error clears immediately
+      await tester.enterText(find.byKey(const Key('inp_phone')), '0901234567');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('9–11'), findsNothing);
+    },
+  );
+}

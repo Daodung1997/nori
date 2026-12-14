@@ -1,0 +1,84 @@
+use axum::{
+    extract::State,
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
+use sqlx::Row;
+
+use crate::{
+    auth_guard::AuthUser,
+    error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
+    state::AppState,
+};
+
+pub mod app_versions;
+pub mod auth;
+pub mod bootstrap;
+pub mod branches;
+pub mod chat;
+pub mod contracts;
+pub mod customers;
+pub mod dispatch;
+pub mod drivers;
+pub mod mileage;
+pub mod notifications;
+pub mod vehicles;
+
+pub fn api_v1_router() -> Router<AppState> {
+    Router::new()
+        .route("/configs", get(list_configs).put(update_config))
+        .merge(bootstrap::router())
+        .merge(auth::router())
+        .merge(branches::router())
+        .merge(vehicles::router())
+        .merge(drivers::router())
+        .merge(customers::router())
+        .merge(contracts::router())
+        .merge(dispatch::router())
+        .merge(mileage::router())
+        .merge(chat::router())
+        .merge(notifications::router())
+        .merge(app_versions::router())
+}
+
+async fn list_configs(
+    State(state): State<AppState>,
+) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
+    let rows = sqlx::query("SELECT config_key, config_value, description FROM system_configs ORDER BY config_key ASC")
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "key": r.get::<String, _>("config_key"),
+                "value": r.get::<String, _>("config_value"),
+                "description": r.get::<String, _>("description"),
+            })
+        })
+        .collect();
+    Ok(api_ok(rows))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateConfigReq {
+    pub key: String,
+    pub value: String,
+}
+
+async fn update_config(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpdateConfigReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    sqlx::query("UPDATE system_configs SET config_value = ? WHERE config_key = ?")
+        .bind(req.value.trim())
+        .bind(req.key.trim())
+        .execute(&state.db)
+        .await?;
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({ "key": req.key, "value": req.value }),
+    ))
+}

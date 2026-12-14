@@ -1,0 +1,1034 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/i18n/nori_i18n.dart';
+import '../core/theme/nori_driver_theme.dart';
+import '../models/booking.dart';
+import '../services/nori_route_map_engine.dart';
+import '../services/nori_transport.dart';
+
+/// Interactive Real Street Map & Turn-by-Turn OSRM Route Card for Driver App (`SCR_DRV_004` & `SCR_DRV_005`).
+/// Synchronizes vehicle GPS position along the real road geometry with `TripStep`
+/// (`waiting` -> `pickup` -> `onboard` -> `done`) and `kmToday`.
+class DriverRouteMapWidget extends StatefulWidget {
+  const DriverRouteMapWidget({
+    super.key,
+    required this.lang,
+    required this.booking,
+    required this.plate,
+    this.mapHeight = 220,
+    this.showDirectionsButton = true,
+    this.onToast,
+  });
+
+  final AppLang lang;
+  final Booking booking;
+  final String plate;
+  final double mapHeight;
+  final bool showDirectionsButton;
+  final ValueChanged<String>? onToast;
+
+  @override
+  State<DriverRouteMapWidget> createState() => _DriverRouteMapWidgetState();
+}
+
+class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
+  late ResolvedTripStops _stops;
+  late DrivingRouteGeometry _approachRoute;
+  late DrivingRouteGeometry _serviceRoute;
+
+  LatLngPoint? _userCenter;
+  int? _userZoom;
+  String _routeKey = '';
+
+  String _bi(String vi, String ja, [String? en]) =>
+      NoriI18n.tr(widget.lang, vi, ja, en);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncStopsAndLoadRoute(resetCamera: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant DriverRouteMapWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final b = widget.booking;
+    final nextKey = '${b.id}|${b.routeVi}|${b.mapsUrl}|${b.branch}';
+    if (nextKey != _routeKey) {
+      _syncStopsAndLoadRoute(resetCamera: true);
+    }
+  }
+
+  void _syncStopsAndLoadRoute({required bool resetCamera}) {
+    final b = widget.booking;
+    _routeKey = '${b.id}|${b.routeVi}|${b.mapsUrl}|${b.branch}';
+    _stops = NoriRouteMapEngine.resolveTripStops(
+      routeText: b.route(widget.lang),
+      fallbackRouteVi: b.routeVi,
+      mapsUrl: b.mapsUrl,
+      branch: b.branch,
+    );
+    _approachRoute = NoriRouteMapEngine.buildFallbackGeometry([
+      _stops.approachStart,
+      _stops.pickup,
+    ]);
+    _serviceRoute =
+        NoriRouteMapEngine.buildFallbackGeometry(_stops.serviceWaypoints);
+
+    if (resetCamera) {
+      _userCenter = null;
+      _userZoom = null;
+    }
+
+    if (!isFlutterTestEnv) {
+      final capturedKey = _routeKey;
+      unawaited(_loadOsrmGeometry(capturedKey));
+    }
+  }
+
+  Future<void> _loadOsrmGeometry(String expectedKey) async {
+    final results = await Future.wait([
+      NoriRouteMapEngine.fetchDrivingRoute([
+        _stops.approachStart,
+        _stops.pickup,
+      ]),
+      NoriRouteMapEngine.fetchDrivingRoute(_stops.serviceWaypoints),
+    ]);
+    if (!mounted || _routeKey != expectedKey) return;
+    setState(() {
+      _approachRoute = results[0];
+      _serviceRoute = results[1];
+    });
+  }
+
+  ({
+    LatLngPoint carPos,
+    List<LatLngPoint> traveledPoly,
+    List<LatLngPoint> activePoly,
+    String statusLeft,
+    String statusRight,
+  }) _computeDriverNavState() {
+    final step = widget.booking.tripStep;
+    switch (step) {
+      case TripStep.waiting:
+        final sample =
+            NoriRouteMapEngine.sampleAlongPolyline(_approachRoute.points, 0.12);
+        return (
+          carPos: sample.position,
+          traveledPoly: sample.traveled,
+          activePoly: <LatLngPoint>[
+            ...sample.remaining,
+            ..._serviceRoute.points.skip(1),
+          ],
+          statusLeft: _bi(
+            'Chờ xuất phát · Điểm đón cách ${sample.remainingKm.toStringAsFixed(1)} km',
+            '出発待機中 · 迎車地点まで ${sample.remainingKm.toStringAsFixed(1)} km',
+            'Ready to depart · Pickup ${sample.remainingKm.toStringAsFixed(1)} km ahead',
+          ),
+          statusRight:
+              '${_serviceRoute.distanceKm.toStringAsFixed(1)} km · ~${_serviceRoute.durationMinutes}m',
+        );
+
+      case TripStep.pickup:
+        final sample =
+            NoriRouteMapEngine.sampleAlongPolyline(_approachRoute.points, 0.65);
+        final remKm = math.max(0.2, sample.remainingKm);
+        final eta = math.max(1, (remKm / 26.0 * 60.0).round());
+        return (
+          carPos: sample.position,
+          traveledPoly: sample.traveled,
+          activePoly: <LatLngPoint>[
+            ...sample.remaining,
+            ..._serviceRoute.points.skip(1),
+          ],
+          statusLeft: _bi(
+            '1. Đang tới điểm đón · còn ${remKm.toStringAsFixed(1)} km',
+            '1. 迎車地点へ走行中 · 残り ${remKm.toStringAsFixed(1)} km',
+            '1. En route to pickup · ${remKm.toStringAsFixed(1)} km',
+          ),
+          statusRight: '~$eta ${_bi('phút', '分', 'min')}',
+        );
+
+      case TripStep.onboard:
+        // Advance smoothly between 35% and 88% as driver simulates +15km
+        final extraFrac = ((widget.booking.kmToday % 90) / 140.0).clamp(0.0, 0.48);
+        final frac = (0.38 + extraFrac).clamp(0.25, 0.88);
+        final sample =
+            NoriRouteMapEngine.sampleAlongPolyline(_serviceRoute.points, frac);
+        final eta =
+            math.max(2, (_serviceRoute.durationMinutes * (1.0 - frac)).round());
+        return (
+          carPos: sample.position,
+          traveledPoly: <LatLngPoint>[
+            ..._approachRoute.points,
+            ...sample.traveled.skip(1),
+          ],
+          activePoly: sample.remaining,
+          statusLeft: _bi(
+            '2. Khách trên xe (GPS đang đo) · còn ${sample.remainingKm.toStringAsFixed(1)} km',
+            '2. 乗車中（GPS計測中）· 残り ${sample.remainingKm.toStringAsFixed(1)} km',
+            '2. On board (GPS active) · ${sample.remainingKm.toStringAsFixed(1)} km left',
+          ),
+          statusRight: '~$eta ${_bi('phút', '分', 'min')}',
+        );
+
+      case TripStep.done:
+        return (
+          carPos: _stops.dropoff,
+          traveledPoly: <LatLngPoint>[
+            ..._approachRoute.points,
+            ..._serviceRoute.points.skip(1),
+          ],
+          activePoly: <LatLngPoint>[_stops.dropoff],
+          statusLeft: _bi(
+            '3. Đã hoàn thành lộ trình (${_serviceRoute.distanceKm.toStringAsFixed(1)} km)',
+            '3. 運行完了（${_serviceRoute.distanceKm.toStringAsFixed(1)} km）',
+            '3. Trip completed (${_serviceRoute.distanceKm.toStringAsFixed(1)} km)',
+          ),
+          statusRight: _bi('Hoàn thành', '完了', 'Done'),
+        );
+    }
+  }
+
+  Future<void> _launchGoogleMapsNavigation(BuildContext context) async {
+    final navUrl = _stops.googleMapsDirectionsUrl;
+    final opened = openExternalUrl(navUrl);
+    if (opened) {
+      widget.onToast?.call(
+        _bi(
+          '🗺️ Đã mở chỉ đường Google Maps trong tab mới.',
+          '🗺️ 新しいタブでGoogleマップ経路案内を開きました。',
+          '🗺️ Opened Google Maps turn-by-turn navigation.',
+        ),
+      );
+      return;
+    }
+
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          title: Row(
+            children: [
+              const Text('🗺️ ', style: TextStyle(fontSize: 19)),
+              Expanded(
+                child: Text(
+                  _bi(
+                    'Chỉ đường Google Maps',
+                    'Googleマップ経路案内',
+                    'Google Maps Navigation',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '🟢 ${_stops.pickupLabel} ➔ 🏁 ${_stops.dropoffLabel}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: NoriColors.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '📏 ${_serviceRoute.distanceKm.toStringAsFixed(1)} km · ~${_serviceRoute.durationMinutes} ${_bi('phút', '分', 'min')}',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: NoriColors.tealDark,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: NoriColors.primaryLight,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: NoriColors.primaryBorder),
+                ),
+                child: SelectableText(
+                  navUrl,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: NoriColors.primaryDark,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: navUrl));
+                if (dlgCtx.mounted) Navigator.of(dlgCtx).pop();
+                widget.onToast?.call(
+                  _bi(
+                    '📋 Đã sao chép đường dẫn chỉ đường Google Maps.',
+                    '📋 Googleマップ経路URLをコピーしました。',
+                    '📋 Google Maps directions URL copied.',
+                  ),
+                );
+              },
+              child: Text(_bi('Sao chép Link', 'URLコピー', 'Copy URL')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(),
+              style: FilledButton.styleFrom(
+                backgroundColor: NoriColors.teal,
+              ),
+              child: Text(_bi('Đóng', '閉じる', 'Close')),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final navState = _computeDriverNavState();
+    final allBoundsPts = <LatLngPoint>[
+      ..._serviceRoute.points,
+      navState.carPos,
+      _stops.pickup,
+      _stops.dropoff,
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: NoriColors.border),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0D0F172A),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. Header Strip
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '🗺️ ${_bi('Bản đồ lộ trình & Dẫn đường GPS', '走行ルートマップ・GPSナビ', 'Route Map & GPS Navigation')}',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: NoriColors.text,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: NoriColors.tealLight,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF99F6E4)),
+                  ),
+                  child: Text(
+                    '${_serviceRoute.distanceKm.toStringAsFixed(1)} km · ~${_serviceRoute.durationMinutes}m',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: NoriColors.tealDark,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 2. Origin -> Destination Strip
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: const BoxDecoration(
+              color: Color(0xFFF8FAFC),
+              border: Border.symmetric(
+                horizontal: BorderSide(color: Color(0xFFEEF2F6)),
+              ),
+            ),
+            child: Text(
+              '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: NoriColors.tealDark,
+              ),
+            ),
+          ),
+
+          // 3. Interactive Street Map + Real OSRM Road Polyline
+          SizedBox(
+            height: widget.mapHeight,
+            width: double.infinity,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final vw = constraints.maxWidth;
+                final vh = constraints.maxHeight;
+                final autoFit = MercatorProjection.fitBounds(
+                  allBoundsPts,
+                  viewportWidth: vw,
+                  viewportHeight: vh,
+                  padding: 44.0,
+                );
+                final zoom = (_userZoom ?? autoFit.zoom).clamp(7, 17);
+                final zDouble = zoom.toDouble();
+                final center = _userCenter ?? autoFit.center;
+                final centerWx =
+                    MercatorProjection.lonToWorldX(center.lng, zDouble);
+                final centerWy =
+                    MercatorProjection.latToWorldY(center.lat, zDouble);
+
+                Offset project(LatLngPoint p) {
+                  final wx = MercatorProjection.lonToWorldX(p.lng, zDouble);
+                  final wy = MercatorProjection.latToWorldY(p.lat, zDouble);
+                  return Offset(
+                    vw / 2.0 + (wx - centerWx),
+                    vh / 2.0 + (wy - centerWy),
+                  );
+                }
+
+                final pickupPx = project(_stops.pickup);
+                final dropoffPx = project(_stops.dropoff);
+                final carPx = project(navState.carPos);
+
+                return Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      final delta = event.scrollDelta.dy < 0 ? 1 : -1;
+                      final nextZ = (zoom + delta).clamp(7, 17);
+                      if (nextZ != zoom) {
+                        setState(() {
+                          _userCenter = center;
+                          _userZoom = nextZ;
+                        });
+                      }
+                    }
+                  },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanUpdate: (details) {
+                      final nextWx = centerWx - details.delta.dx;
+                      final nextWy = centerWy - details.delta.dy;
+                      setState(() {
+                        _userZoom = zoom;
+                        _userCenter = LatLngPoint(
+                          MercatorProjection.worldYToLat(nextWy, zDouble)
+                              .clamp(-84.0, 84.0),
+                          MercatorProjection.worldXToLon(nextWx, zDouble)
+                              .clamp(-179.9, 179.9),
+                        );
+                      });
+                    },
+                    child: Stack(
+                      clipBehavior: Clip.hardEdge,
+                      children: [
+                        Positioned.fill(
+                          child: ColoredBox(
+                            color: const Color(0xFFE8EEF5),
+                            child: _DriverSlippyTileLayer(
+                              viewportWidth: vw,
+                              viewportHeight: vh,
+                              zoom: zoom,
+                              centerWorldX: centerWx,
+                              centerWorldY: centerWy,
+                            ),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: _DriverRoutePolylinePainter(
+                              traveledOffsets:
+                                  navState.traveledPoly.map(project).toList(),
+                              activeOffsets:
+                                  navState.activePoly.map(project).toList(),
+                              isCompleted:
+                                  widget.booking.tripStep == TripStep.done,
+                            ),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: pickupPx,
+                          vw: vw,
+                          vh: vh,
+                          child: _DriverPin(
+                            icon: '🟢',
+                            label: _bi('Đón', '迎車', 'Pickup'),
+                            bgColor: const Color(0xFF15803D),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: dropoffPx,
+                          vw: vw,
+                          vh: vh,
+                          child: _DriverPin(
+                            icon: '🏁',
+                            label: _bi('Đến', '到着', 'Drop-off'),
+                            bgColor: const Color(0xFFDC2626),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: carPx,
+                          vw: vw,
+                          vh: vh,
+                          isCar: true,
+                          child: _DriverVehiclePin(
+                            plate: widget.plate.isNotEmpty
+                                ? widget.plate
+                                : 'NORI',
+                          ),
+                        ),
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: NoriColors.border),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1F0F172A),
+                                  blurRadius: 6,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _DrvZoomBtn(
+                                  label: '＋',
+                                  onTap: () => setState(() {
+                                    _userCenter = center;
+                                    _userZoom = (zoom + 1).clamp(7, 17);
+                                  }),
+                                ),
+                                const Divider(
+                                    height: 1, color: Color(0xFFE2E8F0)),
+                                _DrvZoomBtn(
+                                  label: '－',
+                                  onTap: () => setState(() {
+                                    _userCenter = center;
+                                    _userZoom = (zoom - 1).clamp(7, 17);
+                                  }),
+                                ),
+                                const Divider(
+                                    height: 1, color: Color(0xFFE2E8F0)),
+                                _DrvZoomBtn(
+                                  label: '🎯',
+                                  onTap: () => setState(() {
+                                    _userCenter = null;
+                                    _userZoom = null;
+                                  }),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          right: 8,
+                          bottom: 46,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.82),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '© OpenStreetMap · OSRM Free',
+                              style: TextStyle(
+                                fontSize: 8.5,
+                                color: Color(0xFF475569),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 10,
+                          right: 10,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 11, vertical: 7.5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A)
+                                  .withValues(alpha: 0.90),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    navState.statusLeft,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  navState.statusRight,
+                                  style: const TextStyle(
+                                    color: Color(0xFF2DD4BF),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+
+          if (widget.showDirectionsButton)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: SizedBox(
+                height: 36,
+                child: OutlinedButton(
+                  key: const ValueKey('lnk_drv_map'),
+                  onPressed: () => _launchGoogleMapsNavigation(context),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: NoriColors.tealLight,
+                    foregroundColor: NoriColors.tealDark,
+                    side: const BorderSide(color: NoriColors.teal),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    _bi(
+                      '🗺️ Mở chỉ đường Google Maps theo lộ trình này',
+                      '🗺️ このルートでGoogleマップナビを起動',
+                      '🗺️ Open Turn-by-Turn Google Maps Navigation',
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMarker({
+    required Offset pos,
+    required double vw,
+    required double vh,
+    required Widget child,
+    bool isCar = false,
+  }) {
+    if (pos.dx < -40 || pos.dx > vw + 40 || pos.dy < -40 || pos.dy > vh + 40) {
+      return const SizedBox.shrink();
+    }
+    return Positioned(
+      left: pos.dx - (isCar ? 54.0 : 34.0),
+      top: pos.dy - (isCar ? 30.0 : 28.0),
+      child: IgnorePointer(child: child),
+    );
+  }
+}
+
+class _DriverSlippyTileLayer extends StatelessWidget {
+  const _DriverSlippyTileLayer({
+    required this.viewportWidth,
+    required this.viewportHeight,
+    required this.zoom,
+    required this.centerWorldX,
+    required this.centerWorldY,
+  });
+
+  final double viewportWidth;
+  final double viewportHeight;
+  final int zoom;
+  final double centerWorldX;
+  final double centerWorldY;
+
+  static const _hotSubdomains = ['a', 'b', 'c'];
+
+  @override
+  Widget build(BuildContext context) {
+    if (isFlutterTestEnv) {
+      return CustomPaint(painter: _DriverGridPainter());
+    }
+
+    final maxTile = (1 << zoom) - 1;
+    final topLeftWx = centerWorldX - viewportWidth / 2.0;
+    final topLeftWy = centerWorldY - viewportHeight / 2.0;
+
+    final minTx = (topLeftWx / 256.0).floor();
+    final maxTx = ((topLeftWx + viewportWidth) / 256.0).floor();
+    final minTy = (topLeftWy / 256.0).floor().clamp(0, maxTile);
+    final maxTy =
+        ((topLeftWy + viewportHeight) / 256.0).floor().clamp(0, maxTile);
+
+    final tiles = <Widget>[];
+    for (var tx = minTx; tx <= maxTx; tx++) {
+      final wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
+      for (var ty = minTy; ty <= maxTy; ty++) {
+        final left = tx * 256.0 - topLeftWx;
+        final top = ty * 256.0 - topLeftWy;
+        final sub =
+            _hotSubdomains[(wrappedTx + ty).abs() % _hotSubdomains.length];
+        final primaryOsmUrl =
+            'https://tile.openstreetmap.org/$zoom/$wrappedTx/$ty.png';
+        final fallbackHotUrl =
+            'https://$sub.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
+        final fallbackEsriUrl =
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
+
+        tiles.add(
+          Positioned(
+            key: ValueKey('drv_osm_tile_${zoom}_${wrappedTx}_$ty'),
+            left: left,
+            top: top,
+            width: 256.5,
+            height: 256.5,
+            child: Image.network(
+              primaryOsmUrl,
+              fit: BoxFit.fill,
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => Image.network(
+                fallbackHotUrl,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => Image.network(
+                  fallbackEsriUrl,
+                  fit: BoxFit.fill,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    return Stack(
+      children: [
+        Positioned.fill(child: CustomPaint(painter: _DriverGridPainter())),
+        ...tiles,
+      ],
+    );
+  }
+}
+
+class _DriverGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = const Color(0xFFD8E2EE)
+      ..strokeWidth = 1.0;
+    for (double x = 0; x <= size.width; x += 32) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
+    }
+    for (double y = 0; y <= size.height; y += 32) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _DriverRoutePolylinePainter extends CustomPainter {
+  const _DriverRoutePolylinePainter({
+    required this.traveledOffsets,
+    required this.activeOffsets,
+    required this.isCompleted,
+  });
+
+  final List<Offset> traveledOffsets;
+  final List<Offset> activeOffsets;
+  final bool isCompleted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (traveledOffsets.length >= 2) {
+      final tPath = _buildPath(traveledOffsets);
+      if (isCompleted) {
+        canvas.drawPath(
+          tPath,
+          Paint()
+            ..color = const Color(0xFF15803D)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 6.5
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+      } else {
+        canvas.drawPath(
+          tPath,
+          Paint()
+            ..color = const Color(0xFF64748B).withValues(alpha: 0.58)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5.5
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
+        );
+      }
+    }
+
+    if (activeOffsets.length >= 2) {
+      final aPath = _buildPath(activeOffsets);
+      canvas.drawPath(
+        aPath,
+        Paint()
+          ..color = const Color(0xFF115E59)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 7.5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(
+        aPath,
+        Paint()
+          ..color = const Color(0xFF0D9488)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      _drawChevrons(canvas, activeOffsets);
+    }
+  }
+
+  Path _buildPath(List<Offset> pts) {
+    final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+    for (var i = 1; i < pts.length; i++) {
+      path.lineTo(pts[i].dx, pts[i].dy);
+    }
+    return path;
+  }
+
+  void _drawChevrons(Canvas canvas, List<Offset> pts) {
+    final arrowPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.92)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    var distSinceLast = 24.0;
+    for (var i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final seg = (b - a).distance;
+      if (seg < 2.0) continue;
+      final angle = math.atan2(b.dy - a.dy, b.dx - a.dx);
+
+      var cursor = 52.0 - distSinceLast;
+      while (cursor <= seg) {
+        if (cursor >= 0) {
+          final t = cursor / seg;
+          final cx = a.dx + (b.dx - a.dx) * t;
+          final cy = a.dy + (b.dy - a.dy) * t;
+          const wing = 3.6;
+          final p1 = Offset(
+            cx - wing * math.cos(angle - 0.65),
+            cy - wing * math.sin(angle - 0.65),
+          );
+          final p2 = Offset(
+            cx - wing * math.cos(angle + 0.65),
+            cy - wing * math.sin(angle + 0.65),
+          );
+          final chev = Path()
+            ..moveTo(p1.dx, p1.dy)
+            ..lineTo(cx, cy)
+            ..lineTo(p2.dx, p2.dy);
+          canvas.drawPath(chev, arrowPaint);
+        }
+        cursor += 52.0;
+      }
+      distSinceLast = (distSinceLast + seg) % 52.0;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DriverRoutePolylinePainter oldDelegate) => true;
+}
+
+class _DriverPin extends StatelessWidget {
+  const _DriverPin({
+    required this.icon,
+    required this.label,
+    required this.bgColor,
+  });
+
+  final String icon;
+  final String label;
+  final Color bgColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white, width: 1.5),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x40000000),
+                blurRadius: 6,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            '$icon $label',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(
+            color: bgColor,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 1.2),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DriverVehiclePin extends StatelessWidget {
+  const _DriverVehiclePin({required this.plate});
+
+  final String plate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: NoriColors.tealDark,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white, width: 2),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x550F172A),
+                blurRadius: 10,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Text(
+            '🚘 $plate',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: NoriColors.teal,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 1.8),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DrvZoomBtn extends StatelessWidget {
+  const _DrvZoomBtn({
+    required this.label,
+    required this.onTap,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: SizedBox(
+        width: 28,
+        height: 26,
+        child: Center(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
