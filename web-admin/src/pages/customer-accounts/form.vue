@@ -196,8 +196,8 @@
         <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_cus_user" :to="backUrl">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_cus_user" @click="saveCusUser">
-          {{ bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_cus_user" :disabled="savingCusUser" @click="saveCusUser">
+          {{ savingCusUser ? '⏳ ...' : bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
         </button>
       </div>
     </div>
@@ -373,7 +373,10 @@ function onCusUserUniqueInput(f: CusAccField): void {
   )
 }
 
+const savingCusUser = ref(false)
+
 async function saveCusUser(): Promise<void> {
+  if (savingCusUser.value) return
   if (!validateAll()) return
   const role = form.role
   const ind = role === 'R05'
@@ -403,6 +406,7 @@ async function saveCusUser(): Promise<void> {
     }
   }
 
+  savingCusUser.value = true
   try {
     markLocalSyncActivity()
     if (ind) {
@@ -530,6 +534,8 @@ async function saveCusUser(): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingCusUser.value = false
   }
 }
 </script>

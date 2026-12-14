@@ -248,8 +248,8 @@
         <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_profile" :to="backUrl">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_profile" @click="saveProfile">
-          {{ bi('💾 Lưu thông tin Khách hàng', '💾 顧客情報を保存', '💾 Save Customer Profile') }}
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_profile" :disabled="savingProfile" @click="saveProfile">
+          {{ savingProfile ? '⏳ ...' : bi('💾 Lưu thông tin Khách hàng', '💾 顧客情報を保存', '💾 Save Customer Profile') }}
         </button>
       </div>
     </div>
@@ -454,8 +454,12 @@ function onIndContactInput(f: 'phone' | 'email'): void {
   )
 }
 
+const savingProfile = ref(false)
+
 async function saveProfile(): Promise<void> {
+  if (savingProfile.value) return
   if (!validateAll()) return
+  savingProfile.value = true
   const type = form.type
   const existing = existingProfile.value
   const code = type === 'corp'
@@ -527,6 +531,8 @@ async function saveProfile(): Promise<void> {
     await router.push({ path: '/customers/detail', query: { code, saved: '1' } })
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingProfile.value = false
   }
 }
 </script>

@@ -1,15 +1,26 @@
-use std::{str::FromStr, sync::Arc};
+use std::{env, str::FromStr, sync::Arc};
 
-use axum::{routing::get, Json, Router};
+use axum::{
+    body::Body,
+    extract::DefaultBodyLimit,
+    http::{header, HeaderValue, Method, Request},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+    Json, Router,
+};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::sync::broadcast;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    trace::TraceLayer,
+};
 
 use crate::{
     domain::translation::NoriDictionaryTranslator,
     error::ApiError,
     seed::seed_demo_data_if_empty,
-    state::{AppState, WsEvent},
+    state::{AppState, AuthRateLimiter, WsEvent},
 };
 
 pub mod auth_guard;
@@ -21,12 +32,77 @@ pub mod routes;
 pub mod seed;
 pub mod state;
 
+fn build_cors_layer() -> CorsLayer {
+    let methods = [
+        Method::GET,
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ];
+    let headers = [
+        header::AUTHORIZATION,
+        header::CONTENT_TYPE,
+        header::ACCEPT,
+        header::ORIGIN,
+    ];
+
+    if let Ok(raw) = env::var("CORS_ALLOWED_ORIGINS") {
+        let parsed: Vec<HeaderValue> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*")
+            .filter_map(|s| HeaderValue::from_str(s).ok())
+            .collect();
+        if !parsed.is_empty() {
+            return CorsLayer::new()
+                .allow_origin(AllowOrigin::list(parsed))
+                .allow_methods(methods)
+                .allow_headers(headers);
+        }
+    }
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::mirror_request())
+        .allow_methods(methods)
+        .allow_headers(headers)
+}
+
+async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), payment=()"),
+    );
+    if path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/emails/") {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        );
+    }
+    res
+}
+
 pub fn build_app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_check))
         .merge(routes::app_versions::releases_router())
         .nest("/api/v1", routes::api_v1_router())
-        .layer(CorsLayer::permissive())
+        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
+        .layer(middleware::from_fn(security_headers_middleware))
+        .layer(build_cors_layer())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -61,16 +137,20 @@ pub async fn init_state_with_schema(
         .statement_cache_capacity(0);
 
     if let Some(ref schema_name) = isolated_schema {
+        let safe_schema: String = schema_name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
         let bootstrap_pool = PgPoolOptions::new()
             .max_connections(1)
             .connect_with(opts.clone())
             .await?;
-        let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", schema_name);
+        let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", safe_schema);
         sqlx::raw_sql(&create_schema_sql)
             .execute(&bootstrap_pool)
             .await?;
         bootstrap_pool.close().await;
-        opts = opts.options([("search_path", schema_name.as_str())]);
+        opts = opts.options([("search_path", safe_schema.as_str())]);
     }
 
     let max_conns = if isolated_schema.is_some() { 2 } else { 10 };
@@ -83,6 +163,7 @@ pub async fn init_state_with_schema(
     sqlx::raw_sql(schema_sql).execute(&pool).await?;
 
     seed_demo_data_if_empty(&pool).await?;
+    domain::email_templates::ensure_default_smtp_settings(&pool, isolated_schema.is_none()).await?;
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
 
     let (ws_tx, _) = broadcast::channel::<WsEvent>(256);
@@ -93,10 +174,15 @@ pub async fn init_state_with_schema(
         demo_today,
         ws_tx,
         translator: Arc::new(NoriDictionaryTranslator),
+        rate_limiter: AuthRateLimiter::default(),
     })
 }
 
 pub async fn drop_isolated_schema(database_url: &str, schema_name: &str) -> Result<(), ApiError> {
+    let safe_schema: String = schema_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
     let opts = PgConnectOptions::from_str(database_url)
         .map_err(ApiError::internal)?
         .statement_cache_capacity(0);
@@ -104,7 +190,7 @@ pub async fn drop_isolated_schema(database_url: &str, schema_name: &str) -> Resu
         .max_connections(1)
         .connect_with(opts)
         .await?;
-    let drop_sql = format!("DROP SCHEMA IF EXISTS \"{}\" CASCADE", schema_name);
+    let drop_sql = format!("DROP SCHEMA IF EXISTS \"{}\" CASCADE", safe_schema);
     sqlx::raw_sql(&drop_sql).execute(&pool).await?;
     pool.close().await;
     Ok(())

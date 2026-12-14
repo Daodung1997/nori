@@ -274,17 +274,10 @@ pub async fn next_booking_no(
     let d = parse_date(start_date)?;
     let yymm = format!("{:02}{:02}", d.year() % 100, d.month());
 
-    crate::db::query(
-        "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES (?, ?, 1)
-         ON CONFLICT(prefix, yymm) DO UPDATE SET last_seq = last_seq + 1",
-    )
-    .bind(prefix)
-    .bind(&yymm)
-    .execute(pool)
-    .await?;
-
     let seq: i64 = crate::db::query_scalar(
-        "SELECT last_seq FROM booking_sequences WHERE prefix = ? AND yymm = ?",
+        "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES (?, ?, 1)
+         ON CONFLICT (prefix, yymm) DO UPDATE SET last_seq = booking_sequences.last_seq + 1
+         RETURNING last_seq",
     )
     .bind(prefix)
     .bind(&yymm)

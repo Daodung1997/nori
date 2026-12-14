@@ -4,7 +4,18 @@ export default defineNuxtConfig({
   compatibilityDate: '2026-07-01',
   srcDir: 'src/',
   ssr: false,
-  devtools: { enabled: true },
+  devtools: { enabled: process.env.NODE_ENV !== 'production' },
+
+  routeRules: {
+    '/**': {
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'Permissions-Policy': 'camera=(), microphone=(), payment=()'
+      }
+    }
+  },
 
   experimental: {
     viteEnvironmentApi: true

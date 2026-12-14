@@ -651,8 +651,10 @@ async fn query_paginated_bookings(
 /// SCR_WEB_004 Tab 1 — Paginated Daily Schedule with SQL Filtering, Search, and 5 Live KPIs
 async fn get_dispatch_board(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<BoardQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let date = q
         .date
         .as_deref()
@@ -701,8 +703,10 @@ async fn get_dispatch_board(
 /// SCR_WEB_004 Tab 2 — Paginated Drafts Queue with SQL Filtering & Search
 async fn get_dispatch_drafts(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<BoardQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let date = q
         .date
         .as_deref()
@@ -763,8 +767,10 @@ pub struct MatrixQuery {
 /// SCR_WEB_004 Tab 3 (30-Day Vehicle Grid) & Tab 4 (30-Day Driver Grid) — SQL Paginated Rows
 async fn get_dispatch_matrix(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<MatrixQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let start_str = q
         .from_date
         .unwrap_or_else(|| "2026-12-01".to_string());
@@ -1238,8 +1244,10 @@ pub struct AvailableVehiclesQuery {
 /// SCR_WEB_004 Tab 5 & BR-POOL-01 — Available Vehicle Search including Monthly-Off Pool cars
 async fn find_available_vehicles(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<AvailableVehiclesQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let sd = q.start_date.trim();
     let ed = q.end_date.as_deref().unwrap_or(sd).trim();
     let st = q.start_time.as_deref().unwrap_or("07:30");
@@ -1433,8 +1441,10 @@ pub struct DispatchFormOptionsQuery {
 /// SCR_WEB_004 Modal — Lightweight lookup options dynamically computed for the modal's date/time slot
 async fn get_dispatch_form_options(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<DispatchFormOptionsQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let sd = q
         .start_date
         .as_deref()
@@ -1643,6 +1653,7 @@ async fn get_dispatch_form_options(
 /// SCR_WEB_004 Modal — Single Booking Detail for Edit
 async fn get_booking(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let r = crate::db::query(
@@ -1662,6 +1673,26 @@ async fn get_booking(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("Booking not found"))?;
+
+    match auth.0.role.as_str() {
+        "R01" => {}
+        "R02" => {
+            let row_did: Option<String> = r.get("driver_id");
+            if row_did != auth.0.driver_id {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+        }
+        "R03" | "R04" | "R05" => {
+            let row_cprof: Option<String> = r.get("customer_profile_id");
+            let row_req: Option<String> = r.get("requester_account_id");
+            let owns = (auth.0.customer_profile_id.is_some() && row_cprof == auth.0.customer_profile_id)
+                || row_req.as_deref() == Some(auth.0.sub.as_str());
+            if !owns {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+        }
+        _ => return Err(ApiError::forbidden("MSG-AUTH-E99")),
+    }
 
     let rtype: String = r.get("rental_type");
     Ok(api_ok(serde_json::json!({
@@ -2329,9 +2360,11 @@ async fn send_confirmation_email(
     auth.require_admin()?;
     let row = crate::db::query(
         "SELECT b.*, a.email AS req_email, a.ui_lang AS req_lang,
+                cp.email AS profile_email,
                 v.plate_no, v.model_name, da.full_name AS driver_name, da.phone AS driver_phone
          FROM bookings b
          LEFT JOIN accounts a ON a.id = b.requester_account_id
+         LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
          LEFT JOIN vehicles v ON v.id = b.vehicle_id
          LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
          LEFT JOIN accounts da ON da.id = dp.account_id
@@ -2342,17 +2375,52 @@ async fn send_confirmation_email(
     .await?
     .ok_or_else(|| ApiError::not_found("Booking not found"))?;
 
+    let mut fallback_acct_email = String::new();
+    let mut fallback_acct_lang = String::new();
+    if let Some(cp_id) = row
+        .get::<Option<String>, _>("customer_profile_id")
+        .filter(|s| !s.trim().is_empty())
+    {
+        if let Some(acc_row) = crate::db::query(
+            "SELECT email, ui_lang FROM accounts
+             WHERE customer_profile_id = ? AND TRIM(email) != '' AND status = 'ACTIVE'
+             ORDER BY role ASC LIMIT 1",
+        )
+        .bind(&cp_id)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            fallback_acct_email = acc_row.get("email");
+            fallback_acct_lang = acc_row.get("ui_lang");
+        }
+    }
+
     let email = row
         .get::<Option<String>, _>("req_email")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| row.get("guest_email"));
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let g: String = row.get("guest_email");
+            if g.trim().is_empty() { None } else { Some(g) }
+        })
+        .or_else(|| {
+            row.get::<Option<String>, _>("profile_email")
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(fallback_acct_email);
     if email.trim().is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E04"));
     }
 
     let lang = row
         .get::<Option<String>, _>("req_lang")
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if fallback_acct_lang.trim().is_empty() {
+                None
+            } else {
+                Some(fallback_acct_lang)
+            }
+        })
         .unwrap_or_else(|| row.get("guest_lang"));
     let rtype: String = row.get("rental_type");
     let is_bu = row.get::<i64, _>("is_substitute_bu") != 0;
@@ -2398,6 +2466,13 @@ async fn send_confirmation_email(
     )
     .await?;
 
+    if rendered.delivery_status == "FAILED_SMTP" {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E04",
+            &rendered.delivery_error,
+        ));
+    }
+
     crate::db::query("UPDATE bookings SET mail_sent = 1, color_state = 'GREEN' WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
@@ -2414,6 +2489,7 @@ async fn send_confirmation_email(
             "template_id": rendered.template_id,
             "lang": rendered.lang,
             "recipient": email,
+            "delivery_status": rendered.delivery_status,
             "mail_sent": true
         }),
     ))
@@ -2456,6 +2532,7 @@ async fn remind_substitute(
 
 async fn list_monthly_off(
     State(state): State<AppState>,
+    _auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
     let rows = crate::db::query(
         "SELECT m.*, v.plate_no, v.model_name
@@ -2497,18 +2574,28 @@ async fn report_monthly_off(
     auth: AuthUser,
     Json(req): Json<ReportMonthlyOffReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    if auth.0.role != "R01" {
+        auth.require_customer()?;
+    }
     let off_dt = parse_date(&req.off_date)?;
 
     let (eff_vid, eff_did, eff_cid) = if let Some(ref cid) = req.contract_id {
         if !cid.trim().is_empty() {
             let ct = crate::db::query(
-                "SELECT start_date, end_date, operating_weekdays_csv, paired_vehicle_id, paired_driver_id
+                "SELECT customer_profile_id, start_date, end_date, operating_weekdays_csv, paired_vehicle_id, paired_driver_id
                  FROM contracts WHERE id = ?",
             )
             .bind(cid)
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+
+            if auth.0.role != "R01" {
+                let ct_cprof: String = ct.get("customer_profile_id");
+                if auth.0.customer_profile_id.as_deref() != Some(ct_cprof.as_str()) {
+                    return Err(ApiError::forbidden("MSG-AUTH-E99"));
+                }
+            }
 
             let cs: String = ct.get("start_date");
             let ce: String = ct.get("end_date");
@@ -2624,9 +2711,30 @@ async fn report_monthly_off(
 
 async fn cancel_monthly_off(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    if auth.0.role != "R01" {
+        auth.require_customer()?;
+        let row = crate::db::query(
+            "SELECT m.reported_by_account_id, ct.customer_profile_id
+             FROM monthly_off_schedules m
+             LEFT JOIN contracts ct ON ct.id = m.contract_id
+             WHERE m.id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Monthly-off schedule not found"))?;
+
+        let reporter: Option<String> = row.get("reported_by_account_id");
+        let cprof: Option<String> = row.get("customer_profile_id");
+        let owns = reporter.as_deref() == Some(auth.0.sub.as_str())
+            || (auth.0.customer_profile_id.is_some() && cprof == auth.0.customer_profile_id);
+        if !owns {
+            return Err(ApiError::forbidden("MSG-AUTH-E99"));
+        }
+    }
     crate::db::query("DELETE FROM monthly_off_schedules WHERE id = ?")
         .bind(&id)
         .execute(&state.db)

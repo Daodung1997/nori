@@ -155,6 +155,7 @@ async fn hydrate_vehicle_item(
 
 async fn list_vehicles(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Query(query): Query<VehicleQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let idle_threshold: i64 = crate::db::query_scalar::<_, String>(
@@ -296,6 +297,7 @@ async fn list_vehicles(
 
 async fn get_vehicle(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<VehicleItemDto>>, ApiError> {
     let row = crate::db::query(

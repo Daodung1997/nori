@@ -50,6 +50,7 @@ pub struct BranchDto {
 
 async fn list_branches(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Query(q): Query<BranchQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let active_only = q.active_only.unwrap_or(false);

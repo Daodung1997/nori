@@ -91,8 +91,8 @@
         <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_admin_user" to="/admin-accounts">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_admin_user" @click="saveAdminUser">
-          {{ bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_admin_user" :disabled="savingAdminUser" @click="saveAdminUser">
+          {{ savingAdminUser ? '⏳ ...' : bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
         </button>
       </div>
     </div>
@@ -100,7 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -201,8 +201,12 @@ onMounted(() => {
   void loadExistingAdmin()
 })
 
+const savingAdminUser = ref(false)
+
 async function saveAdminUser(): Promise<void> {
+  if (savingAdminUser.value) return
   if (!validateAll()) return
+  savingAdminUser.value = true
   const loginId = form.loginId.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
@@ -247,6 +251,8 @@ async function saveAdminUser(): Promise<void> {
     await router.push({ path: '/admin-accounts', query: { saved: '1' } })
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingAdminUser.value = false
   }
 }
 </script>

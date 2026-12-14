@@ -72,7 +72,7 @@
           <button
             type="button"
             class="nr-nav-trigger"
-            :class="{ active: ['branches', 'admin-accounts', 'app-versions'].includes(activeSection) }"
+            :class="{ active: ['branches', 'admin-accounts', 'app-versions', 'email-settings'].includes(activeSection) }"
             @click.stop="toggleDrop('admin')"
           >
             <span>{{ bi('⚙️ Quản trị', '⚙️ 管理', '⚙️ Admin') }}</span>
@@ -87,6 +87,9 @@
             </NuxtLink>
             <NuxtLink to="/app-versions" :class="{ active: activeSection === 'app-versions' }" @click="closeAll">
               {{ bi('📱 Quản lý Phiên bản App', '📱 アプリバージョン管理', '📱 App Version Master') }}
+            </NuxtLink>
+            <NuxtLink to="/email-settings" :class="{ active: activeSection === 'email-settings' }" @click="closeAll">
+              {{ bi('📧 Cấu hình Email & SMTP', '📧 メール・SMTP設定', '📧 Email & SMTP Settings') }}
             </NuxtLink>
           </div>
         </div>
@@ -295,6 +298,10 @@
               <span>📱</span>
               <span>{{ bi('Quản lý Phiên bản App', 'アプリバージョン管理', 'App Version Master') }}</span>
             </NuxtLink>
+            <NuxtLink to="/email-settings" class="nr-drawer-link" :class="{ active: activeSection === 'email-settings' }" @click="closeAll">
+              <span>📧</span>
+              <span>{{ bi('Cấu hình Email & SMTP', 'メール・SMTP設定', 'Email & SMTP Settings') }}</span>
+            </NuxtLink>
           </div>
         </div>
 
@@ -387,6 +394,8 @@ const currentSectionLabel = computed(() => {
       return bi('👥 TK Admin', '👥 管理者', '👥 Admins')
     case 'app-versions':
       return bi('📱 Phiên bản App', '📱 アプリ版管理', '📱 App Versions')
+    case 'email-settings':
+      return bi('📧 Email & SMTP', '📧 メール・SMTP', '📧 Email & SMTP')
     case 'mileage':
       return bi('📏 Đối soát Km', '📏 距離精算', '📏 Mileage')
     case 'chat':

@@ -5,6 +5,7 @@ use axum::{
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row};
 
 use crate::{error::ApiError, state::AppState};
 
@@ -93,6 +94,38 @@ impl AuthUser {
     }
 }
 
+/// Validates JWT signature/expiry AND verifies against PostgreSQL that the account still exists,
+/// has `status = 'ACTIVE'`, and synchronizes live `role`, `customer_profile_id`, and `driver_id`
+/// (ensuring instant token revocation when an account is locked, rejected, demoted, or deleted).
+pub async fn verify_active_jwt(
+    pool: &PgPool,
+    secret: &str,
+    token: &str,
+) -> Result<Claims, ApiError> {
+    let mut claims = verify_jwt(secret, token)?;
+    let row = crate::db::query(
+        "SELECT a.role, a.status, a.ui_lang, a.customer_profile_id, d.id AS driver_id
+         FROM accounts a
+         LEFT JOIN driver_profiles d ON d.account_id = a.id
+         WHERE a.id = ?",
+    )
+    .bind(&claims.sub)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
+
+    let status: String = row.get("status");
+    if status != "ACTIVE" {
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    claims.role = row.get("role");
+    claims.ui_lang = row.get("ui_lang");
+    claims.customer_profile_id = row.get("customer_profile_id");
+    claims.driver_id = row.get("driver_id");
+    Ok(claims)
+}
+
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
@@ -110,7 +143,7 @@ impl FromRequestParts<AppState> for AuthUser {
             .strip_prefix("Bearer ")
             .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
 
-        let claims = verify_jwt(&state.jwt_secret, token)?;
+        let claims = verify_active_jwt(&state.db, &state.jwt_secret, token).await?;
         Ok(AuthUser(claims))
     }
 }

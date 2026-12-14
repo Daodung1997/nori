@@ -187,16 +187,16 @@
               </td>
               <td class="whitespace-nowrap">{{ b.date }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
               <td class="whitespace-nowrap"><b>{{ b.start }} – {{ b.end }}</b></td>
-              <td class="whitespace-nowrap">
+              <td class="min-w-[130px] max-w-[180px]">
                 <b>{{ b.passenger }}</b>
                 <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
               </td>
-              <td class="min-w-[170px]">{{ tri(b, 'route') }}</td>
-              <td class="whitespace-nowrap">
-                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold">{{ b.flightInfo }}</span>
+              <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') }}</td>
+              <td class="min-w-[110px] max-w-[195px]">
+                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold leading-snug block">{{ b.flightInfo }}</span>
                 <span v-else class="muted">—</span>
               </td>
-              <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+              <td class="max-w-[135px] font-semibold leading-snug" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
                 {{ paymentDisplay(b) }}
               </td>
               <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
@@ -205,7 +205,7 @@
                   {{ b.isWalkIn ? bi('Khách vãng lai', 'ビジター', 'Walk-in') : b.type === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : b.type === 'shared' ? bi('Xe chung', '部署共有', 'Shared') : bi('Theo chuyến', 'スポット', 'Per-Trip') }}
                 </span>
               </td>
-              <td class="whitespace-nowrap">
+              <td class="max-w-[140px] leading-snug">
                 <b>{{ b.driver_name || '—' }}</b>
                 <span v-if="b.driver_on_leave" class="badge orange ml-1">🟠</span>
               </td>
@@ -234,8 +234,14 @@
                 <template v-if="b.type === 'fixed'">
                   <template v-if="b.ui_status === 'sub_assigned'">
                     <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi (BU)', '送信済 (BU)', 'Sent (BU)') }}</span>
-                    <button v-else type="button" class="btn btn-sm !h-6 !text-[11px]" @click="sendMailM(b.id)">
-                      📧 {{ bi('Gửi TB đổi xe', '代替通知送信', 'Send BU Notice') }}
+                    <button
+                      v-else
+                      type="button"
+                      class="btn btn-sm !h-6 !text-[11px]"
+                      :disabled="sendingMailId === b.id"
+                      @click="sendMailM(b.id)"
+                    >
+                      {{ sendingMailId === b.id ? '⏳ ...' : `📧 ${bi('Gửi TB đổi xe', '代替通知送信', 'Send BU Notice')}` }}
                     </button>
                   </template>
                   <span v-else class="muted">—</span>
@@ -245,8 +251,14 @@
                 </template>
                 <template v-else>
                   <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi', '送信済', 'Sent') }}</span>
-                  <button v-else type="button" class="btn btn-sm !h-6 !text-[11px]" @click="sendMailM(b.id)">
-                    📧 {{ bi('Gửi xác nhận', '確定通知', 'Send Email') }}
+                  <button
+                    v-else
+                    type="button"
+                    class="btn btn-sm !h-6 !text-[11px]"
+                    :disabled="sendingMailId === b.id"
+                    @click="sendMailM(b.id)"
+                  >
+                    {{ sendingMailId === b.id ? '⏳ ...' : `📧 ${bi('Gửi xác nhận', '確定通知', 'Send Email')}` }}
                   </button>
                 </template>
               </td>
@@ -303,14 +315,14 @@
               <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
               <td class="whitespace-nowrap">{{ b.date || '—' }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
               <td class="whitespace-nowrap"><b>{{ b.start && b.end ? `${b.start} – ${b.end}` : '—' }}</b></td>
-              <td class="whitespace-nowrap">
+              <td class="min-w-[130px] max-w-[180px]">
                 <b v-if="b.passenger">{{ b.passenger }}</b>
                 <span v-else class="muted">—</span>
                 <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
               </td>
-              <td class="min-w-[170px]">{{ tri(b, 'route') || '—' }}</td>
-              <td class="whitespace-nowrap">
-                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold">{{ b.flightInfo }}</span>
+              <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') || '—' }}</td>
+              <td class="min-w-[110px] max-w-[195px]">
+                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold leading-snug block">{{ b.flightInfo }}</span>
                 <span v-else class="muted">—</span>
               </td>
               <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
@@ -343,10 +355,10 @@
 
       <!-- VIEW 3 & 4: 30-DAY MATRIX (BY VEHICLE / BY DRIVER) -->
       <div v-else-if="curView === 'mat_veh' || curView === 'mat_drv'" class="table-wrap">
-        <table class="tbl" data-testid="tbl_dispatch_board">
+        <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
-              <th class="sticky left-0 z-10 min-w-[140px] sm:min-w-[180px] lg:min-w-[210px] !bg-[#EFF6FF] shadow-[2px_0_6px_rgba(15,23,42,0.06)]">
+              <th class="sticky left-0 z-10 min-w-[140px] sm:min-w-[180px] lg:min-w-[210px] !bg-[#EFF6FF]">
                 {{ curView === 'mat_veh' ? bi('🚘 Xe', '🚘 車両', '🚘 Vehicle') : bi('👤 Tài xế', '👤 運転手', '👤 Driver') }}
               </th>
               <th
@@ -364,7 +376,7 @@
               <td colspan="31" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr v-for="row in matrixRows" :key="row.id">
-              <td class="sticky left-0 z-10 bg-white border-r-2 border-[var(--nr-border)] shadow-[2px_0_6px_rgba(15,23,42,0.04)]">
+              <td class="sticky left-0 z-10 !bg-white">
                 <template v-if="curView === 'mat_veh'">
                   <b>{{ row.plate }}</b>
                   <span class="badge text-[10px] ml-1">{{ row.branch }}</span>
@@ -1245,20 +1257,21 @@ onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers'], () => {
 
 function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
   if (curView.value === 'mat_veh') {
-    if (cell.maint) return 'bg-[#FEE2E2] text-[#991B1B]'
-    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return 'bg-[#FEF3C7] text-[#92400E]'
+    if (cell.maint) return '!bg-[#FEE2E2] text-[#991B1B]'
+    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return '!bg-[#FEF3C7] text-[#92400E]'
   } else {
-    if (cell.leave) return 'bg-[#FFEDD5] text-[#9A3412]'
+    if (cell.leave) return '!bg-[#FFEDD5] text-[#9A3412]'
   }
   if (!cell.trips.length) {
-    if (cell.monthlyOff) return 'bg-[#CCFBF1] text-[#0F766E]'
+    if (cell.monthlyOff) return '!bg-[#CCFBF1] text-[#0F766E]'
+    if (cell.date === filterDate.value) return '!bg-[#EFF6FF]/60'
     return ''
   }
   if (cell.trips.some(x => x.status === 'need_sub' || x.colorState === 'yellow' || x.status === 'pending_corp')) {
-    return 'bg-[#FEF9C3]'
+    return '!bg-[#FEF9C3]'
   }
-  if (cell.trips.some(x => x.colorState === 'keep')) return 'bg-[#F1F5F9]'
-  return 'bg-[#DCFCE7]'
+  if (cell.trips.some(x => x.colorState === 'keep')) return '!bg-[#F1F5F9]'
+  return '!bg-[#DCFCE7]'
 }
 
 function paymentDisplay(b: BookingRowDto): string {
@@ -1298,7 +1311,11 @@ async function toggleMonthlyOff(b: BookingRowDto): Promise<void> {
   }
 }
 
+const sendingMailId = ref<string | null>(null)
+
 async function sendMailM(id: string): Promise<void> {
+  if (sendingMailId.value) return
+  sendingMailId.value = id
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}/send-confirmation-email`, {
@@ -1308,10 +1325,12 @@ async function sendMailM(id: string): Promise<void> {
       await loadActiveView()
       toast('MSG-WEB-S04', 'Success')
     } else {
-      toast(envelope.code || 'MSG-COM-E04', 'Error')
+      toast(envelope.detail || envelope.code || 'MSG-COM-E04', 'Error')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    sendingMailId.value = null
   }
 }
 

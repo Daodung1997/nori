@@ -608,10 +608,17 @@ class DriverStore extends ChangeNotifier {
     }
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
-        _api.loginDriver(
-          identifier: cleanId,
-          password: cleanPw,
-        ),
+        _api
+            .loginDriver(
+              identifier: cleanId,
+              password: cleanPw,
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
+          }
+        }),
       );
     }
     _currentScreenId = 'SCR_DRV_004';
@@ -622,10 +629,17 @@ class DriverStore extends ChangeNotifier {
   void signInWithFaceId() {
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
-        _api.loginDriver(
-          identifier: currentDriver.phone,
-          useFaceId: true,
-        ),
+        _api
+            .loginDriver(
+              identifier: currentDriver.phone,
+              useFaceId: true,
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
+          }
+        }),
       );
     }
     emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);

@@ -55,6 +55,14 @@ impl ApiError {
         }
     }
 
+    pub fn too_many_requests(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code,
+            detail: Some(detail.into()),
+        }
+    }
+
     pub fn not_found(detail: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
@@ -68,7 +76,7 @@ impl ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "MSG-SYS-ERR",
-            detail: Some(err.to_string()),
+            detail: None,
         }
     }
 }

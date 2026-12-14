@@ -115,8 +115,10 @@ fn compute_contract_state(
 
 async fn list_customers(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<CustomerListQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let ptype_filter = match q.profile_type.as_deref().unwrap_or("").trim().to_lowercase().as_str() {
         "corp" => "CORP".to_string(),
         "individual" => "INDIVIDUAL".to_string(),
@@ -292,9 +294,11 @@ pub struct CustomerDetailQuery {
 /// SCR_WEB_009-1 — Flat 3-Block Customer Detail with 2 independent SQL pagination controls (accepts ID or Code)
 async fn get_customer_detail(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id_or_code): Path<String>,
     Query(q): Query<CustomerDetailQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
     let row = crate::db::query(
         "SELECT c.*,
                 (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
@@ -1598,9 +1602,10 @@ async fn review_booking_request(
 
     let row = crate::db::query(
         "SELECT b.id, b.booking_no, b.passenger_name, b.guest_email, b.guest_lang, b.start_date,
-                a.email AS req_email, a.ui_lang AS req_lang
+                a.email AS req_email, a.ui_lang AS req_lang, cp.email AS profile_email
          FROM bookings b
          LEFT JOIN accounts a ON a.id = b.requester_account_id
+         LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
          WHERE b.id = ? AND b.customer_profile_id = ? AND b.status = 'PENDING_CORP'",
     )
     .bind(&booking_id)
@@ -1614,9 +1619,19 @@ async fn review_booking_request(
     let sdate: String = row.get("start_date");
     let email = row
         .get::<Option<String>, _>("req_email")
-        .unwrap_or_else(|| row.get("guest_email"));
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let g: String = row.get("guest_email");
+            if g.trim().is_empty() { None } else { Some(g) }
+        })
+        .or_else(|| {
+            row.get::<Option<String>, _>("profile_email")
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_default();
     let lang = row
         .get::<Option<String>, _>("req_lang")
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| row.get("guest_lang"));
     let approve = body.decision.eq_ignore_ascii_case("APPROVE");
     let reason = body.reason.as_deref().unwrap_or("");

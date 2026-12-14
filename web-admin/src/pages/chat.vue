@@ -8,7 +8,7 @@
       </div>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4 items-stretch lg:min-h-[620px]">
+    <div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] xl:grid-cols-[400px_1fr] gap-4 items-stretch lg:min-h-[620px]">
       <!-- Left Column: Room List -->
       <div
         class="card flex-col overflow-hidden min-h-[480px] lg:min-h-[620px]"

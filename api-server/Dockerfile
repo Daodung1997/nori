@@ -19,6 +19,7 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
+  && useradd -r -u 10001 -m nori \
   && mkdir -p /app/releases/android /app/releases/ios
 
 ENV HOST=0.0.0.0
@@ -28,7 +29,9 @@ ENV RUST_LOG=nori_api_server=info,tower_http=info
 
 COPY --from=builder /app/target/release/nori-api-server /app/nori-api-server
 COPY releases ./releases
+RUN chown -R nori:nori /app
 
+USER nori
 EXPOSE 8088
 
 CMD ["/app/nori-api-server"]

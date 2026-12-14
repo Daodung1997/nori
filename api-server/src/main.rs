@@ -17,8 +17,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db_url = env::var("DATABASE_URL")
         .map_err(|_| "DATABASE_URL environment variable must be set (PostgreSQL / Neon URL)")?;
-    let jwt_secret = env::var("JWT_SECRET")
-        .unwrap_or_else(|_| "nori-v02-super-secret-jwt-key".to_string());
+    let jwt_secret = env::var("JWT_SECRET").unwrap_or_else(|_| {
+        tracing::warn!(
+            "SECURITY WARNING: JWT_SECRET not set — using local development fallback key. Always set a strong 32+ byte JWT_SECRET in production!"
+        );
+        "nori-v02-super-secret-jwt-key".to_string()
+    });
+    if jwt_secret.len() < 24 {
+        tracing::warn!("SECURITY WARNING: JWT_SECRET is shorter than 24 characters.");
+    }
     let demo_today = env::var("NORI_DEMO_TODAY").unwrap_or_else(|_| "2026-12-07".to_string());
     let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let port = env::var("PORT").unwrap_or_else(|_| "8088".to_string());

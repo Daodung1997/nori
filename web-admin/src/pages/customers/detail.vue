@@ -92,7 +92,7 @@
                 <th>{{ bi('Tài khoản áp dụng', '対象アカウント', 'Linked Accounts') }}</th>
                 <th>{{ bi('Định mức Km/ngày', '基本距離上限', 'Daily Km Limit') }}</th>
                 <th>{{ bi('Đơn giá vượt Km', '超過単価', 'Excess Km Rate') }}</th>
-                <th class="min-w-[170px]">{{ bi('Ghi chú', '契約備考', 'Notes') }}</th>
+                <th class="min-w-[120px]">{{ bi('Ghi chú', '契約備考', 'Notes') }}</th>
                 <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
                 <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
               </tr>
@@ -109,23 +109,29 @@
                 :class="c.state_code === 'expiring' ? 'row-warn' : (c.state_code === 'expired' ? 'row-danger' : '')"
               >
                 <td class="whitespace-nowrap"><b>{{ c.id }}</b></td>
-                <td class="whitespace-nowrap"><b>{{ c.name }}</b></td>
+                <td class="min-w-[140px] max-w-[200px] leading-snug"><b>{{ c.name }}</b></td>
                 <td>
                   <span class="badge" :class="c.model === 'fixed' ? 'info' : c.model === 'shared' ? 'teal' : ''">
                     {{ modelLabel(c.model) }}
                   </span>
                 </td>
-                <td class="whitespace-nowrap">{{ c.model === 'spot' ? '—' : `${c.start_date || '—'} → ${c.end_date || '—'}` }}</td>
-                <td class="whitespace-nowrap">{{ c.model === 'spot' ? '—' : weekdaysLabel(c.weekdays) }}</td>
-                <td class="whitespace-nowrap">{{ c.fixed_start_time && c.fixed_end_time ? `${c.fixed_start_time}–${c.fixed_end_time}` : '—' }}</td>
-                <td class="whitespace-nowrap">{{ c.driver_name || '—' }}</td>
+                <td class="whitespace-nowrap text-xs leading-snug">
+                  <template v-if="c.model === 'spot'">—</template>
+                  <template v-else>
+                    <div>{{ c.start_date || '—' }}</div>
+                    <div class="muted">→ {{ c.end_date || '—' }}</div>
+                  </template>
+                </td>
+                <td class="max-w-[125px] text-xs leading-snug">{{ c.model === 'spot' ? '—' : weekdaysLabel(c.weekdays) }}</td>
+                <td class="whitespace-nowrap text-xs font-semibold">{{ c.fixed_start_time && c.fixed_end_time ? `${c.fixed_start_time}–${c.fixed_end_time}` : '—' }}</td>
+                <td class="max-w-[135px] leading-snug">{{ c.driver_name || '—' }}</td>
                 <td class="whitespace-nowrap"><b>{{ c.plate_no || '—' }}</b></td>
-                <td>
+                <td class="max-w-[135px]">
                   <span v-if="c.model === 'shared'" class="badge teal">
                     {{ c.active_staff_count }} {{ bi('NV', '名', 'staff') }}
                   </span>
                   <template v-else-if="c.assigned_users && c.assigned_users.length">
-                    <span v-for="u in c.assigned_users" :key="u.id" class="badge info mr-1">
+                    <span v-for="u in c.assigned_users" :key="u.id" class="badge info mr-1 mb-0.5">
                       {{ u.name }}
                     </span>
                   </template>
@@ -133,7 +139,9 @@
                 </td>
                 <td class="whitespace-nowrap"><b>{{ c.daily_km_limit }} km</b></td>
                 <td class="whitespace-nowrap">{{ vnd(c.excess_km_rate_vnd) }}</td>
-                <td class="text-xs whitespace-pre-line">{{ c.contract_note || '—' }}</td>
+                <td class="text-xs max-w-[180px]">
+                  <div class="line-clamp-2" :title="c.contract_note || ''">{{ c.contract_note || '—' }}</div>
+                </td>
                 <td>
                   <span v-if="c.state_code === 'spot'" class="badge">{{ bi('Theo chuyến', 'スポット', 'Per-Trip') }}</span>
                   <span v-else-if="c.state_code === 'expired'" class="badge danger">🔴 {{ bi('Đã hết hạn', '期間満了', 'Expired') }}</span>

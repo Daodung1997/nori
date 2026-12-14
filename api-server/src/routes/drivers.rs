@@ -256,6 +256,7 @@ async fn hydrate_driver_item(
 
 async fn list_drivers(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Query(q): Query<DriverQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let br_filter = q
@@ -376,6 +377,7 @@ async fn list_drivers(
 
 async fn get_driver(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<DriverItemDto>>, ApiError> {
     let r = crate::db::query(
@@ -412,6 +414,7 @@ pub struct LeaveMonthQuery {
 
 async fn list_monthly_leaves(
     State(state): State<AppState>,
+    _auth: AuthUser,
     Query(q): Query<LeaveMonthQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let ym = q.year_month.unwrap_or_else(|| state.demo_today[..7].to_string());

@@ -369,7 +369,30 @@ CREATE TABLE IF NOT EXISTS email_outbox_logs (
   subject TEXT NOT NULL,
   body TEXT NOT NULL,
   related_entity_id TEXT NOT NULL DEFAULT '',
+  delivery_status TEXT NOT NULL DEFAULT 'LOGGED_ONLY',
+  smtp_target TEXT NOT NULL DEFAULT '',
+  delivery_error TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+ALTER TABLE email_outbox_logs ADD COLUMN IF NOT EXISTS delivery_status TEXT NOT NULL DEFAULT 'LOGGED_ONLY';
+ALTER TABLE email_outbox_logs ADD COLUMN IF NOT EXISTS smtp_target TEXT NOT NULL DEFAULT '';
+ALTER TABLE email_outbox_logs ADD COLUMN IF NOT EXISTS delivery_error TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS smtp_settings (
+  id TEXT PRIMARY KEY,
+  enabled BIGINT NOT NULL DEFAULT 1,
+  provider_preset TEXT NOT NULL DEFAULT 'MAILPIT',
+  smtp_host TEXT NOT NULL DEFAULT '127.0.0.1',
+  smtp_port BIGINT NOT NULL DEFAULT 1029,
+  tls_mode TEXT NOT NULL DEFAULT 'none' CHECK (tls_mode IN ('none', 'starttls', 'tls')),
+  smtp_username TEXT NOT NULL DEFAULT '',
+  smtp_password TEXT NOT NULL DEFAULT '',
+  from_name TEXT NOT NULL DEFAULT 'NORI Control',
+  from_email TEXT NOT NULL DEFAULT 'no-reply@nori-car.vn',
+  mailpit_web_url TEXT NOT NULL DEFAULT 'http://localhost:8029',
+  config_source TEXT NOT NULL DEFAULT 'ENV' CHECK (config_source IN ('ENV', 'ADMIN_UI')),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
 );
 
 CREATE TABLE IF NOT EXISTS sub_reminders (

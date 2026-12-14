@@ -4,12 +4,19 @@ use axum::{
     Json, Router,
 };
 use chrono::Duration;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::{
     auth_guard::AuthUser,
-    domain::validation::parse_date,
+    domain::{
+        email_templates::{
+            load_smtp_settings, normalize_tls_mode, resend_logged_email,
+            reset_smtp_settings_to_env, send_and_log_email, SmtpSettingsConfig,
+        },
+        validation::{normalize_email, parse_date},
+    },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
 };
@@ -20,6 +27,17 @@ pub fn router() -> Router<AppState> {
         .route("/notifications/{id}/read", patch(mark_notification_read))
         .route("/notifications/read-all", post(mark_all_notifications_read))
         .route("/emails/outbox", get(list_email_outbox))
+        .route("/emails/outbox/paged", get(list_email_outbox_paged))
+        .route("/emails/outbox/{id}/resend", post(resend_email_outbox_item))
+        .route(
+            "/emails/smtp-settings",
+            get(get_smtp_settings).put(update_smtp_settings),
+        )
+        .route(
+            "/emails/smtp-settings/reset-env",
+            post(reset_smtp_settings_env),
+        )
+        .route("/emails/test", post(send_test_email))
 }
 
 #[derive(Deserialize)]
@@ -330,6 +348,41 @@ async fn mark_all_notifications_read(
     ))
 }
 
+fn map_email_outbox_row(r: &sqlx::postgres::PgRow) -> serde_json::Value {
+    serde_json::json!({
+        "id": r.get::<String, _>("id"),
+        "template_id": r.get::<String, _>("template_id"),
+        "recipient_email": r.get::<String, _>("recipient_email"),
+        "lang": r.get::<String, _>("lang"),
+        "subject": r.get::<String, _>("subject"),
+        "body": r.get::<String, _>("body"),
+        "related_entity_id": r.get::<String, _>("related_entity_id"),
+        "delivery_status": r.try_get::<String, _>("delivery_status").unwrap_or_else(|_| "LOGGED_ONLY".to_string()),
+        "smtp_target": r.try_get::<String, _>("smtp_target").unwrap_or_default(),
+        "delivery_error": r.try_get::<String, _>("delivery_error").unwrap_or_default(),
+        "created_at": r.get::<String, _>("created_at"),
+    })
+}
+
+fn mask_smtp_settings_dto(cfg: &SmtpSettingsConfig) -> serde_json::Value {
+    let has_password = !cfg.smtp_password.is_empty();
+    serde_json::json!({
+        "enabled": cfg.enabled,
+        "provider_preset": cfg.provider_preset,
+        "smtp_host": cfg.smtp_host,
+        "smtp_port": cfg.smtp_port,
+        "tls_mode": cfg.tls_mode,
+        "smtp_username": cfg.smtp_username,
+        "has_password": has_password,
+        "smtp_password_masked": if has_password { "••••••••••••" } else { "" },
+        "from_name": cfg.from_name,
+        "from_email": cfg.from_email,
+        "mailpit_web_url": cfg.mailpit_web_url,
+        "config_source": cfg.config_source,
+        "updated_at": cfg.updated_at,
+    })
+}
+
 async fn list_email_outbox(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -338,19 +391,304 @@ async fn list_email_outbox(
     let rows = crate::db::query("SELECT * FROM email_outbox_logs ORDER BY created_at DESC LIMIT 50")
         .fetch_all(&state.db)
         .await?
-        .into_iter()
-        .map(|r| {
-            serde_json::json!({
-                "id": r.get::<String, _>("id"),
-                "template_id": r.get::<String, _>("template_id"),
-                "recipient_email": r.get::<String, _>("recipient_email"),
-                "lang": r.get::<String, _>("lang"),
-                "subject": r.get::<String, _>("subject"),
-                "body": r.get::<String, _>("body"),
-                "related_entity_id": r.get::<String, _>("related_entity_id"),
-                "created_at": r.get::<String, _>("created_at"),
-            })
-        })
+        .iter()
+        .map(map_email_outbox_row)
         .collect();
     Ok(api_ok(rows))
+}
+
+#[derive(Deserialize)]
+pub struct EmailOutboxPagedQuery {
+    pub q: Option<String>,
+    pub template_id: Option<String>,
+    pub delivery_status: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+async fn list_email_outbox_paged(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<EmailOutboxPagedQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+
+    let q_kw = query.q.unwrap_or_default().trim().to_lowercase();
+    let q_like = format!("%{}%", q_kw);
+    let tpl = query.template_id.unwrap_or_default().trim().to_uppercase();
+    let status = query
+        .delivery_status
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(15).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+
+    let total: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM email_outbox_logs
+         WHERE (? = '' OR LOWER(recipient_email) LIKE ? OR LOWER(subject) LIKE ? OR LOWER(related_entity_id) LIKE ?)
+           AND (? = '' OR template_id = ?)
+           AND (? = '' OR delivery_status = ?)",
+    )
+    .bind(&q_kw)
+    .bind(&q_like)
+    .bind(&q_like)
+    .bind(&q_like)
+    .bind(&tpl)
+    .bind(&tpl)
+    .bind(&status)
+    .bind(&status)
+    .fetch_one(&state.db)
+    .await?;
+
+    let rows = crate::db::query(
+        "SELECT * FROM email_outbox_logs
+         WHERE (? = '' OR LOWER(recipient_email) LIKE ? OR LOWER(subject) LIKE ? OR LOWER(related_entity_id) LIKE ?)
+           AND (? = '' OR template_id = ?)
+           AND (? = '' OR delivery_status = ?)
+         ORDER BY created_at DESC, id DESC
+         LIMIT ? OFFSET ?",
+    )
+    .bind(&q_kw)
+    .bind(&q_like)
+    .bind(&q_like)
+    .bind(&q_like)
+    .bind(&tpl)
+    .bind(&tpl)
+    .bind(&status)
+    .bind(&status)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+
+    let items: Vec<serde_json::Value> = rows.iter().map(map_email_outbox_row).collect();
+
+    let total_all: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM email_outbox_logs")
+        .fetch_one(&state.db)
+        .await?;
+    let sent_smtp_count: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM email_outbox_logs WHERE delivery_status = 'SENT_SMTP'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let failed_smtp_count: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM email_outbox_logs WHERE delivery_status = 'FAILED_SMTP'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let logged_only_count: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM email_outbox_logs WHERE delivery_status = 'LOGGED_ONLY'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(api_ok(serde_json::json!({
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "summary": {
+            "total_all": total_all,
+            "sent_smtp_count": sent_smtp_count,
+            "failed_smtp_count": failed_smtp_count,
+            "logged_only_count": logged_only_count,
+        },
+        "items": items,
+    })))
+}
+
+async fn resend_email_outbox_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let res = resend_logged_email(&state.db, &id).await?;
+    Ok(api_ok_msg("MSG-COM-S01", res))
+}
+
+async fn get_smtp_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let cfg = load_smtp_settings(&state.db).await?;
+    Ok(api_ok(mask_smtp_settings_dto(&cfg)))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSmtpSettingsReq {
+    pub enabled: bool,
+    pub provider_preset: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub tls_mode: String,
+    pub smtp_username: Option<String>,
+    pub smtp_password: Option<String>,
+    pub keep_existing_password: Option<bool>,
+    pub from_name: String,
+    pub from_email: String,
+    pub mailpit_web_url: Option<String>,
+}
+
+async fn update_smtp_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpdateSmtpSettingsReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+
+    let clean_from_email = normalize_email(&req.from_email)?;
+    let clean_host = req.smtp_host.trim().to_string();
+    if req.enabled && clean_host.is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    if req.smtp_port == 0 {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    let current = load_smtp_settings(&state.db).await?;
+    let incoming_pw = req.smtp_password.unwrap_or_default();
+    let keep_pw = req.keep_existing_password.unwrap_or(true);
+    let final_password = if !incoming_pw.is_empty() && incoming_pw != "••••••••••••" {
+        incoming_pw
+    } else if keep_pw {
+        current.smtp_password
+    } else {
+        String::new()
+    };
+
+    let preset = req.provider_preset.trim().to_uppercase();
+    let tls_mode = normalize_tls_mode(&req.tls_mode);
+    let clean_username = req.smtp_username.unwrap_or_default().trim().to_string();
+    let clean_from_name = if req.from_name.trim().is_empty() {
+        "NORI Control".to_string()
+    } else {
+        req.from_name.trim().to_string()
+    };
+    let clean_mailpit_url = req.mailpit_web_url.unwrap_or_default().trim().to_string();
+
+    crate::db::query(
+        "INSERT INTO smtp_settings (
+            id, enabled, provider_preset, smtp_host, smtp_port, tls_mode,
+            smtp_username, smtp_password, from_name, from_email, mailpit_web_url, config_source, updated_at
+         ) VALUES ('DEFAULT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN_UI', TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+         ON CONFLICT (id) DO UPDATE SET
+            enabled = EXCLUDED.enabled,
+            provider_preset = EXCLUDED.provider_preset,
+            smtp_host = EXCLUDED.smtp_host,
+            smtp_port = EXCLUDED.smtp_port,
+            tls_mode = EXCLUDED.tls_mode,
+            smtp_username = EXCLUDED.smtp_username,
+            smtp_password = EXCLUDED.smtp_password,
+            from_name = EXCLUDED.from_name,
+            from_email = EXCLUDED.from_email,
+            mailpit_web_url = EXCLUDED.mailpit_web_url,
+            config_source = 'ADMIN_UI',
+            updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')",
+    )
+    .bind(if req.enabled { 1_i64 } else { 0_i64 })
+    .bind(&preset)
+    .bind(&clean_host)
+    .bind(req.smtp_port as i64)
+    .bind(tls_mode)
+    .bind(&clean_username)
+    .bind(&final_password)
+    .bind(&clean_from_name)
+    .bind(&clean_from_email)
+    .bind(&clean_mailpit_url)
+    .execute(&state.db)
+    .await?;
+
+    let updated = load_smtp_settings(&state.db).await?;
+    Ok(api_ok_msg("MSG-COM-S01", mask_smtp_settings_dto(&updated)))
+}
+
+async fn reset_smtp_settings_env(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let updated = reset_smtp_settings_to_env(&state.db).await?;
+    Ok(api_ok_msg("MSG-COM-S01", mask_smtp_settings_dto(&updated)))
+}
+
+#[derive(Deserialize)]
+pub struct SendTestEmailReq {
+    pub recipient_email: String,
+    pub lang: Option<String>,
+    pub template_id: Option<String>,
+}
+
+async fn send_test_email(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<SendTestEmailReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let clean_recipient = normalize_email(&req.recipient_email)?;
+    let lang = req.lang.unwrap_or_else(|| "vi".to_string());
+    let tpl_choice = req
+        .template_id
+        .unwrap_or_else(|| "EML_AUTH_001".to_string())
+        .trim()
+        .to_uppercase();
+
+    let otp_sample = format!("{:06}", rand::thread_rng().gen_range(100_000..999_999));
+    let template_static: &'static str = match tpl_choice.as_str() {
+        "EML_AUTH_002" => "EML_AUTH_002",
+        "EML_AUTH_003" => "EML_AUTH_003",
+        "EML_CORP_001" => "EML_CORP_001",
+        "EML_CORP_002" => "EML_CORP_002",
+        "EML_DISP_001" => "EML_DISP_001",
+        "EML_DISP_002" => "EML_DISP_002",
+        _ => "EML_AUTH_001",
+    };
+
+    let vars = [
+        ("full_name", "NORI Test Recipient"),
+        ("passenger_name", "NORI Test Passenger"),
+        ("otp_code", otp_sample.as_str()),
+        ("expire_minutes", "5"),
+        ("email", clean_recipient.as_str()),
+        ("login_key", "ADMIN-TEST"),
+        ("temp_password", "Nori@2026"),
+        ("company_code", "SAKURA-VN"),
+        ("decision", "APPROVED"),
+        ("note", "SMTP Connectivity Test"),
+        ("booking_no", "TEST-SMTP-001"),
+        ("start_date", state.demo_today.as_str()),
+        ("time_slot", "08:00–17:00"),
+        ("vehicle_info", "29LD-321.10 (7 chỗ)"),
+        ("driver_name", "Nguyễn Văn Hùng"),
+        ("driver_phone", "0912345678"),
+        ("route", "Linh Lang → KCN Thăng Long"),
+    ];
+
+    let rendered = send_and_log_email(
+        &state.db,
+        template_static,
+        &clean_recipient,
+        &lang,
+        "SMTP-TEST",
+        &vars,
+    )
+    .await?;
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "log_id": rendered.log_id,
+            "template_id": rendered.template_id,
+            "recipient_email": clean_recipient,
+            "lang": rendered.lang,
+            "subject": rendered.subject,
+            "otp_sample": if template_static == "EML_AUTH_001" { Some(otp_sample) } else { None },
+            "delivery_status": rendered.delivery_status,
+            "smtp_target": rendered.smtp_target,
+            "delivery_error": rendered.delivery_error,
+        }),
+    ))
 }

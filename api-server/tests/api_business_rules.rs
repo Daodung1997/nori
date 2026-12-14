@@ -487,8 +487,68 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
     let harness = setup_test_harness().await;
     let app = &harness.app;
 
-    // 1. Bootstrap returns unified 3-app relational snapshot
-    let (st, boot) = send_json(&app, Method::GET, "/api/v1/bootstrap", None, None).await;
+    // Security Guard: Unauthenticated bootstrap & demo reset must be rejected with 401
+    let (st_unauth_boot, _) = send_json(&app, Method::GET, "/api/v1/bootstrap", None, None).await;
+    assert_eq!(st_unauth_boot, StatusCode::UNAUTHORIZED);
+    let (st_unauth_reset, _) = send_json(&app, Method::POST, "/api/v1/demo/reset", None, None).await;
+    assert_eq!(st_unauth_reset, StatusCode::UNAUTHORIZED);
+
+    // Security Guard: Passwordless use_face_id without signed biometric_token must be rejected with 401
+    let (st_bio_bypass, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0901234567", "use_face_id": true })),
+    )
+    .await;
+    assert_eq!(st_bio_bypass, StatusCode::UNAUTHORIZED);
+
+    // Security Guard: Hardcoded OTP "682419" without requesting OTP must fail with 400
+    let (st_otp_backdoor, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/reset",
+        None,
+        Some(json!({
+            "email": "admin@nori-car.vn",
+            "otp_code": "682419",
+            "new_password": "HackedPassword123",
+            "confirm_password": "HackedPassword123"
+        })),
+    )
+    .await;
+    assert_eq!(st_otp_backdoor, StatusCode::BAD_REQUEST);
+
+    // Authenticate as Admin R01 and Customer R04
+    let (_, admin_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = admin_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (_, cus_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0901234567", "password": "Nori@2026" })),
+    )
+    .await;
+    let cus_jwt = cus_login["data"]["token"].as_str().unwrap().to_string();
+
+    // Non-admin R04 cannot execute /demo/reset -> 403 Forbidden
+    let (st_cus_reset, _) =
+        send_json(&app, Method::POST, "/api/v1/demo/reset", Some(&cus_jwt), None).await;
+    assert_eq!(st_cus_reset, StatusCode::FORBIDDEN);
+
+    // 1. Authenticated Bootstrap returns unified 3-app relational snapshot
+    let (st, boot) =
+        send_json(&app, Method::GET, "/api/v1/bootstrap", Some(&admin_jwt), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(boot["data"]["today"], "2026-12-07");
     assert_eq!(boot["data"]["vehicles"].as_array().unwrap().len(), 8);
@@ -518,8 +578,9 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
     assert_eq!(val_res["data"]["errors"]["plate_no"], "MSG-WEB-E03");
     assert_eq!(val_res["data"]["errors"]["company_code"], "MSG-AUTH-E02");
 
-    // 3. Demo Reset restores database cleanly
-    let (st, reset_res) = send_json(app, Method::POST, "/api/v1/demo/reset", None, None).await;
+    // 3. Admin Demo Reset restores database cleanly
+    let (st, reset_res) =
+        send_json(app, Method::POST, "/api/v1/demo/reset", Some(&admin_jwt), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(reset_res["data"]["vehicles"].as_array().unwrap().len(), 8);
     harness.cleanup().await;

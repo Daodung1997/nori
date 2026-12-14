@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -38,6 +42,41 @@ pub enum WsEvent {
     },
 }
 
+/// Sliding-window in-memory rate limiter for authentication & OTP endpoints
+#[derive(Clone, Default)]
+pub struct AuthRateLimiter {
+    buckets: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+}
+
+impl AuthRateLimiter {
+    /// Returns `true` if allowed, `false` if the key has exceeded `max_attempts` within `window`.
+    pub fn check_and_increment(&self, key: &str, max_attempts: u32, window: Duration) -> bool {
+        let Ok(mut map) = self.buckets.lock() else {
+            return true;
+        };
+        let now = Instant::now();
+        if map.len() > 4096 {
+            map.retain(|_, (_, started)| now.duration_since(*started) < window);
+        }
+        let entry = map.entry(key.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= window {
+            *entry = (1, now);
+            return true;
+        }
+        if entry.0 >= max_attempts {
+            return false;
+        }
+        entry.0 += 1;
+        true
+    }
+
+    pub fn clear(&self, key: &str) {
+        if let Ok(mut map) = self.buckets.lock() {
+            map.remove(key);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -46,4 +85,5 @@ pub struct AppState {
     pub demo_today: String,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,
+    pub rate_limiter: AuthRateLimiter,
 }

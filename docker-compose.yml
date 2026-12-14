@@ -1,4 +1,19 @@
 services:
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: nori-mailpit
+    ports:
+      - "1029:1025"
+      - "8029:8025"
+    environment:
+      - MP_MAX_MESSAGES=1000
+      - MP_SMTP_AUTH_ACCEPT_ANY=1
+      - MP_SMTP_AUTH_ALLOW_INSECURE=1
+    volumes:
+      - nori_mailpit_data:/data
+    command: ["--database", "/data/mailpit.db"]
+    restart: unless-stopped
+
   api-server:
     build:
       context: ./api-server
@@ -6,13 +21,18 @@ services:
     container_name: nori-api-server
     ports:
       - "8088:8088"
+    env_file:
+      - ./api-server/.env
     environment:
       - PORT=8088
-      - DATABASE_URL=sqlite:/app/data/nori.db?mode=rwc
-      - NORI_DEMO_TODAY=2026-12-07
-      - JWT_SECRET=nori_v02_production_secret_change_me
-    volumes:
-      - nori_sqlite_data:/app/data
+      - SMTP_HOST=${SMTP_HOST:-mailpit}
+      - SMTP_PORT=${SMTP_PORT:-1025}
+      - SMTP_TLS_MODE=${SMTP_TLS_MODE:-none}
+      - SMTP_FROM_NAME=${SMTP_FROM_NAME:-NORI Control}
+      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-no-reply@nori-car.vn}
+      - MAILPIT_WEB_URL=${MAILPIT_WEB_URL:-http://localhost:8029}
+    depends_on:
+      - mailpit
     restart: unless-stopped
 
   web-admin:
@@ -33,4 +53,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  nori_sqlite_data:
+  nori_mailpit_data:

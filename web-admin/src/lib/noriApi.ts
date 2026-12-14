@@ -104,6 +104,17 @@ export function setAuthSession(token: string | null, account: ApiAuthAccount | n
   } catch {
     // ignore storage errors
   }
+  if (!token && wsInstance) {
+    const active = wsInstance
+    wsInstance = null
+    try {
+      active.close()
+    } catch {
+      // ignore close errors
+    }
+  } else if (token && !wsInstance && wsListeners.size > 0) {
+    connectNoriRealtimeWs()
+  }
 }
 
 export function restoreAuthSession(): void {
@@ -275,9 +286,11 @@ export function subscribeNoriWs(listener: (evt: NoriWsEvent) => void): () => voi
 
 export function connectNoriRealtimeWs(): void {
   if (!import.meta.client || wsInstance) return
+  const tok = getAuthToken()
+  if (!tok) return
   try {
     const httpBase = resolveApiBase()
-    const wsUrl = httpBase.replace(/^http/i, 'ws') + '/ws/chat'
+    const wsUrl = `${httpBase.replace(/^http/i, 'ws')}/ws/chat?token=${encodeURIComponent(tok)}`
     const ws = new WebSocket(wsUrl)
     wsInstance = ws
 
@@ -301,7 +314,7 @@ export function connectNoriRealtimeWs(): void {
 
     ws.onclose = () => {
       wsInstance = null
-      if (wsListeners.size > 0) {
+      if (wsListeners.size > 0 && getAuthToken()) {
         setTimeout(() => connectNoriRealtimeWs(), 5000)
       }
     }

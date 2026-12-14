@@ -3,17 +3,18 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
+    http::{header::AUTHORIZATION, HeaderMap},
     response::IntoResponse,
     routing::get,
     Json, Router,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::{
-    auth_guard::{verify_jwt, AuthUser},
+    auth_guard::{verify_active_jwt, AuthUser, Claims},
     domain::translation::ensure_viewport_translations,
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
@@ -308,24 +309,63 @@ pub struct ChatMessageDto {
     pub created_at: String,
 }
 
+/// Verifies room existence AND enforces strict horizontal tenant/driver isolation (prevents IDOR).
+async fn authorize_room_access(
+    pool: &PgPool,
+    claims: &Claims,
+    room_id: &str,
+) -> Result<String, ApiError> {
+    let room = crate::db::query(
+        "SELECT r.room_type, r.customer_account_id, r.driver_id,
+                b.customer_profile_id AS booking_cprof, a.customer_profile_id AS room_cus_cprof
+         FROM chat_rooms r
+         LEFT JOIN bookings b ON b.id = r.booking_id
+         LEFT JOIN accounts a ON a.id = r.customer_account_id
+         WHERE r.id = ?",
+    )
+    .bind(room_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Chat room not found"))?;
+
+    let rtype: String = room.get("room_type");
+    let room_cus_acc: Option<String> = room.get("customer_account_id");
+    let room_drv_id: Option<String> = room.get("driver_id");
+    let booking_cprof: Option<String> = room.get("booking_cprof");
+    let room_cus_cprof: Option<String> = room.get("room_cus_cprof");
+
+    match claims.role.as_str() {
+        "R01" => Ok(rtype),
+        "R02" => {
+            if rtype == "CUS_ADMIN" || room_drv_id != claims.driver_id {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+            Ok(rtype)
+        }
+        "R03" | "R04" | "R05" => {
+            if rtype == "DRV_ADMIN" {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+            let is_direct_owner = room_cus_acc.as_deref() == Some(claims.sub.as_str());
+            let same_company = claims.customer_profile_id.is_some()
+                && (claims.customer_profile_id == booking_cprof
+                    || (claims.role == "R03" && claims.customer_profile_id == room_cus_cprof));
+            if !is_direct_owner && !same_company {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+            Ok(rtype)
+        }
+        _ => Err(ApiError::forbidden("MSG-AUTH-E99")),
+    }
+}
+
 async fn get_room_messages(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(room_id): Path<String>,
     Query(q): Query<ViewportQuery>,
 ) -> Result<Json<SuccessEnvelope<Vec<ChatMessageDto>>>, ApiError> {
-    let room = crate::db::query("SELECT room_type FROM chat_rooms WHERE id = ?")
-        .bind(&room_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Chat room not found"))?;
-
-    let rtype: String = room.get("room_type");
-    if (auth.0.role == "R02" && rtype == "CUS_ADMIN")
-        || (matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") && rtype == "DRV_ADMIN")
-    {
-        return Err(ApiError::forbidden("MSG-AUTH-E99"));
-    }
+    let _ = authorize_room_access(&state.db, &auth.0, &room_id).await?;
 
     let viewer_lang = q
         .lang
@@ -432,17 +472,7 @@ async fn send_room_message(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let room = crate::db::query("SELECT room_type FROM chat_rooms WHERE id = ?")
-        .bind(&room_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Chat room not found"))?;
-    let rtype: String = room.get("room_type");
-    if (auth.0.role == "R02" && rtype == "CUS_ADMIN")
-        || (matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") && rtype == "DRV_ADMIN")
-    {
-        return Err(ApiError::forbidden("MSG-AUTH-E99"));
-    }
+    let _ = authorize_room_access(&state.db, &auth.0, &room_id).await?;
 
     let sender_name: String =
         crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
@@ -552,18 +582,39 @@ pub struct WsAuthQuery {
 
 async fn ws_chat_handler(
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State(state): State<AppState>,
     Query(q): Query<WsAuthQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    if let Some(ref tok) = q.token {
-        let _ = verify_jwt(&state.jwt_secret, tok)?;
-    }
-    Ok(ws.on_upgrade(move |socket| handle_ws_socket(socket, state)))
+    let bearer_tok = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    let tok = q
+        .token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or(bearer_tok)
+        .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
+    let claims = verify_active_jwt(&state.db, &state.jwt_secret, tok).await?;
+    Ok(ws.on_upgrade(move |socket| handle_ws_socket(socket, state, claims)))
 }
 
-async fn handle_ws_socket(mut socket: WebSocket, state: AppState) {
+async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims) {
     let mut rx = state.ws_tx.subscribe();
     while let Ok(evt) = rx.recv().await {
+        let allowed = match &evt {
+            WsEvent::ChatMessage { room_id, .. } => {
+                authorize_room_access(&state.db, &claims, room_id)
+                    .await
+                    .is_ok()
+            }
+            WsEvent::NotificationCreated { .. } => claims.role == "R01",
+            _ => true,
+        };
+        if !allowed {
+            continue;
+        }
         if let Ok(json_txt) = serde_json::to_string(&evt) {
             if socket.send(Message::Text(json_txt.into())).await.is_err() {
                 break;

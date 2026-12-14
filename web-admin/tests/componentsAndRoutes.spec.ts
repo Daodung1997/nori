@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
 import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
+import EmailSettingsPage from '~/pages/email-settings.vue'
 import { useNori } from '~/composables/useNori'
 import legacyRoutesMiddleware from '~/middleware/legacy-routes.global'
 
@@ -125,7 +126,8 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       ['branches.vue', 1],
       ['admin-accounts/index.vue', 1],
       ['mileage.vue', 1],
-      ['app-versions.vue', 1]
+      ['app-versions.vue', 1],
+      ['email-settings.vue', 1]
     ]
 
     let totalStickyTables = 0
@@ -135,21 +137,25 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       expect(matches.length, `sticky action count in ${relFile}`).toBe(expectedCount)
       totalStickyTables += matches.length
     }
-    expect(totalStickyTables).toBe(15)
+    expect(totalStickyTables).toBe(16)
 
-    // Verify 30-day matrix table in dispatch.vue keeps sticky-left only (not tbl-sticky-action)
+    // Verify 30-day matrix table in dispatch.vue uses tbl-matrix with vertical day borders
     const dispatchSrc = readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')
     const allDispatchTables = dispatchSrc.match(/<table class="tbl[^"]*"/g) || []
     expect(allDispatchTables.length).toBe(4)
+    expect(dispatchSrc).toContain('class="tbl tbl-matrix"')
 
-    // Verify globals.css defines sticky-right action rules and notification/modal horizontal scroll prevention
+    // Verify globals.css defines sticky-right action rules, matrix day borders, and overflow prevention
     const css = readFileSync(resolve(__dirname, '../src/assets/css/globals.css'), 'utf8')
     expect(css).toContain('table.tbl.tbl-sticky-action thead th:last-child')
     expect(css).toContain('table.tbl.tbl-sticky-action tbody td:last-child:not([colspan])')
+    expect(css).toMatch(/table\.tbl\.tbl-matrix tbody td\s*\{[\s\S]*?border-right:\s*1px solid/)
     expect(css).toMatch(/\.nr-notif-panel\s*\{[\s\S]*?white-space:\s*normal/)
     expect(css).toMatch(/\.nr-notif-list\s*\{[\s\S]*?overflow-x:\s*hidden/)
     expect(css).toMatch(/\.nr-modal-body\s*\{[\s\S]*?overflow-x:\s*hidden/)
     expect(css).toContain('repeat(2, minmax(0, 1fr))')
+    expect(css).toMatch(/\.nr-web-header-inner\s*\{[\s\S]*?max-width:\s*2200px/)
+    expect(css).toMatch(/\.nr-page\s*\{[\s\S]*?max-width:\s*2200px/)
   })
 
   it('NoriWebHeader toggles notification dropdown panel cleanly and renders wrapped items', async () => {
@@ -198,5 +204,80 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     const panel = wrapper.find('[data-testid="pnl_notifications"]')
     expect(panel.exists()).toBe(true)
     expect(panel.text()).toContain('Thông báo')
+  })
+
+  it('EmailSettingsPage loads active Mailpit SMTP settings, opens presets modal, and validates test email', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/emails/smtp-settings')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              enabled: true,
+              provider_preset: 'MAILPIT',
+              smtp_host: '127.0.0.1',
+              smtp_port: 1029,
+              tls_mode: 'none',
+              smtp_username: '',
+              has_password: false,
+              smtp_password_masked: '',
+              from_name: 'NORI Control',
+              from_email: 'no-reply@nori-car.vn',
+              mailpit_web_url: 'http://localhost:8029',
+              config_source: 'ENV',
+              updated_at: '2026-12-14 07:30:00'
+            }
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            total: 1,
+            page: 1,
+            per_page: 15,
+            summary: {
+              total_all: 1,
+              sent_smtp_count: 1,
+              failed_smtp_count: 0,
+              logged_only_count: 0
+            },
+            items: [
+              {
+                id: 'EML-01',
+                template_id: 'EML_AUTH_001',
+                recipient_email: 'admin@nori-car.vn',
+                lang: 'vi',
+                subject: '[NORI] Mã xác thực mật khẩu (OTP: 654321)',
+                body: 'Xin chào Admin, OTP: 654321',
+                related_entity_id: 'ACC-ADMIN-01',
+                delivery_status: 'SENT_SMTP',
+                smtp_target: '127.0.0.1:1029 (NONE)',
+                delivery_error: '',
+                created_at: '2026-12-14 07:30:00'
+              }
+            ]
+          }
+        }),
+        { status: 200 }
+      )
+    })
+
+    const wrapper = mount(EmailSettingsPage)
+    await Promise.resolve()
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(wrapper.find('[data-testid="kpi_smtp_status"]').text()).toContain('MAILPIT (127.0.0.1:1029)')
+    expect(wrapper.find('[data-testid="lnk_open_mailpit"]').attributes('href')).toBe('http://localhost:8029')
+    expect(wrapper.find('[data-testid="tbl_email_outbox"]').text()).toContain('EML_AUTH_001')
+
+    // Open SMTP Settings modal and switch to Gmail preset
+    await wrapper.find('[data-testid="btn_open_smtp_config"]').trigger('click')
+    expect(wrapper.find('[data-testid="dlg_smtp_settings"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_preset_gmail"]').trigger('click')
+    expect(wrapper.find('[data-testid="dlg_smtp_settings"]').text()).toContain('App Passwords')
   })
 })

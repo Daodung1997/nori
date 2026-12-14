@@ -10,9 +10,9 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    auth_guard::{issue_jwt, AuthUser},
+    auth_guard::{issue_jwt, verify_jwt, AuthUser},
     domain::{
-        email_templates::send_and_log_email,
+        email_templates::{load_smtp_settings, send_and_log_email},
         validation::{
             ensure_account_unique, hash_password, normalize_email, normalize_phone,
             validate_password_level1, verify_password,
@@ -56,7 +56,22 @@ pub struct AccountDto {
 #[derive(Serialize)]
 pub struct LoginResponse {
     pub token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub biometric_token: Option<String>,
     pub account: AccountDto,
+}
+
+fn constant_time_eq_otp(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[derive(Deserialize)]
@@ -85,6 +100,17 @@ async fn web_login(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
+    let rate_key = format!("web_login:{}", req.login_id.trim().to_uppercase());
+    if !state
+        .rate_limiter
+        .check_and_increment(&rate_key, 10, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E01",
+            "Too many failed login attempts. Please wait 60 seconds.",
+        ));
+    }
+
     let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
@@ -106,6 +132,7 @@ async fn web_login(
     if !verify_account_password(&req.password, &pw_hash) {
         return Err(ApiError::unauthorized("MSG-AUTH-E01"));
     }
+    state.rate_limiter.clear(&rate_key);
 
     let id: String = row.get("id");
     let role: String = row.get("role");
@@ -122,6 +149,7 @@ async fn web_login(
 
     Ok(api_ok(LoginResponse {
         token,
+        biometric_token: None,
         account: AccountDto {
             id,
             role,
@@ -148,6 +176,7 @@ pub struct AppLoginReq {
     pub password: Option<String>,
     #[serde(default)]
     pub use_face_id: bool,
+    pub biometric_token: Option<String>,
 }
 
 /// SCR_CUS_001 — Strict Customer App Login (Only R03, R04, R05 allowed)
@@ -158,6 +187,17 @@ async fn customer_login(
     let ident = req.identifier.trim();
     if ident.is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    let rate_key = format!("cus_login:{}", ident.to_lowercase());
+    if !state
+        .rate_limiter
+        .check_and_increment(&rate_key, 10, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E01",
+            "Too many failed login attempts. Please wait 60 seconds.",
+        ));
     }
 
     let row = crate::db::query(
@@ -182,9 +222,17 @@ async fn customer_login(
         return Err(ApiError::unauthorized("MSG-AUTH-E01"));
     }
 
+    let id: String = row.get("id");
     let face_enabled = row.get::<i64, _>("face_id_enabled") != 0;
     if req.use_face_id {
-        if !face_enabled {
+        let bio_tok = req
+            .biometric_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E01"))?;
+        let bio_claims = verify_jwt(&state.jwt_secret, bio_tok)
+            .map_err(|_| ApiError::unauthorized("MSG-AUTH-E01"))?;
+        if !face_enabled || bio_claims.sub != id {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     } else {
@@ -194,8 +242,8 @@ async fn customer_login(
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     }
+    state.rate_limiter.clear(&rate_key);
 
-    let id: String = row.get("id");
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let cprof: Option<String> = row.get("customer_profile_id");
@@ -208,9 +256,24 @@ async fn customer_login(
         cprof.clone(),
         None,
     )?;
+    let biometric_token = if face_enabled {
+        issue_jwt(
+            &state.jwt_secret,
+            24 * 30,
+            &id,
+            &role,
+            &ui_lang,
+            cprof.clone(),
+            None,
+        )
+        .ok()
+    } else {
+        None
+    };
 
     Ok(api_ok(LoginResponse {
         token,
+        biometric_token,
         account: AccountDto {
             id,
             role,
@@ -241,6 +304,17 @@ async fn driver_login(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
+    let rate_key = format!("drv_login:{}", ident.to_lowercase());
+    if !state
+        .rate_limiter
+        .check_and_increment(&rate_key, 10, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E01",
+            "Too many failed login attempts. Please wait 60 seconds.",
+        ));
+    }
+
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
@@ -261,9 +335,17 @@ async fn driver_login(
         return Err(ApiError::unauthorized("MSG-AUTH-E01"));
     }
 
+    let id: String = row.get("id");
     let face_enabled = row.get::<i64, _>("face_id_enabled") != 0;
     if req.use_face_id {
-        if !face_enabled {
+        let bio_tok = req
+            .biometric_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E01"))?;
+        let bio_claims = verify_jwt(&state.jwt_secret, bio_tok)
+            .map_err(|_| ApiError::unauthorized("MSG-AUTH-E01"))?;
+        if !face_enabled || bio_claims.sub != id {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     } else {
@@ -273,8 +355,8 @@ async fn driver_login(
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     }
+    state.rate_limiter.clear(&rate_key);
 
-    let id: String = row.get("id");
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let driver_id: String = row.get("driver_id");
@@ -287,9 +369,24 @@ async fn driver_login(
         None,
         Some(driver_id.clone()),
     )?;
+    let biometric_token = if face_enabled {
+        issue_jwt(
+            &state.jwt_secret,
+            24 * 30,
+            &id,
+            &role,
+            &ui_lang,
+            None,
+            Some(driver_id.clone()),
+        )
+        .ok()
+    } else {
+        None
+    };
 
     Ok(api_ok(LoginResponse {
         token,
+        biometric_token,
         account: AccountDto {
             id,
             role,
@@ -470,6 +567,17 @@ async fn request_otp(
     Json(req): Json<OtpRequestPayload>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let email = normalize_email(&req.email)?;
+    let otp_rate_key = format!("otp_req:{}", email);
+    if !state
+        .rate_limiter
+        .check_and_increment(&otp_rate_key, 8, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E04",
+            "Too many OTP requests. Please wait 60 seconds.",
+        ));
+    }
+
     let purpose = match req.purpose.as_deref() {
         Some("CHANGE_PW") => "CHANGE_PW",
         _ => "RESET_PW",
@@ -569,14 +677,28 @@ async fn request_otp(
     )
     .await?;
 
+    // Security: Never expose OTP in HTTP responses when real SMTP delivery is enabled
+    // unless NORI_EXPOSE_DEV_OTP=true is explicitly set for local automated QA.
+    let smtp_cfg = load_smtp_settings(&state.db).await?;
+    let expose_dev_otp = std::env::var("NORI_EXPOSE_DEV_OTP")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false)
+        || !smtp_cfg.enabled
+        || smtp_cfg.smtp_host.trim().is_empty();
+    let preview_val = if expose_dev_otp {
+        serde_json::Value::String(otp_code)
+    } else {
+        serde_json::Value::Null
+    };
+
     Ok(api_ok_msg(
         "MSG-AUTH-S03",
         serde_json::json!({
             "email": email,
             "expires_in_minutes": expire_mins,
             "cooldown_seconds": cooldown_secs,
-            "dev_otp_preview": otp_code,
-            "otp_preview": otp_code
+            "dev_otp_preview": preview_val,
+            "otp_preview": preview_val
         }),
     ))
 }
@@ -618,52 +740,55 @@ async fn reset_password_with_otp(
     .await?;
 
     let now_str = Utc::now().to_rfc3339();
-    if let Some(otp_row) = otp_opt {
-        let otp_id: String = otp_row.get("id");
-        let is_inv: i64 = otp_row.get("is_invalidated");
-        let attempts: i64 = otp_row.get("attempt_count");
-        let expires_at_str: String = otp_row.get("expires_at");
-        let expected_code: String = otp_row.get("otp_code");
+    let Some(otp_row) = otp_opt else {
+        return Err(ApiError::bad_request("MSG-AUTH-E04"));
+    };
 
-        if is_inv != 0 || attempts >= 5 {
+    let otp_id: String = otp_row.get("id");
+    let is_inv: i64 = otp_row.get("is_invalidated");
+    let attempts: i64 = otp_row.get("attempt_count");
+    let expires_at_str: String = otp_row.get("expires_at");
+    let expected_code: String = otp_row.get("otp_code");
+
+    if is_inv != 0 || attempts >= 5 {
+        return Err(ApiError::bad_request("MSG-AUTH-E04"));
+    }
+
+    if let Ok(exp_dt) = chrono::DateTime::parse_from_rfc3339(&expires_at_str) {
+        if Utc::now() > exp_dt.with_timezone(&Utc) {
+            crate::db::query("UPDATE otp_verifications SET is_invalidated = 1 WHERE id = ?")
+                .bind(&otp_id)
+                .execute(&state.db)
+                .await?;
             return Err(ApiError::bad_request("MSG-AUTH-E04"));
         }
+    }
 
-        if let Ok(exp_dt) = chrono::DateTime::parse_from_rfc3339(&expires_at_str) {
-            if Utc::now() > exp_dt.with_timezone(&Utc) {
-                crate::db::query("UPDATE otp_verifications SET is_invalidated = 1 WHERE id = ?")
-                    .bind(&otp_id)
-                    .execute(&state.db)
-                    .await?;
-                return Err(ApiError::bad_request("MSG-AUTH-E04"));
-            }
-        }
+    if !constant_time_eq_otp(req.otp_code.trim(), &expected_code) {
+        crate::db::query(
+            "UPDATE otp_verifications
+             SET attempt_count = attempt_count + 1,
+                 is_invalidated = CASE WHEN attempt_count + 1 >= 5 THEN 1 ELSE is_invalidated END
+             WHERE id = ?",
+        )
+        .bind(&otp_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::bad_request("MSG-AUTH-E04"));
+    }
 
-        if req.otp_code.trim() != expected_code {
-            let new_attempts = attempts + 1;
-            let inv_flag = if new_attempts >= 5 { 1 } else { 0 };
-            crate::db::query(
-                "UPDATE otp_verifications SET attempt_count = ?, is_invalidated = ? WHERE id = ?",
-            )
-            .bind(new_attempts)
-            .bind(inv_flag)
-            .bind(&otp_id)
-            .execute(&state.db)
-            .await?;
-            return Err(ApiError::bad_request("MSG-AUTH-E04"));
-        }
-
-        crate::db::query("UPDATE otp_verifications SET consumed_at = ? WHERE id = ?")
-            .bind(&now_str)
-            .bind(&otp_id)
-            .execute(&state.db)
-            .await?;
-    } else {
-        // Prototype direct demo OTP fallback when user has not triggered /otp/request yet
-        let clean = req.otp_code.trim();
-        if clean != "682419" && clean != "123456" {
-            return Err(ApiError::bad_request("MSG-AUTH-E04"));
-        }
+    let consumed = crate::db::query(
+        "UPDATE otp_verifications
+         SET consumed_at = ?
+         WHERE id = ? AND consumed_at IS NULL AND is_invalidated = 0 AND attempt_count < 5",
+    )
+    .bind(&now_str)
+    .bind(&otp_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if consumed == 0 {
+        return Err(ApiError::bad_request("MSG-AUTH-E04"));
     }
 
     let new_hash = hash_password(&req.new_password)?;

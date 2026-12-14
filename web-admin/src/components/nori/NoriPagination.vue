@@ -8,10 +8,9 @@
         :value="pageSize"
         @change="onSizeChange"
       >
-        <option :value="10">{{ bi('10 / trang', '10件 / ページ', '10 / page') }}</option>
-        <option :value="20">{{ bi('20 / trang', '20件 / ページ', '20 / page') }}</option>
-        <option :value="50">{{ bi('50 / trang', '50件 / ページ', '50 / page') }}</option>
-        <option :value="100">{{ bi('100 / trang', '100件 / ページ', '100 / page') }}</option>
+        <option v-for="opt in sizeOptions" :key="opt" :value="opt">
+          {{ bi(`${opt} / trang`, `${opt}件 / ページ`, `${opt} / page`) }}
+        </option>
       </select>
       <span class="nr-pager-info">{{ infoText }}</span>
     </div>
@@ -72,6 +71,16 @@ const emit = defineEmits<{
 }>()
 
 const { bi } = useNori()
+
+const sizeOptions = computed<number[]>(() => {
+  const base = [10, 20, 50, 100]
+  const cur = Number(props.pageSize)
+  if (cur > 0 && !base.includes(cur)) {
+    base.push(cur)
+    base.sort((a, b) => a - b)
+  }
+  return base
+})
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.total / Math.max(1, props.pageSize))))
 

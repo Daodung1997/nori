@@ -209,7 +209,7 @@
                 <span v-else class="muted text-xs">—</span>
               </td>
 
-              <td class="min-w-[220px] max-w-[300px]">
+              <td class="min-w-[220px] max-w-[440px]">
                 <div class="text-[12.5px] line-clamp-2">{{ tri(v, 'release_notes') || '—' }}</div>
                 <div class="muted text-[11px] mt-0.5">{{ v.released_by }} · {{ v.released_at.slice(0, 16) }}</div>
               </td>

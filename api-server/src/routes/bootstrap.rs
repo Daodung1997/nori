@@ -668,18 +668,27 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }))
 }
 
-/// GET /api/v1/bootstrap — Unified live relational snapshot for Web Admin, Customer App & Driver App
+/// GET /api/v1/bootstrap — Unified live relational snapshot (Requires valid authenticated session)
 async fn get_bootstrap_snapshot(
     State(state): State<AppState>,
+    _auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     let snap = build_full_snapshot(&state).await?;
     Ok(api_ok(snap))
 }
 
-/// POST /api/v1/demo/reset — Resets & reseeds relational DB to NORI v0.2 initial state
+/// POST /api/v1/demo/reset — Resets & reseeds relational DB (Strictly R01 Admin only)
 async fn post_demo_reset(
     State(state): State<AppState>,
+    auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    if std::env::var("NORI_DISABLE_DEMO_RESET")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false)
+    {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
     reset_and_reseed(&state.db).await?;
     let _ = state.ws_tx.send(WsEvent::DatabaseReset {
         today: state.demo_today.clone(),
@@ -838,12 +847,20 @@ async fn post_validate_unique(
     })))
 }
 
-/// PUT /api/v1/sync/{collection} — Persists frontend reactive store collection updates into SQLite
+/// PUT /api/v1/sync/{collection} — Persists frontend reactive store collection updates (Authenticated & RBAC-enforced)
 async fn put_sync_collection(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(collection): Path<String>,
     Json(items): Json<Value>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    // Master / privilege-bearing collections are strictly restricted to R01 Admins
+    if matches!(
+        collection.as_str(),
+        "branches" | "vehicles" | "drivers" | "customerProfiles" | "users" | "customers" | "notifReadIds"
+    ) {
+        auth.require_admin()?;
+    }
     let br_rows = crate::db::query("SELECT id, code FROM branches")
         .fetch_all(&state.db)
         .await?;
@@ -1909,6 +1926,32 @@ async fn delete_account(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
+    // Security: Prevent self-deletion and prevent locking out the last active R01 Admin
+    if id == auth.0.sub {
+        return Err(ApiError::bad_request_detail(
+            "MSG-AUTH-E99",
+            "Cannot delete your own currently active administrator account.",
+        ));
+    }
+    let target_role: Option<String> =
+        crate::db::query_scalar("SELECT role FROM accounts WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    if target_role.as_deref() == Some("R01") {
+        let active_admins: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM accounts WHERE role = 'R01' AND status = 'ACTIVE' AND id != ?",
+        )
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+        if active_admins < 1 {
+            return Err(ApiError::bad_request_detail(
+                "MSG-AUTH-E99",
+                "Cannot delete the last active system administrator.",
+            ));
+        }
+    }
     crate::db::query("UPDATE bookings SET requester_account_id = NULL WHERE requester_account_id = ?")
         .bind(&id)
         .execute(&state.db)

@@ -69,8 +69,9 @@
           type="submit"
           class="btn btn-primary btn-lg btn-block"
           data-testid="btn_send_reset_otp"
+          :disabled="sendingOtp"
         >
-          {{ bi('Gửi mã xác thực', '認証コードを送信', 'Send Verification Code') }}
+          {{ sendingOtp ? bi('⏳ Đang gửi mã OTP...', '⏳ 認証コード送信中...', '⏳ Sending OTP...') : bi('Gửi mã xác thực', '認証コードを送信', 'Send Verification Code') }}
         </button>
       </form>
 
@@ -104,6 +105,7 @@ const { bi, lang, setLang, msgText, toast, requestOtpApi } = useNori()
 
 const email = ref('')
 const alertMsg = ref('')
+const sendingOtp = ref(false)
 
 const { touch, err, validateAll } = useFormValidation<'email'>(() => {
   const clean = email.value.trim()
@@ -127,10 +129,13 @@ function onLangSelect(e: Event) {
 }
 
 async function onSubmit() {
+  if (sendingOtp.value) return
   alertMsg.value = ''
   if (!validateAll()) return
   const clean = email.value.trim()
+  sendingOtp.value = true
   const res = await requestOtpApi(clean, 'RESET_PW')
+  sendingOtp.value = false
   if (!res.ok) {
     alertMsg.value = res.errorMsg || msgText('MSG-AUTH-E01')
     return

@@ -183,8 +183,16 @@ async fn hydrate_contract(
 
 async fn list_contracts(
     State(state): State<AppState>,
+    auth: AuthUser,
     Query(q): Query<ContractListQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let scoped_cprof = if auth.0.role == "R01" {
+        String::new()
+    } else if matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") {
+        auth.0.customer_profile_id.clone().unwrap_or_else(|| "__NONE__".to_string())
+    } else {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    };
     let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
     });
@@ -208,7 +216,8 @@ async fn list_contracts(
         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
         LEFT JOIN accounts da ON da.id = dp.account_id
         LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
-        WHERE (? = '' OR c.profile_type = ?)
+        WHERE (? = '' OR ct.customer_profile_id = ?)
+          AND (? = '' OR c.profile_type = ?)
           AND (? = '' OR UPPER(ct.rental_model) = ?)
           AND (
               ? = ''
@@ -229,6 +238,8 @@ async fn list_contracts(
     ";
 
     let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&scoped_cprof)
+        .bind(&scoped_cprof)
         .bind(&ptype_filter)
         .bind(&ptype_filter)
         .bind(&model_filter)
@@ -266,6 +277,8 @@ async fn list_contracts(
          LIMIT ? OFFSET ?",
         where_sql
     ))
+    .bind(&scoped_cprof)
+    .bind(&scoped_cprof)
     .bind(&ptype_filter)
     .bind(&ptype_filter)
     .bind(&model_filter)
@@ -306,6 +319,7 @@ async fn list_contracts(
 
 async fn get_contract(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<ContractDto>>, ApiError> {
     let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
@@ -328,6 +342,13 @@ async fn get_contract(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+
+    if auth.0.role != "R01" {
+        let row_cprof: String = r.get("customer_profile_id");
+        if auth.0.customer_profile_id.as_deref() != Some(row_cprof.as_str()) {
+            return Err(ApiError::forbidden("MSG-AUTH-E99"));
+        }
+    }
 
     Ok(api_ok(hydrate_contract(&state, r, today).await?))
 }

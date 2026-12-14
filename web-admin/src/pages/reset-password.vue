@@ -56,10 +56,11 @@
             <button
               type="button"
               data-testid="lnk_resend_otp"
-              class="text-xs font-bold text-[var(--nr-primary)] bg-transparent border-none cursor-pointer p-0"
+              class="text-xs font-bold text-[var(--nr-primary)] bg-transparent border-none cursor-pointer p-0 disabled:opacity-50"
+              :disabled="resendingOtp"
               @click="resendOtp"
             >
-              {{ bi('Gửi lại', '再送', 'Resend') }}
+              {{ resendingOtp ? '...' : bi('Gửi lại', '再送', 'Resend') }}
             </button>
             <NuxtLink
               :to="targetEmail ? `/forgot-password?email=${encodeURIComponent(targetEmail)}` : '/forgot-password'"
@@ -75,6 +76,7 @@
           <div class="flex items-center justify-between">
             <label class="req">{{ bi('Mã xác thực (6 số)', '認証コード（6桁）', 'Verification Code (6 digits)') }}</label>
             <button
+              v-if="demoOtpCode"
               type="button"
               class="text-[11px] font-bold text-[var(--nr-primary)] bg-transparent border-none cursor-pointer"
               @click="fillDemoOtp"
@@ -200,7 +202,7 @@ const router = useRouter()
 const { bi, lang, setLang, isValidPassword, msgText, toast, requestOtpApi, resetPasswordApi } = useNori()
 
 const targetEmail = ref('')
-const demoOtpCode = ref('682419')
+const demoOtpCode = ref('')
 const otp = ref('')
 const newPw = ref('')
 const confirmPw = ref('')
@@ -209,6 +211,7 @@ const showCfm = ref(false)
 const alertText = ref('')
 const alertClass = ref<'info' | 'error'>('info')
 const done = ref(false)
+const resendingOtp = ref(false)
 
 const ruleLen = computed(() => newPw.value.length >= 8 && newPw.value.length <= 64)
 const ruleAlpha = computed(() => /[A-Za-z]/.test(newPw.value))
@@ -273,12 +276,21 @@ function onLangSelect(e: Event) {
 }
 
 async function resendOtp() {
+  if (resendingOtp.value) return
   if (!targetEmail.value) {
     await router.push('/forgot-password')
     return
   }
+  resendingOtp.value = true
   const res = await requestOtpApi(targetEmail.value, 'RESET_PW')
-  if (res.ok && res.otpPreview) {
+  resendingOtp.value = false
+  if (!res.ok) {
+    alertClass.value = 'error'
+    alertText.value = res.errorMsg || msgText('MSG-AUTH-E04')
+    toast(res.errorMsg || 'MSG-AUTH-E04', 'Error')
+    return
+  }
+  if (res.otpPreview) {
     demoOtpCode.value = res.otpPreview
   }
   alertClass.value = 'info'

@@ -32,6 +32,7 @@ class NoriCustomerApiClient {
   final String _configuredBaseUrl;
   String? _resolvedBaseUrl;
   String? authToken;
+  String? biometricToken;
   String? lastOtpPreview;
   bool isOnline = false;
 
@@ -114,6 +115,7 @@ class NoriCustomerApiClient {
   }
 
   Future<CustomerDataSnapshot?> fetchBootstrapSnapshot() async {
+    if (authToken == null || authToken!.isEmpty) return null;
     final res = await requestJson('/bootstrap');
     if (res.ok && res.data != null) {
       return CustomerDataSnapshot.fromBootstrapJson(res.data!);
@@ -142,12 +144,17 @@ class NoriCustomerApiClient {
         'identifier': identifier,
         'password': ?password,
         'use_face_id': useFaceId,
+        if (useFaceId && biometricToken != null) 'biometric_token': biometricToken,
       },
     );
     if (res.ok && res.data != null) {
       final tok = res.data!['token']?.toString();
       if (tok != null && tok.isNotEmpty) {
         authToken = tok;
+      }
+      final bio = res.data!['biometric_token']?.toString();
+      if (bio != null && bio.isNotEmpty) {
+        biometricToken = bio;
       }
     }
     return res;
@@ -420,8 +427,10 @@ class NoriCustomerApiClient {
 
   void connectRealtimeWs(void Function() onExternalChange) {
     if (isTestEnv || _disposed || _ws != null) return;
+    final tok = authToken;
+    if (tok == null || tok.isEmpty) return;
     final wsUrl =
-        '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat';
+        '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat?token=${Uri.encodeQueryComponent(tok)}';
     transportConnectWs(
       wsUrl,
       timeout: const Duration(milliseconds: 2500),

@@ -1108,24 +1108,33 @@ async fn download_release_file(
 
     let lower = safe_name.to_lowercase();
     if lower.ends_with(".plist") {
-        if let Some(host) = req_headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-            let proto = req_headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or(if host.starts_with("localhost") || host.starts_with("127.") {
-                    "http"
-                } else {
-                    "https"
-                });
-            if let Ok(mut xml) = String::from_utf8(bytes.clone()) {
-                let target_prefix = format!("<string>{}://{}/releases/", proto, host);
-                if xml.contains("<string>/releases/") {
-                    xml = xml.replace("<string>/releases/", &target_prefix);
+        if let Some(raw_host) = req_headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            // Security: Validate Host header strictly against [A-Za-z0-9.-:] to prevent XML/Host Header Injection
+            let host_valid = !raw_host.is_empty()
+                && raw_host.len() <= 253
+                && raw_host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+            if host_valid {
+                let proto = match req_headers
+                    .get("x-forwarded-proto")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    Some("http") => "http",
+                    Some("https") => "https",
+                    _ if raw_host.starts_with("localhost") || raw_host.starts_with("127.") => "http",
+                    _ => "https",
+                };
+                if let Ok(mut xml) = String::from_utf8(bytes.clone()) {
+                    let target_prefix = format!("<string>{}://{}/releases/", proto, raw_host);
+                    if xml.contains("<string>/releases/") {
+                        xml = xml.replace("<string>/releases/", &target_prefix);
+                    }
+                    if xml.contains("<string>http://localhost:8088/releases/") {
+                        xml = xml.replace("<string>http://localhost:8088/releases/", &target_prefix);
+                    }
+                    bytes = xml.into_bytes();
                 }
-                if xml.contains("<string>http://localhost:8088/releases/") {
-                    xml = xml.replace("<string>http://localhost:8088/releases/", &target_prefix);
-                }
-                bytes = xml.into_bytes();
             }
         }
     }

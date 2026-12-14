@@ -369,10 +369,17 @@ class CustomerStore extends ChangeNotifier {
   void loginWithFaceId() {
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(
-        _api.loginCustomer(
-          identifier: _currentUser.phone,
-          useFaceId: true,
-        ),
+        _api
+            .loginCustomer(
+              identifier: _currentUser.phone,
+              useFaceId: true,
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
+          }
+        }),
       );
     }
     emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
@@ -459,10 +466,17 @@ class CustomerStore extends ChangeNotifier {
     }
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(
-        _api.loginCustomer(
-          identifier: ident,
-          password: pw,
-        ),
+        _api
+            .loginCustomer(
+              identifier: ident,
+              password: pw,
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
+          }
+        }),
       );
     }
     _currentScreen = CustomerScreenId.scrCus005;

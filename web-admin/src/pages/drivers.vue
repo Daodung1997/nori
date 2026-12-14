@@ -367,8 +367,8 @@
           <button type="button" class="btn" data-testid="btn_drv_cancel" @click="drvModalOpen = false">
             {{ bi('Đóng', '閉じる', 'Close') }}
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_drv_save" @click="saveDrv">
-            {{ bi('💾 Lưu hồ sơ Tài xế', '💾 運転手を保存', '💾 Save Driver') }}
+          <button type="button" class="btn btn-primary" data-testid="btn_drv_save" :disabled="savingDrv" @click="saveDrv">
+            {{ savingDrv ? '⏳ ...' : bi('💾 Lưu hồ sơ Tài xế', '💾 運転手を保存', '💾 Save Driver') }}
           </button>
         </div>
       </div>
@@ -804,13 +804,17 @@ async function openDrv(id: string | null): Promise<void> {
   drvModalOpen.value = true
 }
 
+const savingDrv = ref(false)
+
 async function saveDrv(): Promise<void> {
+  if (savingDrv.value) return
   if (!validateAll()) return
   const name = drvForm.name.trim()
   const phone = drvForm.phone.trim()
   const email = drvForm.email.trim()
   const pw = drvForm.password
   const langs = drvForm.langs.length ? [...drvForm.langs] : ['VI']
+  savingDrv.value = true
   try {
     markLocalSyncActivity()
     const path = curDrvId.value ? `/drivers/${encodeURIComponent(curDrvId.value)}` : '/drivers'
@@ -838,6 +842,8 @@ async function saveDrv(): Promise<void> {
     toast('MSG-WEB-S10', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDrv.value = false
   }
 }
 
@@ -854,6 +860,8 @@ async function deleteDrv(id: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDrv.value = false
   }
 }
 
@@ -937,6 +945,8 @@ async function addLeave(): Promise<void> {
     toast('MSG-WEB-S07', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDrv.value = false
   }
 }
 
@@ -956,6 +966,8 @@ async function deleteLeave(lvId: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDrv.value = false
   }
 }
 </script>

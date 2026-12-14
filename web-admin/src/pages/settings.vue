@@ -1,5 +1,5 @@
 <template>
-  <main class="nr-page !max-w-[760px]">
+  <main class="nr-page !max-w-[960px]">
     <div class="page-head">
       <div>
         <h1 data-testid="lbl_setting_title">
@@ -57,8 +57,14 @@
             @input="touch('accountEmail')"
             @blur="touch('accountEmail')"
           >
-          <button type="button" class="btn btn-teal w-full sm:w-auto" data-testid="btn_send_pw_otp" @click="sendOtp">
-            {{ bi('📧 Gửi mã xác thực', '📧 認証コードを送信', '📧 Send Code') }}
+          <button
+            type="button"
+            class="btn btn-teal w-full sm:w-auto"
+            data-testid="btn_send_pw_otp"
+            :disabled="sendingOtp"
+            @click="sendOtp"
+          >
+            {{ sendingOtp ? bi('⏳ Đang gửi...', '⏳ 送信中...', '⏳ Sending...') : bi('📧 Gửi mã xác thực', '📧 認証コードを送信', '📧 Send Code') }}
           </button>
         </div>
         <div v-if="err('accountEmail')" class="field-error">{{ err('accountEmail') }}</div>
@@ -138,6 +144,7 @@ const accountEmail = ref('')
 const otpCode = ref('')
 const newPassword = ref('')
 const otpHintText = ref('')
+const sendingOtp = ref(false)
 
 const currentAdminName = computed(() => authAccount.value?.full_name || 'Admin NORI')
 const currentAdminCode = computed(() => authAccount.value?.login_id || 'ADMIN-01')
@@ -189,10 +196,13 @@ function onLangChange(e: Event): void {
 }
 
 async function sendOtp(): Promise<void> {
+  if (sendingOtp.value) return
   touch('accountEmail')
   const email = accountEmail.value.trim()
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return
+  sendingOtp.value = true
   const res = await requestOtpApi(email, 'CHANGE_PW')
+  sendingOtp.value = false
   if (!res.ok) {
     toast(res.errorMsg || 'MSG-AUTH-E01', 'Error')
     return
