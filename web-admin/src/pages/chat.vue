@@ -8,11 +8,14 @@
       </div>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4 items-stretch min-h-[620px]">
+    <div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4 items-stretch lg:min-h-[620px]">
       <!-- Left Column: Room List -->
-      <div class="card flex flex-col overflow-hidden">
+      <div
+        class="card flex-col overflow-hidden min-h-[480px] lg:min-h-[620px]"
+        :class="mobileShowThread ? 'hidden lg:flex' : 'flex'"
+      >
         <div class="p-3 border-b border-[var(--nr-border)] flex flex-col gap-2">
-          <div class="seg !grid grid-cols-4 text-[11.5px]" data-testid="tab_admin_chat_filter">
+          <div class="seg !grid grid-cols-2 sm:grid-cols-4 text-[11.5px]" data-testid="tab_admin_chat_filter">
             <button type="button" :class="{ active: curFilter === 'all' }" @click="setFilter('all')">
               {{ bi('Tất cả', 'すべて', 'All') }}
             </button>
@@ -61,23 +64,37 @@
       </div>
 
       <!-- Right Column: Active Conversation -->
-      <div class="card flex flex-col overflow-hidden">
-        <div class="px-4 py-3.5 border-b border-[var(--nr-border)] flex items-center justify-between gap-2.5 bg-[#F8FAFC]">
-          <div v-if="activeRoom" data-testid="lbl_admin_chat_head">
-            <div class="flex items-center gap-2 flex-wrap">
-              <span v-if="normRoomType(activeRoom.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Nhóm chuyến đi', '運行グループ', 'Trip Group') }}</span>
-              <span v-else-if="normRoomType(activeRoom.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Khách hàng', '顧客', 'Customer') }}</span>
-              <span v-else class="badge teal">🚘 {{ bi('Tài xế', '運転手', 'Driver') }}</span>
-              <b class="text-[15px]">{{ tri(activeRoom, 'title') || activeRoom.perspective_title }}</b>
+      <div
+        class="card flex-col overflow-hidden min-h-[500px] lg:min-h-[620px]"
+        :class="mobileShowThread ? 'flex' : 'hidden lg:flex'"
+      >
+        <div class="px-3 sm:px-4 py-3 border-b border-[var(--nr-border)] flex items-center justify-between gap-2 flex-wrap bg-[#F8FAFC]">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              class="btn btn-sm lg:!hidden shrink-0"
+              data-testid="btn_chat_back_rooms"
+              @click="mobileShowThread = false"
+            >
+              ← {{ bi('Phòng chat', '一覧', 'Rooms') }}
+            </button>
+            <div v-if="activeRoom" class="min-w-0" data-testid="lbl_admin_chat_head">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span v-if="normRoomType(activeRoom.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Nhóm chuyến đi', '運行グループ', 'Trip Group') }}</span>
+                <span v-else-if="normRoomType(activeRoom.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Khách hàng', '顧客', 'Customer') }}</span>
+                <span v-else class="badge teal">🚘 {{ bi('Tài xế', '運転手', 'Driver') }}</span>
+                <b class="text-[14px] sm:text-[15px] truncate">{{ tri(activeRoom, 'title') || activeRoom.perspective_title }}</b>
+              </div>
+              <div class="muted text-xs mt-0.5 truncate">{{ tri(activeRoom, 'sub') }}</div>
             </div>
-            <div class="muted text-xs mt-0.5">{{ tri(activeRoom, 'sub') }}</div>
           </div>
-          <NuxtLink class="btn btn-sm" to="/dispatch">
-            {{ bi('📅 Mở Lịch điều phối', '📅 配車表を開く', '📅 Dispatch Board') }}
+          <NuxtLink class="btn btn-sm shrink-0" to="/dispatch" :title="bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board')">
+            <span>📅</span>
+            <span class="hidden sm:inline">{{ bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board') }}</span>
           </NuxtLink>
         </div>
 
-        <div ref="msgListRef" class="chat-list flex-1 overflow-y-auto !p-4 min-h-[340px] max-h-[460px]" data-testid="lst_admin_chat_msgs">
+        <div ref="msgListRef" class="chat-list flex-1 overflow-y-auto !p-3 sm:!p-4 min-h-[300px] max-h-[52dvh] lg:max-h-[460px]" data-testid="lst_admin_chat_msgs">
           <div
             v-for="m in activeMessages"
             :key="m.id"
@@ -100,7 +117,7 @@
         </div>
 
         <!-- Quick Replies -->
-        <div class="px-4 pt-2 pb-1 border-t border-[var(--nr-border)] flex gap-1.5 flex-wrap" data-testid="bar_admin_quick">
+        <div class="px-3 sm:px-4 pt-2 pb-1 border-t border-[var(--nr-border)] flex gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-testid="bar_admin_quick">
           <button
             v-for="q in quickReplies"
             :key="q"
@@ -181,6 +198,7 @@ const curFilter = ref<'all' | ChatRoomType>('all')
 const searchKw = ref('')
 const curRoomId = ref('')
 const draftText = ref('')
+const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -308,6 +326,7 @@ function onSearchInput(): void {
 
 function selectRoom(roomId: string): void {
   curRoomId.value = roomId
+  mobileShowThread.value = true
   void loadRoomMessages(roomId)
 }
 

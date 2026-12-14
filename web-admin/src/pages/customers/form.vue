@@ -244,11 +244,11 @@
         </div>
       </div>
 
-      <div class="flex justify-end gap-2.5 mt-4 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg" data-testid="btn_cancel_profile" :to="backUrl">
+      <div class="flex flex-wrap justify-end gap-2.5 mt-4 pt-3 border-t border-[var(--nr-border)]">
+        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_profile" :to="backUrl">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_profile" @click="saveProfile">
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_profile" @click="saveProfile">
           {{ bi('💾 Lưu thông tin Khách hàng', '💾 顧客情報を保存', '💾 Save Customer Profile') }}
         </button>
       </div>

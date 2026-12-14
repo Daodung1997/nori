@@ -245,11 +245,11 @@
         </div>
       </div>
 
-      <div class="flex justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg" :to="backUrl">
+      <div class="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
+        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" :to="backUrl">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_contract" @click="saveContract">
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_contract" @click="saveContract">
           {{ bi('💾 Lưu Hợp đồng', '💾 契約を保存', '💾 Save Contract') }}
         </button>
       </div>

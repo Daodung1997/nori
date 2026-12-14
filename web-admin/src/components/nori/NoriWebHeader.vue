@@ -1,11 +1,37 @@
 <template>
   <header ref="headerRef" class="nr-web-header">
     <div class="nr-web-header-inner">
-      <NuxtLink class="nr-logo" to="/dispatch">
+      <!-- Hamburger Menu Trigger (Tablet & Mobile < 1180px) -->
+      <button
+        type="button"
+        class="nr-burger-btn"
+        data-testid="btn_mobile_menu"
+        :aria-expanded="mobileMenuOpen"
+        :aria-label="bi('Mở menu điều hướng', 'メニューを開く', 'Toggle navigation menu')"
+        @click.stop="toggleMobileMenu"
+      >
+        <svg v-if="!mobileMenuOpen" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+          <line x1="3" y1="18" x2="21" y2="18" />
+        </svg>
+        <svg v-else width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+
+      <NuxtLink class="nr-logo" to="/dispatch" @click="closeAll">
         <span class="nr-logo-mark">N</span>
         <span>NORI</span>
       </NuxtLink>
 
+      <!-- Active Section Pill on Mobile/Tablet -->
+      <span class="nr-mobile-section-pill">
+        {{ currentSectionLabel }}
+      </span>
+
+      <!-- Desktop Inline Navigation (>= 1180px) -->
       <nav class="nr-web-nav">
         <NuxtLink to="/dispatch" :class="{ active: activeSection === 'dispatch' }">
           <span>{{ bi('📅 Điều phối', '📅 配車・30日表', '📅 Dispatch') }}</span>
@@ -89,9 +115,19 @@
           <div v-if="notifOpen" class="nr-notif-panel" @click.stop>
             <div class="nr-notif-head">
               <span>{{ bi('Thông báo', 'お知らせ', 'Notifications') }}</span>
-              <span class="badge" :class="unreadCount > 0 ? 'danger' : 'info'">
-                {{ unreadCount > 0 ? bi(`${unreadCount} chưa đọc`, `未読 ${unreadCount}件`, `${unreadCount} unread`) : bi('Đã đọc hết', 'すべて既読', 'All read') }}
-              </span>
+              <div class="flex items-center gap-1.5">
+                <span class="badge" :class="unreadCount > 0 ? 'danger' : 'info'">
+                  {{ unreadCount > 0 ? bi(`${unreadCount} chưa đọc`, `未読 ${unreadCount}件`, `${unreadCount} unread`) : bi('Đã đọc hết', 'すべて既読', 'All read') }}
+                </span>
+                <button
+                  type="button"
+                  class="sm:hidden w-6 h-6 rounded-md border border-[#CBD5E1] bg-white text-[#475569] text-xs font-bold grid place-items-center cursor-pointer"
+                  aria-label="Close notifications"
+                  @click="notifOpen = false"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
             <div class="nr-notif-tabs">
               <button type="button" class="nr-notif-tab" :class="{ active: notifTab === 'all' }" @click="setNotifTab('all')">
@@ -151,7 +187,7 @@
 
         <NuxtLink
           :to="settingsLink"
-          class="btn btn-sm"
+          class="btn btn-sm nr-header-action-desktop"
           :class="activeSection === 'settings' ? '!bg-white !text-[#1E3A8A] !border-white/30' : '!bg-white/16 !text-white !border-white/30'"
         >
           {{ bi('⚙️ Ngôn ngữ & MK', '⚙️ 言語・設定', '⚙️ Language & PW') }}
@@ -159,22 +195,136 @@
 
         <button
           type="button"
-          class="btn btn-sm !bg-transparent !border-white/45 !text-white"
+          class="btn btn-sm !bg-transparent !border-white/45 !text-white nr-header-action-desktop"
           @click="onLogout"
         >
           {{ bi('Đăng xuất', 'ログアウト', 'Sign Out') }}
         </button>
       </div>
     </div>
+
+    <!-- Mobile & Tablet Slide-Over Navigation Drawer (< 1180px) -->
+    <div
+      v-if="mobileMenuOpen"
+      class="nr-drawer-backdrop"
+      data-testid="dlg_mobile_drawer"
+      @click.self="closeAll"
+    >
+      <aside class="nr-drawer" role="dialog" aria-modal="true" @click.stop>
+        <div class="nr-drawer-head">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="nr-logo-mark">N</span>
+            <div class="min-w-0">
+              <div class="font-extrabold text-[15px] text-white leading-tight">
+                NORI Web Admin
+              </div>
+              <div class="text-[11.5px] text-blue-100 truncate">
+                {{ adminDisplayName }}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="nr-drawer-close"
+            aria-label="Close navigation"
+            @click="closeAll"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="nr-drawer-body">
+          <div class="nr-drawer-group">
+            <div class="nr-drawer-group-title">
+              {{ bi('Điều hành & Vận tải', '配車・運行オペレーション', 'Dispatch & Operations') }}
+            </div>
+            <NuxtLink to="/dispatch" class="nr-drawer-link" :class="{ active: activeSection === 'dispatch' }" @click="closeAll">
+              <span>📅</span>
+              <span>{{ bi('Điều phối Lịch chạy', '配車・30日表', 'Dispatch Schedule') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/vehicles" class="nr-drawer-link" :class="{ active: activeSection === 'vehicles' }" @click="closeAll">
+              <span>🚘</span>
+              <span>{{ bi('Quản lý Xe', '車両管理', 'Vehicle Management') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/drivers" class="nr-drawer-link" :class="{ active: activeSection === 'drivers' }" @click="closeAll">
+              <span>👤</span>
+              <span>{{ bi('Quản lý Tài xế', '運転手管理', 'Driver Management') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/mileage" class="nr-drawer-link" :class="{ active: activeSection === 'mileage' }" @click="closeAll">
+              <span>📏</span>
+              <span>{{ bi('Đối soát Km GPS', '距離精算', 'Excess Km Settlement') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/chat" class="nr-drawer-link" :class="{ active: activeSection === 'chat' }" @click="closeAll">
+              <span>💬</span>
+              <span>{{ bi('Trung tâm Tin nhắn', 'チャット', 'Message Center') }}</span>
+            </NuxtLink>
+          </div>
+
+          <div class="nr-drawer-group">
+            <div class="nr-drawer-group-title">
+              {{ bi('Khách hàng & Hợp đồng', '顧客・契約管理', 'Customers & Contracts') }}
+            </div>
+            <NuxtLink to="/customers" class="nr-drawer-link" :class="{ active: activeSection === 'customers' }" @click="closeAll">
+              <span>🏢</span>
+              <span>{{ bi('Quản lý Khách hàng', '顧客管理', 'Customer Management') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/contracts" class="nr-drawer-link" :class="{ active: activeSection === 'contracts' }" @click="closeAll">
+              <span>📄</span>
+              <span>{{ bi('Quản lý Hợp đồng', '契約管理', 'Contract Management') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/customer-accounts" class="nr-drawer-link" :class="{ active: activeSection === 'customer-accounts' }" @click="closeAll">
+              <span>🪪</span>
+              <span>{{ bi('Tài khoản Khách hàng', '顧客アカウント管理', 'Customer Accounts') }}</span>
+            </NuxtLink>
+          </div>
+
+          <div class="nr-drawer-group">
+            <div class="nr-drawer-group-title">
+              {{ bi('Quản trị Hệ thống', 'システム管理', 'System Administration') }}
+            </div>
+            <NuxtLink to="/branches" class="nr-drawer-link" :class="{ active: activeSection === 'branches' }" @click="closeAll">
+              <span>🗺️</span>
+              <span>{{ bi('Quản lý Chi nhánh', '拠点・チーム管理', 'Branch Management') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/admin-accounts" class="nr-drawer-link" :class="{ active: activeSection === 'admin-accounts' }" @click="closeAll">
+              <span>👥</span>
+              <span>{{ bi('Tài khoản Admin', '管理者アカウント管理', 'Admin Accounts') }}</span>
+            </NuxtLink>
+            <NuxtLink to="/app-versions" class="nr-drawer-link" :class="{ active: activeSection === 'app-versions' }" @click="closeAll">
+              <span>📱</span>
+              <span>{{ bi('Quản lý Phiên bản App', 'アプリバージョン管理', 'App Version Master') }}</span>
+            </NuxtLink>
+          </div>
+        </div>
+
+        <div class="nr-drawer-foot">
+          <NuxtLink
+            :to="settingsLink"
+            class="btn btn-sm flex-1"
+            :class="activeSection === 'settings' ? 'btn-primary' : ''"
+            @click="closeAll"
+          >
+            {{ bi('⚙️ Cài đặt & MK', '⚙️ 言語・設定', '⚙️ Settings & PW') }}
+          </NuxtLink>
+          <button
+            type="button"
+            class="btn btn-sm btn-danger"
+            @click="onLogout"
+          >
+            {{ bi('Đăng xuất', 'ログアウト', 'Sign Out') }}
+          </button>
+        </div>
+      </aside>
+    </div>
   </header>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 
 interface WebNotifDto {
   id: string
@@ -196,6 +346,7 @@ const { bi, tri, lang, setLang, logoutWeb } = useNori()
 const headerRef = ref<HTMLElement | null>(null)
 const openDrop = ref<'customer' | 'admin' | null>(null)
 const notifOpen = ref(false)
+const mobileMenuOpen = ref(false)
 const notifTab = ref<'all' | 'unread' | 'read'>('all')
 
 const notifItems = ref<WebNotifDto[]>([])
@@ -208,12 +359,65 @@ const activeSection = computed(() => {
   return seg.toLowerCase()
 })
 
+const adminDisplayName = computed(() => {
+  const acc = authAccountRef.value
+  if (!acc) return 'ADMIN-01'
+  return acc.login_id ? `${acc.full_name} · ${acc.login_id}` : acc.full_name
+})
+
+const currentSectionLabel = computed(() => {
+  switch (activeSection.value) {
+    case 'dispatch':
+      return bi('📅 Điều phối', '📅 配車表', '📅 Dispatch')
+    case 'vehicles':
+      return bi('🚘 Quản lý Xe', '🚘 車両管理', '🚘 Vehicles')
+    case 'drivers':
+      return bi('👤 Tài xế', '👤 運転手', '👤 Drivers')
+    case 'customers':
+      return bi('🏢 Khách hàng', '🏢 顧客管理', '🏢 Customers')
+    case 'contracts':
+      return bi('📄 Hợp đồng', '📄 契約管理', '📄 Contracts')
+    case 'customer-accounts':
+      return bi('🪪 TK Khách hàng', '🪪 顧客アカウント', '🪪 Customer Accts')
+    case 'branches':
+      return bi('🗺️ Chi nhánh', '🗺️ 拠点管理', '🗺️ Branches')
+    case 'admin-accounts':
+      return bi('👥 TK Admin', '👥 管理者', '👥 Admins')
+    case 'app-versions':
+      return bi('📱 Phiên bản App', '📱 アプリ版管理', '📱 App Versions')
+    case 'mileage':
+      return bi('📏 Đối soát Km', '📏 距離精算', '📏 Mileage')
+    case 'chat':
+      return bi('💬 Tin nhắn', '💬 チャット', '💬 Chat')
+    case 'settings':
+      return bi('⚙️ Cài đặt', '⚙️ 設定', '⚙️ Settings')
+    default:
+      return bi('📅 Điều phối', '📅 配車表', '📅 Dispatch')
+  }
+})
+
 const settingsLink = computed(() => {
   if (activeSection.value === 'settings') {
     return { path: '/settings', query: route.query }
   }
   return { path: '/settings', query: { from: route.fullPath } }
 })
+
+function syncBodyScrollLock(locked: boolean): void {
+  if (!import.meta.client) return
+  document.body.style.overflow = locked ? 'hidden' : ''
+}
+
+watch(mobileMenuOpen, (open) => {
+  syncBodyScrollLock(open)
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    closeAll()
+  }
+)
 
 function notifIcon(type: string): string {
   switch (type.toUpperCase()) {
@@ -295,15 +499,24 @@ function setNotifTab(tab: 'all' | 'unread' | 'read'): void {
 function closeAll(): void {
   openDrop.value = null
   notifOpen.value = false
+  mobileMenuOpen.value = false
+}
+
+function toggleMobileMenu(): void {
+  openDrop.value = null
+  notifOpen.value = false
+  mobileMenuOpen.value = !mobileMenuOpen.value
 }
 
 function toggleDrop(which: 'customer' | 'admin'): void {
   notifOpen.value = false
+  mobileMenuOpen.value = false
   openDrop.value = openDrop.value === which ? null : which
 }
 
 function toggleNotif(): void {
   openDrop.value = null
+  mobileMenuOpen.value = false
   notifOpen.value = !notifOpen.value
   if (notifOpen.value) {
     void loadNotifications()
@@ -359,6 +572,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  syncBodyScrollLock(false)
   document.removeEventListener('click', handleDocClick)
   document.removeEventListener('keydown', handleEsc)
 })

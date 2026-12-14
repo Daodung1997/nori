@@ -101,7 +101,7 @@
               :key="d.id"
               :class="d.active_leave ? 'row-warn' : ''"
             >
-              <td style="min-width:95px !important"><b>{{ d.id }}</b></td>
+              <td class="min-w-[95px] whitespace-nowrap"><b>{{ d.id }}</b></td>
               <td><span class="badge">{{ branchName(d.branch, branchList) }}</span></td>
               <td class="whitespace-nowrap"><b>{{ d.name }}</b></td>
               <td class="whitespace-nowrap">{{ d.phone }}</td>

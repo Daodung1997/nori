@@ -47,7 +47,7 @@
       </div>
       <div class="field">
         <label class="req">{{ bi('Email nhận mã xác thực', '登録メールアドレス', 'Registered Email') }}</label>
-        <div class="flex gap-2">
+        <div class="flex flex-col sm:flex-row gap-2">
           <input
             v-model="accountEmail"
             class="input flex-1"
@@ -59,7 +59,7 @@
             @input="touch('accountEmail')"
             @blur="touch('accountEmail')"
           >
-          <button type="button" class="btn btn-teal" data-testid="btn_send_pw_otp" @click="sendOtp">
+          <button type="button" class="btn btn-teal w-full sm:w-auto" data-testid="btn_send_pw_otp" @click="sendOtp">
             {{ bi('📧 Gửi mã xác thực', '📧 認証コードを送信', '📧 Send Code') }}
           </button>
         </div>
@@ -104,7 +104,7 @@
       </div>
 
       <div class="flex justify-end gap-2.5 pt-1.5 border-t border-[#EEF2F6]">
-        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_settings" @click="saveSettings">
+        <button type="button" class="btn btn-primary btn-lg w-full sm:w-auto" data-testid="btn_save_settings" @click="saveSettings">
           {{ bi('💾 Lưu thay đổi', '💾 変更を保存', '💾 Save Changes') }}
         </button>
       </div>

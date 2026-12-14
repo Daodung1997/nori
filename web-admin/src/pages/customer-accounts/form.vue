@@ -192,11 +192,11 @@
         </div>
       </div>
 
-      <div class="flex justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg" data-testid="btn_cancel_cus_user" :to="backUrl">
+      <div class="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
+        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_cus_user" :to="backUrl">
           {{ bi('Hủy', 'キャンセル', 'Cancel') }}
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg" data-testid="btn_save_cus_user" @click="saveCusUser">
+        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_cus_user" @click="saveCusUser">
           {{ bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
         </button>
       </div>

@@ -346,7 +346,7 @@
         <table class="tbl" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
-              <th class="sticky left-0 z-10 min-w-[210px] !bg-[#EFF6FF]">
+              <th class="sticky left-0 z-10 min-w-[140px] sm:min-w-[180px] lg:min-w-[210px] !bg-[#EFF6FF] shadow-[2px_0_6px_rgba(15,23,42,0.06)]">
                 {{ curView === 'mat_veh' ? bi('🚘 Xe', '🚘 車両', '🚘 Vehicle') : bi('👤 Tài xế', '👤 運転手', '👤 Driver') }}
               </th>
               <th
@@ -364,7 +364,7 @@
               <td colspan="31" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr v-for="row in matrixRows" :key="row.id">
-              <td class="sticky left-0 bg-white border-r-2 border-[var(--nr-border)]">
+              <td class="sticky left-0 z-10 bg-white border-r-2 border-[var(--nr-border)] shadow-[2px_0_6px_rgba(15,23,42,0.04)]">
                 <template v-if="curView === 'mat_veh'">
                   <b>{{ row.plate }}</b>
                   <span class="badge text-[10px] ml-1">{{ row.branch }}</span>
