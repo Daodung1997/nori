@@ -749,28 +749,36 @@ select.nr-ss-open {
   }
 }
 
-/* Compact Desktop Header for 1260px-1420px Laptops */
-@media (max-width: 1420px) and (min-width: 1260px) {
+/* Compact Desktop Header for 1320px-1460px Laptops */
+@media (max-width: 1460px) and (min-width: 1320px) {
   .nr-web-header-inner {
-    padding: 0 14px;
-    gap: 8px;
+    padding: 0 12px;
+    gap: 6px;
   }
   .nr-logo {
-    font-size: 16px;
-    gap: 7px;
+    font-size: 15.5px;
+    gap: 6px;
   }
   .nr-web-nav > a,
   .nr-web-nav .nr-nav-trigger {
-    padding: 0 8px;
-    font-size: 12.2px;
+    padding: 0 7px;
+    font-size: 12px;
   }
   .nr-web-right {
     gap: 6px;
   }
+  .nr-web-right .btn-sm {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+  .nr-lang-select {
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
 }
 
-/* Tablet & Mobile Navigation Drawer (< 1260px) */
-@media (max-width: 1259px) {
+/* Tablet & Mobile Navigation Drawer (< 1320px) */
+@media (max-width: 1319px) {
   .nr-web-nav {
     display: none;
   }
@@ -1180,7 +1188,7 @@ select.nr-ss-open {
   }
 }
 
-@media (max-width: 374px) {
+@media (max-width: 480px) {
   .nr-mobile-section-pill {
     display: none;
   }
