@@ -19,14 +19,14 @@ class DriverApiResult<T> {
 }
 
 /// Pure-Dart REST + WebSocket client connecting Driver App (iOS & Android)
-/// to the Rust Axum API server (`http://localhost:8088/api/v1`).
+/// to the Rust Axum API server (`https://nori-api-server.onrender.com/api/v1`).
 /// Falls back cleanly to offline mode when unreachable or during `flutter test`.
 class NoriDriverApiClient {
   NoriDriverApiClient({String? baseUrl})
       : _configuredBaseUrl = baseUrl ??
             const String.fromEnvironment(
               'NORI_API_BASE',
-              defaultValue: 'http://localhost:8088/api/v1',
+              defaultValue: 'https://nori-api-server.onrender.com/api/v1',
             );
 
   final String _configuredBaseUrl;
@@ -53,7 +53,7 @@ class NoriDriverApiClient {
     String path, {
     String method = 'GET',
     Object? body,
-    Duration timeout = const Duration(milliseconds: 2800),
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     if (isTestEnv || _disposed) {
       return const DriverApiResult(statusCode: 0, ok: false);

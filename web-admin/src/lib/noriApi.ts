@@ -45,7 +45,7 @@ export interface NoriWsEvent {
 const TOKEN_KEY = 'nori_v02_jwt_token'
 const ACCOUNT_KEY = 'nori_v02_auth_account'
 const LANG_KEY = 'nori_v02_ui_lang'
-const DEFAULT_API_BASE = 'http://localhost:8088/api/v1'
+const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 
 export const apiOnlineRef = ref<boolean>(true)
 export const authAccountRef = ref<ApiAuthAccount | null>(null)
@@ -156,7 +156,7 @@ export async function apiRequest<T>(
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const base = resolveApiBase()
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6000)
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 45000)
 
   const headers: Record<string, string> = {
     Accept: 'application/json'
@@ -190,7 +190,7 @@ export async function apiRequest<T>(
   }
 }
 
-export async function apiDownloadText(path: string, timeoutMs = 6000): Promise<string | null> {
+export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<string | null> {
   const base = resolveApiBase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -241,7 +241,7 @@ export async function validateUniqueRemote(
       {
         method: 'POST',
         body: payload,
-        timeoutMs: 3000
+        timeoutMs: 15000
       }
     )
     if (envelope.ok && envelope.data) {

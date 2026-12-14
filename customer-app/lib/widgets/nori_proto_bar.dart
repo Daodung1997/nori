@@ -73,7 +73,7 @@ class _NoriProtoBarState extends State<NoriProtoBar> {
           const SizedBox(width: 4),
           Tooltip(
             message: store.apiOnline
-                ? 'Connected to Rust API (localhost:8088)'
+                ? 'Connected to NORI Cloud API (nori-api-server.onrender.com)'
                 : 'Local Offline Mode',
             child: Container(
               width: 8,

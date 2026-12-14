@@ -12,7 +12,7 @@ export default defineNuxtConfig({
 
   runtimeConfig: {
     public: {
-      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:8088/api/v1'
+      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'https://nori-api-server.onrender.com/api/v1'
     }
   },
 
