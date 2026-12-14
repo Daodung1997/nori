@@ -1,10 +1,10 @@
 <template>
   <div class="nr-auth-wrap">
     <div class="nr-auth-card">
-      <div class="flex justify-between items-center mb-[22px]">
+      <div class="flex justify-between items-center mb-[22px] gap-2">
         <div class="flex items-center gap-2">
-          <span class="w-7 h-7 rounded-lg bg-[var(--nr-primary)] text-white inline-grid place-items-center font-black text-sm">N</span>
-          <span class="font-extrabold text-[15px] text-[#0F172A] tracking-tight">NORI</span>
+          <img :src="adminLogoUrl" alt="NORI Control" class="nr-auth-logo-sm">
+          <span class="font-extrabold text-[15px] text-[#0F172A] tracking-tight">NORI Control</span>
           <span class="badge info text-[10.5px]">{{ bi('Web Quản trị', '管理Web', 'Admin Web') }}</span>
         </div>
         <select
@@ -191,6 +191,7 @@ import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 
 definePageMeta({ layout: 'auth' })
 

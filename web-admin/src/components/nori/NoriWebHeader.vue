@@ -22,8 +22,8 @@
       </button>
 
       <NuxtLink class="nr-logo" to="/dispatch" @click="closeAll">
-        <span class="nr-logo-mark">N</span>
-        <span>NORI</span>
+        <img :src="adminLogoUrl" alt="NORI Control" class="nr-logo-img">
+        <span>NORI Control</span>
       </NuxtLink>
 
       <!-- Active Section Pill on Mobile/Tablet -->
@@ -213,10 +213,10 @@
       <aside class="nr-drawer" role="dialog" aria-modal="true" @click.stop>
         <div class="nr-drawer-head">
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="nr-logo-mark">N</span>
+            <img :src="adminLogoUrl" alt="NORI Control" class="nr-logo-img">
             <div class="min-w-0">
               <div class="font-extrabold text-[15px] text-white leading-tight">
-                NORI Web Admin
+                NORI Control
               </div>
               <div class="text-[11.5px] text-blue-100 truncate">
                 {{ adminDisplayName }}
@@ -325,6 +325,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 
 interface WebNotifDto {
   id: string

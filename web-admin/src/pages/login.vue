@@ -1,10 +1,10 @@
 <template>
   <div class="nr-auth-wrap">
     <div class="nr-auth-card">
-      <div class="flex justify-between items-center mb-[22px]">
+      <div class="flex justify-between items-center mb-[22px] gap-2">
         <div class="flex items-center gap-2">
-          <span class="w-7 h-7 rounded-lg bg-[var(--nr-primary)] text-white inline-grid place-items-center font-black text-sm">N</span>
-          <span class="font-extrabold text-[15px] text-[#0F172A] tracking-tight">NORI</span>
+          <img :src="adminLogoUrl" alt="NORI Control" class="nr-auth-logo-sm">
+          <span class="font-extrabold text-[15px] text-[#0F172A] tracking-tight">NORI Control</span>
           <span class="badge info text-[10.5px]">{{ bi('Web Quản trị', '管理Web', 'Admin Web') }}</span>
         </div>
         <select
@@ -21,15 +21,9 @@
       </div>
 
       <div class="text-center mb-[22px]">
-        <div class="nr-auth-icon" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-            <line x1="8" y1="21" x2="16" y2="21" />
-            <line x1="12" y1="17" x2="12" y2="21" />
-          </svg>
-        </div>
-        <h1 data-testid="lbl_system_name" class="text-[21px] text-[#0F172A] tracking-tight font-bold">
-          {{ bi('NORI — Điều phối & Quản trị Xe', 'NORI — 配車・車両管理Web', 'NORI — Dispatch & Fleet Admin') }}
+        <img :src="adminLogoUrl" alt="NORI Control" class="nr-auth-logo-hero">
+        <h1 data-testid="lbl_system_name" class="text-[20px] sm:text-[21px] text-[#0F172A] tracking-tight font-bold">
+          {{ bi('NORI Control — Điều phối & Quản trị Xe', 'NORI Control — 配車・フリート管理', 'NORI Control — Fleet & Dispatch Admin') }}
         </h1>
       </div>
 
@@ -137,6 +131,7 @@ import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 
 definePageMeta({ layout: 'auth' })
 

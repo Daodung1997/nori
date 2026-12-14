@@ -122,6 +122,23 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   color: var(--nr-primary-dark); display: grid; place-items: center;
   font-size: 15px; font-weight: 900;
 }
+.nr-logo-img {
+  width: 32px; height: 32px; border-radius: 9px; object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, .42);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, .25);
+  flex-shrink: 0; display: block;
+}
+.nr-auth-logo-sm {
+  width: 30px; height: 30px; border-radius: 8px; object-fit: cover;
+  box-shadow: 0 2px 6px rgba(29, 78, 216, .22);
+  flex-shrink: 0; display: block;
+}
+.nr-auth-logo-hero {
+  width: 64px; height: 64px; border-radius: 16px; object-fit: cover;
+  box-shadow: 0 10px 24px rgba(29, 78, 216, .26);
+  border: 2px solid #DBEAFE;
+  display: inline-block; margin-bottom: 12px;
+}
 .nr-web-nav { display: flex; gap: 2px; height: 100%; overflow: visible; align-items: stretch; }
 .nr-web-nav > a,
 .nr-web-nav .nr-nav-trigger {
@@ -651,8 +668,28 @@ select.nr-ss-open {
   }
 }
 
-/* Tablet & Mobile Navigation Drawer (< 1180px) */
-@media (max-width: 1179px) {
+/* Compact Desktop Header for 1260px-1420px Laptops */
+@media (max-width: 1420px) and (min-width: 1260px) {
+  .nr-web-header-inner {
+    padding: 0 14px;
+    gap: 8px;
+  }
+  .nr-logo {
+    font-size: 16px;
+    gap: 7px;
+  }
+  .nr-web-nav > a,
+  .nr-web-nav .nr-nav-trigger {
+    padding: 0 8px;
+    font-size: 12.2px;
+  }
+  .nr-web-right {
+    gap: 6px;
+  }
+}
+
+/* Tablet & Mobile Navigation Drawer (< 1260px) */
+@media (max-width: 1259px) {
   .nr-web-nav {
     display: none;
   }

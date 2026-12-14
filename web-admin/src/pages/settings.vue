@@ -13,9 +13,7 @@
     </div>
 
     <div class="card card-pad mb-4 flex items-center gap-3.5 bg-gradient-to-br from-[#EFF6FF] to-white !border-[#BFDBFE]">
-      <div class="w-11 h-11 rounded-xl bg-[#1E3A8A] text-white grid place-items-center font-extrabold text-lg">
-        🛡️
-      </div>
+      <img :src="adminLogoUrl" alt="NORI Control" class="w-11 h-11 rounded-xl object-cover shadow-sm border border-[#BFDBFE] shrink-0">
       <div data-testid="lbl_web_profile_card">
         <div class="font-extrabold text-[15px] text-[#0F172A]">{{ currentAdminName }} · {{ currentAdminCode }}</div>
         <div class="muted text-[12.5px]">{{ currentAdminDept }}</div>
@@ -118,6 +116,7 @@ import { useRoute } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 
 const route = useRoute()
 const {

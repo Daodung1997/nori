@@ -18,16 +18,23 @@ export default defineNuxtConfig({
 
   app: {
     head: {
-      title: 'NORI (ノリ) v0.2 — Hệ thống Cho thuê & Điều phối Xe',
+      title: 'NORI Control — Quản trị & Điều phối Đội xe',
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+        { name: 'theme-color', content: '#1E3A8A' },
+        { name: 'apple-mobile-web-app-title', content: 'NORI Control' },
         {
           name: 'description',
-          content: 'NORI v0.2 — Hệ thống Cho thuê & Điều phối Xe đa ngôn ngữ (VI / JA / EN) — Web Quản trị & Điều phối'
+          content: 'NORI Control — Trung tâm Điều phối & Quản trị Đội xe đa ngôn ngữ (VI / JA / EN)'
         }
       ],
       link: [
+        { rel: 'icon', type: 'image/x-icon', href: '/favicon.ico' },
+        { rel: 'icon', type: 'image/png', sizes: '32x32', href: '/favicon-32x32.png' },
+        { rel: 'icon', type: 'image/png', sizes: '16x16', href: '/favicon-16x16.png' },
+        { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' },
+        { rel: 'manifest', href: '/site.webmanifest' },
         { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
         { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
         {
