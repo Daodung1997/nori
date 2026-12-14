@@ -19,16 +19,16 @@ pub struct Claims {
     pub exp: usize,
 }
 
-pub fn issue_jwt(
+pub fn issue_jwt_minutes(
     secret: &str,
-    expires_hours: i64,
+    expires_minutes: i64,
     account_id: &str,
     role: &str,
     ui_lang: &str,
     customer_profile_id: Option<String>,
     driver_id: Option<String>,
 ) -> Result<String, ApiError> {
-    let exp = (Utc::now() + Duration::hours(expires_hours)).timestamp() as usize;
+    let exp = (Utc::now() + Duration::minutes(expires_minutes)).timestamp() as usize;
     let claims = Claims {
         sub: account_id.to_string(),
         role: role.to_string(),
@@ -43,6 +43,54 @@ pub fn issue_jwt(
         &EncodingKey::from_secret(secret.as_bytes()),
     )
     .map_err(ApiError::internal)
+}
+
+pub fn issue_jwt(
+    secret: &str,
+    expires_hours: i64,
+    account_id: &str,
+    role: &str,
+    ui_lang: &str,
+    customer_profile_id: Option<String>,
+    driver_id: Option<String>,
+) -> Result<String, ApiError> {
+    issue_jwt_minutes(
+        secret,
+        expires_hours * 60,
+        account_id,
+        role,
+        ui_lang,
+        customer_profile_id,
+        driver_id,
+    )
+}
+
+/// Computes deterministic lowercase SHA-256 hex digest of an opaque refresh token.
+pub fn hash_refresh_token(raw_token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(raw_token.trim().as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", byte);
+    }
+    hex
+}
+
+/// Generates a cryptographically random 256-bit refresh token (`rt_<64 hex chars>`)
+/// and its SHA-256 hex hash (only the hash is persisted in PostgreSQL).
+pub fn generate_refresh_token_pair() -> (String, String) {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    let mut raw = String::with_capacity(67);
+    raw.push_str("rt_");
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut raw, "{:02x}", byte);
+    }
+    let hash = hash_refresh_token(&raw);
+    (raw, hash)
 }
 
 pub fn verify_jwt(secret: &str, token: &str) -> Result<Claims, ApiError> {
@@ -228,5 +276,18 @@ mod tests {
         assert!(r04.require_customer().is_ok());
         let err = r04.require_corp_manager().unwrap_err();
         assert_eq!(err.code, "MSG-CUS-E01");
+    }
+
+    #[test]
+    fn refresh_token_pair_generates_unique_256bit_tokens_and_sha256_hash() {
+        let (raw1, hash1) = super::generate_refresh_token_pair();
+        let (raw2, hash2) = super::generate_refresh_token_pair();
+        assert!(raw1.starts_with("rt_"));
+        assert_eq!(raw1.len(), 67);
+        assert_eq!(hash1.len(), 64);
+        assert_ne!(raw1, raw2);
+        assert_ne!(hash1, hash2);
+        assert_eq!(super::hash_refresh_token(&raw1), hash1);
+        assert_ne!(raw1, hash1);
     }
 }

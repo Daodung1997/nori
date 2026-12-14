@@ -6,7 +6,9 @@ import {
   authAccountRef,
   buildQuery,
   getAuthToken,
+  getRefreshToken,
   loadStoredLang,
+  logoutSessionRemote,
   restoreAuthSession,
   saveStoredLang,
   setAuthSession,
@@ -140,5 +142,95 @@ describe('noriApi client utilities & session management', () => {
       phone: 'MSG-WEB-E04',
       plate_no: 'MSG-WEB-E03'
     })
+  })
+
+  it('persists refresh_token and preserves it across account metadata updates until cleared', () => {
+    setAuthSession('access-1', sampleAdmin, 'rt_first_refresh_token')
+    expect(getAuthToken()).toBe('access-1')
+    expect(getRefreshToken()).toBe('rt_first_refresh_token')
+
+    // Updating account profile without passing 3rd arg preserves existing refresh token
+    setAuthSession('access-1', { ...sampleAdmin, ui_lang: 'ja' })
+    expect(getRefreshToken()).toBe('rt_first_refresh_token')
+
+    // Clearing session removes both tokens
+    setAuthSession(null, null)
+    expect(getAuthToken()).toBeNull()
+    expect(getRefreshToken()).toBeNull()
+  })
+
+  it('automatically refreshes expired access token on 401 with single-flight deduplication and retries', async () => {
+    setAuthSession('expired-jwt', sampleAdmin, 'rt_valid_001')
+
+    let refreshCallCount = 0
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const authHeader = ((init?.headers ?? {}) as Record<string, string>).Authorization
+
+      if (url.endsWith('/auth/refresh')) {
+        refreshCallCount++
+        await new Promise(resolve => setTimeout(resolve, 15))
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              token: 'fresh-jwt-002',
+              refresh_token: 'rt_rotated_002',
+              expires_in: 3600,
+              account: sampleAdmin
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (authHeader === 'Bearer expired-jwt') {
+        return new Response(
+          JSON.stringify({ ok: false, code: 'MSG-AUTH-E99' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (authHeader === 'Bearer fresh-jwt-002') {
+        return new Response(
+          JSON.stringify({ ok: true, data: { path: url } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      return new Response(JSON.stringify({ ok: false }), { status: 500 })
+    })
+
+    // Fire two concurrent authenticated API calls that both encounter 401 simultaneously
+    const [resA, resB] = await Promise.all([
+      apiRequest<{ path: string }>('/vehicles?page=1'),
+      apiRequest<{ path: string }>('/drivers?page=1')
+    ])
+
+    expect(resA.status).toBe(200)
+    expect(resB.status).toBe(200)
+    expect(resA.envelope.ok).toBe(true)
+    expect(resB.envelope.ok).toBe(true)
+    // Single-flight mutex guarantees /auth/refresh was invoked ONLY ONCE!
+    expect(refreshCallCount).toBe(1)
+    expect(getAuthToken()).toBe('fresh-jwt-002')
+    expect(getRefreshToken()).toBe('rt_rotated_002')
+    expect(fetchSpy).toHaveBeenCalledTimes(5) // 2 initial 401s + 1 /auth/refresh + 2 successful retries
+  })
+
+  it('logoutSessionRemote clears local session immediately and dispatches POST /auth/logout', async () => {
+    setAuthSession('jwt-to-logout', sampleAdmin, 'rt_to_revoke')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, data: { logged_out: true } }), { status: 200 })
+    )
+
+    await logoutSessionRemote()
+    expect(getAuthToken()).toBeNull()
+    expect(getRefreshToken()).toBeNull()
+    expect(authAccountRef.value).toBeNull()
+
+    const [logoutUrl, logoutInit] = fetchSpy.mock.calls[0]!
+    expect(String(logoutUrl)).toContain('/auth/logout')
+    expect(String(logoutInit?.body)).toContain('rt_to_revoke')
   })
 })

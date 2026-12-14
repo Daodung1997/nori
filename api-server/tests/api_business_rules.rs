@@ -76,7 +76,94 @@ async fn test_platform_auth_separation_and_corporate_r03_approval_flow() {
     let harness = setup_test_harness().await;
     let app = &harness.app;
 
-    // 1. Web Admin R01 logs in via login_id
+    // 1. Web Admin R01 logs in via login_id (verifying Rotating Refresh Token + Replay Family Revocation + Logout)
+    let (st, admin_first_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_1 = admin_first_login["data"]["refresh_token"]
+        .as_str()
+        .expect("login must issue refresh_token")
+        .to_string();
+    assert!(rt_1.starts_with("rt_"));
+    assert_eq!(admin_first_login["data"]["expires_in"], 3600);
+
+    // 1b. Exchange rt_1 -> fresh token + rotated rt_2
+    let (st, refreshed_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": rt_1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rt_2 = refreshed_res["data"]["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rt_1, rt_2);
+
+    // 1c. Replaying consumed rt_1 must fail with 401 AND revoke the entire family (invalidating rt_2!)
+    let (st, replay_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": rt_1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(replay_res["code"], "MSG-AUTH-E99");
+
+    let (st, family_revoked_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": rt_2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(family_revoked_res["code"], "MSG-AUTH-E99");
+
+    // 1d. Fresh login -> test /auth/logout revoking refresh token, then login for remaining suite steps
+    let (_, logout_test_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let rt_logout = logout_test_login["data"]["refresh_token"].as_str().unwrap();
+    let (st, logout_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/logout",
+        None,
+        Some(json!({ "refresh_token": rt_logout })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(logout_res["data"]["logged_out"], true);
+
+    let (st, after_logout_refresh) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": rt_logout })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(after_logout_refresh["code"], "MSG-AUTH-E99");
+
     let (st, admin_res) = send_json(
         &app,
         Method::POST,

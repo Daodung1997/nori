@@ -82,6 +82,8 @@ pub struct AppState {
     pub db: PgPool,
     pub jwt_secret: String,
     pub jwt_expires_hours: i64,
+    pub jwt_access_expires_minutes: i64,
+    pub jwt_refresh_expires_days: i64,
     pub demo_today: String,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,

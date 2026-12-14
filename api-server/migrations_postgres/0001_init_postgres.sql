@@ -454,3 +454,18 @@ CREATE TABLE IF NOT EXISTS app_release_chunks (
   PRIMARY KEY (platform, file_name, chunk_index),
   FOREIGN KEY (platform, file_name) REFERENCES app_release_blobs(platform, file_name) ON DELETE CASCADE
 );
+
+-- 24. Rotating Refresh Tokens (SHA-256 Hashed + Family Replay Detection)
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  family_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  replaced_by_id TEXT,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_account ON refresh_tokens(account_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);

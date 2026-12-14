@@ -1,5 +1,6 @@
 use axum::{
     extract::State,
+    http::{header::AUTHORIZATION, HeaderMap},
     routing::{get, patch, post},
     Json, Router,
 };
@@ -10,7 +11,10 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    auth_guard::{issue_jwt, verify_jwt, AuthUser},
+    auth_guard::{
+        generate_refresh_token_pair, hash_refresh_token, issue_jwt, issue_jwt_minutes,
+        verify_active_jwt, verify_jwt, AuthUser,
+    },
     domain::{
         email_templates::{load_smtp_settings, send_and_log_email},
         validation::{
@@ -28,6 +32,8 @@ pub fn router() -> Router<AppState> {
         .route("/auth/customer/login", post(customer_login))
         .route("/auth/customer/register", post(customer_register))
         .route("/auth/driver/login", post(driver_login))
+        .route("/auth/refresh", post(refresh_access_token))
+        .route("/auth/logout", post(logout_session))
         .route("/auth/otp/request", post(request_otp))
         .route("/auth/password/reset", post(reset_password_with_otp))
         .route("/auth/me", get(get_me))
@@ -56,9 +62,34 @@ pub struct AccountDto {
 #[derive(Serialize)]
 pub struct LoginResponse {
     pub token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub biometric_token: Option<String>,
     pub account: AccountDto,
+}
+
+async fn create_refresh_token_record(
+    pool: &sqlx::PgPool,
+    account_id: &str,
+    family_id: &str,
+    expires_days: i64,
+) -> Result<(String, String), ApiError> {
+    let (raw_refresh, token_hash) = generate_refresh_token_pair();
+    let rt_id = format!("RT-{}", Uuid::new_v4());
+    let expires_at = (Utc::now() + Duration::days(expires_days)).to_rfc3339();
+    crate::db::query(
+        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&rt_id)
+    .bind(account_id)
+    .bind(&token_hash)
+    .bind(family_id)
+    .bind(&expires_at)
+    .execute(pool)
+    .await?;
+    Ok((raw_refresh, rt_id))
 }
 
 fn constant_time_eq_otp(a: &str, b: &str) -> bool {
@@ -137,18 +168,24 @@ async fn web_login(
     let id: String = row.get("id");
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
-    let token = issue_jwt(
+    let token = issue_jwt_minutes(
         &state.jwt_secret,
-        state.jwt_expires_hours,
+        state.jwt_access_expires_minutes,
         &id,
         &role,
         &ui_lang,
         None,
         None,
     )?;
+    let family_id = format!("FAM-{}", Uuid::new_v4());
+    let (refresh_token, _) =
+        create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
+            .await?;
 
     Ok(api_ok(LoginResponse {
         token,
+        refresh_token,
+        expires_in: state.jwt_access_expires_minutes * 60,
         biometric_token: None,
         account: AccountDto {
             id,
@@ -247,15 +284,19 @@ async fn customer_login(
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let cprof: Option<String> = row.get("customer_profile_id");
-    let token = issue_jwt(
+    let token = issue_jwt_minutes(
         &state.jwt_secret,
-        state.jwt_expires_hours,
+        state.jwt_access_expires_minutes,
         &id,
         &role,
         &ui_lang,
         cprof.clone(),
         None,
     )?;
+    let family_id = format!("FAM-{}", Uuid::new_v4());
+    let (refresh_token, _) =
+        create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
+            .await?;
     let biometric_token = if face_enabled {
         issue_jwt(
             &state.jwt_secret,
@@ -273,6 +314,8 @@ async fn customer_login(
 
     Ok(api_ok(LoginResponse {
         token,
+        refresh_token,
+        expires_in: state.jwt_access_expires_minutes * 60,
         biometric_token,
         account: AccountDto {
             id,
@@ -360,15 +403,19 @@ async fn driver_login(
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let driver_id: String = row.get("driver_id");
-    let token = issue_jwt(
+    let token = issue_jwt_minutes(
         &state.jwt_secret,
-        state.jwt_expires_hours,
+        state.jwt_access_expires_minutes,
         &id,
         &role,
         &ui_lang,
         None,
         Some(driver_id.clone()),
     )?;
+    let family_id = format!("FAM-{}", Uuid::new_v4());
+    let (refresh_token, _) =
+        create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
+            .await?;
     let biometric_token = if face_enabled {
         issue_jwt(
             &state.jwt_secret,
@@ -386,6 +433,8 @@ async fn driver_login(
 
     Ok(api_ok(LoginResponse {
         token,
+        refresh_token,
+        expires_in: state.jwt_access_expires_minutes * 60,
         biometric_token,
         account: AccountDto {
             id,
@@ -799,12 +848,299 @@ async fn reset_password_with_otp(
         .execute(&state.db)
         .await?;
 
+    // Security: immediately revoke all active refresh tokens across devices upon password reset/change
+    crate::db::query(
+        "UPDATE refresh_tokens
+         SET revoked_at = ?
+         WHERE account_id IN (SELECT id FROM accounts WHERE LOWER(email) = LOWER(?))
+           AND revoked_at IS NULL",
+    )
+    .bind(&now_str)
+    .bind(&email)
+    .execute(&state.db)
+    .await?;
+
     let msg_code = if purpose == "CHANGE_PW" {
         "MSG-AUTH-S05"
     } else {
         "MSG-AUTH-S04"
     };
     Ok(api_ok_msg(msg_code, serde_json::json!({ "email": email })))
+}
+
+#[derive(Deserialize)]
+pub struct RefreshTokenReq {
+    pub refresh_token: String,
+}
+
+/// OAuth 2.0 / RFC 9700 Rotating Refresh Token Exchange:
+/// - Verifies SHA-256 hash of opaque `rt_<64 hex>` refresh token
+/// - Detects replay of an already-rotated token and immediately revokes the entire `family_id`
+/// - Verifies account is still `ACTIVE` in PostgreSQL
+/// - Atomically rotates to a fresh `refresh_token` and issues a short-lived Access JWT
+async fn refresh_access_token(
+    State(state): State<AppState>,
+    Json(req): Json<RefreshTokenReq>,
+) -> Result<Json<SuccessEnvelope<LoginResponse>>, ApiError> {
+    let raw = req.refresh_token.trim();
+    if raw.is_empty() || !raw.starts_with("rt_") || raw.len() < 32 {
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    let token_hash = hash_refresh_token(raw);
+    let rate_key = format!("refresh:{}", &token_hash[..16]);
+    if !state
+        .rate_limiter
+        .check_and_increment(&rate_key, 30, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E99",
+            "Too many token refresh attempts. Please wait 60 seconds.",
+        ));
+    }
+
+    let rt_row = crate::db::query(
+        "SELECT id, account_id, family_id, expires_at, revoked_at, replaced_by_id
+         FROM refresh_tokens
+         WHERE token_hash = ?",
+    )
+    .bind(&token_hash)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
+
+    let rt_id: String = rt_row.get("id");
+    let account_id: String = rt_row.get("account_id");
+    let family_id: String = rt_row.get("family_id");
+    let expires_at_str: String = rt_row.get("expires_at");
+    let revoked_at: Option<String> = rt_row.get("revoked_at");
+    let replaced_by_id: Option<String> = rt_row.get("replaced_by_id");
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+
+    if revoked_at.is_some() || replaced_by_id.is_some() {
+        crate::db::query(
+            "UPDATE refresh_tokens
+             SET revoked_at = ?
+             WHERE family_id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&family_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    let is_expired = match chrono::DateTime::parse_from_rfc3339(&expires_at_str) {
+        Ok(exp_dt) => now >= exp_dt.with_timezone(&Utc),
+        Err(_) => true,
+    };
+    if is_expired {
+        crate::db::query(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&rt_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    let acc_row = crate::db::query(
+        "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.full_name, a.branch_id,
+                COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
+                a.customer_profile_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
+         FROM accounts a
+         LEFT JOIN driver_profiles d ON d.account_id = a.id
+         WHERE a.id = ?",
+    )
+    .bind(&account_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(row) = acc_row else {
+        crate::db::query(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&family_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    };
+
+    let status: String = row.get("status");
+    if status != "ACTIVE" {
+        crate::db::query(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&family_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    let (new_raw_refresh, new_hash) = generate_refresh_token_pair();
+    let new_rt_id = format!("RT-{}", Uuid::new_v4());
+    let new_expires_at = (now + Duration::days(state.jwt_refresh_expires_days)).to_rfc3339();
+
+    let claimed = crate::db::query(
+        "UPDATE refresh_tokens
+         SET revoked_at = ?, replaced_by_id = ?
+         WHERE id = ? AND revoked_at IS NULL",
+    )
+    .bind(&now_str)
+    .bind(&new_rt_id)
+    .bind(&rt_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+
+    if claimed == 0 {
+        crate::db::query(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&family_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    }
+
+    crate::db::query(
+        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&new_rt_id)
+    .bind(&account_id)
+    .bind(&new_hash)
+    .bind(&family_id)
+    .bind(&new_expires_at)
+    .execute(&state.db)
+    .await?;
+
+    let role: String = row.get("role");
+    let ui_lang: String = row.get("ui_lang");
+    let customer_profile_id: Option<String> = row.get("customer_profile_id");
+    let driver_id: Option<String> = row.get("driver_id");
+
+    let token = issue_jwt_minutes(
+        &state.jwt_secret,
+        state.jwt_access_expires_minutes,
+        &account_id,
+        &role,
+        &ui_lang,
+        customer_profile_id.clone(),
+        driver_id.clone(),
+    )?;
+
+    Ok(api_ok(LoginResponse {
+        token,
+        refresh_token: new_raw_refresh,
+        expires_in: state.jwt_access_expires_minutes * 60,
+        biometric_token: None,
+        account: AccountDto {
+            id: row.get("id"),
+            role,
+            login_id: row.get("login_id"),
+            phone: row.get("phone"),
+            email: row.get("email"),
+            full_name: row.get("full_name"),
+            branch_id: row.get("branch_id"),
+            customer_profile_id,
+            driver_id,
+            dept_vi: row.get("dept_vi"),
+            dept_ja: row.get("dept_ja"),
+            dept_en: row.get("dept_en"),
+            ui_lang,
+            face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
+            status,
+        },
+    }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct LogoutReq {
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub all_devices: bool,
+}
+
+async fn logout_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<LogoutReq>>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let now_str = Utc::now().to_rfc3339();
+    let mut revoked_sessions: u64 = 0;
+
+    if let Some(raw) = req
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let token_hash = hash_refresh_token(raw);
+        if let Some(rt_row) = crate::db::query(
+            "SELECT account_id, family_id FROM refresh_tokens WHERE token_hash = ?",
+        )
+        .bind(&token_hash)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            let account_id: String = rt_row.get("account_id");
+            let family_id: String = rt_row.get("family_id");
+            if req.all_devices {
+                revoked_sessions += crate::db::query(
+                    "UPDATE refresh_tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL",
+                )
+                .bind(&now_str)
+                .bind(&account_id)
+                .execute(&state.db)
+                .await?
+                .rows_affected();
+            } else {
+                revoked_sessions += crate::db::query(
+                    "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+                )
+                .bind(&now_str)
+                .bind(&family_id)
+                .execute(&state.db)
+                .await?
+                .rows_affected();
+            }
+        }
+    }
+
+    if req.all_devices {
+        if let Some(bearer) = headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+        {
+            if let Ok(claims) = verify_active_jwt(&state.db, &state.jwt_secret, bearer).await {
+                revoked_sessions += crate::db::query(
+                    "UPDATE refresh_tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL",
+                )
+                .bind(&now_str)
+                .bind(&claims.sub)
+                .execute(&state.db)
+                .await?
+                .rows_affected();
+            }
+        }
+    }
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "logged_out": true,
+            "revoked_sessions": revoked_sessions,
+        }),
+    ))
 }
 
 async fn get_me(

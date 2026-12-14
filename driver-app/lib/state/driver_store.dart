@@ -837,7 +837,7 @@ class DriverStore extends ChangeNotifier {
   }
 
   void signOut() {
-    _api.authToken = null;
+    unawaited(_api.logout());
     _currentScreenId = 'SCR_DRV_001';
     notifyListeners();
   }

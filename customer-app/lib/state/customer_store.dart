@@ -1286,7 +1286,7 @@ class CustomerStore extends ChangeNotifier {
   }
 
   void signOut() {
-    _api.authToken = null;
+    unawaited(_api.logout());
     _currentScreen = CustomerScreenId.scrCus001;
     notifyListeners();
   }

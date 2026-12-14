@@ -19,6 +19,7 @@ import {
   authAccountRef,
   getAuthToken,
   loadStoredLang,
+  logoutSessionRemote,
   restoreAuthSession,
   saveStoredLang,
   setAuthSession,
@@ -173,13 +174,19 @@ export function useNori() {
     try {
       const { status, envelope } = await apiRequest<{
         token: string
+        refresh_token?: string
+        expires_in?: number
         account: ApiAuthAccount
       }>('/auth/web/login', {
         method: 'POST',
         body: { login_id: loginId, password }
       })
       if (status === 200 && envelope.ok && envelope.data) {
-        setAuthSession(envelope.data.token, envelope.data.account)
+        setAuthSession(
+          envelope.data.token,
+          envelope.data.account,
+          envelope.data.refresh_token ?? null
+        )
         if (envelope.data.account.ui_lang) {
           langRef.value = envelope.data.account.ui_lang
           saveStoredLang(envelope.data.account.ui_lang)
@@ -201,7 +208,7 @@ export function useNori() {
   }
 
   const logoutWeb = (): void => {
-    setAuthSession(null, null)
+    void logoutSessionRemote()
   }
 
   const fetchMeApi = async (): Promise<ApiAuthAccount | null> => {

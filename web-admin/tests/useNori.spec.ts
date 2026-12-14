@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNori } from '~/composables/useNori'
-import { setAuthSession } from '~/lib/noriApi'
+import { getRefreshToken, setAuthSession } from '~/lib/noriApi'
 
 describe('useNori composable: i18n, business rules, formatters, and auth API workflows', () => {
   beforeEach(() => {
@@ -91,6 +91,8 @@ describe('useNori composable: i18n, business rules, formatters, and auth API wor
           ok: true,
           data: {
             token: 'admin-jwt-001',
+            refresh_token: 'rt_admin_001',
+            expires_in: 3600,
             account: {
               id: 'ACC-01',
               role: 'R01',
@@ -109,6 +111,7 @@ describe('useNori composable: i18n, business rules, formatters, and auth API wor
     const loginRes = await nori.loginWebApi('ADMIN-01', 'Nori@2026')
     expect(loginRes.ok).toBe(true)
     expect(nori.authAccount.value?.login_id).toBe('ADMIN-01')
+    expect(getRefreshToken()).toBe('rt_admin_001')
     expect(nori.lang.value).toBe('ja')
 
     // 2. Request OTP
@@ -147,7 +150,11 @@ describe('useNori composable: i18n, business rules, formatters, and auth API wor
     expect(nori.authAccount.value?.email).toBe('new-admin@nori-car.vn')
 
     // 5. Logout
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, code: 'MSG-COM-S01', data: { logged_out: true } }), { status: 200 })
+    )
     nori.logoutWeb()
     expect(nori.authAccount.value).toBeNull()
+    expect(getRefreshToken()).toBeNull()
   })
 })

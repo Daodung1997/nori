@@ -166,11 +166,24 @@ pub async fn init_state_with_schema(
     domain::email_templates::ensure_default_smtp_settings(&pool, isolated_schema.is_none()).await?;
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
 
+    let jwt_access_expires_minutes: i64 = env::var("JWT_ACCESS_EXPIRES_MINUTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|m: &i64| *m > 0)
+        .unwrap_or(60);
+    let jwt_refresh_expires_days: i64 = env::var("JWT_REFRESH_EXPIRES_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|d: &i64| *d > 0)
+        .unwrap_or(30);
+
     let (ws_tx, _) = broadcast::channel::<WsEvent>(256);
     Ok(AppState {
         db: pool,
         jwt_secret,
-        jwt_expires_hours: 24,
+        jwt_expires_hours: (jwt_access_expires_minutes / 60).max(1),
+        jwt_access_expires_minutes,
+        jwt_refresh_expires_days,
         demo_today,
         ws_tx,
         translator: Arc::new(NoriDictionaryTranslator),

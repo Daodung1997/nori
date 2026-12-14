@@ -32,9 +32,11 @@ class NoriCustomerApiClient {
   final String _configuredBaseUrl;
   String? _resolvedBaseUrl;
   String? authToken;
+  String? refreshToken;
   String? biometricToken;
   String? lastOtpPreview;
   bool isOnline = false;
+  Future<bool>? _activeRefreshFuture;
 
   NoriWsSubscription? _ws;
   Timer? _reconnectTimer;
@@ -50,11 +52,22 @@ class NoriCustomerApiClient {
     _suppressWsUntilMs = DateTime.now().millisecondsSinceEpoch + 900;
   }
 
-  Future<NoriApiResult<Map<String, dynamic>>> requestJson(
+  bool _isAuthBypassRefreshPath(String path) {
+    return path.startsWith('/auth/customer/login') ||
+        path.startsWith('/auth/driver/login') ||
+        path.startsWith('/auth/web/login') ||
+        path.startsWith('/auth/refresh') ||
+        path.startsWith('/auth/logout') ||
+        path.startsWith('/auth/otp/') ||
+        path.startsWith('/auth/password/');
+  }
+
+  Future<NoriApiResult<Map<String, dynamic>>> _sendOnce(
     String path, {
-    String method = 'GET',
+    required String method,
     Object? body,
-    Duration timeout = const Duration(seconds: 30),
+    required bool includeAuthHeader,
+    required Duration timeout,
   }) async {
     if (isTestEnv || _disposed) {
       return const NoriApiResult(statusCode: 0, ok: false);
@@ -73,7 +86,7 @@ class NoriCustomerApiClient {
         final headers = <String, String>{
           'Accept': 'application/json',
         };
-        if (authToken != null && authToken!.isNotEmpty) {
+        if (includeAuthHeader && authToken != null && authToken!.isNotEmpty) {
           headers['Authorization'] = 'Bearer $authToken';
         }
         String? encodedBody;
@@ -114,6 +127,110 @@ class NoriCustomerApiClient {
     return const NoriApiResult(statusCode: 0, ok: false);
   }
 
+  Future<bool> refreshAccessToken() {
+    if (_activeRefreshFuture != null) return _activeRefreshFuture!;
+    final rt = refreshToken;
+    if (rt == null || rt.isEmpty || isTestEnv || _disposed) {
+      return Future<bool>.value(false);
+    }
+    final fut = () async {
+      try {
+        final res = await _sendOnce(
+          '/auth/refresh',
+          method: 'POST',
+          body: {'refresh_token': rt},
+          includeAuthHeader: false,
+          timeout: const Duration(seconds: 20),
+        );
+        if (res.statusCode == 200 && res.ok && res.data != null) {
+          final newTok = res.data!['token']?.toString();
+          final newRt = res.data!['refresh_token']?.toString();
+          if (newTok != null &&
+              newTok.isNotEmpty &&
+              newRt != null &&
+              newRt.isNotEmpty) {
+            authToken = newTok;
+            refreshToken = newRt;
+            return true;
+          }
+        }
+        if (res.statusCode == 401) {
+          authToken = null;
+          refreshToken = null;
+        }
+        return false;
+      } finally {
+        _activeRefreshFuture = null;
+      }
+    }();
+    _activeRefreshFuture = fut;
+    return fut;
+  }
+
+  Future<void> logout({bool allDevices = false}) async {
+    final prevTok = authToken;
+    final prevRt = refreshToken;
+    authToken = null;
+    refreshToken = null;
+    _reconnectTimer?.cancel();
+    _ws?.close();
+    _ws = null;
+    if (isTestEnv || _disposed || (prevRt == null && prevTok == null)) return;
+    try {
+      final base = activeBaseUrl;
+      final headers = <String, String>{
+        'Accept': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
+      };
+      if (prevTok != null && prevTok.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $prevTok';
+      }
+      await transportHttpRequest(
+        method: 'POST',
+        uri: Uri.parse('$base/auth/logout'),
+        headers: headers,
+        body: jsonEncode({
+          'refresh_token': prevRt,
+          'all_devices': allDevices,
+        }),
+        timeout: const Duration(seconds: 10),
+      );
+    } catch (_) {
+      // ignore network error during client sign-out
+    }
+  }
+
+  Future<NoriApiResult<Map<String, dynamic>>> requestJson(
+    String path, {
+    String method = 'GET',
+    Object? body,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final res = await _sendOnce(
+      path,
+      method: method,
+      body: body,
+      includeAuthHeader: true,
+      timeout: timeout,
+    );
+    if (res.statusCode == 401 &&
+        !_isAuthBypassRefreshPath(path) &&
+        refreshToken != null &&
+        refreshToken!.isNotEmpty) {
+      final refreshed = await refreshAccessToken();
+      if (refreshed) {
+        return _sendOnce(
+          path,
+          method: method,
+          body: body,
+          includeAuthHeader: true,
+          timeout: timeout,
+        );
+      }
+    }
+    return res;
+  }
+
   Future<CustomerDataSnapshot?> fetchBootstrapSnapshot() async {
     if (authToken == null || authToken!.isEmpty) return null;
     final res = await requestJson('/bootstrap');
@@ -151,6 +268,10 @@ class NoriCustomerApiClient {
       final tok = res.data!['token']?.toString();
       if (tok != null && tok.isNotEmpty) {
         authToken = tok;
+      }
+      final rt = res.data!['refresh_token']?.toString();
+      if (rt != null && rt.isNotEmpty) {
+        refreshToken = rt;
       }
       final bio = res.data!['biometric_token']?.toString();
       if (bio != null && bio.isNotEmpty) {

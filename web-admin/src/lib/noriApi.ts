@@ -43,6 +43,7 @@ export interface NoriWsEvent {
 }
 
 const TOKEN_KEY = 'nori_v02_jwt_token'
+const REFRESH_TOKEN_KEY = 'nori_v02_refresh_token'
 const ACCOUNT_KEY = 'nori_v02_auth_account'
 const LANG_KEY = 'nori_v02_ui_lang'
 const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
@@ -93,12 +94,33 @@ export function getAuthToken(): string | null {
   }
 }
 
-export function setAuthSession(token: string | null, account: ApiAuthAccount | null): void {
+export function getRefreshToken(): string | null {
+  if (!isClientEnv()) return null
+  try {
+    return window.localStorage.getItem(REFRESH_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setAuthSession(
+  token: string | null,
+  account: ApiAuthAccount | null,
+  refreshToken?: string | null
+): void {
   authAccountRef.value = account
   if (!isClientEnv()) return
   try {
-    if (token) window.localStorage.setItem(TOKEN_KEY, token)
-    else window.localStorage.removeItem(TOKEN_KEY)
+    if (token) {
+      window.localStorage.setItem(TOKEN_KEY, token)
+      if (refreshToken !== undefined) {
+        if (refreshToken) window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+        else window.localStorage.removeItem(REFRESH_TOKEN_KEY)
+      }
+    } else {
+      window.localStorage.removeItem(TOKEN_KEY)
+      window.localStorage.removeItem(REFRESH_TOKEN_KEY)
+    }
     if (account) window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account))
     else window.localStorage.removeItem(ACCOUNT_KEY)
   } catch {
@@ -149,25 +171,131 @@ export function saveStoredLang(lang: NoriLang): void {
   }
 }
 
+interface RefreshTokenData {
+  token: string
+  refresh_token: string
+  expires_in?: number
+  account: ApiAuthAccount
+}
+
+let activeRefreshPromise: Promise<boolean> | null = null
+
+function isAuthBypassRefreshPath(path: string): boolean {
+  return (
+    path.startsWith('/auth/web/login')
+    || path.startsWith('/auth/customer/login')
+    || path.startsWith('/auth/driver/login')
+    || path.startsWith('/auth/refresh')
+    || path.startsWith('/auth/logout')
+    || path.startsWith('/auth/otp/')
+    || path.startsWith('/auth/password/')
+  )
+}
+
+function isJwtExpired(token: string, skewSeconds = 30): boolean {
+  try {
+    const parts = token.split('.')
+    if (parts.length !== 3 || !parts[1]) return false
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const decoded = JSON.parse(atob(b64)) as { exp?: number }
+    if (typeof decoded.exp !== 'number') return false
+    return Date.now() / 1000 >= decoded.exp - skewSeconds
+  } catch {
+    return false
+  }
+}
+
+export async function tryRefreshAccessToken(timeoutMs = 20000): Promise<boolean> {
+  if (activeRefreshPromise) return activeRefreshPromise
+  const rt = getRefreshToken()
+  if (!rt) return false
+
+  activeRefreshPromise = (async () => {
+    const base = resolveApiBase()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const resp = await fetch(`${base}/auth/refresh`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ refresh_token: rt }),
+        signal: controller.signal
+      })
+      clearTimeout(timer)
+      if (resp.status !== 200) {
+        return false
+      }
+      const envelope = (await resp.json()) as ApiEnvelope<RefreshTokenData>
+      if (envelope.ok && envelope.data?.token && envelope.data?.refresh_token) {
+        setAuthSession(
+          envelope.data.token,
+          envelope.data.account ?? authAccountRef.value,
+          envelope.data.refresh_token
+        )
+        return true
+      }
+      return false
+    } catch {
+      clearTimeout(timer)
+      return false
+    } finally {
+      activeRefreshPromise = null
+    }
+  })()
+
+  return activeRefreshPromise
+}
+
+export async function logoutSessionRemote(allDevices = false): Promise<void> {
+  const prevToken = getAuthToken()
+  const prevRefresh = getRefreshToken()
+  setAuthSession(null, null, null)
+  if (!prevRefresh && !prevToken) return
+  try {
+    const base = resolveApiBase()
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    }
+    if (prevToken) {
+      headers.Authorization = `Bearer ${prevToken}`
+    }
+    await fetch(`${base}/auth/logout`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        refresh_token: prevRefresh,
+        all_devices: allDevices
+      })
+    })
+  } catch {
+    // ignore network error during client logout
+  }
+}
+
 function handleUnauthorizedRedirect(path: string): void {
   if (!isClientEnv()) return
-  if (path.startsWith('/auth/web/login') || path.startsWith('/auth/otp/') || path.startsWith('/auth/password/')) {
+  if (isAuthBypassRefreshPath(path)) {
     return
   }
-  setAuthSession(null, null)
+  setAuthSession(null, null, null)
   const p = window.location.pathname
   if (!p.startsWith('/login') && !p.startsWith('/forgot-password') && !p.startsWith('/reset-password')) {
     window.location.replace('/login')
   }
 }
 
-export async function apiRequest<T>(
+async function executeApiRequest<T>(
   path: string,
   options: {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
     body?: unknown
     timeoutMs?: number
-  } = {}
+  },
+  allowRefreshRetry: boolean
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const base = resolveApiBase()
   const controller = new AbortController()
@@ -194,6 +322,12 @@ export async function apiRequest<T>(
     clearTimeout(timer)
     apiOnlineRef.value = true
     if (resp.status === 401) {
+      if (allowRefreshRetry && !isAuthBypassRefreshPath(path) && getRefreshToken()) {
+        const refreshed = await tryRefreshAccessToken(options.timeoutMs ?? 20000)
+        if (refreshed) {
+          return executeApiRequest<T>(path, options, false)
+        }
+      }
       handleUnauthorizedRedirect(path)
     }
     const envelope = (await resp.json()) as ApiEnvelope<T>
@@ -205,7 +339,22 @@ export async function apiRequest<T>(
   }
 }
 
-export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<string | null> {
+export async function apiRequest<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+    body?: unknown
+    timeoutMs?: number
+  } = {}
+): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
+  return executeApiRequest<T>(path, options, true)
+}
+
+async function executeDownloadText(
+  path: string,
+  timeoutMs: number,
+  allowRefreshRetry: boolean
+): Promise<string | null> {
   const base = resolveApiBase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -222,6 +371,12 @@ export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<
     })
     clearTimeout(timer)
     if (resp.status === 401) {
+      if (allowRefreshRetry && !isAuthBypassRefreshPath(path) && getRefreshToken()) {
+        const refreshed = await tryRefreshAccessToken(timeoutMs)
+        if (refreshed) {
+          return executeDownloadText(path, timeoutMs, false)
+        }
+      }
       handleUnauthorizedRedirect(path)
       return null
     }
@@ -232,6 +387,10 @@ export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<
     clearTimeout(timer)
     return null
   }
+}
+
+export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<string | null> {
+  return executeDownloadText(path, timeoutMs, true)
 }
 
 export interface UniqueCheckPayload {
@@ -288,6 +447,14 @@ export function connectNoriRealtimeWs(): void {
   if (!import.meta.client || wsInstance) return
   const tok = getAuthToken()
   if (!tok) return
+  if (isJwtExpired(tok) && getRefreshToken()) {
+    void tryRefreshAccessToken().then((ok) => {
+      if (ok && !wsInstance && wsListeners.size > 0) {
+        connectNoriRealtimeWs()
+      }
+    })
+    return
+  }
   try {
     const httpBase = resolveApiBase()
     const wsUrl = `${httpBase.replace(/^http/i, 'ws')}/ws/chat?token=${encodeURIComponent(tok)}`

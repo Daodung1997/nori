@@ -4,6 +4,7 @@ use crate::{domain::validation::hash_password, error::ApiError};
 
 pub async fn reset_and_reseed(pool: &PgPool) -> Result<(), ApiError> {
     let tables = [
+        "refresh_tokens",
         "sub_reminders",
         "email_outbox_logs",
         "web_notifications",
