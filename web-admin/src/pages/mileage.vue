@@ -51,7 +51,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_mileage_settlement">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_mileage_settlement">
           <thead>
             <tr>
               <th>{{ bi('Ngày', '日付', 'Date') }}</th>

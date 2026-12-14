@@ -87,7 +87,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::convert_placeholders;
+    use super::{convert_placeholders, pg_sql};
 
     #[test]
     fn converts_unquoted_question_marks_only() {
@@ -96,5 +96,17 @@ mod tests {
             convert_placeholders(s),
             "INSERT INTO t (a, b, url) VALUES ($1, '/dispatch?view=draft', $2)"
         );
+    }
+
+    #[test]
+    fn handles_escaped_single_quotes_and_caches_static_slice() {
+        let s = "SELECT * FROM notes WHERE body = 'It''s ok?' AND id = ? AND status = ?";
+        assert_eq!(
+            convert_placeholders(s),
+            "SELECT * FROM notes WHERE body = 'It''s ok?' AND id = $1 AND status = $2"
+        );
+        let p1 = pg_sql(s);
+        let p2 = pg_sql(s);
+        assert_eq!(p1.as_ptr(), p2.as_ptr());
     }
 }

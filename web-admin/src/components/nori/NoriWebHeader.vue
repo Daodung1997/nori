@@ -105,6 +105,7 @@
           <button
             type="button"
             class="nr-notif-btn"
+            data-testid="btn_notif_bell"
             :title="bi('Thông báo', 'お知らせ', 'Notifications')"
             @click.stop="toggleNotif"
           >
@@ -112,7 +113,7 @@
             <span v-if="unreadCount > 0" class="nr-notif-badge">{{ unreadCount }}</span>
           </button>
 
-          <div v-if="notifOpen" class="nr-notif-panel" @click.stop>
+          <div v-if="notifOpen" class="nr-notif-panel" data-testid="pnl_notifications" @click.stop>
             <div class="nr-notif-head">
               <span>{{ bi('Thông báo', 'お知らせ', 'Notifications') }}</span>
               <div class="flex items-center gap-1.5">

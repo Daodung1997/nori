@@ -1,0 +1,203 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:nori_driver/core/i18n/nori_i18n.dart';
+import 'package:nori_driver/main.dart';
+import 'package:nori_driver/models/nori_models.dart';
+import 'package:nori_driver/services/nori_route_map_engine.dart';
+import 'package:nori_driver/state/driver_store.dart';
+
+void main() {
+  group('DriverStore Auth, OTP Password Reset & Settings Workflows', () {
+    test('SCR_DRV_001 authenticates registered driver by phone or email and rejects invalid credentials', () async {
+      final store = DriverStore();
+
+      final badFormat = await store.signInWithCredentials(
+        identifier: 'not-a-phone',
+        password: 'Nori2026',
+      );
+      expect(badFormat, isNotNull);
+
+      final wrongPw = await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'WrongPassword123',
+      );
+      expect(wrongPw, isNotNull);
+
+      final okPhone = await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+      expect(okPhone, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_004');
+      expect(store.loggedDriverId, 'D01');
+      store.dispose();
+    });
+
+    test('SCR_DRV_002 & SCR_DRV_003 OTP password reset enforces 4-rule policy and accepts dynamic server OTP', () async {
+      final store = DriverStore();
+
+      final reqErr = await store.requestForgotPasswordOtp('hung.driver@nori-car.vn');
+      expect(reqErr, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_003');
+
+      // Server returns dynamic OTP preview
+      store.apiClient.lastOtpPreview = '839104';
+      expect(store.verifyOtp('839104'), isTrue);
+      expect(store.verifyOtp('000000'), isFalse);
+
+      // Weak password fails
+      final weakErr = store.completePasswordReset(
+        otp: '839104',
+        newPassword: 'OnlyLettersPassword',
+        confirmPassword: 'OnlyLettersPassword',
+      );
+      expect(weakErr, isNotNull);
+
+      // Mismatched confirm password fails
+      final mismatchErr = store.completePasswordReset(
+        otp: '839104',
+        newPassword: 'DriverNew2026',
+        confirmPassword: 'Different2026',
+      );
+      expect(mismatchErr, isNotNull);
+
+      // Valid reset updates driver password
+      final resetErr = store.completePasswordReset(
+        otp: '839104',
+        newPassword: 'DriverNew2026',
+        confirmPassword: 'DriverNew2026',
+      );
+      expect(resetErr, isNull);
+
+      final loginNew = await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'DriverNew2026',
+      );
+      expect(loginNew, isNull);
+      store.dispose();
+    });
+
+    test('SCR_DRV_007 saveAccountSettings updates email, language, Face ID, password, and supports signOut', () {
+      final store = DriverStore();
+      store.apiClient.lastOtpPreview = '716253';
+
+      final saveErr = store.saveAccountSettings(
+        email: 'hung.updated@nori-car.vn',
+        selectedLang: AppLang.ja,
+        faceIdEnabled: false,
+        otp: '716253',
+        newPassword: 'UpdatedDrv2026',
+      );
+      expect(saveErr, isNull);
+      expect(store.currentDriver.email, 'hung.updated@nori-car.vn');
+      expect(store.currentDriver.faceIdEnabled, isFalse);
+      expect(store.lang, AppLang.ja);
+
+      store.signOut();
+      expect(store.currentScreenId, 'SCR_DRV_001');
+      store.dispose();
+    });
+  });
+
+  group('DriverStore 1-Way Trip State Machine, Multi-Leg, GPS Mileage & 3-Party Chat', () {
+    test('SCR_DRV_004 enforces strict 1-way 3-step progression (waiting -> pickup -> onboard -> done)', () {
+      final store = DriverStore();
+
+      // Find a trip starting at TripStep.waiting (BK-105)
+      store.selectBooking('BK-105');
+      final startStep = store.bookings.firstWhere((b) => b.id == 'BK-105').tripStep;
+      expect(startStep, TripStep.waiting);
+
+      // Skipping directly from waiting -> onboard or done is blocked
+      expect(store.advanceTripStep('BK-105', TripStep.onboard), isFalse);
+      expect(store.advanceTripStep('BK-105', TripStep.done), isFalse);
+
+      // Sequential progression succeeds: waiting -> pickup -> onboard -> done
+      expect(store.advanceTripStep('BK-105', TripStep.pickup), isTrue);
+      // Backward regression pickup -> waiting is blocked
+      expect(store.advanceTripStep('BK-105', TripStep.waiting), isFalse);
+
+      expect(store.advanceTripStep('BK-105', TripStep.onboard), isTrue);
+      expect(store.advanceTripStep('BK-105', TripStep.done), isTrue);
+
+      final finalStep = store.bookings.firstWhere((b) => b.id == 'BK-105').tripStep;
+      expect(finalStep, TripStep.done);
+
+      // Multi-leg '+' itinerary for V01 has multiple legs on today's schedule
+      expect(store.sameDayLegsForVehicle('V01').length, greaterThanOrEqualTo(2));
+      store.dispose();
+    });
+
+    test('SCR_DRV_005 GPS mileage & confirmDailyOdo validate ODO bounds and compute excess Km fee', () {
+      final store = DriverStore();
+      final beforeKm = store.totalGpsKmTodayForVehicle('V01');
+
+      store.simulateAdd15Km();
+      expect(store.totalGpsKmTodayForVehicle('V01'), closeTo(beforeKm + 15.0, 0.01));
+
+      // endOdo < startOdo must fail validation
+      final badOdo = store.confirmDailyOdo(startOdo: 45200, endOdo: 45100);
+      expect(badOdo, isNotNull);
+
+      // Valid ODO range updates vehicle ODO and daily mileage log (145 km vs 100 km limit = 45 excess km)
+      final okOdo = store.confirmDailyOdo(startOdo: 45200, endOdo: 45345);
+      expect(okOdo, isNull);
+      expect(store.vehicleById('V01')?.odo, 45345);
+
+      final log = store.todayMileageLogForVehicle('V01');
+      expect(log, isNotNull);
+      expect(log!.gpsKm, 145.0);
+      expect(log.excessKm, 45.0);
+      expect(log.excessFee, greaterThan(0));
+      store.dispose();
+    });
+
+    test('SCR_DRV_006 sendDriverChatMessage auto-translates VI to JA & EN and resolves room IDs', () {
+      final store = DriverStore();
+      expect(DriverStore.roomIdForBooking('BK-101'), 'ROOM-TRIP-101');
+
+      final beforeCount = store.messagesForRoom('ROOM-TRIP-101').length;
+      store.sendDriverChatMessage('ROOM-TRIP-101', 'Tôi đã đến điểm đón trước sảnh ạ.');
+      final msgs = store.messagesForRoom('ROOM-TRIP-101');
+
+      expect(msgs.length, beforeCount + 1);
+      expect(msgs.last.sender, 'drv');
+      expect(msgs.last.ja, isNotEmpty);
+      expect(msgs.last.en, isNotEmpty);
+      store.dispose();
+    });
+
+    test('Driver OSM/OSRM route map engine computes Haversine distances and Mercator projection bounds', () {
+      const pickup = LatLngPoint(21.0342, 105.8112);
+      const industrialPark = LatLngPoint(21.1245, 105.7764);
+
+      expect(pickup.distanceKmTo(industrialPark), greaterThan(8.0));
+      final fit = MercatorProjection.fitBounds(
+        const [pickup, industrialPark],
+        viewportWidth: 360,
+        viewportHeight: 220,
+      );
+      expect(fit.zoom, inInclusiveRange(8, 15));
+    });
+  });
+
+  testWidgets('SCR_DRV_007 Settings Check Update button renders latest version status cleanly', (tester) async {
+    final store = DriverStore();
+    store.signInWithFaceId();
+    store.navigateTo('SCR_DRV_007');
+
+    await tester.pumpWidget(NoriDriverApp(store: store));
+    await tester.pumpAndSettle();
+
+    final btn = find.byKey(const ValueKey('btn_drv_check_version'));
+    await tester.ensureVisible(btn);
+    await tester.pumpAndSettle();
+    await tester.tap(btn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('lbl_drv_version_status')), findsOneWidget);
+    expect(find.textContaining('v1.0.0'), findsWidgets);
+    store.dispose();
+  });
+}

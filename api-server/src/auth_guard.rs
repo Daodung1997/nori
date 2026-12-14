@@ -114,3 +114,86 @@ impl FromRequestParts<AppState> for AuthUser {
         Ok(AuthUser(claims))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{issue_jwt, verify_jwt, AuthUser, Claims};
+    use axum::http::StatusCode;
+
+    #[test]
+    fn jwt_issue_and_verify_roundtrip() {
+        let secret = "unit-test-secret";
+        let tok = issue_jwt(
+            secret,
+            24,
+            "ACC-ADMIN-01",
+            "R01",
+            "vi",
+            None,
+            None,
+        )
+        .expect("issue jwt");
+        let claims = verify_jwt(secret, &tok).expect("verify jwt");
+        assert_eq!(claims.sub, "ACC-ADMIN-01");
+        assert_eq!(claims.role, "R01");
+        assert_eq!(claims.ui_lang, "vi");
+
+        // Wrong secret fails with 401 MSG-AUTH-E99
+        let err = verify_jwt("wrong-secret", &tok).unwrap_err();
+        assert_eq!(err.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(err.code, "MSG-AUTH-E99");
+
+        // Expired token fails with 401
+        let expired = issue_jwt(secret, -2, "ACC-ADMIN-01", "R01", "vi", None, None).unwrap();
+        assert!(verify_jwt(secret, &expired).is_err());
+    }
+
+    #[test]
+    fn role_guards_enforce_r01_to_r05_boundaries() {
+        let admin = AuthUser(Claims {
+            sub: "A1".into(),
+            role: "R01".into(),
+            ui_lang: "vi".into(),
+            customer_profile_id: None,
+            driver_id: None,
+            exp: 9_999_999_999,
+        });
+        assert!(admin.require_admin().is_ok());
+        assert!(admin.require_driver().is_err());
+        assert!(admin.require_customer().is_err());
+
+        let drv = AuthUser(Claims {
+            sub: "D1".into(),
+            role: "R02".into(),
+            ui_lang: "vi".into(),
+            customer_profile_id: None,
+            driver_id: Some("D01".into()),
+            exp: 9_999_999_999,
+        });
+        assert_eq!(drv.require_driver().unwrap(), "D01");
+        assert!(drv.require_admin().is_err());
+
+        let r03 = AuthUser(Claims {
+            sub: "C1".into(),
+            role: "R03".into(),
+            ui_lang: "ja".into(),
+            customer_profile_id: Some("CORP-01".into()),
+            driver_id: None,
+            exp: 9_999_999_999,
+        });
+        assert!(r03.require_customer().is_ok());
+        assert_eq!(r03.require_corp_manager().unwrap(), "CORP-01");
+
+        let r04 = AuthUser(Claims {
+            sub: "C2".into(),
+            role: "R04".into(),
+            ui_lang: "vi".into(),
+            customer_profile_id: Some("CORP-01".into()),
+            driver_id: None,
+            exp: 9_999_999_999,
+        });
+        assert!(r04.require_customer().is_ok());
+        let err = r04.require_corp_manager().unwrap_err();
+        assert_eq!(err.code, "MSG-CUS-E01");
+    }
+}

@@ -147,3 +147,46 @@ pub fn api_ok_msg<T: Serialize>(code: &'static str, data: T) -> Json<SuccessEnve
         data,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{api_ok, api_ok_msg, ApiError};
+    use crate::messages::lookup_message;
+    use axum::{http::StatusCode, response::IntoResponse};
+
+    #[test]
+    fn message_catalog_returns_trilingual_entries_for_all_domains() {
+        for code in [
+            "MSG-COM-S01",
+            "MSG-COM-E01",
+            "MSG-AUTH-E01",
+            "MSG-AUTH-E04",
+            "MSG-AUTH-E05",
+            "MSG-WEB-E01",
+            "MSG-WEB-E02",
+            "MSG-CUS-E01",
+            "MSG-DRV-E01",
+            "MSG-DRV-W01",
+        ] {
+            let entry = lookup_message(code);
+            assert_eq!(entry.code, code);
+            assert!(!entry.text.vi.is_empty());
+            assert!(!entry.text.ja.is_empty());
+            assert!(!entry.text.en.is_empty());
+        }
+    }
+
+    #[test]
+    fn api_error_and_success_envelopes_format_consistently() {
+        let ok_res = api_ok(serde_json::json!({ "count": 3 }));
+        assert!(ok_res.0.ok);
+        assert!(ok_res.0.code.is_none());
+
+        let ok_msg = api_ok_msg("MSG-COM-S01", true);
+        assert!(ok_msg.0.ok);
+        assert_eq!(ok_msg.0.code, Some("MSG-COM-S01"));
+
+        let resp = ApiError::conflict("MSG-WEB-E01", "Time overlap").into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+}

@@ -4,11 +4,23 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt;
-use nori_api_server::{build_app, init_state_with_schema};
+use nori_api_server::{build_app, drop_isolated_schema, init_state_with_schema};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-async fn setup_test_app() -> Router {
+struct TestHarness {
+    app: Router,
+    db_url: String,
+    schema: String,
+}
+
+impl TestHarness {
+    async fn cleanup(self) {
+        let _ = drop_isolated_schema(&self.db_url, &self.schema).await;
+    }
+}
+
+async fn setup_test_harness() -> TestHarness {
     let _ = dotenvy::dotenv();
     let db_url = std::env::var("TEST_DATABASE_URL")
         .or_else(|_| std::env::var("DATABASE_URL_UNPOOLED"))
@@ -17,13 +29,17 @@ async fn setup_test_app() -> Router {
     let test_schema = format!("test_{}", uuid::Uuid::new_v4().simple());
     let state = init_state_with_schema(
         &db_url,
-        Some(test_schema),
+        Some(test_schema.clone()),
         "test-jwt-secret".to_string(),
         "2026-12-07".to_string(),
     )
     .await
     .expect("init isolated postgres schema state");
-    build_app(state)
+    TestHarness {
+        app: build_app(state),
+        db_url,
+        schema: test_schema,
+    }
 }
 
 async fn send_json(
@@ -57,7 +73,8 @@ async fn send_json(
 
 #[tokio::test]
 async fn test_platform_auth_separation_and_corporate_r03_approval_flow() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     // 1. Web Admin R01 logs in via login_id
     let (st, admin_res) = send_json(
@@ -171,11 +188,13 @@ async fn test_platform_auth_separation_and_corporate_r03_approval_flow() {
         .unwrap()
         .iter()
         .any(|e| e["template_id"] == "EML_CORP_001"));
+    harness.cleanup().await;
 }
 
 #[tokio::test]
 async fn test_otp_five_attempt_lockout_and_password_policy() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     let (st, otp_res) = send_json(
         &app,
@@ -244,11 +263,13 @@ async fn test_otp_five_attempt_lockout_and_password_policy() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(locked_out["code"], "MSG-AUTH-E04");
+    harness.cleanup().await;
 }
 
 #[tokio::test]
 async fn test_dispatch_license_hierarchy_conflicts_draft_promotion_and_monthly_off_pool() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     let (_, admin_res) = send_json(
         &app,
@@ -364,11 +385,13 @@ async fn test_dispatch_license_hierarchy_conflicts_draft_promotion_and_monthly_o
         .find(|v| v["vehicle_id"] == "V01")
         .expect("V01 must be available on Monthly Off date");
     assert_eq!(v01_entry["availability_source"], "MONTHLY_OFF_POOL");
+    harness.cleanup().await;
 }
 
 #[tokio::test]
 async fn test_driver_one_way_trip_steps_auto_gps_mileage_and_3party_chat_translation() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     let (_, drv_login) = send_json(
         &app,
@@ -456,11 +479,13 @@ async fn test_driver_one_way_trip_steps_auto_gps_mileage_and_3party_chat_transla
     let tanaka_msg = &msgs["data"].as_array().unwrap()[3];
     assert_eq!(tanaka_msg["orig_lang"], "ja");
     assert_eq!(tanaka_msg["display_text"], "Tôi đang xuống sảnh ngay bây giờ.");
+    harness.cleanup().await;
 }
 
 #[tokio::test]
 async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     // 1. Bootstrap returns unified 3-app relational snapshot
     let (st, boot) = send_json(&app, Method::GET, "/api/v1/bootstrap", None, None).await;
@@ -494,14 +519,16 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
     assert_eq!(val_res["data"]["errors"]["company_code"], "MSG-AUTH-E02");
 
     // 3. Demo Reset restores database cleanly
-    let (st, reset_res) = send_json(&app, Method::POST, "/api/v1/demo/reset", None, None).await;
+    let (st, reset_res) = send_json(app, Method::POST, "/api/v1/demo/reset", None, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(reset_res["data"]["vehicles"].as_array().unwrap().len(), 8);
+    harness.cleanup().await;
 }
 
 #[tokio::test]
 async fn test_screen_sql_pagination_filtering_and_search() {
-    let app = setup_test_app().await;
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
 
     let (_, admin_login) = send_json(
         &app,
@@ -667,4 +694,217 @@ async fn test_screen_sql_pagination_filtering_and_search() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(bk_detail["data"]["id"], "BK-101");
     assert_eq!(bk_detail["data"]["contract_code"], "C01");
+    harness.cleanup().await;
+}
+
+#[tokio::test]
+async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
+
+    // 1. Health endpoint & System Configs
+    let (st, health) = send_json(app, Method::GET, "/health", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(health["ok"], true);
+
+    let (_, admin_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = admin_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (st, cfgs) = send_json(app, Method::GET, "/api/v1/configs", Some(&admin_jwt), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!cfgs["data"].as_array().unwrap().is_empty());
+
+    // 2. Branch Master CRUD & Status Toggle
+    let (st, new_br) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/branches",
+        Some(&admin_jwt),
+        Some(json!({
+            "code": "BN",
+            "name_vi": "Chi nhánh Bắc Ninh",
+            "name_ja": "バクニン拠点",
+            "name_en": "Bac Ninh Branch",
+            "address": "KCN VSIP Bắc Ninh",
+            "phone": "02223888999"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let br_id = new_br["data"]["id"].as_str().unwrap().to_string();
+
+    let (st, _) = send_json(
+        app,
+        Method::PATCH,
+        &format!("/api/v1/branches/{}/status", br_id),
+        Some(&admin_jwt),
+        Some(json!({ "status": "INACTIVE" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Vehicle CRUD + Warmup
+    let (st, new_veh) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/vehicles",
+        Some(&admin_jwt),
+        Some(json!({
+            "branch_id": "HN",
+            "plate_no": "30K-998.88",
+            "model_name": "Toyota Alphard VIP",
+            "seats": 7,
+            "min_license": "B2",
+            "current_odo_km": 12500
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let veh_id = new_veh["data"]["id"].as_str().unwrap().to_string();
+
+    let (st, _) = send_json(
+        app,
+        Method::POST,
+        &format!("/api/v1/vehicles/{}/warmup", veh_id),
+        Some(&admin_jwt),
+        Some(json!({ "scheduled_date": "2026-12-07" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. Contract Clone (1 Contract = 1 Vehicle)
+    let (st, cloned_ct) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/contracts/C01/clone",
+        Some(&admin_jwt),
+        Some(json!({
+            "paired_vehicle_id": veh_id,
+            "start_date": "2027-01-01",
+            "end_date": "2027-06-30"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(cloned_ct["data"]["contract_id"].as_str().is_some());
+
+    // 5. Mileage GPS Adjustment, Post-Settlement Lock & CSV Export
+    let (st, adj_ok) = send_json(
+        app,
+        Method::PATCH,
+        "/api/v1/mileage/settlements/ML-01/adjust",
+        Some(&admin_jwt),
+        Some(json!({
+            "adjusted_km": 135.5,
+            "adjust_reason": "Cộng bù 7.5km đường vòng cầu Nhật Tân"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(adj_ok["data"]["excess_km"].as_f64().unwrap(), 35.5);
+
+    // Finalizing ML-01 locks further adjustments with 409 Conflict
+    let (st, _) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/mileage/settlements/ML-01/settle",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, locked_adj) = send_json(
+        app,
+        Method::PATCH,
+        "/api/v1/mileage/settlements/ML-01/adjust",
+        Some(&admin_jwt),
+        Some(json!({
+            "adjusted_km": 140.0,
+            "adjust_reason": "Sửa lại sau khi đã chốt"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(locked_adj["code"], "MSG-WEB-E01");
+
+    let csv_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/mileage/export.csv")
+        .header("Authorization", format!("Bearer {}", admin_jwt))
+        .body(Body::empty())
+        .unwrap();
+    let csv_resp = app.clone().oneshot(csv_req).await.unwrap();
+    assert_eq!(csv_resp.status(), StatusCode::OK);
+    let csv_bytes = csv_resp.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = String::from_utf8_lossy(&csv_bytes);
+    assert!(csv_text.contains("SAKURA") || csv_text.contains("29LD-321.10"));
+
+    // 6. App Versions Master CRUD & Mobile Version Check (optional + force_update)
+    let (st, ver_check_cur) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.0&current_build=1",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_check_cur["data"]["has_update"], false);
+
+    let (st, created_ver) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/app-versions",
+        Some(&admin_jwt),
+        Some(json!({
+            "app_code": "CUSTOMER",
+            "platform": "ANDROID",
+            "version_name": "1.1.0",
+            "build_number": 2,
+            "min_supported_version": "1.1.0",
+            "force_update": true,
+            "status": "ACTIVE",
+            "package_type": "APK",
+            "bundle_id": "vn.nori.booking.customer",
+            "file_name": "nori-booking-customer-v1.1.0.apk",
+            "download_url": "/releases/android/nori-booking-customer-v1.1.0.apk",
+            "release_notes_vi": "Bản cập nhật bắt buộc v1.1.0"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let created_ver_id = created_ver["data"]["id"].as_str().unwrap().to_string();
+
+    let (st, ver_check_new) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.0&current_build=1",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ver_check_new["data"]["has_update"], true);
+    assert_eq!(ver_check_new["data"]["force_update"], true);
+    assert_eq!(ver_check_new["data"]["latest_version"], "1.1.0");
+
+    let (st, _) = send_json(
+        app,
+        Method::PATCH,
+        &format!("/api/v1/app-versions/{}/status", created_ver_id),
+        Some(&admin_jwt),
+        Some(json!({ "status": "ARCHIVED" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    harness.cleanup().await;
 }

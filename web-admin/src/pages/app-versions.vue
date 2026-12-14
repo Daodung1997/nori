@@ -105,7 +105,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_app_versions">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_app_versions">
           <thead>
             <tr>
               <th>{{ bi('Ứng dụng', 'アプリ', 'Application') }}</th>
@@ -125,7 +125,7 @@
             <tr
               v-for="v in items"
               :key="v.id"
-              :class="v.status === 'deprecated' ? 'opacity-70' : ''"
+              :class="v.status === 'deprecated' ? 'row-muted' : ''"
             >
               <td class="whitespace-nowrap">
                 <div class="flex items-center gap-2">

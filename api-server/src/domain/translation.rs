@@ -149,3 +149,35 @@ pub async fn ensure_viewport_translations(
 
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{NoriDictionaryTranslator, TranslationAdapter};
+
+    #[test]
+    fn dictionary_translator_matches_known_phrases_across_vi_ja_en() {
+        let tr = NoriDictionaryTranslator;
+        assert_eq!(
+            tr.translate("Tôi đang xuống sảnh ngay bây giờ.", "vi", "ja"),
+            "今からロビーへ降ります。"
+        );
+        assert_eq!(
+            tr.translate("今からロビーへ降ります。", "ja", "en"),
+            "I am coming down to the lobby right now."
+        );
+        assert_eq!(
+            tr.translate("The car is parked at Lobby B, Pillar 3.", "en", "vi"),
+            "Xe đã đỗ tại sảnh B, cột số 3."
+        );
+    }
+
+    #[test]
+    fn translator_handles_same_lang_and_dynamic_fallback() {
+        let tr = NoriDictionaryTranslator;
+        assert_eq!(tr.translate("Xin chào", "vi", "vi"), "Xin chào");
+        assert_eq!(
+            tr.translate("Vui lòng chờ 2 phút tại cổng C", "vi", "ja"),
+            "【自動翻訳 VI→JA】Vui lòng chờ 2 phút tại cổng C"
+        );
+    }
+}

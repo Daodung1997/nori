@@ -45,7 +45,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_customers">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_customers">
           <thead>
             <tr>
               <th>{{ bi('Mã khách hàng', '顧客コード', 'Customer Code') }}</th>

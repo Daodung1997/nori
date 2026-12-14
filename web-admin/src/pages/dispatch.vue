@@ -146,7 +146,7 @@
 
       <!-- VIEW 1: DAILY SCHEDULE -->
       <div v-if="curView === 'day'" class="table-wrap">
-        <table class="tbl" data-testid="tbl_dispatch_board">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
               <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
@@ -174,7 +174,7 @@
               :key="b.id"
               :class="[
                 b.ui_status === 'need_sub' && !b.is_monthly_off ? 'row-warn' : '',
-                b.is_monthly_off ? 'bg-[#F0FDFA] opacity-90' : ''
+                b.is_monthly_off ? 'row-teal' : ''
               ]"
             >
               <td class="whitespace-nowrap">
@@ -278,7 +278,7 @@
 
       <!-- VIEW 2: DRAFTS -->
       <div v-else-if="curView === 'draft'" class="table-wrap">
-        <table class="tbl" data-testid="tbl_dispatch_board">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
               <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
@@ -443,7 +443,7 @@
 
       <!-- VIEW 5: AVAILABLE VEHICLES FINDER -->
       <div v-else class="table-wrap">
-        <table class="tbl" data-testid="tbl_dispatch_board">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
               <th>{{ bi('Mã xe', '車両ID', 'Vehicle ID') }}</th>
@@ -524,7 +524,7 @@
 
     <!-- Modal Create / Edit Dispatch -->
     <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_dispatch_form" @click.self="modalOpen = false">
-      <div class="nr-modal !max-w-[900px] !w-[94vw]">
+      <div class="nr-modal !max-w-[900px]">
         <div class="nr-modal-head">
           <span>{{ bi('Tạo / Sửa Lịch điều xe', '配車登録・編集', 'Create / Edit Dispatch') }}</span>
           <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>

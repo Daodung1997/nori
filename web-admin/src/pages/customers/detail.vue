@@ -78,7 +78,7 @@
           <span class="badge info">{{ contractsTotal }}</span>
         </div>
         <div class="table-wrap">
-          <table class="tbl" data-testid="tbl_cus_contracts">
+          <table class="tbl tbl-sticky-action" data-testid="tbl_cus_contracts">
             <thead>
               <tr>
                 <th>{{ bi('Mã HĐ', '契約ID', 'Contract ID') }}</th>
@@ -170,7 +170,7 @@
           <span class="badge teal">{{ accountsTotal }}</span>
         </div>
         <div class="table-wrap">
-          <table class="tbl" data-testid="tbl_cus_accounts">
+          <table class="tbl tbl-sticky-action" data-testid="tbl_cus_accounts">
             <thead>
               <tr>
                 <th>{{ bi('Mã tài khoản', 'アカウントID', 'Account ID') }}</th>

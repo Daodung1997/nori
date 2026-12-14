@@ -460,3 +460,120 @@ pub async fn check_dispatch_conflicts(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        dates_between, ensure_driver_license, hash_password, license_rank, normalize_email,
+        normalize_phone, parse_date, parse_hhmm, suggested_min_license, validate_date_range,
+        validate_password_level1, validate_within_contract, verify_password, weekday_code,
+    };
+
+    #[test]
+    fn phone_normalization_enforces_9_to_11_digits() {
+        assert_eq!(normalize_phone("091-234.5678").unwrap(), "0912345678");
+        assert_eq!(normalize_phone(" 090 123 456 ").unwrap(), "090123456");
+        assert_eq!(normalize_phone("01234567890").unwrap(), "01234567890");
+        assert_eq!(normalize_phone("12345678").unwrap_err().code, "MSG-COM-E03");
+        assert_eq!(
+            normalize_phone("012345678901").unwrap_err().code,
+            "MSG-COM-E03"
+        );
+        assert_eq!(
+            normalize_phone("0912abc678").unwrap_err().code,
+            "MSG-COM-E03"
+        );
+    }
+
+    #[test]
+    fn email_normalization_lowercases_and_validates_format() {
+        assert_eq!(
+            normalize_email("  Tanaka@Sakura-VN.co.jp ").unwrap(),
+            "tanaka@sakura-vn.co.jp"
+        );
+        assert_eq!(normalize_email("invalid-email").unwrap_err().code, "MSG-COM-E04");
+        assert_eq!(normalize_email("a@b").unwrap_err().code, "MSG-COM-E04");
+        assert_eq!(normalize_email("a b@c.com").unwrap_err().code, "MSG-COM-E04");
+    }
+
+    #[test]
+    fn password_policy_and_argon2_hashing() {
+        assert!(validate_password_level1("Nori@2026").is_ok());
+        assert!(validate_password_level1("Nori2026").is_ok());
+        assert_eq!(
+            validate_password_level1("Short1").unwrap_err().code,
+            "MSG-AUTH-E05"
+        );
+        assert_eq!(
+            validate_password_level1("NoDigitsHere").unwrap_err().code,
+            "MSG-AUTH-E05"
+        );
+        assert_eq!(
+            validate_password_level1("123456789").unwrap_err().code,
+            "MSG-AUTH-E05"
+        );
+        assert_eq!(
+            validate_password_level1("Has Space123").unwrap_err().code,
+            "MSG-AUTH-E05"
+        );
+
+        let hashed = hash_password("Nori@2026").expect("hash password");
+        assert!(verify_password("Nori@2026", &hashed));
+        assert!(!verify_password("Wrong@2026", &hashed));
+    }
+
+    #[test]
+    fn license_hierarchy_and_seat_suggestions() {
+        assert!(license_rank("B2") < license_rank("C"));
+        assert!(license_rank("C") < license_rank("D"));
+        assert!(license_rank("D") < license_rank("D2"));
+        assert!(license_rank("D2") < license_rank("E"));
+
+        assert_eq!(suggested_min_license(4), "B2");
+        assert_eq!(suggested_min_license(7), "B2");
+        assert_eq!(suggested_min_license(16), "D");
+        assert_eq!(suggested_min_license(29), "E");
+
+        assert!(ensure_driver_license("E", "B2").is_ok());
+        assert!(ensure_driver_license("D", "D").is_ok());
+        assert_eq!(
+            ensure_driver_license("B2", "E").unwrap_err().code,
+            "MSG-WEB-E02"
+        );
+    }
+
+    #[test]
+    fn date_time_and_contract_operating_window_validation() {
+        let (s, e) = validate_date_range("2026-12-07", "2026-12-09").unwrap();
+        assert_eq!(dates_between(s, e).len(), 3);
+        assert_eq!(weekday_code(s), "mon");
+        assert_eq!(
+            validate_date_range("2026-12-10", "2026-12-07").unwrap_err().code,
+            "MSG-WEB-E05"
+        );
+
+        assert_eq!(parse_hhmm("08:30").unwrap(), 510);
+        assert!(parse_hhmm("25:00").is_err());
+
+        let mon = parse_date("2026-12-07").unwrap();
+        let sun = parse_date("2026-12-13").unwrap();
+        assert!(validate_within_contract(
+            mon,
+            "2026-01-01",
+            "2026-12-31",
+            Some("mon,tue,wed,thu,fri")
+        )
+        .is_ok());
+        assert_eq!(
+            validate_within_contract(
+                sun,
+                "2026-01-01",
+                "2026-12-31",
+                Some("mon,tue,wed,thu,fri")
+            )
+            .unwrap_err()
+            .code,
+            "MSG-CUS-E02"
+        );
+    }
+}

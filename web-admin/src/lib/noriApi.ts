@@ -50,8 +50,12 @@ const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 export const apiOnlineRef = ref<boolean>(true)
 export const authAccountRef = ref<ApiAuthAccount | null>(null)
 
+function isClientEnv(): boolean {
+  return Boolean(import.meta.client) || typeof window !== 'undefined'
+}
+
 export function resolveApiBase(): string {
-  if (import.meta.client) {
+  if (isClientEnv()) {
     const w = window as unknown as { __NUXT__?: { config?: { public?: { apiBase?: string } } } }
     const rawBase = (w.__NUXT__?.config?.public?.apiBase || DEFAULT_API_BASE).replace(/\/+$/, '')
     const pageHost = window.location.hostname
@@ -81,7 +85,7 @@ export function buildQuery(
 }
 
 export function getAuthToken(): string | null {
-  if (!import.meta.client) return null
+  if (!isClientEnv()) return null
   try {
     return window.localStorage.getItem(TOKEN_KEY)
   } catch {
@@ -91,7 +95,7 @@ export function getAuthToken(): string | null {
 
 export function setAuthSession(token: string | null, account: ApiAuthAccount | null): void {
   authAccountRef.value = account
-  if (!import.meta.client) return
+  if (!isClientEnv()) return
   try {
     if (token) window.localStorage.setItem(TOKEN_KEY, token)
     else window.localStorage.removeItem(TOKEN_KEY)
@@ -103,7 +107,7 @@ export function setAuthSession(token: string | null, account: ApiAuthAccount | n
 }
 
 export function restoreAuthSession(): void {
-  if (!import.meta.client) return
+  if (!isClientEnv()) return
   try {
     const raw = window.localStorage.getItem(ACCOUNT_KEY)
     if (raw) {
@@ -115,7 +119,7 @@ export function restoreAuthSession(): void {
 }
 
 export function loadStoredLang(): NoriLang {
-  if (!import.meta.client) return 'vi'
+  if (!isClientEnv()) return 'vi'
   try {
     const raw = window.localStorage.getItem(LANG_KEY)
     if (raw === 'vi' || raw === 'ja' || raw === 'en') return raw
@@ -126,7 +130,7 @@ export function loadStoredLang(): NoriLang {
 }
 
 export function saveStoredLang(lang: NoriLang): void {
-  if (!import.meta.client) return
+  if (!isClientEnv()) return
   try {
     window.localStorage.setItem(LANG_KEY, lang)
   } catch {
@@ -135,7 +139,7 @@ export function saveStoredLang(lang: NoriLang): void {
 }
 
 function handleUnauthorizedRedirect(path: string): void {
-  if (!import.meta.client) return
+  if (!isClientEnv()) return
   if (path.startsWith('/auth/web/login') || path.startsWith('/auth/otp/') || path.startsWith('/auth/password/')) {
     return
   }

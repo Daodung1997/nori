@@ -38,7 +38,10 @@ pub fn releases_router() -> Router<AppState> {
     Router::new().route("/releases/{platform}/{file_name}", get(download_release_file))
 }
 
-pub async fn ensure_default_app_versions(pool: &PgPool) -> Result<(), ApiError> {
+pub async fn ensure_default_app_versions(
+    pool: &PgPool,
+    sync_disk_binaries: bool,
+) -> Result<(), ApiError> {
     let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM app_versions")
         .fetch_one(pool)
         .await?;
@@ -160,7 +163,9 @@ pub async fn ensure_default_app_versions(pool: &PgPool) -> Result<(), ApiError> 
 
     // Sync any local release binaries present on disk into PostgreSQL chunk storage
     // so cloud instances (e.g. Render ephemeral containers) can always serve them.
-    sync_local_releases_to_db(pool).await?;
+    if sync_disk_binaries {
+        sync_local_releases_to_db(pool).await?;
+    }
 
     Ok(())
 }
@@ -1209,4 +1214,48 @@ async fn check_mobile_version(
         "release_notes_ja": lat.release_notes_ja,
         "release_notes_en": lat.release_notes_en,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_ios_ota_plist, is_valid_semver, parse_semver_tuple, sanitize_filename};
+
+    #[test]
+    fn semver_parsing_and_validation() {
+        assert_eq!(parse_semver_tuple("1.0.0"), (1, 0, 0));
+        assert_eq!(parse_semver_tuple("v2.14.5+10"), (2, 14, 5));
+        assert_eq!(parse_semver_tuple("1.2.3-beta.1"), (1, 2, 3));
+        assert!(parse_semver_tuple("1.2.0") > parse_semver_tuple("1.1.9"));
+
+        assert!(is_valid_semver("1.0.0"));
+        assert!(is_valid_semver("2.10.3"));
+        assert!(!is_valid_semver("1.0"));
+        assert!(!is_valid_semver("v1.0.0"));
+        assert!(!is_valid_semver("1.0.x"));
+        assert!(!is_valid_semver(""));
+    }
+
+    #[test]
+    fn sanitize_filename_blocks_path_traversal() {
+        assert_eq!(
+            sanitize_filename("nori-booking-customer-v1.0.0.apk"),
+            "nori-booking-customer-v1.0.0.apk"
+        );
+        assert_ne!(sanitize_filename("../../etc/passwd"), "../../etc/passwd");
+        assert!(!sanitize_filename("../evil.apk").contains('/'));
+    }
+
+    #[test]
+    fn build_ota_plist_contains_required_apple_manifest_keys() {
+        let xml = build_ios_ota_plist(
+            "https://nori-api-server.onrender.com/releases/ios/nori-booking-v1.0.0.ipa",
+            "vn.nori.booking.customer",
+            "1.0.0",
+            "NORI Booking",
+        );
+        assert!(xml.contains("<string>software-package</string>"));
+        assert!(xml.contains("<string>vn.nori.booking.customer</string>"));
+        assert!(xml.contains("<string>1.0.0</string>"));
+        assert!(xml.contains("<string>NORI Booking</string>"));
+    }
 }

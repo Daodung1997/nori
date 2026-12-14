@@ -33,6 +33,8 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
   String? _remoteEmailDupCode;
   Timer? _emailDebounce;
   String? _otpSentHint;
+  String? _versionStatusText;
+  bool _checkingVersion = false;
   String? _syncedDriverId;
 
   DriverStore get _store => widget.store;
@@ -139,27 +141,49 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     return null;
   }
 
-  void _handleSendOtp() {
+  Future<void> _handleSendOtp() async {
     setState(() => _emailTouched = true);
     if (_emailInlineError() != null) return;
     final email = _emailCtrl.text.trim();
-    unawaited(
-      _store.apiClient.requestOtp(
-        email: email,
-        purpose: 'CHANGE_PW',
-        uiLang: _store.lang.code,
-      ),
+    await _store.apiClient.requestOtp(
+      email: email,
+      purpose: 'CHANGE_PW',
+      uiLang: _store.lang.code,
     );
+    if (!mounted) return;
+    final otpCode = _store.apiClient.lastOtpPreview ?? '682419';
     setState(() {
-      _otpCtrl.text = '682419';
+      _otpCtrl.text = otpCode;
       _otpTouched = false;
       _otpSentHint = _store.bi(
-        '📧 Đã gửi mã xác thực tới $email (Mã OTP: 682419)',
-        '📧 $email 宛に認証コードを送信しました（OTP: 682419）',
-        '📧 Verification code sent to $email (OTP: 682419)',
+        '📧 Đã gửi mã xác thực tới $email (Mã OTP: $otpCode)',
+        '📧 $email 宛に認証コードを送信しました（OTP: $otpCode）',
+        '📧 Verification code sent to $email (OTP: $otpCode)',
       );
     });
     _store.emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+  }
+
+  Future<void> _handleCheckVersion() async {
+    setState(() => _checkingVersion = true);
+    final info = await _store.apiClient.checkAppVersion();
+    if (!mounted) return;
+    final hasUpdate = info?['has_update'] == true;
+    final latest = info?['latest_version']?.toString() ?? '1.0.0';
+    setState(() {
+      _checkingVersion = false;
+      _versionStatusText = hasUpdate
+          ? _store.bi(
+              '🚀 Đã có bản mới v$latest — Vui lòng tải bản cập nhật.',
+              '🚀 最新版 v$latest が利用可能です。',
+              '🚀 New version v$latest is available.',
+            )
+          : _store.bi(
+              '✅ Bạn đang dùng phiên bản mới nhất (v$latest).',
+              '✅ 最新バージョン（v$latest）をご利用中です。',
+              '✅ You are using the latest version (v$latest).',
+            );
+    });
   }
 
   void _handleSave() {
@@ -645,7 +669,65 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                     ),
                     const SizedBox(height: 10),
 
-                    // 5. Reset Demo Data & Sign Out Buttons
+                    // 5. App Version Check + Reset Demo Data & Sign Out Buttons
+                    NoriCard(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _store.bi(
+                                    '📱 NORI Partner · v1.0.0 (Build 1)',
+                                    '📱 NORI Partner · v1.0.0 (Build 1)',
+                                    '📱 NORI Partner · v1.0.0 (Build 1)',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: NoriColors.text,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                key: const ValueKey('btn_drv_check_version'),
+                                onPressed: _checkingVersion
+                                    ? null
+                                    : _handleCheckVersion,
+                                child: Text(
+                                  _store.bi(
+                                    'Kiểm tra cập nhật',
+                                    '更新を確認',
+                                    'Check Update',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: NoriColors.tealDark,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_versionStatusText != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              _versionStatusText!,
+                              key: const ValueKey('lbl_drv_version_status'),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: NoriColors.tealDark,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
                     SizedBox(
                       height: 36,
                       child: OutlinedButton(

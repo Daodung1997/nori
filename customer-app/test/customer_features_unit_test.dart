@@ -1,0 +1,281 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:nori_customer/core/i18n/nori_i18n.dart';
+import 'package:nori_customer/main.dart';
+import 'package:nori_customer/services/nori_route_map_engine.dart';
+import 'package:nori_customer/state/customer_store.dart';
+
+void main() {
+  group('CustomerStore Auth, Registration & OTP Password Workflows', () {
+    test('validates phone, email, and 4-rule password standards accurately', () {
+      expect(CustomerStore.normPhone('090-123 (4567)'), '0901234567');
+      expect(CustomerStore.normEmail('  Tanaka@Sakura-VN.co.jp '), 'tanaka@sakura-vn.co.jp');
+
+      expect(CustomerStore.isValidPassword('Nori@2026'), isTrue);
+      expect(CustomerStore.isValidPassword('Nori2026'), isTrue);
+      expect(CustomerStore.isValidPassword('Short1'), isFalse);
+      expect(CustomerStore.isValidPassword('OnlyLettersHere'), isFalse);
+      expect(CustomerStore.isValidPassword('123456789'), isFalse);
+      expect(CustomerStore.isValidPassword('Has Space 123'), isFalse);
+    });
+
+    test('SCR_CUS_001 blocks pending R04 employee until approved and rejects wrong passwords', () {
+      final store = CustomerStore();
+
+      // Pending corporate employee 0977112233 -> MSG-AUTH-E03 warning
+      final pendingRes = store.loginWithCredentials('0977112233', 'Nori2026');
+      expect(pendingRes.ok, isFalse);
+      expect(pendingRes.msgId, 'MSG-AUTH-E03');
+      expect(pendingRes.isWarning, isTrue);
+
+      // Wrong password on active user -> MSG-AUTH-E02
+      final wrongPw = store.loginWithCredentials('0901234567', 'WrongPass123');
+      expect(wrongPw.ok, isFalse);
+      expect(wrongPw.msgId, 'MSG-AUTH-E02');
+
+      // Valid active user login -> navigates to SCR_CUS_005
+      final okLogin = store.loginWithCredentials('0901234567', 'Nori2026');
+      expect(okLogin.ok, isTrue);
+      expect(store.currentScreen, CustomerScreenId.scrCus005);
+      store.dispose();
+    });
+
+    test('SCR_CUS_002 registers Individual (R05 active) and Corporate (R04 pending) accounts and blocks duplicates', () {
+      final store = CustomerStore();
+
+      // Duplicate phone with existing Driver D01 -> MSG-WEB-E04
+      final dupPhone = store.registerCustomer(
+        regType: 'spot',
+        companyCode: '',
+        deptVi: '',
+        deptJa: '',
+        deptEn: '',
+        name: 'Dup User',
+        phone: '0912345678',
+        email: 'brandnew@gmail.com',
+        password: 'User2026',
+      );
+      expect(dupPhone.ok, isFalse);
+      expect(dupPhone.msgId, 'MSG-WEB-E04');
+
+      // Unknown company code for corporate registration -> MSG-AUTH-E02
+      final badCorp = store.registerCustomer(
+        regType: 'corp',
+        companyCode: 'UNKNOWN-CORP',
+        deptVi: 'Kế toán',
+        deptJa: '経理部',
+        deptEn: 'Accounting',
+        name: 'Staff A',
+        phone: '0966111222',
+        email: 'staff.a@gmail.com',
+        password: 'User2026',
+      );
+      expect(badCorp.ok, isFalse);
+      expect(badCorp.msgId, 'MSG-AUTH-E02');
+
+      // Individual R05 registration becomes active immediately and can log in
+      final indOk = store.registerCustomer(
+        regType: 'spot',
+        companyCode: '',
+        deptVi: '',
+        deptJa: '',
+        deptEn: '',
+        name: 'Lê Hoàng Nam',
+        phone: '0966333444',
+        email: 'nam.le@gmail.com',
+        password: 'User2026',
+      );
+      expect(indOk.ok, isTrue);
+      expect(store.loginWithCredentials('0966333444', 'User2026').ok, isTrue);
+
+      // Corporate R04 registration creates pending MemberRequest and requires R03 approval
+      final beforePending = store.pendingMemberRequestsCount;
+      final corpOk = store.registerCustomer(
+        regType: 'corp',
+        companyCode: 'SAKURA-VN',
+        deptVi: 'Hành chính',
+        deptJa: '総務部',
+        deptEn: 'Admin Dept',
+        name: 'Sato Yuki',
+        phone: '0966555666',
+        email: 'sato.yuki@sakura-vn.co.jp',
+        password: 'User2026',
+      );
+      expect(corpOk.ok, isTrue);
+      expect(store.pendingMemberRequestsCount, beforePending + 1);
+      expect(store.loginWithCredentials('0966555666', 'User2026').msgId, 'MSG-AUTH-E03');
+      store.dispose();
+    });
+
+    test('SCR_CUS_003 & SCR_CUS_004 OTP password reset supports both demo OTP and server otp_preview', () {
+      final store = CustomerStore();
+
+      final otpReq = store.requestPasswordResetOtp('tanaka@sakura-vn.co.jp');
+      expect(otpReq.ok, isTrue);
+      expect(store.currentScreen, CustomerScreenId.scrCus004);
+
+      // Simulate server returning dynamic dev_otp_preview
+      store.apiClient.lastOtpPreview = '947251';
+      expect(store.verifyOtp('947251'), isTrue);
+      expect(store.verifyOtp('000000'), isFalse);
+
+      // Mismatched confirmPassword -> MSG-AUTH-E06
+      final mismatch = store.confirmPasswordReset(
+        otp: '947251',
+        newPassword: 'NewPass2026',
+        confirmPassword: 'OtherPass2026',
+      );
+      expect(mismatch.ok, isFalse);
+      expect(mismatch.msgId, 'MSG-AUTH-E06');
+
+      // Valid reset updates user password so login works with new password
+      final resetOk = store.confirmPasswordReset(
+        otp: '947251',
+        newPassword: 'NewPass2026',
+        confirmPassword: 'NewPass2026',
+      );
+      expect(resetOk.ok, isTrue);
+      expect(
+        store.loginWithCredentials('tanaka@sakura-vn.co.jp', 'NewPass2026').ok,
+        isTrue,
+      );
+      store.dispose();
+    });
+  });
+
+  group('CustomerStore Home, Self-Booking, Monthly-Off, Approvals, Mileage & Chat', () {
+    test('SCR_CUS_005 Monthly-Off calendar & BU substitute reminder update state cleanly', () {
+      final store = CustomerStore();
+      final homeBooking = store.activeHomeBooking;
+
+      store.saveMonthlyOffDates(homeBooking, ['2026-12-22', '2026-12-18']);
+      expect(
+        store.scheduledOffDatesForVehicle(homeBooking.vehicleId),
+        equals(['2026-12-18', '2026-12-22']),
+      );
+
+      final beforeRem = store.subReminders.length;
+      store.sendDispatchSubReminder(homeBooking);
+      expect(store.subReminders.length, greaterThanOrEqualTo(beforeRem));
+      expect(store.subReminders.first.bookingId, homeBooking.id);
+      store.dispose();
+    });
+
+    test('SCR_CUS_006 submitSelfBooking rejects overlapping vehicle/maintenance slots and creates valid requests', () {
+      final store = CustomerStore();
+
+      // V03 is locked under maintenance on 2026-12-07 -> conflict
+      final maintConflict = store.submitSelfBooking(
+        date: '2026-12-07',
+        start: '09:00',
+        end: '11:00',
+        seats: 7,
+        vehicleId: 'V03',
+        driverId: 'D03',
+        route: 'Linh Lang -> Nội Bài',
+        flightInfo: 'JL751',
+        deptNote: 'Đón chuyên gia',
+        isSharedCarMode: true,
+      );
+      expect(maintConflict.ok, isFalse);
+      expect(maintConflict.msgId, 'MSG-CUS-E01');
+
+      // Free slot on shared vehicle V02 -> creates pending_corp booking
+      final beforeShared = store.pendingSharedBookingsCount;
+      final sharedOk = store.submitSelfBooking(
+        date: '2026-12-07',
+        start: '11:30',
+        end: '13:00',
+        seats: 7,
+        vehicleId: 'V02',
+        driverId: 'D02',
+        route: 'Keangnam -> Lotte Center',
+        flightInfo: '',
+        deptNote: 'Họp đối tác',
+        isSharedCarMode: true,
+      );
+      expect(sharedOk.ok, isTrue);
+      expect(store.pendingSharedBookingsCount, beforeShared + 1);
+
+      // R03 approves shared booking
+      final createdId = store.bookings.first.id;
+      store.updateSharedBookingStatus(createdId, 'confirmed');
+      expect(store.pendingSharedBookingsCount, beforeShared);
+      store.dispose();
+    });
+
+    test('SCR_CUS_009 Chat auto-translates VI/JA/EN and SCR_CUS_010 saves settings & checks app version', () {
+      final store = CustomerStore();
+      final roomMsgsBefore = store.messagesForRoom('ROOM-TRIP-101').length;
+
+      store.sendChatMessage(
+        roomId: 'ROOM-TRIP-101',
+        rawText: 'Cảm ơn tài xế rất nhiều!',
+      );
+      final afterMsgs = store.messagesForRoom('ROOM-TRIP-101');
+      expect(afterMsgs.length, roomMsgsBefore + 1);
+      expect(afterMsgs.last.ja, isNotEmpty);
+      expect(afterMsgs.last.en, isNotEmpty);
+
+      // Save settings with dynamic OTP
+      store.apiClient.lastOtpPreview = '554433';
+      final saveRes = store.saveAccountSettings(
+        email: 'tanaka.updated@sakura-vn.co.jp',
+        faceIdEnabled: false,
+        chosenLang: AppLang.en,
+        otp: '554433',
+        newPassword: 'Updated2026',
+      );
+      expect(saveRes.ok, isTrue);
+      expect(store.currentUser.email, 'tanaka.updated@sakura-vn.co.jp');
+      expect(store.currentUser.faceId, isFalse);
+      expect(store.lang, AppLang.en);
+
+      store.signOut();
+      expect(store.currentScreen, CustomerScreenId.scrCus001);
+      store.dispose();
+    });
+
+    test('OSM/OSRM route map engine computes Haversine distances and Mercator projection roundtrips', () {
+      const linhLang = LatLngPoint(21.0342, 105.8112);
+      const noiBai = LatLngPoint(21.2187, 105.8042);
+
+      final distKm = linhLang.distanceKmTo(noiBai);
+      expect(distKm, greaterThan(18.0));
+      expect(distKm, lessThan(25.0));
+
+      final x = MercatorProjection.lonToWorldX(linhLang.lng, 12);
+      final y = MercatorProjection.latToWorldY(linhLang.lat, 12);
+      expect(MercatorProjection.worldXToLon(x, 12), closeTo(linhLang.lng, 1e-5));
+      expect(MercatorProjection.worldYToLat(y, 12), closeTo(linhLang.lat, 1e-5));
+
+      final bounds = MercatorProjection.fitBounds(
+        const [linhLang, noiBai],
+        viewportWidth: 360,
+        viewportHeight: 240,
+      );
+      expect(bounds.zoom, inInclusiveRange(8, 15));
+    });
+  });
+
+  testWidgets('SCR_CUS_010 Settings Check Update button renders latest version status cleanly', (tester) async {
+    await tester.pumpWidget(const NoriCustomerApp());
+    await tester.pumpAndSettle();
+
+    final innerCtx = tester.element(find.byType(Scaffold));
+    final store = CustomerStoreScope.of(innerCtx);
+    store.loginWithFaceId();
+    store.navigate(CustomerScreenId.scrCus010);
+    await tester.pumpAndSettle();
+
+    final btn = find.byKey(const Key('btn_cus_check_version'));
+    await tester.ensureVisible(btn);
+    await tester.pumpAndSettle();
+    await tester.tap(btn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('lbl_cus_version_status')), findsOneWidget);
+    expect(find.textContaining('v1.0.0'), findsWidgets);
+  });
+}

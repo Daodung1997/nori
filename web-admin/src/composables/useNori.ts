@@ -368,8 +368,8 @@ export function useNori() {
 
   const addMonthsIso = (iso: string, months: number): string => {
     const base = iso || NORI_TODAY
-    const dt = new Date(base + 'T00:00:00')
-    dt.setMonth(dt.getMonth() + (Number(months) || 6))
+    const dt = new Date(base + 'T00:00:00Z')
+    dt.setUTCMonth(dt.getUTCMonth() + (Number(months) || 6))
     return dt.toISOString().slice(0, 10)
   }
 

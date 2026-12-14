@@ -575,7 +575,8 @@ async fn request_otp(
             "email": email,
             "expires_in_minutes": expire_mins,
             "cooldown_seconds": cooldown_secs,
-            "dev_otp_preview": otp_code
+            "dev_otp_preview": otp_code,
+            "otp_preview": otp_code
         }),
     ))
 }

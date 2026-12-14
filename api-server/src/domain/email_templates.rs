@@ -304,3 +304,49 @@ pub async fn send_and_log_email(
     }
     Ok(rendered)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render_single_lang_email;
+
+    #[test]
+    fn renders_all_7_email_templates_strictly_in_target_language() {
+        let vars = [
+            ("full_name", "Tanaka Kenji"),
+            ("passenger_name", "Tanaka Kenji"),
+            ("otp_code", "682419"),
+            ("expire_minutes", "5"),
+            ("email", "tanaka@sakura-vn.co.jp"),
+            ("login_key", "0901234567"),
+            ("temp_password", "Nori@2026"),
+            ("company_code", "SAKURA-VN"),
+            ("decision", "APPROVED"),
+            ("note", "OK"),
+            ("booking_no", "CT-2612-0001"),
+            ("start_date", "2026-12-07"),
+            ("time_slot", "07:30-17:30"),
+            ("vehicle_info", "29LD-321.10"),
+            ("driver_name", "Nguyễn Văn Hùng"),
+            ("driver_phone", "0912345678"),
+            ("route", "Linh Lang -> KCN Thăng Long"),
+        ];
+
+        for tpl in [
+            "EML_AUTH_001",
+            "EML_AUTH_002",
+            "EML_AUTH_003",
+            "EML_CORP_001",
+            "EML_CORP_002",
+            "EML_DISP_001",
+            "EML_DISP_002",
+        ] {
+            for lang in ["vi", "ja", "en"] {
+                let mail = render_single_lang_email(tpl, lang, &vars);
+                assert_eq!(mail.template_id, tpl);
+                assert_eq!(mail.lang, lang);
+                assert!(mail.subject.starts_with("[NORI]"));
+                assert!(!mail.body.is_empty());
+            }
+        }
+    }
+}

@@ -74,7 +74,7 @@
 
       <!-- TAB 1: DRIVER LIST -->
       <div v-if="curTab === 'list'" class="table-wrap">
-        <table class="tbl" data-testid="tbl_drivers">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_drivers">
           <thead>
             <tr>
               <th>{{ bi('Mã tài xế', '運転手ID', 'Driver ID') }}</th>
@@ -177,7 +177,7 @@
 
       <!-- TAB 2: MONTHLY LEAVE SCHEDULE -->
       <div v-else class="table-wrap">
-        <table class="tbl" data-testid="tbl_drivers">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_drivers">
           <thead>
             <tr>
               <th>{{ bi('Mã tài xế', '運転手ID', 'Driver ID') }}</th>
@@ -464,7 +464,7 @@
                 class="flex items-center justify-between gap-2.5 px-3 py-2.5 border border-[var(--nr-border)] rounded-lg"
                 :class="TODAY >= lv.from && TODAY <= (lv.to || lv.from) ? 'bg-[#FFF7ED]' : 'bg-white'"
               >
-                <div>
+                <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span v-if="TODAY >= lv.from && TODAY <= (lv.to || lv.from)" class="badge orange">
                       🟠 {{ bi('Đang nghỉ', '休暇中', 'Active Now') }}
@@ -479,9 +479,9 @@
                     <span class="badge">{{ lv.days_count || countDays(lv.from, lv.to) }} {{ bi('ngày', '日間', 'day(s)') }} · {{ leaveSessionLabel(lv.session) }}</span>
                     <span class="badge teal">{{ leaveTypeLabel(lv.type) }}</span>
                   </div>
-                  <div v-if="lv.note" class="muted text-xs mt-1">📝 {{ lv.note }}</div>
+                  <div v-if="lv.note" class="muted text-xs mt-1 break-words">📝 {{ lv.note }}</div>
                 </div>
-                <button type="button" class="btn btn-sm btn-danger" @click="deleteLeave(lv.id)">
+                <button type="button" class="btn btn-sm btn-danger shrink-0" @click="deleteLeave(lv.id)">
                   🗑️ {{ bi('Xóa', '削除', 'Delete') }}
                 </button>
               </div>

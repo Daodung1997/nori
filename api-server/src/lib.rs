@@ -83,7 +83,7 @@ pub async fn init_state_with_schema(
     sqlx::raw_sql(schema_sql).execute(&pool).await?;
 
     seed_demo_data_if_empty(&pool).await?;
-    routes::app_versions::ensure_default_app_versions(&pool).await?;
+    routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
 
     let (ws_tx, _) = broadcast::channel::<WsEvent>(256);
     Ok(AppState {
@@ -94,4 +94,18 @@ pub async fn init_state_with_schema(
         ws_tx,
         translator: Arc::new(NoriDictionaryTranslator),
     })
+}
+
+pub async fn drop_isolated_schema(database_url: &str, schema_name: &str) -> Result<(), ApiError> {
+    let opts = PgConnectOptions::from_str(database_url)
+        .map_err(ApiError::internal)?
+        .statement_cache_capacity(0);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await?;
+    let drop_sql = format!("DROP SCHEMA IF EXISTS \"{}\" CASCADE", schema_name);
+    sqlx::raw_sql(&drop_sql).execute(&pool).await?;
+    pool.close().await;
+    Ok(())
 }

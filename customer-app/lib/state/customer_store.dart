@@ -686,6 +686,10 @@ class CustomerStore extends ChangeNotifier {
     emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
   }
 
+  bool verifyOtp(String otp) =>
+      isValidOtp(otp.trim()) ||
+      (_api.lastOtpPreview != null && otp.trim() == _api.lastOtpPreview);
+
   AuthOutcome confirmPasswordReset({
     required String otp,
     required String newPassword,
@@ -703,8 +707,7 @@ class CustomerStore extends ChangeNotifier {
         ],
       );
     }
-    if (!isValidOtp(cleanOtp) &&
-        (_api.lastOtpPreview == null || cleanOtp != _api.lastOtpPreview)) {
+    if (!verifyOtp(cleanOtp)) {
       return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E04');
     }
     if (newPassword.isEmpty) {
@@ -1221,7 +1224,7 @@ class CustomerStore extends ChangeNotifier {
       if (!isValidPassword(newPassword)) {
         return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E05');
       }
-      if (!isValidOtp(otp)) {
+      if (!verifyOtp(otp)) {
         return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E04');
       }
     }
@@ -1240,6 +1243,7 @@ class CustomerStore extends ChangeNotifier {
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(
         _api.updateSettings(
+          email: cleanEmail,
           uiLang: chosenLang.code,
           faceIdEnabled: faceIdEnabled,
         ),

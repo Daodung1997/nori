@@ -1,0 +1,202 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import NoriPagination from '~/components/nori/NoriPagination.vue'
+import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
+import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
+import { useNori } from '~/composables/useNori'
+import legacyRoutesMiddleware from '~/middleware/legacy-routes.global'
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/dispatch', query: {}, fullPath: '/dispatch' }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
+}))
+
+describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
+  beforeEach(() => {
+    const nori = useNori()
+    nori.setLang('vi', true)
+    nori.toasts.value = []
+  })
+
+  it('NoriPagination renders record range, ellipsis buttons, and emits page/pageSize updates', async () => {
+    const wrapper = mount(NoriPagination, {
+      props: {
+        total: 95,
+        page: 5,
+        pageSize: 10
+      }
+    })
+
+    expect(wrapper.text()).toContain('Hiển thị 41–50 / 95 bản ghi')
+    expect(wrapper.findAll('.nr-pg-dots').length).toBe(2)
+
+    // Click Next button -> emits update:page = 6
+    const buttons = wrapper.findAll('button.nr-pg-btn')
+    await buttons[buttons.length - 1]!.trigger('click')
+    expect(wrapper.emitted('update:page')?.[0]).toEqual([6])
+
+    // Change page size -> emits update:pageSize = 20 and resets page to 1
+    const select = wrapper.find('select.nr-pager-sel')
+    await select.setValue('20')
+    expect(wrapper.emitted('update:pageSize')?.[0]).toEqual([20])
+    expect(wrapper.emitted('update:page')?.[1]).toEqual([1])
+  })
+
+  it('NoriPagination handles empty datasets gracefully across languages', () => {
+    const nori = useNori()
+    nori.setLang('en', true)
+    const wrapper = mount(NoriPagination, {
+      props: {
+        total: 0,
+        page: 1,
+        pageSize: 10
+      }
+    })
+    expect(wrapper.text()).toContain('Showing 0–0 of 0 records')
+    const buttons = wrapper.findAll('button.nr-pg-btn')
+    expect((buttons[0]!.element as HTMLButtonElement).disabled).toBe(true)
+    expect((buttons[buttons.length - 1]!.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('NoriToastContainer renders spec messages and dismisses toast on click', async () => {
+    const nori = useNori()
+    nori.toast('MSG-WEB-E01', 'Error')
+
+    const wrapper = mount(NoriToastContainer)
+    expect(wrapper.find('.nr-toast.Error').exists()).toBe(true)
+
+    await wrapper.find('button').trigger('click')
+    expect(nori.toasts.value.length).toBe(0)
+  })
+
+  it('legacy-routes.global middleware maps all SCR_WEB_001..019 paths to clean English routes', () => {
+    const runMiddleware = legacyRoutesMiddleware as unknown as (to: {
+      path: string
+      query: Record<string, string>
+    }) => { target: { path: string, query: Record<string, string> }, options: { replace: boolean } } | undefined
+
+    const expectedPairs: Array<[string, string]> = [
+      ['/SCR_WEB_001.html', '/login'],
+      ['/scr_web_002', '/forgot-password'],
+      ['/scr_web_003.html', '/reset-password'],
+      ['/scr_web_004', '/dispatch'],
+      ['/scr_web_006', '/vehicles'],
+      ['/scr_web_007', '/drivers'],
+      ['/scr_web_008', '/customers'],
+      ['/scr_web_009-1.html', '/customers/detail'],
+      ['/scr_web_009-2', '/customers/form'],
+      ['/scr_web_010', '/contracts'],
+      ['/scr_web_011', '/contracts/form'],
+      ['/scr_web_012', '/customer-accounts'],
+      ['/scr_web_013', '/customer-accounts/form'],
+      ['/scr_web_014', '/branches'],
+      ['/scr_web_015', '/admin-accounts'],
+      ['/scr_web_016', '/admin-accounts/form'],
+      ['/scr_web_017', '/mileage'],
+      ['/scr_web_018', '/chat'],
+      ['/scr_web_019', '/settings'],
+      ['/index.html', '/']
+    ]
+
+    for (const [legacyPath, cleanPath] of expectedPairs) {
+      const res = runMiddleware({ path: legacyPath, query: { id: '1' } })
+      expect(res?.target.path).toBe(cleanPath)
+      expect(res?.target.query).toEqual({ id: '1' })
+      expect(res?.options.replace).toBe(true)
+    }
+
+    // Modern English routes pass through untouched
+    expect(runMiddleware({ path: '/dispatch', query: {} })).toBeUndefined()
+    expect(runMiddleware({ path: '/app-versions', query: {} })).toBeUndefined()
+  })
+
+  it('applies tbl-sticky-action to all 15 action tables (excluding 30-day matrix) and anti-overflow CSS rules', () => {
+    const pagesDir = resolve(__dirname, '../src/pages')
+    const actionPages: Array<[string, number]> = [
+      ['dispatch.vue', 3],
+      ['vehicles.vue', 1],
+      ['drivers.vue', 2],
+      ['customers/index.vue', 1],
+      ['customers/detail.vue', 2],
+      ['contracts/index.vue', 1],
+      ['customer-accounts/index.vue', 1],
+      ['branches.vue', 1],
+      ['admin-accounts/index.vue', 1],
+      ['mileage.vue', 1],
+      ['app-versions.vue', 1]
+    ]
+
+    let totalStickyTables = 0
+    for (const [relFile, expectedCount] of actionPages) {
+      const src = readFileSync(resolve(pagesDir, relFile), 'utf8')
+      const matches = src.match(/class="tbl tbl-sticky-action"/g) || []
+      expect(matches.length, `sticky action count in ${relFile}`).toBe(expectedCount)
+      totalStickyTables += matches.length
+    }
+    expect(totalStickyTables).toBe(15)
+
+    // Verify 30-day matrix table in dispatch.vue keeps sticky-left only (not tbl-sticky-action)
+    const dispatchSrc = readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')
+    const allDispatchTables = dispatchSrc.match(/<table class="tbl[^"]*"/g) || []
+    expect(allDispatchTables.length).toBe(4)
+
+    // Verify globals.css defines sticky-right action rules and notification/modal horizontal scroll prevention
+    const css = readFileSync(resolve(__dirname, '../src/assets/css/globals.css'), 'utf8')
+    expect(css).toContain('table.tbl.tbl-sticky-action thead th:last-child')
+    expect(css).toContain('table.tbl.tbl-sticky-action tbody td:last-child:not([colspan])')
+    expect(css).toMatch(/\.nr-notif-panel\s*\{[\s\S]*?white-space:\s*normal/)
+    expect(css).toMatch(/\.nr-notif-list\s*\{[\s\S]*?overflow-x:\s*hidden/)
+    expect(css).toMatch(/\.nr-modal-body\s*\{[\s\S]*?overflow-x:\s*hidden/)
+    expect(css).toContain('repeat(2, minmax(0, 1fr))')
+  })
+
+  it('NoriWebHeader toggles notification dropdown panel cleanly and renders wrapped items', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            items: [
+              {
+                id: 'NTF-01',
+                notif_type: 'LEAVE_ALERT',
+                title_vi: 'Tài xế Nguyễn Văn Hùng sắp nghỉ phép',
+                title_ja: '運転手休暇アラート',
+                title_en: 'Driver Leave Alert',
+                desc_vi: 'Cần bố trí xe và tài xế thay thế BU cho hợp đồng cố định SAKURA-VN trên tuyến Linh Lang → KCN Thăng Long.',
+                desc_ja: '代替手配が必要です。',
+                desc_en: 'Replacement vehicle and driver needed.',
+                target_route: '/drivers?tab=leave',
+                is_read: false
+              }
+            ],
+            unread_count: 1,
+            total_all: 1,
+            read_count: 0
+          }
+        }),
+        { status: 200 }
+      )
+    )
+
+    const wrapper = mount(NoriWebHeader, {
+      global: {
+        stubs: {
+          NuxtLink: {
+            template: '<a><slot /></a>'
+          }
+        }
+      }
+    })
+
+    expect(wrapper.find('[data-testid="pnl_notifications"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="btn_notif_bell"]').trigger('click')
+    await Promise.resolve()
+
+    const panel = wrapper.find('[data-testid="pnl_notifications"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('Thông báo')
+  })
+})

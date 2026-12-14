@@ -168,7 +168,9 @@ class NoriDriverApiClient {
       },
     );
     if (res.ok && res.data != null) {
-      final preview = res.data!['otp_preview']?.toString();
+      final preview =
+          (res.data!['dev_otp_preview'] ?? res.data!['otp_preview'])
+              ?.toString();
       if (preview != null && preview.isNotEmpty) {
         lastOtpPreview = preview;
       }
@@ -198,6 +200,7 @@ class NoriDriverApiClient {
   }
 
   Future<void> updateSettings({
+    String? email,
     String? uiLang,
     bool? faceIdEnabled,
   }) async {
@@ -206,10 +209,25 @@ class NoriDriverApiClient {
       '/auth/settings',
       method: 'PATCH',
       body: {
+        'email': ?email,
         'ui_lang': ?uiLang,
         'face_id_enabled': ?faceIdEnabled,
       },
     );
+  }
+
+  Future<Map<String, dynamic>?> checkAppVersion({
+    String platform = 'ANDROID',
+    String currentVersion = '1.0.0',
+    int currentBuild = 1,
+  }) async {
+    final res = await requestJson(
+      '/app-versions/check?app_code=DRIVER&platform=${Uri.encodeQueryComponent(platform)}&current_version=${Uri.encodeQueryComponent(currentVersion)}&current_build=$currentBuild',
+    );
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
   }
 
   Future<Map<String, String>?> validateUnique({

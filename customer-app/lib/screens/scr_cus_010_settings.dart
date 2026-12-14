@@ -29,6 +29,8 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
   Timer? _emailDebounce;
   String? _otpHintText;
   String? _errorText;
+  String? _versionStatusText;
+  bool _checkingVersion = false;
   String _loadedUserId = '';
 
   @override
@@ -128,28 +130,50 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
     return null;
   }
 
-  void _sendOtp(CustomerStore store) {
+  Future<void> _sendOtp(CustomerStore store) async {
     setState(() => _emailTouched = true);
     if (_emailInlineError(store) != null) return;
     final email = _emailCtrl.text.trim();
-    unawaited(
-      store.apiClient.requestOtp(
-        email: email,
-        purpose: 'CHANGE_PW',
-        uiLang: store.lang.code,
-      ),
+    await store.apiClient.requestOtp(
+      email: email,
+      purpose: 'CHANGE_PW',
+      uiLang: store.lang.code,
     );
+    if (!mounted) return;
+    final otpCode = store.apiClient.lastOtpPreview ?? '682419';
     setState(() {
-      _otpCtrl.text = '682419';
+      _otpCtrl.text = otpCode;
       _otpTouched = false;
       _errorText = null;
       _otpHintText = store.tr(
-        '📧 Đã gửi mã xác thực 6 số tới $email (Mã OTP: 682419)',
-        '📧 $email 宛に6桁認証コードを送信しました（コード: 682419）',
-        '📧 6-digit verification code sent to $email (OTP: 682419)',
+        '📧 Đã gửi mã xác thực 6 số tới $email (Mã OTP: $otpCode)',
+        '📧 $email 宛に6桁認証コードを送信しました（コード: $otpCode）',
+        '📧 6-digit verification code sent to $email (OTP: $otpCode)',
       );
     });
     store.emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+  }
+
+  Future<void> _checkVersionUpdate(CustomerStore store) async {
+    setState(() => _checkingVersion = true);
+    final info = await store.apiClient.checkAppVersion();
+    if (!mounted) return;
+    final hasUpdate = info?['has_update'] == true;
+    final latest = info?['latest_version']?.toString() ?? '1.0.0';
+    setState(() {
+      _checkingVersion = false;
+      _versionStatusText = hasUpdate
+          ? store.tr(
+              '🚀 Đã có bản mới v$latest — Vui lòng tải bản cập nhật.',
+              '🚀 最新版 v$latest が利用可能です。',
+              '🚀 New version v$latest is available.',
+            )
+          : store.tr(
+              '✅ Bạn đang dùng phiên bản mới nhất (v$latest).',
+              '✅ 最新バージョン（v$latest）をご利用中です。',
+              '✅ You are using the latest version (v$latest).',
+            );
+    });
   }
 
   void _saveSettings(CustomerStore store) {
@@ -662,6 +686,65 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                 const SizedBox(height: 10),
 
                 // Reset Demo Data Button
+                NoriCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              bi(
+                                lang,
+                                '📱 NORI Booking · v1.0.0 (Build 1)',
+                                '📱 NORI Booking · v1.0.0 (Build 1)',
+                                '📱 NORI Booking · v1.0.0 (Build 1)',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: NoriTheme.text,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            key: const Key('btn_cus_check_version'),
+                            onPressed: _checkingVersion
+                                ? null
+                                : () => _checkVersionUpdate(store),
+                            child: Text(
+                              bi(
+                                lang,
+                                'Kiểm tra cập nhật',
+                                '更新を確認',
+                                'Check Update',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_versionStatusText != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _versionStatusText!,
+                          key: const Key('lbl_cus_version_status'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: NoriTheme.primaryDark,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+
                 SizedBox(
                   height: 38,
                   child: OutlinedButton(

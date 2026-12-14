@@ -77,7 +77,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_vehicles">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_vehicles">
           <thead>
             <tr>
               <th>{{ bi('Mã xe', '車両ID', 'Vehicle ID') }}</th>

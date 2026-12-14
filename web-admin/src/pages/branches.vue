@@ -53,7 +53,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_branches">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_branches">
           <thead>
             <tr>
               <th>{{ bi('Mã chi nhánh', '拠点コード', 'Branch Code') }}</th>
@@ -75,7 +75,7 @@
             <tr
               v-for="b in branches"
               :key="b.id"
-              :class="b.status === 'inactive' ? 'opacity-75' : ''"
+              :class="b.status === 'inactive' ? 'row-muted' : ''"
             >
               <td class="whitespace-nowrap"><span class="badge info !font-extrabold">{{ b.code }}</span></td>
               <td class="whitespace-nowrap"><b>{{ tri(b, 'name') }}</b></td>

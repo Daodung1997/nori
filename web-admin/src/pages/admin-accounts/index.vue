@@ -36,7 +36,7 @@
       </div>
 
       <div class="table-wrap">
-        <table class="tbl" data-testid="tbl_users">
+        <table class="tbl tbl-sticky-action" data-testid="tbl_users">
           <thead>
             <tr>
               <th>{{ bi('Mã đăng nhập ID', 'ログインID', 'Login ID') }}</th>

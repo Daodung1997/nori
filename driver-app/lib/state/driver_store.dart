@@ -795,6 +795,7 @@ class DriverStore extends ChangeNotifier {
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
         _api.updateSettings(
+          email: cleanEmail,
           uiLang: selectedLang.code,
           faceIdEnabled: faceIdEnabled,
         ),

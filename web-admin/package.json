@@ -35,7 +35,8 @@
     "postinstall": "nuxt prepare",
     "lint": "eslint",
     "typecheck": "nuxt typecheck",
-    "check": "npm run lint && npm run typecheck && npm run build"
+    "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
@@ -49,11 +50,15 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.10.5",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vue/test-utils": "^2.6.0",
     "eslint": "^9.17.0",
     "eslint-plugin-vue": "^10.9.2",
+    "happy-dom": "^21.0.4",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.62.1",
+    "vitest": "^4.1.12",
     "vue-tsc": "^3.3.6"
   }
 }
