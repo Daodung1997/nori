@@ -71,10 +71,10 @@
         <button
           type="button"
           class="btn btn-sm !bg-white !border-amber-300 !text-amber-900 !min-w-[148px]"
-          @click="switchView('fleet_map'); fleetStateFilter = 'overdue'; loadActiveView()"
+          @click="curView = 'day'; filterType = 'overdue'; onFilterChange()"
         >
-          <MapPin class="w-3.5 h-3.5 shrink-0" />
-          <span>{{ bi('Định vị trên Map', 'マップで確認', 'Locate on Map') }}</span>
+          <CalendarClock class="w-3.5 h-3.5 shrink-0" />
+          <span>{{ bi('Lọc trên bảng lịch', '一覧で絞り込む', 'Filter in Schedule') }}</span>
         </button>
         <button
           type="button"
@@ -103,19 +103,16 @@
         <button type="button" :class="{ active: curView === 'mat_drv' }" @click="switchView('mat_drv')">
           {{ bi('👤 Lưới 30 ngày · Theo Tài xế', '👤 30日表 · 運転手別', '👤 30-Day · By Driver') }}
         </button>
-        <button type="button" :class="{ active: curView === 'avail' }" @click="switchView('avail')">
-          {{ bi('🟢 Xe trống theo thời gian', '🟢 空き車両検索', '🟢 Available Vehicles') }}
-        </button>
         <button
           type="button"
-          data-testid="tab_fleet_map"
-          :class="{ active: curView === 'fleet_map' }"
-          @click="switchView('fleet_map')"
+          data-testid="tab_matrix_customer"
+          :class="{ active: curView === 'mat_cus' }"
+          @click="switchView('mat_cus')"
         >
-          🗺️ {{ bi('Bản đồ Đội xe', '車両マップ・動態', 'Live Fleet Map') }}
-          <span v-if="(kpi.overdue_count || 0) > 0" class="ml-1 px-1.5 py-0.2 rounded-full text-[10.5px] bg-amber-500 text-white font-extrabold">
-            {{ kpi.overdue_count }}
-          </span>
+          {{ bi('🏢 Lưới 30 ngày · Theo Khách hàng', '🏢 30日表 · 顧客別', '🏢 30-Day · By Customer') }}
+        </button>
+        <button type="button" :class="{ active: curView === 'avail' }" @click="switchView('avail')">
+          {{ bi('🟢 Xe trống theo thời gian', '🟢 空き車両検索', '🟢 Available Vehicles') }}
         </button>
       </div>
 
@@ -171,7 +168,9 @@
             type="search"
             class="input"
             data-testid="inp_search_disp"
-            :placeholder="bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
+            :placeholder="curView === 'mat_cus'
+              ? bi('Mã KH, tên công ty/khách, mã booking, biển số...', '顧客コード・社名・予約番号・車両番号...', 'Customer code/name, booking ID, plate...')
+              : bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
             maxlength="100"
             @input="onSearchInput"
           >
@@ -207,7 +206,7 @@
         </div>
 
         <!-- Status Legend (Daily / Draft / Matrix views) -->
-        <div v-if="curView !== 'avail' && curView !== 'fleet_map'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
+        <div v-if="curView !== 'avail'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
           <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
           <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
           <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>
@@ -458,13 +457,19 @@
         </table>
       </div>
 
-      <!-- VIEW 3 & 4: 30-DAY MATRIX (BY VEHICLE / BY DRIVER) -->
-      <div v-else-if="curView === 'mat_veh' || curView === 'mat_drv'" class="table-wrap">
+      <!-- VIEW 3, 4 & 5: 30-DAY MATRIX (BY VEHICLE / BY DRIVER / BY CUSTOMER) -->
+      <div v-else-if="curView === 'mat_veh' || curView === 'mat_drv' || curView === 'mat_cus'" class="table-wrap">
         <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
-              <th class="sticky left-0 z-10 min-w-[140px] sm:min-w-[180px] lg:min-w-[210px] !bg-[#EFF6FF]">
-                {{ curView === 'mat_veh' ? bi('🚘 Xe', '🚘 車両', '🚘 Vehicle') : bi('👤 Tài xế', '👤 運転手', '👤 Driver') }}
+              <th class="sticky left-0 z-10 min-w-[155px] sm:min-w-[195px] lg:min-w-[235px] !bg-[#EFF6FF]">
+                {{
+                  curView === 'mat_veh'
+                    ? bi('🚘 Xe', '🚘 車両', '🚘 Vehicle')
+                    : curView === 'mat_drv'
+                      ? bi('👤 Tài xế', '👤 運転手', '👤 Driver')
+                      : bi('🏢 Khách hàng', '🏢 顧客', '🏢 Customer')
+                }}
               </th>
               <th
                 v-for="day in matrixDays"
@@ -487,7 +492,7 @@
                   <span class="badge text-[10px] ml-1">{{ row.branch }}</span>
                   <div class="muted text-[11px]">{{ row.model }} (≥{{ row.minLicense }})</div>
                 </template>
-                <template v-else>
+                <template v-else-if="curView === 'mat_drv'">
                   <b>{{ row.name }}</b>
                   <span class="badge info text-[10px] ml-1">{{ row.license }}</span>
                   <div class="mt-0.5 flex gap-1 flex-wrap">
@@ -495,6 +500,36 @@
                   </div>
                   <div class="muted text-[11px]">
                     {{ row.branch }} · {{ row.default_plate || bi('Dự phòng', '予備', 'Backup') }}
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="leading-snug">
+                    <b>{{ row.customer_name || row.name }}</b>
+                  </div>
+                  <div class="mt-0.5 flex gap-1 flex-wrap items-center">
+                    <span v-if="row.customerCode" class="badge info text-[10px]">{{ row.customerCode }}</span>
+                    <span class="badge text-[10px]" :class="row.profileType === 'corp' ? 'teal' : ''">
+                      {{ row.profileType === 'corp' ? bi('🏢 DN', '🏢 法人', '🏢 Corp') : bi('👤 Cá nhân', '👤 個人', '👤 Indiv') }}
+                    </span>
+                    <span v-if="row.branch" class="badge text-[10px]">{{ row.branch }}</span>
+                    <span
+                      v-if="row.rentalModel === 'fixed' || row.rentalModel === 'shared'"
+                      class="badge text-[10px]"
+                      :class="row.rentalModel === 'fixed' ? 'ok' : 'teal'"
+                    >
+                      {{ row.rentalModel === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : bi('Xe chung', '部署共有', 'Shared') }}
+                    </span>
+                  </div>
+                  <div class="muted text-[11px] mt-0.5">
+                    <template v-if="row.pairedPlate || row.pairedDriver">
+                      🚘 {{ [row.pairedPlate, row.pairedDriver].filter(Boolean).join(' · ') }}
+                    </template>
+                    <template v-else-if="row.phone">
+                      📞 {{ row.phone }}
+                    </template>
+                    <template v-else>
+                      {{ bi(`${row.monthTripCount || 0} chuyến trong kỳ`, `期間内 ${row.monthTripCount || 0} 便`, `${row.monthTripCount || 0} trip(s) in period`) }}
+                    </template>
                   </div>
                 </template>
               </td>
@@ -541,9 +576,20 @@
                         <span v-if="bk.status === 'sub_assigned'">🔄</span>
                       </b>
                       <div class="text-[10px] opacity-85">
-                        {{ curView === 'mat_veh' ? (bk.driverName || '') : (bk.vehiclePlate || '') }}
+                        <template v-if="curView === 'mat_veh'">
+                          {{ bk.driverName || '' }}
+                        </template>
+                        <template v-else-if="curView === 'mat_drv'">
+                          {{ bk.vehiclePlate || '' }}
+                        </template>
+                        <template v-else>
+                          {{ [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ') || (bk.start && bk.end ? `${bk.start}–${bk.end}` : '') }}
+                        </template>
                       </div>
                     </div>
+                  </div>
+                  <div v-if="curView === 'mat_cus' && cell.monthlyOff" class="mt-0.5 text-[9.5px] font-bold text-[#0F766E]">
+                    🏖️ {{ bi('Xe cố định nghỉ', '専属運休', 'Fixed car off') }}
                   </div>
                 </template>
                 <template v-else-if="cell.monthlyOff">
@@ -558,8 +604,8 @@
         </table>
       </div>
 
-      <!-- VIEW 5: AVAILABLE VEHICLES FINDER -->
-      <div v-else-if="curView === 'avail'" class="table-wrap">
+      <!-- VIEW 6: AVAILABLE VEHICLES FINDER -->
+      <div v-else class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
@@ -632,24 +678,7 @@
         </table>
       </div>
 
-      <!-- VIEW 6: LIVE FLEET MAP & VEHICLE TELEMETRY COMMAND CENTER -->
-      <NoriFleetMapPanel
-        v-else
-        :vehicles="fleetMapVehicles"
-        :summary="fleetMapSummary"
-        :overdue-count="kpi.overdue_count || 0"
-        :loading="fleetMapLoading"
-        :active-state-filter="fleetStateFilter"
-        @update-state-filter="onFleetStateFilterChange"
-        @refresh="loadActiveView"
-        @open-overdue-modal="openOverdueModal"
-        @edit-booking="openModal"
-        @dispatch-vehicle="({ vehicleId, driverId }) => dispatchFromAvail(vehicleId, driverId)"
-        @resolve-booking="quickResolveBooking"
-      />
-
       <NoriPagination
-        v-if="curView !== 'fleet_map'"
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="totalCount"
@@ -1135,17 +1164,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { CalendarClock, CalendarPlus, CheckCheck, CheckCircle2, ClockAlert, FileEdit, Loader2, MapPin, Plus, Save, X, XCircle } from 'lucide-vue-next'
+import { CalendarClock, CalendarPlus, CheckCheck, CheckCircle2, ClockAlert, FileEdit, Loader2, Plus, Save, X, XCircle } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
-import { synthesizeFleetMapFallback } from '~/lib/fleetMapFallback'
-import NoriFleetMapPanel, { type FleetMapSummary, type FleetVehicleMapItem } from '~/components/nori/NoriFleetMapPanel.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
-type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'avail' | 'fleet_map'
+type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'mat_cus' | 'avail'
 
 interface BranchRow {
   id: string
@@ -1219,6 +1246,8 @@ interface MatrixTripCell {
   status: string
   colorState: string
   mailSent: boolean
+  start?: string
+  end?: string
   driverName?: string
   vehiclePlate?: string
 }
@@ -1241,6 +1270,14 @@ interface MatrixRowDto {
   minLicense?: string
   idleDays?: number
   name?: string
+  customer_name?: string
+  customerCode?: string
+  profileType?: 'corp' | 'individual' | string
+  rentalModel?: 'fixed' | 'shared' | 'spot' | string
+  phone?: string
+  pairedPlate?: string
+  pairedDriver?: string
+  monthTripCount?: number
   license?: string
   langs?: string[]
   default_plate?: string | null
@@ -1371,21 +1408,6 @@ const draftRows = ref<BookingRowDto[]>([])
 const matrixRows = ref<MatrixRowDto[]>([])
 const matrixDates = ref<string[]>([])
 const availRows = ref<AvailRowDto[]>([])
-const fleetMapVehicles = ref<FleetVehicleMapItem[]>([])
-const fleetMapSummary = ref<FleetMapSummary>({
-  total_vehicles: 0,
-  on_trip_count: 0,
-  pickup_count: 0,
-  waiting_count: 0,
-  completed_today_count: 0,
-  idle_count: 0,
-  overdue_count: 0,
-  need_sub_count: 0,
-  monthly_off_count: 0,
-  maintenance_count: 0
-})
-const fleetMapLoading = ref(false)
-const fleetStateFilter = ref('')
 const overdueModalOpen = ref(false)
 const overdueLoading = ref(false)
 const reconcilingOverdue = ref(false)
@@ -1484,10 +1506,15 @@ async function loadActiveView(): Promise<void> {
         draftRows.value = envelope.data.items
         totalCount.value = envelope.data.total
       }
-    } else if (curView.value === 'mat_veh' || curView.value === 'mat_drv') {
+    } else if (curView.value === 'mat_veh' || curView.value === 'mat_drv' || curView.value === 'mat_cus') {
       const ym = (filterDate.value || TODAY).slice(0, 7)
+      const matrixMode = curView.value === 'mat_veh'
+        ? 'vehicle'
+        : curView.value === 'mat_drv'
+          ? 'driver'
+          : 'customer'
       const qs = buildQuery({
-        mode: curView.value === 'mat_veh' ? 'vehicle' : 'driver',
+        mode: matrixMode,
         from_date: `${ym}-01`,
         date: filterDate.value || TODAY,
         days: 30,
@@ -1497,6 +1524,7 @@ async function loadActiveView(): Promise<void> {
         per_page: pageSize.value
       })
       const { status, envelope } = await apiRequest<{
+        mode?: string
         kpi: DispatchKpi
         dates: string[]
         rows: MatrixRowDto[]
@@ -1504,44 +1532,16 @@ async function loadActiveView(): Promise<void> {
       }>(`/dispatch/matrix${qs}`)
       if (status === 200 && envelope.ok && envelope.data) {
         kpi.value = envelope.data.kpi
-        matrixDates.value = envelope.data.dates || []
-        matrixRows.value = envelope.data.rows
-        totalCount.value = envelope.data.total
-      }
-    } else if (curView.value === 'fleet_map') {
-      fleetMapLoading.value = true
-      try {
-        const qs = buildQuery({
-          date: filterDate.value || TODAY,
-          branch: filterBranch.value,
-          status_filter: fleetStateFilter.value,
-          q: searchKw.value.trim()
-        })
-        const { status, envelope } = await apiRequest<{
-          kpi: DispatchKpi
-          summary: FleetMapSummary
-          vehicles: FleetVehicleMapItem[]
-          overdue_trips: BookingRowDto[]
-        }>(`/dispatch/fleet-map${qs}`)
-        if (status === 200 && envelope.ok && envelope.data) {
-          kpi.value = envelope.data.kpi
-          fleetMapSummary.value = envelope.data.summary
-          fleetMapVehicles.value = envelope.data.vehicles
-          overdueModalRows.value = envelope.data.overdue_trips || []
-          totalCount.value = envelope.data.vehicles.length
-        } else if (status === 404) {
-          const fb = await synthesizeFleetMapFallback({
-            date: filterDate.value || TODAY,
-            branch: filterBranch.value,
-            statusFilter: fleetStateFilter.value,
-            q: searchKw.value.trim()
-          })
-          fleetMapSummary.value = fb.summary
-          fleetMapVehicles.value = fb.vehicles
-          totalCount.value = fb.vehicles.length
+        if (curView.value === 'mat_cus' && envelope.data.mode && envelope.data.mode !== 'customer') {
+          const fb = await synthesizeCustomerMatrixFallback(`${ym}-01`, 30)
+          matrixDates.value = fb.dates
+          matrixRows.value = fb.rows
+          totalCount.value = fb.total
+        } else {
+          matrixDates.value = envelope.data.dates || []
+          matrixRows.value = envelope.data.rows
+          totalCount.value = envelope.data.total
         }
-      } finally {
-        fleetMapLoading.value = false
       }
     } else {
       if (availRangeInvalid.value) {
@@ -1600,7 +1600,7 @@ watch([page, pageSize], () => {
 
 onMounted(() => {
   const v = String(route.query.view || '')
-  if (['day', 'draft', 'mat_veh', 'mat_drv', 'avail', 'fleet_map'].includes(v)) {
+  if (['day', 'draft', 'mat_veh', 'mat_drv', 'mat_cus', 'avail'].includes(v)) {
     curView.value = v as BoardView
   }
   const qd = String(route.query.date || '')
@@ -1613,13 +1613,197 @@ onMounted(() => {
   void loadActiveView()
 })
 
-onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers'], () => {
+onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts'], () => {
   void loadActiveView()
 })
 
-function onFleetStateFilterChange(nextFilter: string): void {
-  fleetStateFilter.value = nextFilter
-  void loadActiveView()
+interface BootstrapCustomerFallback {
+  customerProfiles?: Array<{
+    id: string
+    type: string
+    code: string
+    name: string
+    phone?: string
+  }>
+  contracts?: Array<{
+    id: string
+    cusProfileId: string
+    model: string
+    pairDriver?: string
+    pairVehicle?: string
+  }>
+  vehicles?: Array<{
+    id: string
+    plate: string
+    branch: string
+  }>
+  drivers?: Array<{
+    id: string
+    name: string
+  }>
+  bookings?: Array<{
+    id: string
+    bookingNo: string
+    cusProfileId?: string | null
+    date: string
+    endDate?: string
+    start: string
+    end: string
+    type: string
+    status: string
+    colorState: string
+    mailSent?: boolean
+    passenger: string
+    branch?: string
+    driverId?: string
+    vehicleId?: string
+  }>
+  monthlyOffPool?: Array<{
+    contractId?: string
+    vehicleId?: string
+    date: string
+  }>
+}
+
+function buildIsoDates(fromDate: string, days: number): string[] {
+  const [yStr, mStr, dStr] = fromDate.split('-')
+  const base = new Date(Date.UTC(Number(yStr) || 2026, (Number(mStr) || 12) - 1, Number(dStr) || 1))
+  return Array.from({ length: days }, (_, idx) => {
+    const dt = new Date(base.getTime() + idx * 86_400_000)
+    return dt.toISOString().slice(0, 10)
+  })
+}
+
+async function synthesizeCustomerMatrixFallback(
+  fromDate: string,
+  days: number
+): Promise<{ dates: string[], rows: MatrixRowDto[], total: number }> {
+  const dates = buildIsoDates(fromDate, days)
+  const endDate = dates[dates.length - 1] || fromDate
+  const { status, envelope } = await apiRequest<BootstrapCustomerFallback>('/bootstrap')
+  if (status !== 200 || !envelope.ok || !envelope.data) {
+    return { dates, rows: [], total: 0 }
+  }
+  const snap = envelope.data
+  const vehMap = new Map((snap.vehicles || []).map(v => [v.id, v]))
+  const drvMap = new Map((snap.drivers || []).map(d => [d.id, d.name]))
+  const contracts = snap.contracts || []
+  const bookings = (snap.bookings || []).filter(
+    b => !['draft', 'rejected', 'cancelled'].includes((b.status || '').toLowerCase())
+      && !((b.endDate || b.date) < fromDate || b.date > endDate)
+  )
+  const moffs = snap.monthlyOffPool || []
+  const brFilter = filterBranch.value.trim().toUpperCase()
+  const kw = searchKw.value.trim().toLowerCase()
+
+  const allProfiles = (snap.customerProfiles || []).filter((cp) => {
+    const cpContracts = contracts.filter(c => c.cusProfileId === cp.id)
+    const cpBookings = bookings.filter(b => b.cusProfileId === cp.id)
+    if (brFilter) {
+      const hasBrBooking = cpBookings.some(b => (b.branch || '').toUpperCase() === brFilter)
+      const hasBrVeh = cpContracts.some((ct) => {
+        const v = ct.pairVehicle ? vehMap.get(ct.pairVehicle) : undefined
+        return v && (v.branch || '').toUpperCase() === brFilter
+      })
+      if (!hasBrBooking && !hasBrVeh) return false
+    }
+    if (kw) {
+      const selfHit = [cp.name, cp.code, cp.id, cp.phone || ''].some(s => s.toLowerCase().includes(kw))
+      const bkHit = cpBookings.some((b) => {
+        const plate = b.vehicleId ? (vehMap.get(b.vehicleId)?.plate || '') : ''
+        const dname = b.driverId ? (drvMap.get(b.driverId) || '') : ''
+        return [b.bookingNo, b.passenger, plate, dname].some(s => (s || '').toLowerCase().includes(kw))
+      })
+      if (!selfHit && !bkHit) return false
+    }
+    return true
+  })
+
+  allProfiles.sort((a, b) => {
+    const aHasBk = bookings.some(x => x.cusProfileId === a.id) ? 0 : 1
+    const bHasBk = bookings.some(x => x.cusProfileId === b.id) ? 0 : 1
+    if (aHasBk !== bHasBk) return aHasBk - bHasBk
+    const aCorp = (a.type || '').toLowerCase() === 'corp' ? 0 : 1
+    const bCorp = (b.type || '').toLowerCase() === 'corp' ? 0 : 1
+    if (aCorp !== bCorp) return aCorp - bCorp
+    return a.id.localeCompare(b.id)
+  })
+
+  const total = allProfiles.length
+  const startIdx = (page.value - 1) * pageSize.value
+  const slice = allProfiles.slice(startIdx, startIdx + pageSize.value)
+
+  const rows: MatrixRowDto[] = slice.map((cp) => {
+    const cpContracts = contracts.filter(c => c.cusProfileId === cp.id)
+    const primaryCt = cpContracts[0]
+    const pairedVeh = primaryCt?.pairVehicle ? vehMap.get(primaryCt.pairVehicle) : undefined
+    const pairedDriver = primaryCt?.pairDriver ? (drvMap.get(primaryCt.pairDriver) || '') : ''
+    const cpBookings = bookings.filter(
+      b => b.cusProfileId === cp.id && (!brFilter || (b.branch || '').toUpperCase() === brFilter)
+    )
+    const fixedVehIds = new Set(
+      cpContracts.filter(c => (c.model || '').toLowerCase() === 'fixed' && c.pairVehicle).map(c => c.pairVehicle!)
+    )
+    const ctIds = new Set(cpContracts.map(c => c.id))
+
+    const cells: MatrixCell[] = dates.map((day) => {
+      const isMoff = moffs.some(
+        m => m.date === day && ((m.contractId && ctIds.has(m.contractId)) || (m.vehicleId && fixedVehIds.has(m.vehicleId)))
+      )
+      const dayTrips: MatrixTripCell[] = cpBookings
+        .filter((b) => {
+          const bEnd = b.endDate || b.date
+          if (day < b.date || day > bEnd) return false
+          if ((b.type || '').toLowerCase() === 'fixed' && b.vehicleId) {
+            const vOff = moffs.some(m => m.date === day && m.vehicleId === b.vehicleId)
+            if (vOff) return false
+          }
+          return true
+        })
+        .map(b => ({
+          id: b.id,
+          bookingNo: b.bookingNo || b.id,
+          passenger: b.passenger,
+          type: (b.type || 'spot').toLowerCase(),
+          status: (b.status || 'confirmed').toLowerCase(),
+          colorState: (b.colorState || 'green').toLowerCase(),
+          mailSent: Boolean(b.mailSent),
+          start: b.start,
+          end: b.end,
+          driverName: b.driverId ? (drvMap.get(b.driverId) || '') : '',
+          vehiclePlate: b.vehicleId ? (vehMap.get(b.vehicleId)?.plate || '') : ''
+        }))
+
+      const firstTrip = dayTrips[0]
+      const state = firstTrip
+        ? (firstTrip.colorState || 'green').toUpperCase()
+        : (isMoff ? 'MONTHLY_OFF' : 'EMPTY')
+
+      return {
+        date: day,
+        state,
+        monthlyOff: isMoff,
+        trips: dayTrips
+      }
+    })
+
+    return {
+      id: cp.id,
+      name: cp.name,
+      customer_name: cp.name,
+      customerCode: cp.code,
+      profileType: (cp.type || '').toLowerCase() === 'corp' ? 'corp' : 'individual',
+      rentalModel: (primaryCt?.model || 'spot').toLowerCase(),
+      branch: pairedVeh?.branch || cpBookings[0]?.branch || 'HN',
+      phone: cp.phone || '',
+      pairedPlate: pairedVeh?.plate || '',
+      pairedDriver,
+      monthTripCount: cpBookings.length,
+      cells
+    }
+  })
+
+  return { dates, rows, total }
 }
 
 function tripStepDisplay(step?: string): string {
@@ -1747,7 +1931,7 @@ function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
   if (curView.value === 'mat_veh') {
     if (cell.maint) return '!bg-[#FEE2E2] text-[#991B1B]'
     if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return '!bg-[#FEF3C7] text-[#92400E]'
-  } else {
+  } else if (curView.value === 'mat_drv') {
     if (cell.leave) return '!bg-[#FFEDD5] text-[#9A3412]'
   }
   if (!cell.trips.length) {

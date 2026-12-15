@@ -587,9 +587,16 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       { id: 'BK-491', action: 'COMPLETE', km: 74.5 }
     ])
 
-    // Verify dispatch.vue wires 6th tab tab_fleet_map and dlg_overdue_reconcile
+    // Verify dispatch.vue removes tab_fleet_map and wires tab_matrix_customer right after mat_drv
     const dispatchSrc = readFileSync(resolve(__dirname, '../src/pages/dispatch.vue'), 'utf8')
-    expect(dispatchSrc).toContain('data-testid="tab_fleet_map"')
+    expect(dispatchSrc).not.toContain('data-testid="tab_fleet_map"')
+    expect(dispatchSrc).toContain('data-testid="tab_matrix_customer"')
+    const drvIdx = dispatchSrc.indexOf("switchView('mat_drv')")
+    const cusIdx = dispatchSrc.indexOf("switchView('mat_cus')")
+    const availIdx = dispatchSrc.indexOf("switchView('avail')")
+    expect(drvIdx).toBeGreaterThan(-1)
+    expect(cusIdx).toBeGreaterThan(drvIdx)
+    expect(availIdx).toBeGreaterThan(cusIdx)
     expect(dispatchSrc).toContain('data-testid="dlg_overdue_reconcile"')
     expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
     wrapper.unmount()

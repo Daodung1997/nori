@@ -844,7 +844,7 @@ pub struct MatrixQuery {
     pub from_date: Option<String>,
     pub date: Option<String>,
     pub days: Option<i64>,
-    pub mode: Option<String>, // "vehicle" | "driver"
+    pub mode: Option<String>, // "vehicle" | "driver" | "customer"
     pub branch: Option<String>,
     pub branch_id: Option<String>,
     pub q: Option<String>,
@@ -852,7 +852,7 @@ pub struct MatrixQuery {
     pub per_page: Option<i64>,
 }
 
-/// SCR_WEB_004 Tab 3 (30-Day Vehicle Grid) & Tab 4 (30-Day Driver Grid) — SQL Paginated Rows
+/// SCR_WEB_004 Tab 3 (30-Day Vehicle Grid), Tab 4 (30-Day Driver Grid) & Tab 5 (30-Day Customer Grid) — SQL Paginated Rows
 async fn get_dispatch_matrix(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -891,6 +891,395 @@ async fn get_dispatch_matrix(
         .into_iter()
         .map(|d| d.format("%Y-%m-%d").to_string())
         .collect();
+
+    if mode.eq_ignore_ascii_case("customer") {
+        fn push_customer_matrix_filters<'a>(
+            qb: &mut QueryBuilder<'a, Postgres>,
+            branch_filter: Option<&'a str>,
+            search_kw: Option<&'a str>,
+            start_str: &'a str,
+            end_str: &'a str,
+        ) {
+            if let Some(br) = branch_filter {
+                qb.push(
+                    " AND (EXISTS (
+                        SELECT 1 FROM bookings b_br
+                        LEFT JOIN branches br1 ON br1.id = b_br.branch_id
+                        WHERE b_br.customer_profile_id = c.id
+                          AND (UPPER(COALESCE(br1.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(b_br.branch_id) = UPPER(")
+                .push_bind(br)
+                .push(
+                    "))
+                    ) OR EXISTS (
+                        SELECT 1 FROM accounts a_br
+                        LEFT JOIN branches br2 ON br2.id = a_br.branch_id
+                        WHERE a_br.customer_profile_id = c.id
+                          AND (UPPER(COALESCE(br2.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(COALESCE(a_br.branch_id, '')) = UPPER(")
+                .push_bind(br)
+                .push(
+                    "))
+                    ) OR EXISTS (
+                        SELECT 1 FROM contracts ct_br
+                        LEFT JOIN vehicles v_br ON v_br.id = ct_br.paired_vehicle_id
+                        LEFT JOIN branches br3 ON br3.id = v_br.branch_id
+                        WHERE ct_br.customer_profile_id = c.id
+                          AND (UPPER(COALESCE(br3.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(COALESCE(v_br.branch_id, '')) = UPPER(")
+                .push_bind(br)
+                .push("))))");
+            }
+            if let Some(kw) = search_kw {
+                let pat = format!("%{}%", kw.to_lowercase());
+                qb.push(" AND (LOWER(c.name) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(c.code) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(c.id) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.phone, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.contact_info, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(
+                        " OR EXISTS (
+                            SELECT 1 FROM bookings b_kw
+                            LEFT JOIN vehicles v_kw ON v_kw.id = b_kw.vehicle_id
+                            LEFT JOIN driver_profiles dp_kw ON dp_kw.id = b_kw.driver_id
+                            LEFT JOIN accounts da_kw ON da_kw.id = dp_kw.account_id
+                            WHERE b_kw.customer_profile_id = c.id
+                              AND b_kw.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                              AND NOT (b_kw.end_date < ",
+                    )
+                    .push_bind(start_str)
+                    .push(" OR b_kw.start_date > ")
+                    .push_bind(end_str)
+                    .push(") AND (LOWER(b_kw.booking_no) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(b_kw.passenger_name) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(v_kw.plate_no, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(da_kw.full_name, '')) LIKE ")
+                    .push_bind(pat)
+                    .push(")))");
+            }
+        }
+
+        let mut count_qb: QueryBuilder<Postgres> =
+            QueryBuilder::new("SELECT COUNT(*) FROM customer_profiles c WHERE 1=1");
+        push_customer_matrix_filters(
+            &mut count_qb,
+            branch_filter,
+            search_kw,
+            &start_str,
+            &end_str,
+        );
+        let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
+
+        let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT c.id, c.profile_type, c.code, c.name, COALESCE(c.phone, '') AS phone,
+                    COALESCE(
+                        (SELECT br.code FROM contracts ct0
+                         JOIN vehicles v0 ON v0.id = ct0.paired_vehicle_id
+                         JOIN branches br ON br.id = v0.branch_id
+                         WHERE ct0.customer_profile_id = c.id LIMIT 1),
+                        (SELECT br.code FROM accounts a0
+                         JOIN branches br ON br.id = a0.branch_id
+                         WHERE a0.customer_profile_id = c.id LIMIT 1),
+                        (SELECT br.code FROM bookings b0
+                         JOIN branches br ON br.id = b0.branch_id
+                         WHERE b0.customer_profile_id = c.id
+                         ORDER BY b0.start_date DESC LIMIT 1),
+                        'HN'
+                    ) AS branch_code
+             FROM customer_profiles c
+             WHERE 1=1",
+        );
+        push_customer_matrix_filters(
+            &mut list_qb,
+            branch_filter,
+            search_kw,
+            &start_str,
+            &end_str,
+        );
+        list_qb
+            .push(
+                " ORDER BY
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM bookings b_ord
+                        WHERE b_ord.customer_profile_id = c.id
+                          AND b_ord.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                          AND NOT (b_ord.end_date < ",
+            )
+            .push_bind(&start_str)
+            .push(" OR b_ord.start_date > ")
+            .push_bind(&end_str)
+            .push(
+                ")
+                    ) THEN 0 ELSE 1 END ASC,
+                    CASE WHEN UPPER(c.profile_type) = 'CORP' THEN 0 ELSE 1 END ASC,
+                    c.id ASC
+                  LIMIT ",
+            )
+            .push_bind(per_page)
+            .push(" OFFSET ")
+            .push_bind(offset);
+
+        let customers = list_qb.build().fetch_all(&state.db).await?;
+        let cus_ids: Vec<String> = customers.iter().map(|r| r.get::<String, _>("id")).collect();
+
+        let ct_rows = if cus_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT ct.id, ct.customer_profile_id, ct.rental_model, ct.paired_vehicle_id,
+                        v.plate_no AS paired_plate, da.full_name AS paired_driver
+                 FROM contracts ct
+                 LEFT JOIN vehicles v ON v.id = ct.paired_vehicle_id
+                 LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+                 LEFT JOIN accounts da ON da.id = dp.account_id
+                 WHERE ct.customer_profile_id = ANY($1)
+                 ORDER BY CASE UPPER(ct.rental_model) WHEN 'FIXED' THEN 0 WHEN 'SHARED' THEN 1 ELSE 2 END, ct.id ASC",
+            )
+            .bind(&cus_ids)
+            .fetch_all(&state.db)
+            .await?
+        };
+
+        let bk_rows = if cus_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT b.id, b.booking_no, b.customer_profile_id, b.contract_id, b.passenger_name,
+                        b.rental_type, b.status, b.color_state, b.mail_sent,
+                        b.start_date, b.end_date, b.start_time, b.end_time, b.vehicle_id,
+                        v.plate_no, da.full_name AS driver_name
+                 FROM bookings b
+                 LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                 LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+                 LEFT JOIN accounts da ON da.id = dp.account_id
+                 LEFT JOIN branches br ON br.id = b.branch_id
+                 WHERE b.customer_profile_id = ANY($1)
+                   AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                   AND NOT (b.end_date < $2 OR b.start_date > $3)
+                   AND ($4::text IS NULL OR UPPER(COALESCE(br.code, '')) = UPPER($4) OR UPPER(b.branch_id) = UPPER($4))
+                 ORDER BY b.start_time ASC, b.booking_no ASC",
+            )
+            .bind(&cus_ids)
+            .bind(&start_str)
+            .bind(&end_str)
+            .bind(branch_filter)
+            .fetch_all(&state.db)
+            .await?
+        };
+
+        let mut all_contract_ids = Vec::new();
+        let mut all_fixed_veh_ids = Vec::new();
+        for ct in &ct_rows {
+            all_contract_ids.push(ct.get::<String, _>("id"));
+            if ct
+                .get::<String, _>("rental_model")
+                .eq_ignore_ascii_case("FIXED")
+            {
+                if let Some(vid) = ct.get::<Option<String>, _>("paired_vehicle_id") {
+                    all_fixed_veh_ids.push(vid);
+                }
+            }
+        }
+        for bk in &bk_rows {
+            if let Some(cid) = bk.get::<Option<String>, _>("contract_id") {
+                all_contract_ids.push(cid);
+            }
+            if bk
+                .get::<String, _>("rental_type")
+                .eq_ignore_ascii_case("FIXED")
+            {
+                if let Some(vid) = bk.get::<Option<String>, _>("vehicle_id") {
+                    all_fixed_veh_ids.push(vid);
+                }
+            }
+        }
+
+        let mo_rows = if all_contract_ids.is_empty() && all_fixed_veh_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT contract_id, vehicle_id, off_date
+                 FROM monthly_off_schedules
+                 WHERE off_date >= $1 AND off_date <= $2
+                   AND (contract_id = ANY($3) OR vehicle_id = ANY($4))",
+            )
+            .bind(&start_str)
+            .bind(&end_str)
+            .bind(&all_contract_ids)
+            .bind(&all_fixed_veh_ids)
+            .fetch_all(&state.db)
+            .await?
+        };
+
+        let mut rows_json = Vec::with_capacity(customers.len());
+        for cus in customers {
+            let cid: String = cus.get("id");
+            let ptype_raw: String = cus.get("profile_type");
+            let ptype = if ptype_raw.eq_ignore_ascii_case("CORP") {
+                "corp"
+            } else {
+                "individual"
+            };
+            let code: String = cus.get("code");
+            let cname: String = cus.get("name");
+            let phone: String = cus.get("phone");
+            let branch_code: String = cus
+                .get::<Option<String>, _>("branch_code")
+                .unwrap_or_else(|| "HN".to_string());
+
+            let cus_cts: Vec<&sqlx::postgres::PgRow> = ct_rows
+                .iter()
+                .filter(|r| r.get::<String, _>("customer_profile_id") == cid)
+                .collect();
+            let primary_ct = cus_cts.first().copied();
+            let rental_model = primary_ct
+                .map(|r| map_ui_rental_type(&r.get::<String, _>("rental_model")))
+                .unwrap_or_else(|| "spot".to_string());
+            let paired_plate = primary_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_plate"))
+                .unwrap_or_default();
+            let paired_driver = primary_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_driver"))
+                .unwrap_or_default();
+
+            let cus_contract_ids: Vec<String> = cus_cts
+                .iter()
+                .map(|r| r.get::<String, _>("id"))
+                .collect();
+            let cus_fixed_vehs: Vec<String> = cus_cts
+                .iter()
+                .filter(|r| {
+                    r.get::<String, _>("rental_model")
+                        .eq_ignore_ascii_case("FIXED")
+                })
+                .filter_map(|r| r.get::<Option<String>, _>("paired_vehicle_id"))
+                .collect();
+
+            let cus_bks: Vec<&sqlx::postgres::PgRow> = bk_rows
+                .iter()
+                .filter(|r| {
+                    r.get::<Option<String>, _>("customer_profile_id")
+                        .as_deref()
+                        == Some(cid.as_str())
+                })
+                .collect();
+
+            let mut cells = Vec::with_capacity(day_list.len());
+            for day in &day_list {
+                let is_cus_moff = mo_rows.iter().any(|mo| {
+                    if mo.get::<String, _>("off_date") != *day {
+                        return false;
+                    }
+                    let mo_cid: Option<String> = mo.get("contract_id");
+                    let mo_vid: String = mo.get("vehicle_id");
+                    mo_cid
+                        .as_ref()
+                        .is_some_and(|mc| cus_contract_ids.contains(mc))
+                        || cus_fixed_vehs.contains(&mo_vid)
+                });
+
+                let mut day_trips = Vec::new();
+                for bk in &cus_bks {
+                    let bs: String = bk.get("start_date");
+                    let be: String = bk.get("end_date");
+                    if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
+                        continue;
+                    }
+                    let rtype: String = bk.get("rental_type");
+                    let vid: Option<String> = bk.get("vehicle_id");
+                    if rtype.eq_ignore_ascii_case("FIXED") {
+                        let veh_is_off = vid.as_ref().is_some_and(|v_id| {
+                            mo_rows.iter().any(|mo| {
+                                mo.get::<String, _>("off_date") == *day
+                                    && mo.get::<String, _>("vehicle_id") == *v_id
+                            })
+                        });
+                        if veh_is_off {
+                            continue;
+                        }
+                    }
+                    day_trips.push(serde_json::json!({
+                        "id": bk.get::<String, _>("id"),
+                        "bookingNo": bk.get::<String, _>("booking_no"),
+                        "passenger": bk.get::<String, _>("passenger_name"),
+                        "type": map_ui_rental_type(&rtype),
+                        "status": bk.get::<String, _>("status").to_lowercase(),
+                        "colorState": bk.get::<String, _>("color_state").to_lowercase(),
+                        "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                        "start": bk.get::<String, _>("start_time"),
+                        "end": bk.get::<String, _>("end_time"),
+                        "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
+                        "vehiclePlate": bk.get::<Option<String>, _>("plate_no").unwrap_or_default(),
+                    }));
+                }
+
+                let cell_state = if let Some(first) = day_trips.first() {
+                    first["colorState"]
+                        .as_str()
+                        .unwrap_or("green")
+                        .to_uppercase()
+                } else if is_cus_moff {
+                    "MONTHLY_OFF".to_string()
+                } else {
+                    "EMPTY".to_string()
+                };
+
+                cells.push(serde_json::json!({
+                    "date": day,
+                    "state": cell_state,
+                    "trip_count": day_trips.len(),
+                    "has_multi_leg": day_trips.len() > 1,
+                    "monthlyOff": is_cus_moff,
+                    "trips": day_trips,
+                }));
+            }
+
+            rows_json.push(serde_json::json!({
+                "id": cid,
+                "customer_id": cid,
+                "name": cname,
+                "customer_name": cname,
+                "customerCode": code,
+                "customer_code": code,
+                "profileType": ptype,
+                "profile_type": ptype_raw,
+                "rentalModel": rental_model,
+                "branch": branch_code,
+                "phone": phone,
+                "pairedPlate": paired_plate,
+                "pairedDriver": paired_driver,
+                "monthTripCount": cus_bks.len(),
+                "cells": cells,
+            }));
+        }
+
+        return Ok(api_ok(serde_json::json!({
+            "mode": "customer",
+            "from_date": start_str,
+            "to_date": end_str,
+            "dates": day_list,
+            "kpi": kpi,
+            "rows": rows_json,
+            "items": rows_json,
+            "total": total,
+            "page": page,
+            "per_page": per_page
+        })));
+    }
 
     if mode.eq_ignore_ascii_case("driver") {
         let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
