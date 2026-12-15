@@ -244,6 +244,7 @@ const route = useRoute()
 const router = useRouter()
 const {
   TODAY,
+  addMonthsIso,
   WEEKDAYS_META,
   lang,
   bi,
@@ -271,8 +272,8 @@ const form = reactive({
   autoContract: false,
   conModel: 'fixed' as 'fixed' | 'spot',
   conLimit: 100,
-  conStart: '2026-12-07',
-  conEnd: '2027-12-07',
+  conStart: TODAY,
+  conEnd: addMonthsIso(TODAY, 12),
   conFixedStart: '07:30',
   conFixedEnd: '17:30',
   conWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri'] as string[]

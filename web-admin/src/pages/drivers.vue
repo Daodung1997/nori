@@ -611,6 +611,7 @@ interface DriverRowDto {
 const route = useRoute()
 const {
   TODAY,
+  addDaysIso,
   LANG_SKILLS,
   bi,
   tri,
@@ -630,7 +631,7 @@ const leaveRows = ref<DriverLeaveDto[]>([])
 const totalCount = ref(0)
 
 const curTab = ref<'list' | 'leave'>('list')
-const leaveMonth = ref('2026-12')
+const leaveMonth = ref(TODAY.slice(0, 7))
 const filterBranch = ref('')
 const filterLang = ref('')
 const filterStatus = ref('')
@@ -936,8 +937,8 @@ const leaveModalLoading = ref(false)
 const savingLeave = ref(false)
 const activeLeaveDriver = ref<DriverRowDto | null>(null)
 const leaveForm = reactive({
-  from: '2026-12-08',
-  to: '2026-12-10',
+  from: addDaysIso(TODAY, 1),
+  to: addDaysIso(TODAY, 3),
   session: 'all' as LeaveSession,
   type: 'annual' as LeaveType,
   note: ''
@@ -975,8 +976,8 @@ async function fetchDriverDetailForLeave(id: string): Promise<void> {
 async function openLeaveModal(id: string): Promise<void> {
   resetLeaveValidation()
   activeLeaveDriver.value = driverRows.value.find(d => d.id === id) || null
-  leaveForm.from = '2026-12-08'
-  leaveForm.to = '2026-12-10'
+  leaveForm.from = addDaysIso(TODAY, 1)
+  leaveForm.to = addDaysIso(TODAY, 3)
   leaveForm.session = 'all'
   leaveForm.type = 'annual'
   leaveForm.note = ''

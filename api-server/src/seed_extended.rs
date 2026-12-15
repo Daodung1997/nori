@@ -877,3 +877,259 @@ pub async fn ensure_extended_test_dataset(pool: &PgPool) -> Result<(), ApiError>
 
     Ok(())
 }
+
+/// Idempotently seeds realistic live-date operational trips, mileage logs, monthly-off pool,
+/// active maintenance/leave alerts, and a 3-party chat room for the current Vietnam calendar date (`today_iso`).
+/// Only invoked when `AppState` runs in `LIVE` date mode (never in fixed-date integration tests).
+pub async fn ensure_live_today_operational_data(
+    pool: &PgPool,
+    today_iso: &str,
+) -> Result<(), ApiError> {
+    let Ok(today_dt) = chrono::NaiveDate::parse_from_str(today_iso, "%Y-%m-%d") else {
+        return Ok(());
+    };
+
+    let ymd = today_dt.format("%Y%m%d").to_string();
+    let yymm = today_dt.format("%y%m").to_string();
+    let dm_slash = today_dt.format("%d/%m").to_string();
+    let md_slash = today_dt.format("%m/%d").to_string();
+    let yesterday_iso = (today_dt - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let tomorrow_iso = (today_dt + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let contract_extend_iso = (today_dt + chrono::Duration::days(365))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let marker_id = format!("BK-LIVE-{}-01", ymd);
+    let exists: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM bookings WHERE id = ?")
+        .bind(&marker_id)
+        .fetch_one(pool)
+        .await?;
+    if exists > 0 {
+        return Ok(());
+    }
+
+    // 1. Auto-close stale demo trips older than yesterday (excluding the 2 intentional EOD overdue demo records BK-491 & BK-492)
+    crate::db::query(
+        "UPDATE bookings
+         SET trip_step = 'DONE',
+             status = CASE WHEN status IN ('NEED_SUB', 'PENDING_CORP') THEN 'CONFIRMED' ELSE status END
+         WHERE end_date < ?
+           AND id NOT IN ('BK-491', 'BK-492')
+           AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP')
+           AND trip_step != 'DONE'",
+    )
+    .bind(&yesterday_iso)
+    .execute(pool)
+    .await?;
+
+    // Keep the 2 EOD overdue reconciliation showcase trips anchored on yesterday if still open
+    crate::db::query(
+        "UPDATE bookings
+         SET start_date = ?, end_date = ?
+         WHERE id IN ('BK-491', 'BK-492')
+           AND status != 'CANCELLED'
+           AND trip_step != 'DONE'
+           AND end_date < ?",
+    )
+    .bind(&yesterday_iso)
+    .bind(&yesterday_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await?;
+
+    // 2. Keep core demo contracts active through today + 1 year
+    crate::db::query(
+        "UPDATE contracts
+         SET end_date = ?
+         WHERE id IN ('C01', 'C02', 'C03', 'C04')
+           AND end_date != ''
+           AND end_date < ?",
+    )
+    .bind(&contract_extend_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await?;
+
+    // 3. Ensure today has active maintenance (V03), driver leave (D03), and monthly-off pool release (V04)
+    crate::db::query(
+        "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
+         VALUES (?, 'V03', 'REPAIR', ?, ?, 'Bảo dưỡng phanh & dầu định kỳ / Periodic brake & oil service')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("MT-LIVE-{}", ymd))
+    .bind(today_iso)
+    .bind(&tomorrow_iso)
+    .execute(pool)
+    .await?;
+
+    crate::db::query(
+        "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
+         VALUES (?, 'D03', ?, ?, 'ALL', 'ANNUAL', 'Nghỉ phép năm — Cần bố trí xe/tài xế BU thay thế')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("LV-LIVE-{}", ymd))
+    .bind(today_iso)
+    .bind(&tomorrow_iso)
+    .execute(pool)
+    .await?;
+
+    crate::db::query(
+        "INSERT INTO monthly_off_schedules (id, contract_id, vehicle_id, driver_id, off_date, reported_by_account_id, note_vi, note_ja, note_en)
+         VALUES (?, 'C01', 'V04', 'D04', ?, 'U-C01',
+                 'Khách thuê tháng báo nghỉ hôm nay — Xe sẵn sàng nhận chuyến',
+                 '月極顧客が本日運休連絡 — 他便へ配車可能',
+                 'Monthly client off today — Available for dispatch')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("MO-LIVE-{}", ymd))
+    .bind(today_iso)
+    .execute(pool)
+    .await?;
+
+    // 4. Seed 10 rich operational bookings on today_iso covering all Dispatch tabs, Customer App personas, and Driver App shifts
+    let b01_id = format!("BK-LIVE-{}-01", ymd);
+    let b01_no = format!("CT-{}-9001", yymm);
+    let b02_id = format!("BK-LIVE-{}-02", ymd);
+    let b02_no = format!("BK-{}-9002", yymm);
+    let b03_id = format!("BK-LIVE-{}-03", ymd);
+    let b03_no = format!("BK-{}-9003", yymm);
+    let b04_id = format!("BK-LIVE-{}-04", ymd);
+    let b04_no = format!("BK-{}-9004", yymm);
+    let b05_id = format!("BK-LIVE-{}-05", ymd);
+    let b05_no = format!("CT-{}-9005", yymm);
+    let b06_id = format!("BK-LIVE-{}-06", ymd);
+    let b06_no = format!("BK-{}-9006", yymm);
+    let b07_id = format!("BK-LIVE-{}-07", ymd);
+    let b07_no = format!("BK-{}-9007", yymm);
+    let b08_id = format!("BK-LIVE-{}-08", ymd);
+    let b08_no = format!("CT-{}-9008", yymm);
+    let b09_id = format!("BK-LIVE-{}-09", ymd);
+    let b09_no = format!("BK-{}-9009", yymm);
+    let b10_id = format!("BK-LIVE-{}-10", ymd);
+    let b10_no = format!("BK-{}-9010", yymm);
+
+    let live_bookings: Vec<(
+        &str, &str, &str, Option<&str>, Option<&str>, Option<&str>, &str, i64,
+        &str, &str, &str, &str, &str, &str, &str, &str, i64,
+        Option<&str>, Option<&str>, &str, &str, &str, &str, i64,
+        &str, &str, &str, &str, &str, i64, f64,
+    )> = vec![
+        (&b01_id, &b01_no, "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", 0, "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", today_iso, today_iso, "07:30", "11:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 62.0),
+        (&b02_id, &b02_no, "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "SPOT", 0, "Mr. Arino", "0901234567", "tanaka@sakura-vn.co.jp", "ja", today_iso, today_iso, "13:30", "16:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 1, 0.0),
+        (&b03_id, &b03_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", 0, "Nguyễn Hoàng Nam", "0905556677", "nam.nguyen@sakura-vn.co.jp", "vi", today_iso, today_iso, "08:15", "11:45", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 48.5),
+        (&b04_id, &b04_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", 0, "Lê Thu Trang", "0901234567", "tanaka@sakura-vn.co.jp", "vi", today_iso, today_iso, "14:00", "17:00", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
+        (&b05_id, &b05_no, "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", 0, "Sato Hiroshi", "0906667777", "sato@keihin-vn.co.jp", "ja", today_iso, today_iso, "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
+        (&b06_id, &b06_no, "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", 0, "Yamada Ken — Khảo sát cảng", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "07:30", "11:30", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "DONE", "INVOICE", 0, "", "Hotel Nikko Hải Phòng → KCN Nomura", "ニッコー・ハイフォン → 野村工業団地", "Hotel Nikko Hai Phong → Nomura IZ", "https://maps.google.com/?q=Nomura+Hai+Phong", 1, 36.0),
+        (&b07_id, &b07_no, "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", 0, "Đoàn FJF (3 khách)", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "13:00", "18:00", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "✈️ VN311 · 13:45 · Bảng đón: ARAI / MURAKAMI / TANIGUCHI", "Nội Bài T2 → Khách sạn AVANI Hải Phòng", "ノイバイ空港T2 → AVANIハイフォンホテル", "Noi Bai T2 → AVANI Hai Phong Hotel", "https://maps.google.com/?q=AVANI+Hai+Phong+Harbour+View", 1, 82.0),
+        (&b08_id, &b08_no, "BR-03", Some("C04"), Some("CP-03"), None, "FIXED", 0, "Trường Quốc tế Nhật Bản", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "07:00", "16:30", 29, Some("D07"), Some("V07"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "", "Tuyến K — Mỹ Đình ↔ Trường Quốc tế Nhật Bản", "Kルート — ミーディン ↔ 日本人学校", "Route K — My Dinh ↔ Japanese International School", "", 1, 44.0),
+        (&b09_id, &b09_no, "BR-01", None, Some("CP-04"), Some("U-SP01"), "SPOT", 0, "Takahashi Mio", "0988123456", "mio.takahashi@gmail.com", "ja", today_iso, today_iso, "08:00", "17:30", 7, Some("D08"), Some("V08"), "GREEN", "CONFIRMED", "PICKUP", "CASH", 1850000, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 24.0),
+        (&b10_id, &b10_no, "BR-01", Some("C04"), Some("CP-03"), None, "SPOT", 0, "OMORI KAISOTEN — Mr. Morita", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, &tomorrow_iso, "09:00", "18:00", 10, None, None, "YELLOW", "DRAFT", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:30 · Bảng đón: Mr. MORITA", "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long", "ノイバイ空港T2 → アズマヤ → タンロン工業団地", "Noi Bai T2 → Azumaya Linh Lang → Thang Long IP", "https://maps.google.com/?q=Azumaya+Hotel+Linh+Lang", 0, 0.0),
+    ];
+
+    let mut qb = QueryBuilder::<Postgres>::new("INSERT INTO bookings (id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang, start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id, color_state, status, trip_step, payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km) ");
+    qb.push_values(live_bookings, |mut b, r| {
+        b.push_bind(r.0).push_bind(r.1).push_bind(r.2).push_bind(r.3).push_bind(r.4).push_bind(r.5)
+         .push_bind(r.6).push_bind(r.7).push_bind(r.8).push_bind(r.9).push_bind(r.10).push_bind(r.11)
+         .push_bind(r.12).push_bind(r.13).push_bind(r.14).push_bind(r.15).push_bind(r.16).push_bind(r.17)
+         .push_bind(r.18).push_bind(r.19).push_bind(r.20).push_bind(r.21).push_bind(r.22).push_bind(r.23)
+         .push_bind(r.24).push_bind(r.25).push_bind(r.26).push_bind(r.27).push_bind(r.28).push_bind(r.29)
+         .push_bind(r.30);
+    });
+    qb.push(" ON CONFLICT DO NOTHING");
+    qb.build().execute(pool).await?;
+
+    // 5. Seed today's daily GPS mileage logs for V01, V02, V06, V08
+    let ml01 = format!("ML-LIVE-{}-01", ymd);
+    let ml02 = format!("ML-LIVE-{}-02", ymd);
+    let ml03 = format!("ML-LIVE-{}-03", ymd);
+    let ml04 = format!("ML-LIVE-{}-04", ymd);
+    let live_mileage: &[(&str, &str, &str, &str, Option<&str>, &str, f64, i64, i64, f64, i64)] = &[
+        (&ml01, today_iso, "V01", "D01", Some("C01"), "CP-01", 62.0, 100, 15000, 0.0, 0),
+        (&ml02, today_iso, "V02", "D02", Some("C02"), "CP-01", 48.5, 120, 14000, 0.0, 0),
+        (&ml03, today_iso, "V06", "D06", Some("C04"), "CP-03", 118.0, 150, 16000, 0.0, 0),
+        (&ml04, today_iso, "V08", "D08", None, "CP-04", 24.0, 100, 15000, 0.0, 0),
+    ];
+    for m in live_mileage {
+        crate::db::query(
+            "INSERT INTO daily_mileage_settlements (id, service_date, vehicle_id, driver_id, contract_id, customer_profile_id, gps_km, adjusted_km, adjust_reason, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled, settled_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, ?, ?, 0, NULL)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(m.0)
+        .bind(m.1)
+        .bind(m.2)
+        .bind(m.3)
+        .bind(m.4)
+        .bind(m.5)
+        .bind(m.6)
+        .bind(m.7)
+        .bind(m.8)
+        .bind(m.9)
+        .bind(m.10)
+        .execute(pool)
+        .await?;
+    }
+
+    // 6. Seed 3-party chat room for today's primary trip (Tanaka Kenji & Nguyễn Văn Hùng)
+    let room_id = format!("ROOM-LIVE-{}-01", ymd);
+    crate::db::query(
+        "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
+         VALUES (?, 'TRIP_GROUP', ?, 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', ?, '29LD-321.10',
+                 ?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&room_id)
+    .bind(&b01_id)
+    .bind(&b01_no)
+    .bind(format!("{} · Tanaka Kenji & Nguyễn Văn Hùng", b01_no))
+    .bind(format!("{} · 田中健二様 & グエン・バン・フン", b01_no))
+    .bind(format!("{} · Tanaka Kenji & Nguyen Van Hung", b01_no))
+    .bind(format!("{} · 29LD-321.10 · Hà Nội", dm_slash))
+    .bind(format!("{} · 29LD-321.10 · ハノイ", md_slash))
+    .bind(format!("{} · 29LD-321.10 · Hanoi", dm_slash))
+    .execute(pool)
+    .await?;
+
+    let cm1_id = format!("CM-LIVE-{}-01", ymd);
+    let cm2_id = format!("CM-LIVE-{}-02", ymd);
+    let ts1 = format!("{}T07:18:00Z", today_iso);
+    let ts2 = format!("{}T07:19:00Z", today_iso);
+
+    crate::db::query(
+        "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
+         VALUES
+         (?, ?, 'U-C01', 'CUS', 'Tanaka Kenji', 'ja', 'おはようございます。本日も07:30正面ロビーまでお願いします。', ?),
+         (?, ?, 'DRV-ACC-01', 'DRV', 'Nguyễn Văn Hùng', 'vi', 'Dạ chào anh Tanaka! Xe 29LD-321.10 đang cách sảnh 1.6 km, khoảng 4 phút nữa em tới nơi ạ.', ?)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&cm1_id)
+    .bind(&room_id)
+    .bind(&ts1)
+    .bind(&cm2_id)
+    .bind(&room_id)
+    .bind(&ts2)
+    .execute(pool)
+    .await?;
+
+    crate::db::query(
+        "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+         VALUES
+         (?, 'vi', 'Chào buổi sáng. Hôm nay cũng nhờ anh đón tại sảnh chính lúc 07:30 nhé.'),
+         (?, 'en', 'Good morning. Please pick me up at the main lobby at 07:30 today as well.'),
+         (?, 'ja', 'おはようございます、田中様！車両 29LD-321.10 はロビーまで残り1.6km、約4分で到着いたします。'),
+         (?, 'en', 'Good morning Mr. Tanaka! Car 29LD-321.10 is 1.6 km away and arriving at the lobby in ~4 minutes.')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&cm1_id)
+    .bind(&cm1_id)
+    .bind(&cm2_id)
+    .bind(&cm2_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}

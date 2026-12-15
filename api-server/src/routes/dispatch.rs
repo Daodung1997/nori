@@ -741,11 +741,12 @@ async fn get_dispatch_board(
     Query(q): Query<BoardQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let date = q
         .date
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&state.demo_today)
+        .unwrap_or(&today_iso)
         .to_string();
     let branch_filter = q
         .branch
@@ -793,11 +794,12 @@ async fn get_dispatch_drafts(
     Query(q): Query<BoardQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let date = q
         .date
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&state.demo_today)
+        .unwrap_or(&today_iso)
         .to_string();
     let branch_filter = q
         .branch
@@ -857,14 +859,16 @@ async fn get_dispatch_matrix(
     Query(q): Query<MatrixQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let start_str = q
         .from_date
-        .unwrap_or_else(|| "2026-12-01".to_string());
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{}-01", &today_iso[..7]));
     let kpi_date = q
         .date
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&state.demo_today);
+        .unwrap_or(&today_iso);
     let start_dt = parse_date(&start_str)?;
     let num_days = q.days.unwrap_or(30).clamp(1, 31);
     let end_dt = start_dt + chrono::Duration::days(num_days - 1);
@@ -1531,11 +1535,12 @@ async fn get_dispatch_form_options(
     Query(q): Query<DispatchFormOptionsQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let sd = q
         .start_date
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&state.demo_today);
+        .unwrap_or(&today_iso);
     let ed = q
         .end_date
         .as_deref()
@@ -2109,6 +2114,14 @@ async fn create_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    notify_booking_lifecycle_event(
+        &state,
+        &id,
+        if req.is_substitute_bu { "SUB_ASSIGNED" } else { "NEW_TRIP" },
+        None,
+        false,
+    )
+    .await;
 
     Ok(api_ok_msg(
         msg_code,
@@ -2130,7 +2143,7 @@ async fn update_booking(
     auth.require_admin()?;
     let existing = crate::db::query(
         "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
-                rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang
+                rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang, driver_id
          FROM bookings WHERE id = ?",
     )
     .bind(&id)
@@ -2145,6 +2158,7 @@ async fn update_booking(
     let orig_req_acc_id: Option<String> = existing.get("requester_account_id");
     let orig_rental_type: String = existing.get("rental_type");
     let orig_status: String = existing.get("status");
+    let orig_driver_id: Option<String> = existing.get("driver_id");
     let orig_is_bu: bool = existing.get::<i64, _>("is_substitute_bu") != 0;
     let orig_route_vi: String = existing.get("route_vi");
     let orig_route_ja: String = existing.get("route_ja");
@@ -2333,6 +2347,21 @@ async fn update_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    let upd_kind = if status == "SUB_ASSIGNED" && orig_status != "SUB_ASSIGNED" {
+        "SUB_ASSIGNED"
+    } else if orig_status == "DRAFT" && matches!(status, "CONFIRMED" | "SUB_ASSIGNED") {
+        "NEW_TRIP"
+    } else if orig_driver_id.as_deref() != did && did.is_some() {
+        "NEW_TRIP"
+    } else {
+        "TRIP_UPDATED"
+    };
+    let prev_removed_driver = match (orig_driver_id.as_deref(), did) {
+        (Some(old_d), Some(new_d)) if !old_d.is_empty() && old_d != new_d => Some(old_d),
+        (Some(old_d), None) if !old_d.is_empty() => Some(old_d),
+        _ => None,
+    };
+    notify_booking_lifecycle_event(&state, &id, upd_kind, prev_removed_driver, false).await;
 
     Ok(api_ok_msg(
         msg_code,
@@ -2355,6 +2384,7 @@ async fn cancel_booking(
             .bind(&id)
             .fetch_optional(&state.db)
             .await?;
+    notify_booking_lifecycle_event(&state, &id, "TRIP_CANCELLED", None, false).await;
     if cur_status.as_deref() == Some("DRAFT") {
         crate::db::query("DELETE FROM bookings WHERE id = ?")
             .bind(&id)
@@ -2880,7 +2910,8 @@ async fn report_monthly_off(
     .execute(&state.db)
     .await?;
 
-    if req.off_date.trim() >= state.demo_today.as_str() {
+    let today_iso = state.today_iso();
+    if req.off_date.trim() >= today_iso.as_str() {
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Xe tháng báo nghỉ {} ({})", req.off_date.trim(), plate);
         crate::db::query(
@@ -2965,6 +2996,7 @@ async fn get_customer_live_schedule(
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_customer()?;
+    let today_iso = state.active_today_iso().await;
     let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
 
     let trips = crate::db::query(
@@ -2976,9 +3008,14 @@ async fn get_customer_live_schedule(
          LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
          LEFT JOIN accounts da ON da.id = dp.account_id
          WHERE b.customer_profile_id = ?
-         ORDER BY b.start_date DESC, b.start_time ASC",
+         ORDER BY CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0
+                       WHEN b.start_date > ? THEN 1
+                       ELSE 2 END ASC,
+                  b.start_date ASC, b.start_time ASC",
     )
     .bind(&cprof)
+    .bind(&today_iso)
+    .bind(&today_iso)
     .fetch_all(&state.db)
     .await?
     .into_iter()
@@ -3042,7 +3079,8 @@ async fn get_driver_today_trips(
     Query(q): Query<DriverTodayQuery>,
 ) -> Result<Json<SuccessEnvelope<Vec<BookingDto>>>, ApiError> {
     let driver_id = auth.require_driver()?.to_string();
-    let date = q.date.unwrap_or_else(|| state.demo_today.clone());
+    let today_iso = state.active_today_iso().await;
+    let date = q.date.filter(|s| !s.trim().is_empty()).unwrap_or(today_iso);
     let all = query_bookings_for_date(&state, &date, None).await?;
     let mine: Vec<BookingDto> = all
         .into_iter()
@@ -3179,6 +3217,15 @@ async fn advance_driver_trip_step(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    let step_notif_kind = match target_step.as_str() {
+        "PICKUP" => Some("DRIVER_APPROACHING"),
+        "ONBOARD" => Some("PASSENGER_ONBOARD"),
+        "DONE" => Some("TRIP_COMPLETED"),
+        _ => None,
+    };
+    if let Some(nk) = step_notif_kind {
+        notify_booking_lifecycle_event(&state, &booking_id, nk, None, false).await;
+    }
 
     Ok(api_ok_msg(
         msg_code,
@@ -3228,6 +3275,7 @@ async fn push_driver_gps(
         lng: req.lng,
         speed_kmh: spd,
     });
+    check_and_notify_gps_proximity(&state, &req.vehicle_id, req.lat, req.lng).await;
 
     Ok(api_ok(serde_json::json!({ "synced": true })))
 }
@@ -3778,12 +3826,13 @@ async fn get_dispatch_fleet_map(
     Query(q): Query<FleetMapQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let target_date = q
         .date
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&state.demo_today)
+        .unwrap_or(&today_iso)
         .to_string();
     let branch_filter = q
         .branch
@@ -4403,12 +4452,13 @@ async fn resolve_booking_status(
             .await?;
         }
         "EXTEND_DATE" => {
+            let today_iso = state.active_today_iso().await;
             let next_end = req
                 .new_end_date
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(&state.demo_today);
+                .unwrap_or(&today_iso);
             let _ = parse_date(next_end)?;
             validate_date_range(&start_date, next_end)?;
 
@@ -4441,6 +4491,12 @@ async fn resolve_booking_status(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "mileageLogs".to_string(),
     });
+    let reconcile_kind = match action_up.as_str() {
+        "COMPLETE" => "TRIP_COMPLETED",
+        "NO_SHOW_CANCEL" => "TRIP_CANCELLED",
+        _ => "TRIP_UPDATED",
+    };
+    notify_booking_lifecycle_event(&state, &booking_id, reconcile_kind, None, true).await;
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
@@ -4469,12 +4525,13 @@ async fn reconcile_overdue_bookings(
     Json(req): Json<BatchReconcileOverdueReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let ref_date = req
         .date
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&state.demo_today)
+        .unwrap_or(&today_iso)
         .to_string();
     let branch_filter = req
         .branch
@@ -4562,6 +4619,7 @@ async fn reconcile_overdue_bookings(
                 .bind(&bid)
                 .execute(&state.db)
                 .await?;
+            notify_booking_lifecycle_event(&state, &bid, "TRIP_CANCELLED", None, true).await;
             cancelled_count += 1;
         }
     }
@@ -4626,6 +4684,7 @@ async fn report_vehicle_gps(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
     });
+    check_and_notify_gps_proximity(&state, &vehicle_id, req.lat, req.lng).await;
 
     Ok(api_ok(serde_json::json!({
         "vehicle_id": vehicle_id,
@@ -4634,4 +4693,495 @@ async fn report_vehicle_gps(
         "speed_kmh": spd,
         "gps_source": "DEVICE_GPS"
     })))
+}
+
+fn haversine_km(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+    let r = 6371.0_f64;
+    let d_lat = (lat2 - lat1).to_radians();
+    let d_lng = (lng2 - lng1).to_radians();
+    let a = (d_lat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (d_lng / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().atan2((1.0 - a).max(0.0).sqrt())
+}
+
+/// Checks if a vehicle reporting live GPS is within 1.6 km of an active `WAITING` / `PICKUP` trip's pickup point,
+/// and sends a one-time realtime proximity alert (`DRIVER_APPROACHING`) to both Customer & Driver.
+async fn check_and_notify_gps_proximity(state: &AppState, vehicle_id: &str, lat: f64, lng: f64) {
+    let today_iso = state.today_iso();
+    let Ok(rows) = crate::db::query(
+        "SELECT b.id, b.booking_no, b.passenger_name, b.customer_profile_id, b.requester_account_id,
+                b.driver_id, b.route_vi, b.route_ja, b.route_en,
+                COALESCE(br.code, 'HN') AS branch_code,
+                COALESCE(v.plate_no, '') AS plate_no,
+                COALESCE(da.full_name, 'Tài xế NORI') AS driver_name
+         FROM bookings b
+         LEFT JOIN branches br ON br.id = b.branch_id
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         WHERE b.vehicle_id = ?
+           AND ? BETWEEN b.start_date AND b.end_date
+           AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+           AND UPPER(b.trip_step) IN ('WAITING', 'PICKUP')",
+    )
+    .bind(vehicle_id)
+    .bind(&today_iso)
+    .fetch_all(&state.db)
+    .await
+    else {
+        return;
+    };
+
+    for r in rows {
+        let bid: String = r.get("id");
+        let bno: String = r.get("booking_no");
+        let passenger: String = r.get("passenger_name");
+        let cprof: Option<String> = r.get("customer_profile_id");
+        let req_acc: Option<String> = r.get("requester_account_id");
+        let did: Option<String> = r.get("driver_id");
+        let route_vi: String = r.get("route_vi");
+        let route_ja: String = r.get("route_ja");
+        let route_en: String = r.get("route_en");
+        let bcode: String = r.get("branch_code");
+        let plate: String = r.get("plate_no");
+        let dname: String = r.get("driver_name");
+
+        let (pickup, _, _) = resolve_route_endpoints_and_corridor(&route_vi, &bcode);
+        let dist_km = haversine_km(lat, lng, pickup.0, pickup.1);
+        if dist_km <= 1.6 {
+            let eta_min = ((dist_km / 0.45).round() as i64).clamp(1, 5);
+            let cus_dedup_id = format!("AN-GPS-NEAR-CUS-{}", bid);
+            if cprof.is_some() || req_acc.is_some() {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: Some(&cus_dedup_id),
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "DRIVER_APPROACHING",
+                        severity: "WARNING",
+                        booking_id: Some(&bid),
+                        booking_no: &bno,
+                        title_vi: format!("📍 Xe sắp tới điểm đón (~{} phút · #{})", eta_min, bno),
+                        title_ja: format!("📍 まもなく迎車地点に到着（約{}分・#{}）", eta_min, bno),
+                        title_en: format!("📍 Vehicle arriving at pickup (~{} min · #{})", eta_min, bno),
+                        body_vi: format!(
+                            "Xe {} (Tài xế {}) còn cách điểm đón {:.1} km. Lộ trình: {}.",
+                            plate, dname, dist_km, route_vi
+                        ),
+                        body_ja: format!(
+                            "車両 {}（{}）は迎車地点まで残り {:.1} km です。行程: {}。",
+                            plate, dname, dist_km, route_ja
+                        ),
+                        body_en: format!(
+                            "Vehicle {} (Driver {}) is {:.1} km from pickup. Route: {}.",
+                            plate, dname, dist_km, route_en
+                        ),
+                    },
+                )
+                .await;
+            }
+
+            if let Some(ref drv_id) = did {
+                let drv_dedup_id = format!("AN-GPS-NEAR-DRV-{}", bid);
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: Some(&drv_dedup_id),
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(drv_id),
+                        notif_kind: "DRIVER_APPROACHING",
+                        severity: "INFO",
+                        booking_id: Some(&bid),
+                        booking_no: &bno,
+                        title_vi: format!("📍 Sắp đến điểm đón khách ({:.1} km · #{})", dist_km, bno),
+                        title_ja: format!("📍 迎車地点まで残り {:.1} km（#{}）", dist_km, bno),
+                        title_en: format!("📍 Approaching passenger pickup ({:.1} km · #{})", dist_km, bno),
+                        body_vi: format!("Khách: {} · Chuẩn bị dừng đón an toàn ({})", passenger, route_vi),
+                        body_ja: format!("乗客: {} · 安全に停車して迎車準備をお願いします（{}）", passenger, route_ja),
+                        body_en: format!("Passenger: {} · Prepare for safe pickup ({})", passenger, route_en),
+                    },
+                )
+                .await;
+            }
+        }
+    }
+}
+
+/// Emits trilingual realtime `AppNotification` records to Customer App and/or Driver App
+/// for dispatch creation, assignment, route/time updates, approaching pickup, onboard, completion, and cancellation.
+async fn notify_booking_lifecycle_event(
+    state: &AppState,
+    booking_id: &str,
+    event_kind: &str,
+    removed_prev_driver_id: Option<&str>,
+    also_notify_driver_on_complete: bool,
+) {
+    let Ok(Some(r)) = crate::db::query(
+        "SELECT b.id, b.booking_no, b.passenger_name, b.customer_profile_id, b.requester_account_id,
+                b.driver_id, b.vehicle_id, b.start_date, b.end_date, b.start_time, b.end_time,
+                b.status, b.route_vi, b.route_ja, b.route_en, b.gps_service_km,
+                COALESCE(v.plate_no, 'Chờ gán xe') AS plate_no,
+                COALESCE(da.full_name, 'Chờ phân công') AS driver_name,
+                COALESCE(da.phone, '') AS driver_phone
+         FROM bookings b
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         WHERE b.id = ?",
+    )
+    .bind(booking_id)
+    .fetch_optional(&state.db)
+    .await
+    else {
+        return;
+    };
+
+    let bno: String = r.get("booking_no");
+    let passenger: String = r.get("passenger_name");
+    let cprof: Option<String> = r.get("customer_profile_id");
+    let req_acc: Option<String> = r.get("requester_account_id");
+    let did: Option<String> = r.get("driver_id");
+    let sdate: String = r.get("start_date");
+    let st: String = r.get("start_time");
+    let et: String = r.get("end_time");
+    let route_vi: String = r.get("route_vi");
+    let route_ja: String = r.get("route_ja");
+    let route_en: String = r.get("route_en");
+    let gps_km: f64 = r.get("gps_service_km");
+    let plate: String = r.get("plate_no");
+    let dname: String = r.get("driver_name");
+    let dphone: String = r.get("driver_phone");
+
+    if let Some(prev_drv) = removed_prev_driver_id {
+        crate::routes::notifications::push_app_notification(
+            state,
+            crate::routes::notifications::NewAppNotifParams {
+                custom_id: None,
+                target_role: "DRIVER",
+                target_account_id: None,
+                target_customer_profile_id: None,
+                target_driver_id: Some(prev_drv),
+                notif_kind: "TRIP_CANCELLED",
+                severity: "WARNING",
+                booking_id: Some(booking_id),
+                booking_no: &bno,
+                title_vi: format!("🔄 Điều chuyển ca chạy #{}", bno),
+                title_ja: format!("🔄 配車担当変更 #{}", bno),
+                title_en: format!("🔄 Shift reassigned #{}", bno),
+                body_vi: format!("Chuyến {} ({} {}–{}) đã được điều phối sang tài xế khác.", passenger, sdate, st, et),
+                body_ja: format!("{}様（{} {}–{}）の運行は別ドライバーへ変更されました。", passenger, sdate, st, et),
+                body_en: format!("Trip for {} ({} {}–{}) has been reassigned to another driver.", passenger, sdate, st, et),
+            },
+        )
+        .await;
+    }
+
+    let has_customer_target = cprof.is_some() || req_acc.is_some();
+
+    match event_kind {
+        "NEW_TRIP" | "SUB_ASSIGNED" => {
+            let is_bu = event_kind == "SUB_ASSIGNED";
+            if has_customer_target {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: event_kind,
+                        severity: "SUCCESS",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: if is_bu {
+                            format!("🔄 Đã bố trí xe thay thế BU (#{})", bno)
+                        } else {
+                            format!("🚗 Chuyến xe mới được điều phối (#{})", bno)
+                        },
+                        title_ja: if is_bu {
+                            format!("🔄 代替車両（BU）手配完了（#{}）", bno)
+                        } else {
+                            format!("🚗 新規配車が確定しました（#{}）", bno)
+                        },
+                        title_en: if is_bu {
+                            format!("🔄 Substitute vehicle (BU) assigned (#{})", bno)
+                        } else {
+                            format!("🚗 New trip dispatched (#{})", bno)
+                        },
+                        body_vi: format!(
+                            "{} · {} ({}–{}) · {} | Xe {} · TX {}",
+                            passenger, sdate, st, et, route_vi, plate, dname
+                        ),
+                        body_ja: format!(
+                            "{} · {} ({}–{}) · {} | 車両 {} · {}",
+                            passenger, sdate, st, et, route_ja, plate, dname
+                        ),
+                        body_en: format!(
+                            "{} · {} ({}–{}) · {} | Car {} · Driver {}",
+                            passenger, sdate, st, et, route_en, plate, dname
+                        ),
+                    },
+                )
+                .await;
+            }
+            if let Some(ref drv_id) = did {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(drv_id),
+                        notif_kind: event_kind,
+                        severity: "SUCCESS",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("🆕 Chuyến chạy mới được phân công (#{})", bno),
+                        title_ja: format!("🆕 新しい運行シフトが割り当てられました（#{}）", bno),
+                        title_en: format!("🆕 New driving shift assigned (#{})", bno),
+                        body_vi: format!(
+                            "Khách: {} · {} ({}–{}) · Xe {} · Lộ trình: {}",
+                            passenger, sdate, st, et, plate, route_vi
+                        ),
+                        body_ja: format!(
+                            "乗客: {} · {} ({}–{}) · 車両 {} · 行程: {}",
+                            passenger, sdate, st, et, plate, route_ja
+                        ),
+                        body_en: format!(
+                            "Passenger: {} · {} ({}–{}) · Car {} · Route: {}",
+                            passenger, sdate, st, et, plate, route_en
+                        ),
+                    },
+                )
+                .await;
+            }
+        }
+        "TRIP_UPDATED" => {
+            if has_customer_target {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "TRIP_UPDATED",
+                        severity: "INFO",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("🔔 Cập nhật lịch trình chuyến #{}", bno),
+                        title_ja: format!("🔔 配車スケジュール更新 #{}", bno),
+                        title_en: format!("🔔 Trip schedule updated #{}", bno),
+                        body_vi: format!(
+                            "{} · {} ({}–{}) · {} | Xe {} · TX {}",
+                            passenger, sdate, st, et, route_vi, plate, dname
+                        ),
+                        body_ja: format!(
+                            "{} · {} ({}–{}) · {} | 車両 {} · {}",
+                            passenger, sdate, st, et, route_ja, plate, dname
+                        ),
+                        body_en: format!(
+                            "{} · {} ({}–{}) · {} | Car {} · Driver {}",
+                            passenger, sdate, st, et, route_en, plate, dname
+                        ),
+                    },
+                )
+                .await;
+            }
+            if let Some(ref drv_id) = did {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(drv_id),
+                        notif_kind: "TRIP_UPDATED",
+                        severity: "INFO",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("🔔 Cập nhật thông tin ca chạy #{}", bno),
+                        title_ja: format!("🔔 運行シフト情報更新 #{}", bno),
+                        title_en: format!("🔔 Shift details updated #{}", bno),
+                        body_vi: format!("Khách: {} · {} ({}–{}) · {}", passenger, sdate, st, et, route_vi),
+                        body_ja: format!("乗客: {} · {} ({}–{}) · {}", passenger, sdate, st, et, route_ja),
+                        body_en: format!("Passenger: {} · {} ({}–{}) · {}", passenger, sdate, st, et, route_en),
+                    },
+                )
+                .await;
+            }
+        }
+        "DRIVER_APPROACHING" => {
+            if has_customer_target {
+                let phone_part = if dphone.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", dphone)
+                };
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "DRIVER_APPROACHING",
+                        severity: "WARNING",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("📍 Tài xế đang tới điểm đón (#{})", bno),
+                        title_ja: format!("📍 ドライバーが迎車地点へ向かっています（#{}）", bno),
+                        title_en: format!("📍 Driver is heading to pickup (#{})", bno),
+                        body_vi: format!(
+                            "Tài xế {} (Xe {}{}) đang di chuyển tới đón bạn · {}.",
+                            dname, plate, phone_part, route_vi
+                        ),
+                        body_ja: format!(
+                            "ドライバー {}（車両 {}{}）が迎車地点へ移動中です · {}。",
+                            dname, plate, phone_part, route_ja
+                        ),
+                        body_en: format!(
+                            "Driver {} (Vehicle {}{}) is on the way to pick you up · {}.",
+                            dname, plate, phone_part, route_en
+                        ),
+                    },
+                )
+                .await;
+            }
+        }
+        "PASSENGER_ONBOARD" => {
+            if has_customer_target {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "PASSENGER_ONBOARD",
+                        severity: "SUCCESS",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("🟢 Khách đã lên xe — Bắt đầu hành trình (#{})", bno),
+                        title_ja: format!("🟢 ご乗車確認 — 運行開始（#{}）", bno),
+                        title_en: format!("🟢 Passenger onboard — Trip started (#{})", bno),
+                        body_vi: format!("Xe {} ({}) đang phục vụ lộ trình {}.", plate, dname, route_vi),
+                        body_ja: format!("車両 {}（{}）にて {} を運行中です。", plate, dname, route_ja),
+                        body_en: format!("Vehicle {} ({}) is en route: {}.", plate, dname, route_en),
+                    },
+                )
+                .await;
+            }
+        }
+        "TRIP_COMPLETED" => {
+            if has_customer_target {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "TRIP_COMPLETED",
+                        severity: "SUCCESS",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("✅ Hoàn thành chuyến xe #{}", bno),
+                        title_ja: format!("✅ 運行完了のお知らせ #{}", bno),
+                        title_en: format!("✅ Trip completed #{}", bno),
+                        body_vi: format!("Chuyến {} ({}) đã hoàn thành · Quãng đường GPS: {:.1} km.", bno, route_vi, gps_km),
+                        body_ja: format!("運行 {}（{}）が完了しました · 走行距離: {:.1} km。", bno, route_ja, gps_km),
+                        body_en: format!("Trip {} ({}) completed · GPS distance: {:.1} km.", bno, route_en, gps_km),
+                    },
+                )
+                .await;
+            }
+            if also_notify_driver_on_complete {
+                if let Some(ref drv_id) = did {
+                    crate::routes::notifications::push_app_notification(
+                        state,
+                        crate::routes::notifications::NewAppNotifParams {
+                            custom_id: None,
+                            target_role: "DRIVER",
+                            target_account_id: None,
+                            target_customer_profile_id: None,
+                            target_driver_id: Some(drv_id),
+                            notif_kind: "TRIP_COMPLETED",
+                            severity: "SUCCESS",
+                            booking_id: Some(booking_id),
+                            booking_no: &bno,
+                            title_vi: format!("✅ Admin đã chốt hoàn thành ca #{}", bno),
+                            title_ja: format!("✅ 管理者が運行完了を確定しました #{}", bno),
+                            title_en: format!("✅ Admin finalized shift completion #{}", bno),
+                            body_vi: format!("{} · {} · {:.1} km đã được đối soát.", passenger, route_vi, gps_km),
+                            body_ja: format!("{} · {} · {:.1} km が精算記録されました。", passenger, route_ja, gps_km),
+                            body_en: format!("{} · {} · {:.1} km settled.", passenger, route_en, gps_km),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        "TRIP_CANCELLED" => {
+            if has_customer_target {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "TRIP_CANCELLED",
+                        severity: "ERROR",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("❌ Chuyến xe #{} đã bị hủy", bno),
+                        title_ja: format!("❌ 配車キャンセルのお知らせ（#{}）", bno),
+                        title_en: format!("❌ Trip #{} has been cancelled", bno),
+                        body_vi: format!("Chuyến {} ngày {} ({}–{}) tuyến {} đã bị hủy.", passenger, sdate, st, et, route_vi),
+                        body_ja: format!("{}様 {}（{}–{}）{} の配車はキャンセルされました。", passenger, sdate, st, et, route_ja),
+                        body_en: format!("Trip for {} on {} ({}–{}) · {} was cancelled.", passenger, sdate, st, et, route_en),
+                    },
+                )
+                .await;
+            }
+            if let Some(ref drv_id) = did {
+                crate::routes::notifications::push_app_notification(
+                    state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(drv_id),
+                        notif_kind: "TRIP_CANCELLED",
+                        severity: "ERROR",
+                        booking_id: Some(booking_id),
+                        booking_no: &bno,
+                        title_vi: format!("❌ Hủy ca chạy #{}", bno),
+                        title_ja: format!("❌ 運行シフトキャンセル（#{}）", bno),
+                        title_en: format!("❌ Shift #{} cancelled", bno),
+                        body_vi: format!("Điều phối đã hủy chuyến đón {} ngày {} ({}–{}) · {}.", passenger, sdate, st, et, route_vi),
+                        body_ja: format!("{}様 {}（{}–{}）{} の運行はキャンセルされました。", passenger, sdate, st, et, route_ja),
+                        body_en: format!("Dispatch cancelled shift for {} on {} ({}–{}) · {}.", passenger, sdate, st, et, route_en),
+                    },
+                )
+                .await;
+            }
+        }
+        _ => {}
+    }
 }

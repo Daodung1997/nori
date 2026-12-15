@@ -14,10 +14,23 @@ class ScrCus006Booking extends StatefulWidget {
 }
 
 class _ScrCus006BookingState extends State<ScrCus006Booking> {
-  String _dateIso = '2026-12-07';
+  String _dateIso = CustomerStore.resolveLiveTodayIso();
+  bool _initializedDateFromStore = false;
   String _startTime = '09:30';
   String _endTime = '11:30';
   int _seats = 7;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initializedDateFromStore) {
+      _initializedDateFromStore = true;
+      final storeToday = CustomerStoreScope.of(context).today;
+      if (storeToday.isNotEmpty) {
+        _dateIso = storeToday;
+      }
+    }
+  }
 
   final TextEditingController _routeCtrl = TextEditingController(
     text: 'Lotte Center → KCN Thăng Long (Họp đối tác)',

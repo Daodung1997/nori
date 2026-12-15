@@ -17,6 +17,6 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: NORI_DEMO_TODAY
-        value: "2026-12-07"
+        value: "LIVE"
       - key: RUST_LOG
         value: nori_api_server=info,tower_http=info

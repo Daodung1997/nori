@@ -576,29 +576,70 @@ class NoriCustomerApiClient {
     return res.ok;
   }
 
-  void connectRealtimeWs(void Function() onExternalChange) {
-    if (isTestEnv || _disposed || _ws != null) return;
+  Future<void> markAppNotificationReadRemote(String notifId) async {
+    if (authToken == null || notifId.isEmpty) return;
+    await requestJson(
+      '/app-notifications/${Uri.encodeComponent(notifId)}/read',
+      method: 'PATCH',
+    );
+  }
+
+  Future<void> markAllAppNotificationsReadRemote() async {
+    if (authToken == null) return;
+    await requestJson(
+      '/app-notifications/read-all',
+      method: 'POST',
+    );
+  }
+
+  void connectRealtimeWs(
+    void Function() onExternalChange, {
+    bool forceReconnect = false,
+    void Function(Map<String, dynamic> payload)? onAppNotification,
+  }) {
+    if (isTestEnv || _disposed) return;
+    if (forceReconnect) {
+      _reconnectTimer?.cancel();
+      _ws?.close();
+      _ws = null;
+    } else if (_ws != null) {
+      return;
+    }
     final tok = authToken;
     if (tok == null || tok.isEmpty) return;
     final wsUrl =
         '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat?token=${Uri.encodeQueryComponent(tok)}';
     transportConnectWs(
       wsUrl,
-      timeout: const Duration(milliseconds: 2500),
+      timeout: const Duration(seconds: 12),
       onMessage: (raw) {
-        if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs) {
-          return;
-        }
         try {
           final parsed = jsonDecode(raw);
           if (parsed is Map && parsed['event'] != null) {
+            final evtName = parsed['event'].toString();
+            if (evtName == 'AppNotification' &&
+                parsed['payload'] is Map &&
+                onAppNotification != null) {
+              onAppNotification(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              onExternalChange();
+              return;
+            }
+            if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
+                evtName != 'DatabaseReset') {
+              return;
+            }
             onExternalChange();
           }
         } catch (_) {}
       },
       onDisconnected: () {
         _ws = null;
-        _scheduleReconnect(onExternalChange);
+        _scheduleReconnect(
+          onExternalChange,
+          onAppNotification: onAppNotification,
+        );
       },
     ).then((sub) {
       if (_disposed) {
@@ -609,15 +650,26 @@ class NoriCustomerApiClient {
       isOnline = true;
     }).catchError((_) {
       _ws = null;
-      _scheduleReconnect(onExternalChange);
+      _scheduleReconnect(
+        onExternalChange,
+        onAppNotification: onAppNotification,
+      );
     });
   }
 
-  void _scheduleReconnect(void Function() onExternalChange) {
+  void _scheduleReconnect(
+    void Function() onExternalChange, {
+    void Function(Map<String, dynamic> payload)? onAppNotification,
+  }) {
     if (isTestEnv || _disposed) return;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 6), () {
-      if (!_disposed) connectRealtimeWs(onExternalChange);
+    _reconnectTimer = Timer(const Duration(seconds: 5), () {
+      if (!_disposed) {
+        connectRealtimeWs(
+          onExternalChange,
+          onAppNotification: onAppNotification,
+        );
+      }
     });
   }
 

@@ -153,7 +153,8 @@ async fn hydrate_driver_item(
     let bcode = r
         .get::<Option<String>, _>("branch_code")
         .unwrap_or_else(|| "HN".to_string());
-    let today = &state.demo_today;
+    let today_iso = state.today_iso();
+    let today = &today_iso;
 
     let csv: String = r.get("spoken_langs_csv");
     let langs: Vec<String> = csv
@@ -271,7 +272,8 @@ async fn list_drivers(
     let st_filter = q.status.unwrap_or_default().trim().to_lowercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
-    let today = &state.demo_today;
+    let today_iso = state.today_iso();
+    let today = &today_iso;
 
     let where_sql = "
         FROM driver_profiles d
@@ -417,7 +419,8 @@ async fn list_monthly_leaves(
     _auth: AuthUser,
     Query(q): Query<LeaveMonthQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let ym = q.year_month.unwrap_or_else(|| state.demo_today[..7].to_string());
+    let today_iso = state.active_today_iso().await;
+    let ym = q.year_month.unwrap_or_else(|| today_iso[..7].to_string());
     let from_prefix = format!("{}-01", ym);
     let to_prefix = format!("{}-31", ym);
     let br_filter = q
@@ -486,7 +489,7 @@ async fn list_monthly_leaves(
         .into_iter()
         .map(|lv| {
             build_leave_item(
-                &state.demo_today,
+                &today_iso,
                 lv.get("id"),
                 lv.get("driver_id"),
                 lv.get("driver_name"),

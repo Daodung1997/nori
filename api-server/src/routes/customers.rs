@@ -127,7 +127,8 @@ async fn list_customers(
     let model_filter = q.rental_model.unwrap_or_default().trim().to_uppercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
-    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+    let today_iso = state.active_today_iso().await;
+    let today = parse_date(&today_iso).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date")
     });
 
@@ -316,7 +317,8 @@ async fn get_customer_detail(
     .await?
     .ok_or_else(|| ApiError::not_found("Customer profile not found"))?;
 
-    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+    let today_iso = state.active_today_iso().await;
+    let today = parse_date(&today_iso).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date")
     });
 

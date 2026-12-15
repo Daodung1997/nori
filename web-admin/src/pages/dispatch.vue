@@ -121,9 +121,21 @@
 
       <!-- Filter Bar -->
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div v-if="curView !== 'avail'" class="field w-[160px]">
+        <div v-if="curView !== 'avail'" class="field w-[240px]">
           <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
-          <input v-model="filterDate" type="date" class="input" data-testid="inp_filter_date" @change="onFilterChange">
+          <div class="flex items-center gap-1.5">
+            <input v-model="filterDate" type="date" class="input flex-1 min-w-0" data-testid="inp_filter_date" @change="onFilterChange">
+            <button
+              type="button"
+              data-testid="btn_filter_today"
+              class="btn btn-sm shrink-0 !min-w-[82px] !px-2.5"
+              :class="filterDate === TODAY ? '!bg-blue-50 !border-blue-300 !text-blue-700' : '!bg-white'"
+              :title="bi('Về ngày hôm nay', '本日に戻る', 'Jump to Today')"
+              @click="filterDate = TODAY; onFilterChange()"
+            >
+              <span>📅 {{ bi('Hôm nay', '本日', 'Today') }}</span>
+            </button>
+          </div>
         </div>
 
         <div class="field w-[200px]">
@@ -1406,10 +1418,12 @@ const matrixDays = computed(() => {
       label: `${Number(iso.slice(8, 10))}/${Number(iso.slice(5, 7))}`
     }))
   }
+  const ym = (filterDate.value || TODAY).slice(0, 7)
+  const monNum = Number(ym.slice(5, 7)) || 12
   return Array.from({ length: 30 }, (_, i) => {
     const day = i + 1
-    const iso = `2026-12-${String(day).padStart(2, '0')}`
-    return { iso, label: `${day}/12` }
+    const iso = `${ym}-${String(day).padStart(2, '0')}`
+    return { iso, label: `${day}/${monNum}` }
   })
 })
 

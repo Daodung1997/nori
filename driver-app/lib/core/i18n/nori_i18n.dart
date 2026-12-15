@@ -1,5 +1,9 @@
 /// Trilingual i18n engine (VI / JA / EN), system messages (`MSG-*`),
 /// screen catalog, and smart 3-way chat translator for NORI Driver App.
+library;
+
+import '../../services/nori_transport.dart';
+
 enum AppLang {
   vi('vi', '🇻🇳', 'Tiếng Việt', 'VI'),
   ja('ja', '🇯🇵', '日本語', 'JA'),
@@ -111,7 +115,16 @@ class DriverScreenMeta {
 class NoriI18n {
   NoriI18n._();
 
-  static const String todayIso = '2026-12-07';
+  static const String seedTodayIso = '2026-12-07';
+
+  static String get todayIso {
+    if (isFlutterTestEnv) return seedTodayIso;
+    final vn = DateTime.now().toUtc().add(const Duration(hours: 7));
+    final y = vn.year.toString().padLeft(4, '0');
+    final m = vn.month.toString().padLeft(2, '0');
+    final d = vn.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
 
   static String tr(AppLang lang, String vi, String ja, [String? en]) {
     return switch (lang) {

@@ -26,7 +26,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if jwt_secret.len() < 24 {
         tracing::warn!("SECURITY WARNING: JWT_SECRET is shorter than 24 characters.");
     }
-    let demo_today = env::var("NORI_DEMO_TODAY").unwrap_or_else(|_| "2026-12-07".to_string());
+    let raw_today = env::var("NORI_DEMO_TODAY").unwrap_or_else(|_| "LIVE".to_string());
+    let pin_fixed = env::var("NORI_PIN_DEMO_TODAY")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let demo_today = if raw_today.trim() == "2026-12-07" && !pin_fixed {
+        "LIVE".to_string()
+    } else {
+        raw_today
+    };
     let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let port = env::var("PORT").unwrap_or_else(|_| "8088".to_string());
 

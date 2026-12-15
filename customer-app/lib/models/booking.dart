@@ -35,6 +35,7 @@ class Booking {
     this.status = 'confirmed',
     this.tripStep = 'waiting',
     this.fromCustomerRequest = false,
+    this.userId = '',
   });
 
   final String id;
@@ -70,6 +71,7 @@ class Booking {
   final String status;
   final String tripStep;
   final bool fromCustomerRequest;
+  final String userId;
 
   String deptFor(AppLang lang) => bi(lang, deptVi, deptJa, deptEn);
   String routeFor(AppLang lang) => bi(lang, routeVi, routeJa, routeEn);
@@ -156,6 +158,7 @@ class Booking {
       status: (json['status'] ?? 'confirmed').toString(),
       tripStep: (json['tripStep'] ?? 'waiting').toString(),
       fromCustomerRequest: json['fromCustomerRequest'] == true,
+      userId: (json['userId'] ?? json['requester_account_id'] ?? '').toString(),
     );
   }
 

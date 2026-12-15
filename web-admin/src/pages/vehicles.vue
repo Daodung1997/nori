@@ -658,7 +658,7 @@ async function openVeh(id: string | null): Promise<void> {
     form.odo = v.odo
     form.maintType = curM ? curM.type : ''
     form.maintFrom = curM ? curM.from : TODAY
-    form.maintTo = curM ? curM.to : '2026-12-09'
+    form.maintTo = curM ? curM.to : useNori().addDaysIso(TODAY, 2)
   } else {
     vehModalLoading.value = false
     editingMaintPeriods.value = []

@@ -18,6 +18,7 @@ import 'screens/scr_cus_010_settings.dart';
 import 'state/customer_store.dart';
 import 'widgets/live_gps_map_widget.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
+import 'widgets/nori_notifications_overlay.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -224,7 +225,17 @@ class _NoriCustomerShell extends StatelessWidget {
       body: SafeArea(
         top: screen.isAuth,
         bottom: !showBottomNav,
-        child: _buildActiveScreen(screen),
+        child: Stack(
+          children: [
+            Positioned.fill(child: _buildActiveScreen(screen)),
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: NoriLivePushBanner(),
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: showBottomNav
           ? NoriCustomerBottomNav(activeScreen: screen)

@@ -855,6 +855,36 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims
                     .is_ok()
             }
             WsEvent::NotificationCreated { .. } => claims.role == "R01",
+            WsEvent::AppNotification {
+                target_role,
+                target_account_id,
+                target_customer_profile_id,
+                target_driver_id,
+                ..
+            } => match claims.role.as_str() {
+                "R01" => true,
+                "R02" => {
+                    target_role == "DRIVER"
+                        && target_driver_id.is_some()
+                        && target_driver_id == &claims.driver_id
+                }
+                "R03" | "R04" | "R05" => {
+                    if target_role != "CUSTOMER" {
+                        false
+                    } else if target_account_id.as_deref() == Some(claims.sub.as_str()) {
+                        true
+                    } else if claims.role == "R05" {
+                        target_customer_profile_id.is_some()
+                            && target_customer_profile_id == &claims.customer_profile_id
+                    } else {
+                        // Corporate R03 / R04: match direct account OR company profile when account wasn't isolated
+                        (target_account_id.is_none() || claims.role == "R03")
+                            && target_customer_profile_id.is_some()
+                            && target_customer_profile_id == &claims.customer_profile_id
+                    }
+                }
+                _ => false,
+            },
             _ => true,
         };
         if !allowed {

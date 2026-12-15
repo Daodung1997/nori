@@ -469,3 +469,27 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_account ON refresh_tokens(account_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family ON refresh_tokens(family_id);
+
+-- 25. Realtime Mobile App Notifications (Customer App R03/R04/R05 & Driver App R02)
+CREATE TABLE IF NOT EXISTS app_notifications (
+  id TEXT PRIMARY KEY,
+  target_role TEXT NOT NULL CHECK (target_role IN ('CUSTOMER', 'DRIVER')),
+  target_account_id TEXT,
+  target_customer_profile_id TEXT,
+  target_driver_id TEXT,
+  notif_kind TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'INFO',
+  booking_id TEXT,
+  booking_no TEXT NOT NULL DEFAULT '',
+  title_vi TEXT NOT NULL,
+  title_ja TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  body_vi TEXT NOT NULL DEFAULT '',
+  body_ja TEXT NOT NULL DEFAULT '',
+  body_en TEXT NOT NULL DEFAULT '',
+  is_read BIGINT NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_notifs_driver ON app_notifications(target_driver_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_notifs_customer ON app_notifications(target_customer_profile_id, target_account_id, created_at DESC);

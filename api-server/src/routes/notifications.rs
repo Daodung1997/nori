@@ -26,6 +26,9 @@ pub fn router() -> Router<AppState> {
         .route("/notifications", get(list_notifications))
         .route("/notifications/{id}/read", patch(mark_notification_read))
         .route("/notifications/read-all", post(mark_all_notifications_read))
+        .route("/app-notifications", get(list_app_notifications))
+        .route("/app-notifications/{id}/read", patch(mark_app_notification_read))
+        .route("/app-notifications/read-all", post(mark_all_app_notifications_read))
         .route("/emails/outbox", get(list_email_outbox))
         .route("/emails/outbox/paged", get(list_email_outbox_paged))
         .route("/emails/outbox/{id}/resend", post(resend_email_outbox_item))
@@ -77,7 +80,8 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
     .execute(&state.db)
     .await?;
 
-    let Ok(today) = parse_date(&state.demo_today) else {
+    let today_iso = state.active_today_iso().await;
+    let Ok(today) = parse_date(&today_iso) else {
         return Ok(());
     };
     let horizon = (today + Duration::days(3)).format("%Y-%m-%d").to_string();
@@ -342,10 +346,231 @@ async fn mark_all_notifications_read(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "notifReadIds".to_string(),
     });
+    let marked_read_count = updated;
     Ok(api_ok_msg(
         "MSG-NOTIF-S01",
-        serde_json::json!({ "marked_read_count": updated }),
+        serde_json::json!({ "marked_read_count": marked_read_count }),
     ))
+}
+
+#[derive(Serialize, Clone)]
+pub struct AppNotificationDto {
+    pub id: String,
+    pub target_role: String,
+    pub target_account_id: Option<String>,
+    pub target_customer_profile_id: Option<String>,
+    pub target_driver_id: Option<String>,
+    pub notif_kind: String,
+    pub severity: String,
+    pub booking_id: Option<String>,
+    pub booking_no: String,
+    pub title_vi: String,
+    pub title_ja: String,
+    pub title_en: String,
+    pub body_vi: String,
+    pub body_ja: String,
+    pub body_en: String,
+    pub is_read: bool,
+    pub created_at: String,
+}
+
+pub struct NewAppNotifParams<'a> {
+    pub custom_id: Option<&'a str>,
+    pub target_role: &'a str, // "CUSTOMER" | "DRIVER"
+    pub target_account_id: Option<&'a str>,
+    pub target_customer_profile_id: Option<&'a str>,
+    pub target_driver_id: Option<&'a str>,
+    pub notif_kind: &'a str,  // "NEW_TRIP" | "TRIP_UPDATED" | "DRIVER_APPROACHING" | "PASSENGER_ONBOARD" | "TRIP_COMPLETED" | "TRIP_CANCELLED" | "SUB_ASSIGNED"
+    pub severity: &'a str,    // "INFO" | "SUCCESS" | "WARNING" | "ERROR"
+    pub booking_id: Option<&'a str>,
+    pub booking_no: &'a str,
+    pub title_vi: String,
+    pub title_ja: String,
+    pub title_en: String,
+    pub body_vi: String,
+    pub body_ja: String,
+    pub body_en: String,
+}
+
+/// Inserts a targeted mobile notification into `app_notifications` and broadcasts `WsEvent::AppNotification` in realtime.
+/// When `custom_id` is passed (e.g., `AN-NEAR-<booking_id>`), `ON CONFLICT DO NOTHING` prevents duplicate spam!
+pub async fn push_app_notification(state: &AppState, p: NewAppNotifParams<'_>) {
+    let id = p
+        .custom_id
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("AN-{}", uuid::Uuid::new_v4()));
+    let now_iso = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    let res = crate::db::query(
+        "INSERT INTO app_notifications (
+            id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+            notif_kind, severity, booking_id, booking_no,
+            title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&id)
+    .bind(p.target_role)
+    .bind(p.target_account_id)
+    .bind(p.target_customer_profile_id)
+    .bind(p.target_driver_id)
+    .bind(p.notif_kind)
+    .bind(p.severity)
+    .bind(p.booking_id)
+    .bind(p.booking_no)
+    .bind(&p.title_vi)
+    .bind(&p.title_ja)
+    .bind(&p.title_en)
+    .bind(&p.body_vi)
+    .bind(&p.body_ja)
+    .bind(&p.body_en)
+    .bind(&now_iso)
+    .execute(&state.db)
+    .await;
+
+    if let Ok(done) = res {
+        if done.rows_affected() > 0 {
+            let _ = state.ws_tx.send(WsEvent::AppNotification {
+                id,
+                target_role: p.target_role.to_string(),
+                target_account_id: p.target_account_id.map(ToString::to_string),
+                target_customer_profile_id: p.target_customer_profile_id.map(ToString::to_string),
+                target_driver_id: p.target_driver_id.map(ToString::to_string),
+                notif_kind: p.notif_kind.to_string(),
+                severity: p.severity.to_string(),
+                booking_id: p.booking_id.map(ToString::to_string),
+                booking_no: p.booking_no.to_string(),
+                title_vi: p.title_vi,
+                title_ja: p.title_ja,
+                title_en: p.title_en,
+                body_vi: p.body_vi,
+                body_ja: p.body_ja,
+                body_en: p.body_en,
+                created_at: now_iso,
+            });
+        }
+    }
+}
+
+async fn list_app_notifications(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let rows = match auth.0.role.as_str() {
+        "R02" => {
+            let did = auth.0.driver_id.clone().unwrap_or_default();
+            crate::db::query(
+                "SELECT * FROM app_notifications
+                 WHERE target_role = 'DRIVER' AND target_driver_id = ?
+                 ORDER BY created_at DESC LIMIT 40",
+            )
+            .bind(&did)
+            .fetch_all(&state.db)
+            .await?
+        }
+        "R03" | "R04" | "R05" => {
+            let acc_id = auth.0.sub.clone();
+            let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
+            let is_mgr = auth.0.role == "R03";
+            crate::db::query(
+                "SELECT * FROM app_notifications
+                 WHERE target_role = 'CUSTOMER'
+                   AND (
+                       target_account_id = ?
+                       OR (? != '' AND target_customer_profile_id = ? AND (target_account_id IS NULL OR ? = 1))
+                   )
+                 ORDER BY created_at DESC LIMIT 40",
+            )
+            .bind(&acc_id)
+            .bind(&cprof)
+            .bind(&cprof)
+            .bind(if is_mgr { 1_i64 } else { 0_i64 })
+            .fetch_all(&state.db)
+            .await?
+        }
+        _ => {
+            crate::db::query("SELECT * FROM app_notifications ORDER BY created_at DESC LIMIT 50")
+                .fetch_all(&state.db)
+                .await?
+        }
+    };
+
+    let items: Vec<AppNotificationDto> = rows
+        .into_iter()
+        .map(|r| AppNotificationDto {
+            id: r.get("id"),
+            target_role: r.get("target_role"),
+            target_account_id: r.get("target_account_id"),
+            target_customer_profile_id: r.get("target_customer_profile_id"),
+            target_driver_id: r.get("target_driver_id"),
+            notif_kind: r.get("notif_kind"),
+            severity: r.get("severity"),
+            booking_id: r.get("booking_id"),
+            booking_no: r.get("booking_no"),
+            title_vi: r.get("title_vi"),
+            title_ja: r.get("title_ja"),
+            title_en: r.get("title_en"),
+            body_vi: r.get("body_vi"),
+            body_ja: r.get("body_ja"),
+            body_en: r.get("body_en"),
+            is_read: r.get::<i64, _>("is_read") != 0,
+            created_at: r.get("created_at"),
+        })
+        .collect();
+    let unread_count = items.iter().filter(|i| !i.is_read).count();
+
+    Ok(api_ok(serde_json::json!({
+        "unread_count": unread_count,
+        "items": items
+    })))
+}
+
+async fn mark_app_notification_read(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    crate::db::query("UPDATE app_notifications SET is_read = 1 WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    Ok(api_ok(serde_json::json!({ "id": id, "is_read": true })))
+}
+
+async fn mark_all_app_notifications_read(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let affected = match auth.0.role.as_str() {
+        "R02" => {
+            let did = auth.0.driver_id.unwrap_or_default();
+            crate::db::query(
+                "UPDATE app_notifications SET is_read = 1 WHERE target_role = 'DRIVER' AND target_driver_id = ? AND is_read = 0",
+            )
+            .bind(&did)
+            .execute(&state.db)
+            .await?
+            .rows_affected()
+        }
+        "R03" | "R04" | "R05" => {
+            let acc_id = auth.0.sub;
+            let cprof = auth.0.customer_profile_id.unwrap_or_default();
+            crate::db::query(
+                "UPDATE app_notifications SET is_read = 1
+                 WHERE target_role = 'CUSTOMER'
+                   AND (target_account_id = ? OR (? != '' AND target_customer_profile_id = ?))
+                   AND is_read = 0",
+            )
+            .bind(&acc_id)
+            .bind(&cprof)
+            .bind(&cprof)
+            .execute(&state.db)
+            .await?
+            .rows_affected()
+        }
+        _ => 0,
+    };
+    Ok(api_ok(serde_json::json!({ "marked_read_count": affected })))
 }
 
 fn map_email_outbox_row(r: &sqlx::postgres::PgRow) -> serde_json::Value {
@@ -647,6 +872,7 @@ async fn send_test_email(
         _ => "EML_AUTH_001",
     };
 
+    let today_iso = state.today_iso();
     let vars = [
         ("full_name", "NORI Test Recipient"),
         ("passenger_name", "NORI Test Passenger"),
@@ -659,7 +885,7 @@ async fn send_test_email(
         ("decision", "APPROVED"),
         ("note", "SMTP Connectivity Test"),
         ("booking_no", "TEST-SMTP-001"),
-        ("start_date", state.demo_today.as_str()),
+        ("start_date", today_iso.as_str()),
         ("time_slot", "08:00–17:00"),
         ("vehicle_info", "29LD-321.10 (7 chỗ)"),
         ("driver_name", "Nguyễn Văn Hùng"),

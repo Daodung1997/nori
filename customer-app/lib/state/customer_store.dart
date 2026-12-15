@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
@@ -81,6 +82,7 @@ class CustomerStore extends ChangeNotifier {
   late List<ChatRoom> _chatRooms;
   late List<ChatMessage> _chatMessages;
   late List<SubReminder> _subReminders;
+  List<AppNotificationItem> _appNotifications = <AppNotificationItem>[];
 
   late UserProfile _currentUser;
   String _activeHomeBookingId = 'BK-101';
@@ -88,6 +90,30 @@ class CustomerStore extends ChangeNotifier {
   String _resetTargetEmail = 'tanaka@sakura-vn.co.jp';
   bool _resetOtpSent = false;
   ToastEvent? _latestToast;
+  AppNotificationItem? _activePushBanner;
+  Timer? _pushBannerTimer;
+  Timer? _livePollTimer;
+  bool _syncInFlight = false;
+  bool _hasCompletedInitialRemoteSync = false;
+  Map<String, Booking> _prevRemoteBookings = <String, Booking>{};
+  final Set<String> _alertedNotifKeys = <String>{};
+  final Set<String> _locallyReadNotifIds = <String>{};
+
+  static String resolveLiveTodayIso() {
+    if (NoriCustomerApiClient.isTestEnv) {
+      return MockCustomerRepository.seedToday;
+    }
+    final vn = DateTime.now().toUtc().add(const Duration(hours: 7));
+    final y = vn.year.toString().padLeft(4, '0');
+    final m = vn.month.toString().padLeft(2, '0');
+    final d = vn.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  static bool _isBookingActiveOnDate(Booking b, String iso) {
+    final effEnd = b.endDate.isNotEmpty ? b.endDate : b.date;
+    return b.date.compareTo(iso) <= 0 && effEnd.compareTo(iso) >= 0;
+  }
 
   // Getters
   AppLang get lang => _lang;
@@ -107,6 +133,11 @@ class CustomerStore extends ChangeNotifier {
   List<ChatRoom> get chatRooms => List.unmodifiable(_chatRooms);
   List<ChatMessage> get chatMessages => List.unmodifiable(_chatMessages);
   List<SubReminder> get subReminders => List.unmodifiable(_subReminders);
+  List<AppNotificationItem> get appNotifications =>
+      List.unmodifiable(_appNotifications);
+  int get unreadNotificationsCount =>
+      _appNotifications.where((n) => !n.isRead).length;
+  AppNotificationItem? get activePushBanner => _activePushBanner;
 
   UserProfile get currentUser => _currentUser;
   String get activeHomeBookingId => _activeHomeBookingId;
@@ -120,8 +151,125 @@ class CustomerStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _livePollTimer?.cancel();
+    _pushBannerTimer?.cancel();
     _api.dispose();
     super.dispose();
+  }
+
+  void dismissPushBanner() {
+    _pushBannerTimer?.cancel();
+    if (_activePushBanner != null) {
+      _activePushBanner = null;
+      notifyListeners();
+    }
+  }
+
+  void markNotificationRead(String id) {
+    _locallyReadNotifIds.add(id);
+    var changed = false;
+    _appNotifications = _appNotifications.map((n) {
+      if (n.id == id && !n.isRead) {
+        changed = true;
+        return n.copyWith(isRead: true);
+      }
+      return n;
+    }).toList();
+    if (!NoriCustomerApiClient.isTestEnv && id.startsWith('AN-')) {
+      unawaited(_api.markAppNotificationReadRemote(id));
+    }
+    if (changed) notifyListeners();
+  }
+
+  void markAllNotificationsRead() {
+    var changed = false;
+    _appNotifications = _appNotifications.map((n) {
+      _locallyReadNotifIds.add(n.id);
+      if (!n.isRead) {
+        changed = true;
+        return n.copyWith(isRead: true);
+      }
+      return n;
+    }).toList();
+    if (!NoriCustomerApiClient.isTestEnv) {
+      unawaited(_api.markAllAppNotificationsReadRemote());
+    }
+    if (changed) notifyListeners();
+  }
+
+  void openNotificationBooking(AppNotificationItem item) {
+    markNotificationRead(item.id);
+    _pushBannerTimer?.cancel();
+    _activePushBanner = null;
+    if (item.bookingId.isNotEmpty &&
+        _bookings.any((b) => b.id == item.bookingId)) {
+      _activeHomeBookingId = item.bookingId;
+      _gpsPosStep = 0;
+    }
+    if (!_currentScreen.isAuth) {
+      _currentScreen = CustomerScreenId.scrCus005;
+    }
+    notifyListeners();
+  }
+
+  void _triggerLiveBanner(
+    AppNotificationItem item, {
+    bool autoSelectBooking = true,
+  }) {
+    final dedupKey = '${item.kind}:${item.bookingId}:${item.id}';
+    if (!_alertedNotifKeys.add(dedupKey)) return;
+
+    final existingIdx = _appNotifications.indexWhere((n) => n.id == item.id);
+    if (existingIdx >= 0) {
+      _appNotifications[existingIdx] = item;
+    } else {
+      _appNotifications = <AppNotificationItem>[item, ..._appNotifications];
+    }
+
+    if (autoSelectBooking &&
+        (item.kind == 'NEW_TRIP' || item.kind == 'SUB_ASSIGNED') &&
+        item.bookingId.isNotEmpty &&
+        _bookings.any((b) => b.id == item.bookingId)) {
+      _activeHomeBookingId = item.bookingId;
+      _gpsPosStep = 0;
+    }
+
+    _activePushBanner = item;
+    _pushBannerTimer?.cancel();
+    if (!NoriCustomerApiClient.isTestEnv) {
+      try {
+        HapticFeedback.mediumImpact();
+      } catch (_) {}
+      _pushBannerTimer = Timer(const Duration(seconds: 7), () {
+        if (!_disposed && _activePushBanner?.id == item.id) {
+          _activePushBanner = null;
+          notifyListeners();
+        }
+      });
+    }
+    notifyListeners();
+  }
+
+  void _startLiveRealtimeSync({bool forceWsReconnect = false}) {
+    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    _api.connectRealtimeWs(
+      () {
+        unawaited(refreshFromRemote(detectDiffs: true));
+      },
+      forceReconnect: forceWsReconnect,
+      onAppNotification: (payload) {
+        if (_disposed) return;
+        final item = AppNotificationItem.fromJson(payload);
+        _triggerLiveBanner(item, autoSelectBooking: true);
+      },
+    );
+    _livePollTimer?.cancel();
+    _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (_disposed || _currentScreen.isAuth) return;
+      if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+        unawaited(refreshFromRemote(detectDiffs: true));
+      }
+    });
   }
 
   Future<void> initRemoteSync() async {
@@ -129,18 +277,277 @@ class CustomerStore extends ChangeNotifier {
     if (_disposed) return;
     if (snap != null) {
       _applySnapshot(snap, preserveSession: false);
+      _seedPrevBookingsBaseline();
       notifyListeners();
     }
-    _api.connectRealtimeWs(() {
-      unawaited(refreshFromRemote());
-    });
+    _startLiveRealtimeSync();
   }
 
-  Future<void> refreshFromRemote() async {
-    final snap = await _api.fetchBootstrapSnapshot();
-    if (_disposed || snap == null) return;
-    _applySnapshot(snap, preserveSession: true);
-    notifyListeners();
+  void _seedPrevBookingsBaseline() {
+    _prevRemoteBookings = <String, Booking>{
+      for (final b in _bookings) b.id: b,
+    };
+    for (final n in _appNotifications) {
+      _alertedNotifKeys.add('${n.kind}:${n.bookingId}:${n.id}');
+    }
+    _hasCompletedInitialRemoteSync = true;
+  }
+
+  Future<void> refreshFromRemote({bool detectDiffs = true}) async {
+    if (_syncInFlight || _disposed) return;
+    _syncInFlight = true;
+    try {
+      final snap = await _api.fetchBootstrapSnapshot();
+      if (_disposed || snap == null) return;
+      final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
+      final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
+
+      _applySnapshot(snap, preserveSession: true);
+
+      if (!hadBaseline) {
+        _seedPrevBookingsBaseline();
+      } else {
+        _detectRealtimeBookingDiffs(oldMap, snap);
+        _prevRemoteBookings = <String, Booking>{
+          for (final b in _bookings) b.id: b,
+        };
+      }
+      notifyListeners();
+    } finally {
+      _syncInFlight = false;
+    }
+  }
+
+  void _detectRealtimeBookingDiffs(
+    Map<String, Booking> oldMap,
+    CustomerDataSnapshot snap,
+  ) {
+    // 1. Check any newly arrived unread server notifications first
+    final serverNewKinds = <String>{};
+    for (final n in snap.appNotifications) {
+      final key = '${n.kind}:${n.bookingId}:${n.id}';
+      if (!n.isRead && !_alertedNotifKeys.contains(key)) {
+        serverNewKinds.add('${n.kind}:${n.bookingId}');
+        _triggerLiveBanner(n, autoSelectBooking: true);
+      }
+    }
+
+    // 2. Client-side smart diff detector (guarantees instant notifications even before server push or across reconnects)
+    final newMap = <String, Booking>{for (final b in _bookings) b.id: b};
+
+    for (final b in _bookings) {
+      if (b.monthlyOff) continue;
+      final bno = b.bookingNo.isNotEmpty ? b.bookingNo : b.id;
+      final prev = oldMap[b.id];
+
+      if (prev == null) {
+        if (b.status != 'cancelled' &&
+            b.status != 'rejected' &&
+            !serverNewKinds.contains('NEW_TRIP:${b.id}') &&
+            !serverNewKinds.contains('SUB_ASSIGNED:${b.id}')) {
+          final isBu = b.status == 'sub_assigned';
+          _triggerLiveBanner(
+            AppNotificationItem(
+              id: 'LOCAL-NEW-${b.id}',
+              kind: isBu ? 'SUB_ASSIGNED' : 'NEW_TRIP',
+              severity: 'SUCCESS',
+              bookingId: b.id,
+              bookingNo: bno,
+              titleVi: isBu
+                  ? '🔄 Đã bố trí xe thay thế BU (#$bno)'
+                  : '🚗 Chuyến xe mới được điều phối (#$bno)',
+              titleJa: isBu
+                  ? '🔄 代替車両（BU）手配完了（#$bno）'
+                  : '🚗 新規配車が確定しました（#$bno）',
+              titleEn: isBu
+                  ? '🔄 Substitute vehicle assigned (#$bno)'
+                  : '🚗 New trip dispatched (#$bno)',
+              bodyVi: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeVi}',
+              bodyJa: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeJa}',
+              bodyEn: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeEn}',
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            autoSelectBooking: _isBookingActiveOnDate(b, _today),
+          );
+        }
+        continue;
+      }
+
+      // Status changed to cancelled / rejected
+      if ((b.status == 'cancelled' || b.status == 'rejected') &&
+          prev.status != 'cancelled' &&
+          prev.status != 'rejected' &&
+          !serverNewKinds.contains('TRIP_CANCELLED:${b.id}')) {
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'LOCAL-CANCEL-${b.id}-${b.status}',
+            kind: 'TRIP_CANCELLED',
+            severity: 'ERROR',
+            bookingId: b.id,
+            bookingNo: bno,
+            titleVi: '❌ Chuyến xe #$bno đã bị hủy',
+            titleJa: '❌ 配車キャンセルのお知らせ（#$bno）',
+            titleEn: '❌ Trip #$bno has been cancelled',
+            bodyVi: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeVi}',
+            bodyJa: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeJa}',
+            bodyEn: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeEn}',
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+        continue;
+      }
+
+      // Draft promoted to confirmed / sub_assigned
+      if ((prev.status == 'draft' || prev.status == 'pending_corp') &&
+          (b.status == 'confirmed' || b.status == 'sub_assigned') &&
+          !serverNewKinds.contains('NEW_TRIP:${b.id}') &&
+          !serverNewKinds.contains('SUB_ASSIGNED:${b.id}')) {
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'LOCAL-CONFIRM-${b.id}',
+            kind: 'NEW_TRIP',
+            severity: 'SUCCESS',
+            bookingId: b.id,
+            bookingNo: bno,
+            titleVi: '🚗 Đã xác nhận & phân công xe (#$bno)',
+            titleJa: '🚗 配車が確定しました（#$bno）',
+            titleEn: '🚗 Vehicle & driver confirmed (#$bno)',
+            bodyVi: '${b.date} (${b.start}–${b.end}) · ${b.routeVi}',
+            bodyJa: '${b.date} (${b.start}–${b.end}) · ${b.routeJa}',
+            bodyEn: '${b.date} (${b.start}–${b.end}) · ${b.routeEn}',
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: _isBookingActiveOnDate(b, _today),
+        );
+      }
+
+      // Trip step progression: approaching pickup / onboard / done
+      if (prev.tripStep != b.tripStep) {
+        if (b.tripStep == 'pickup' &&
+            !serverNewKinds.contains('DRIVER_APPROACHING:${b.id}')) {
+          _triggerLiveBanner(
+            AppNotificationItem(
+              id: 'LOCAL-PICKUP-${b.id}',
+              kind: 'DRIVER_APPROACHING',
+              severity: 'WARNING',
+              bookingId: b.id,
+              bookingNo: bno,
+              titleVi: '📍 Tài xế đang tới điểm đón (#$bno)',
+              titleJa: '📍 ドライバーが迎車地点へ向かっています（#$bno）',
+              titleEn: '📍 Driver is approaching pickup (#$bno)',
+              bodyVi: 'Xe đang di chuyển đến đón ${b.passenger} · ${b.routeVi}',
+              bodyJa: '${b.passenger}様の迎車地点へ移動中です · ${b.routeJa}',
+              bodyEn: 'Heading to pick up ${b.passenger} · ${b.routeEn}',
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            autoSelectBooking: true,
+          );
+        } else if (b.tripStep == 'onboard' &&
+            !serverNewKinds.contains('PASSENGER_ONBOARD:${b.id}')) {
+          _triggerLiveBanner(
+            AppNotificationItem(
+              id: 'LOCAL-ONBOARD-${b.id}',
+              kind: 'PASSENGER_ONBOARD',
+              severity: 'SUCCESS',
+              bookingId: b.id,
+              bookingNo: bno,
+              titleVi: '🟢 Khách đã lên xe (#$bno)',
+              titleJa: '🟢 ご乗車確認（#$bno）',
+              titleEn: '🟢 Passenger onboard (#$bno)',
+              bodyVi: 'Bắt đầu lộ trình ${b.routeVi}',
+              bodyJa: '運行開始: ${b.routeJa}',
+              bodyEn: 'En route: ${b.routeEn}',
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            autoSelectBooking: false,
+          );
+        } else if (b.tripStep == 'done' &&
+            !serverNewKinds.contains('TRIP_COMPLETED:${b.id}')) {
+          _triggerLiveBanner(
+            AppNotificationItem(
+              id: 'LOCAL-DONE-${b.id}',
+              kind: 'TRIP_COMPLETED',
+              severity: 'SUCCESS',
+              bookingId: b.id,
+              bookingNo: bno,
+              titleVi: '✅ Hoàn thành chuyến xe #$bno',
+              titleJa: '✅ 運行完了（#$bno）',
+              titleEn: '✅ Trip #$bno completed',
+              bodyVi: '${b.routeVi} · ${b.kmToday.toStringAsFixed(1)} km',
+              bodyJa: '${b.routeJa} · ${b.kmToday.toStringAsFixed(1)} km',
+              bodyEn: '${b.routeEn} · ${b.kmToday.toStringAsFixed(1)} km',
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            autoSelectBooking: false,
+          );
+        }
+      }
+
+      // Upcoming shift departure reminder within 20 minutes on today's waiting trip
+      if (_isBookingActiveOnDate(b, _today) &&
+          b.status == 'confirmed' &&
+          b.tripStep == 'waiting' &&
+          b.start.length >= 5) {
+        final parts = b.start.split(':');
+        final hh = int.tryParse(parts[0]);
+        final mm = parts.length > 1 ? int.tryParse(parts[1]) : null;
+        if (hh != null && mm != null) {
+          final vnNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+          final nowMin = vnNow.hour * 60 + vnNow.minute;
+          final tripMin = hh * 60 + mm;
+          final diff = tripMin - nowMin;
+          if (diff >= 0 && diff <= 20) {
+            _triggerLiveBanner(
+              AppNotificationItem(
+                id: 'LOCAL-SOON-${b.id}-$_today',
+                kind: 'DRIVER_APPROACHING',
+                severity: 'WARNING',
+                bookingId: b.id,
+                bookingNo: bno,
+                titleVi: '⏰ Sắp đến giờ xe đón (~$diff phút · #$bno)',
+                titleJa: '⏰ まもなく迎車時刻です（約$diff分・#$bno）',
+                titleEn: '⏰ Pickup time approaching (~$diff min · #$bno)',
+                bodyVi: 'Giờ đón ${b.start} · ${b.routeVi}',
+                bodyJa: '迎車時刻 ${b.start} · ${b.routeJa}',
+                bodyEn: 'Pickup at ${b.start} · ${b.routeEn}',
+                createdAt: DateTime.now().toUtc().toIso8601String(),
+              ),
+              autoSelectBooking: false,
+            );
+          }
+        }
+      }
+    }
+
+    // Check if an active booking vanished (e.g., deleted draft or reassigned out of tenant)
+    for (final entry in oldMap.entries) {
+      final oldB = entry.value;
+      if (!newMap.containsKey(entry.key) &&
+          oldB.status != 'cancelled' &&
+          oldB.status != 'rejected') {
+        final bno = oldB.bookingNo.isNotEmpty ? oldB.bookingNo : oldB.id;
+        if (!serverNewKinds.contains('TRIP_CANCELLED:${oldB.id}')) {
+          _triggerLiveBanner(
+            AppNotificationItem(
+              id: 'LOCAL-REMOVED-${oldB.id}',
+              kind: 'TRIP_CANCELLED',
+              severity: 'ERROR',
+              bookingId: oldB.id,
+              bookingNo: bno,
+              titleVi: '❌ Chuyến xe #$bno đã bị hủy',
+              titleJa: '❌ 配車キャンセルのお知らせ（#$bno）',
+              titleEn: '❌ Trip #$bno was cancelled',
+              bodyVi: '${oldB.date} (${oldB.start}–${oldB.end}) · ${oldB.routeVi}',
+              bodyJa: '${oldB.date} (${oldB.start}–${oldB.end}) · ${oldB.routeJa}',
+              bodyEn: '${oldB.date} (${oldB.start}–${oldB.end}) · ${oldB.routeEn}',
+              createdAt: DateTime.now().toUtc().toIso8601String(),
+            ),
+            autoSelectBooking: false,
+          );
+        }
+      }
+    }
   }
 
   int get pendingMemberRequestsCount {
@@ -180,7 +587,14 @@ class CustomerStore extends ChangeNotifier {
     final prevResetEmail = preserveSession ? _resetTargetEmail : '';
     final prevOtpSent = preserveSession ? _resetOtpSent : false;
 
-    _today = snap.today;
+    if (NoriCustomerApiClient.isTestEnv) {
+      _today = snap.today;
+    } else {
+      final realToday = resolveLiveTodayIso();
+      _today = (snap.today.isEmpty || snap.today == MockCustomerRepository.seedToday)
+          ? realToday
+          : snap.today;
+    }
     _vehicles = List<Vehicle>.from(snap.vehicles);
     _drivers = List<Driver>.from(snap.drivers);
     _companyProfiles = List<CustomerCompanyProfile>.from(snap.companyProfiles);
@@ -193,6 +607,24 @@ class CustomerStore extends ChangeNotifier {
     _chatRooms = List<ChatRoom>.from(snap.chatRooms);
     _chatMessages = List<ChatMessage>.from(snap.chatMessages);
     _subReminders = List<SubReminder>.from(snap.subReminders);
+
+    if (snap.appNotifications.isNotEmpty) {
+      final merged = <AppNotificationItem>[];
+      final seenIds = <String>{};
+      for (final n in snap.appNotifications) {
+        if (seenIds.add(n.id)) {
+          merged.add(
+            _locallyReadNotifIds.contains(n.id) ? n.copyWith(isRead: true) : n,
+          );
+        }
+      }
+      for (final local in _appNotifications) {
+        if (local.id.startsWith('LOCAL-') && seenIds.add(local.id)) {
+          merged.add(local);
+        }
+      }
+      _appNotifications = merged;
+    }
 
     final nonStaff = _users.where((u) => u.group != 'staff').toList();
     if (nonStaff.isNotEmpty) {
@@ -208,18 +640,38 @@ class CustomerStore extends ChangeNotifier {
         ),
       );
     }
-    if (_bookings.any((b) => b.id == prevBookingId)) {
-      _activeHomeBookingId = prevBookingId;
-    } else if (_bookings.any((b) => b.id == 'BK-101')) {
-      _activeHomeBookingId = 'BK-101';
-    } else if (_bookings.isNotEmpty) {
-      final todayActive = _bookings
-          .where((b) => b.date == _today && !b.monthlyOff && b.status != 'cancelled')
-          .toList();
-      _activeHomeBookingId =
-          todayActive.isNotEmpty ? todayActive.first.id : _bookings.first.id;
+
+    if (NoriCustomerApiClient.isTestEnv) {
+      if (_bookings.any((b) => b.id == prevBookingId)) {
+        _activeHomeBookingId = prevBookingId;
+      } else if (_bookings.any((b) => b.id == 'BK-101')) {
+        _activeHomeBookingId = 'BK-101';
+      } else if (_bookings.isNotEmpty) {
+        final todayActive = _bookings
+            .where((b) =>
+                _isBookingActiveOnDate(b, _today) &&
+                !b.monthlyOff &&
+                b.status != 'cancelled')
+            .toList();
+        _activeHomeBookingId =
+            todayActive.isNotEmpty ? todayActive.first.id : _bookings.first.id;
+      } else {
+        _activeHomeBookingId = 'BK-STANDBY';
+      }
     } else {
-      _activeHomeBookingId = 'BK-STANDBY';
+      final prevHit = _bookings.where((b) => b.id == prevBookingId).toList();
+      final keepPrev = preserveSession &&
+          prevHit.isNotEmpty &&
+          prevHit.first.status != 'cancelled' &&
+          prevHit.first.status != 'rejected' &&
+          (_isBookingActiveOnDate(prevHit.first, _today) ||
+              !_bookings.any((b) =>
+                  !b.monthlyOff &&
+                  b.status != 'cancelled' &&
+                  b.status != 'rejected' &&
+                  _isBookingActiveOnDate(b, _today)));
+      _activeHomeBookingId =
+          keepPrev ? prevBookingId : _pickBestBookingIdForCurrentUser();
     }
     if (!preserveSession) {
       _gpsPosStep = 0;
@@ -347,28 +799,122 @@ class CustomerStore extends ChangeNotifier {
     return null;
   }
 
+  int _tripStepPriority(String step) {
+    switch (step.toLowerCase()) {
+      case 'pickup':
+        return 0;
+      case 'onboard':
+        return 1;
+      case 'waiting':
+        return 2;
+      case 'done':
+        return 3;
+      default:
+        return 4;
+    }
+  }
+
+  bool _belongsToCurrentCustomer(Booking b) {
+    if (b.userId.isNotEmpty && b.userId == _currentUser.id) return true;
+    if (_currentUser.name.isNotEmpty &&
+        b.passenger.toLowerCase().contains(_currentUser.name.toLowerCase())) {
+      return true;
+    }
+    final cc = _currentUser.companyCode.toUpperCase();
+    if (cc.isNotEmpty) {
+      final myContractIds = _contracts
+          .where((c) => c.code.toUpperCase() == cc)
+          .map((c) => c.id)
+          .toSet();
+      if (b.cusId.isNotEmpty && myContractIds.contains(b.cusId)) return true;
+    }
+    return false;
+  }
+
+  String _pickBestBookingIdForCurrentUser() {
+    final valid = _bookings
+        .where((b) =>
+            !b.monthlyOff &&
+            b.status != 'cancelled' &&
+            b.status != 'rejected')
+        .toList();
+    if (valid.isEmpty) return 'BK-STANDBY';
+
+    // 1. User's own active trips on TODAY
+    final ownToday = valid
+        .where((b) =>
+            _isBookingActiveOnDate(b, _today) && _belongsToCurrentCustomer(b))
+        .toList()
+      ..sort((a, b) {
+        final sp =
+            _tripStepPriority(a.tripStep).compareTo(_tripStepPriority(b.tripStep));
+        return sp != 0 ? sp : a.start.compareTo(b.start);
+      });
+    if (ownToday.isNotEmpty) return ownToday.first.id;
+
+    // 2. Any active trip on TODAY in current tenant snapshot
+    final anyToday = valid
+        .where((b) => _isBookingActiveOnDate(b, _today))
+        .toList()
+      ..sort((a, b) {
+        final sp =
+            _tripStepPriority(a.tripStep).compareTo(_tripStepPriority(b.tripStep));
+        return sp != 0 ? sp : a.start.compareTo(b.start);
+      });
+    if (anyToday.isNotEmpty) return anyToday.first.id;
+
+    // 3. Nearest upcoming trip (> _today)
+    final upcoming = valid
+        .where((b) => b.date.compareTo(_today) > 0 && _belongsToCurrentCustomer(b))
+        .toList()
+      ..sort((a, b) {
+        final dp = a.date.compareTo(b.date);
+        return dp != 0 ? dp : a.start.compareTo(b.start);
+      });
+    if (upcoming.isNotEmpty) return upcoming.first.id;
+
+    final anyUpcoming = valid.where((b) => b.date.compareTo(_today) > 0).toList()
+      ..sort((a, b) {
+        final dp = a.date.compareTo(b.date);
+        return dp != 0 ? dp : a.start.compareTo(b.start);
+      });
+    if (anyUpcoming.isNotEmpty) return anyUpcoming.first.id;
+
+    // 4. Most recent past trip
+    final recent = List<Booking>.from(valid)
+      ..sort((a, b) => b.date.compareTo(a.date));
+    return recent.first.id;
+  }
+
   void switchActiveCustomerUser(String userId) {
     final hit = _users.where((u) => u.id == userId).toList();
     if (hit.isEmpty) return;
     _currentUser = hit.first;
     _resetTargetEmail = _currentUser.email;
-    if (_currentUser.companyCode == 'KEIHIN-VN') {
-      _activeHomeBookingId = 'BK-103';
-    } else if (_currentUser.companyCode == 'FJF-HP') {
-      _activeHomeBookingId = 'BK-106';
+    if (NoriCustomerApiClient.isTestEnv) {
+      if (_currentUser.companyCode == 'KEIHIN-VN') {
+        _activeHomeBookingId = 'BK-103';
+      } else if (_currentUser.companyCode == 'FJF-HP') {
+        _activeHomeBookingId = 'BK-106';
+      } else {
+        _activeHomeBookingId = 'BK-101';
+      }
     } else {
-      _activeHomeBookingId = 'BK-101';
-    }
-    if (!NoriCustomerApiClient.isTestEnv) {
+      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+      _appNotifications = <AppNotificationItem>[];
+      _hasCompletedInitialRemoteSync = false;
       unawaited(
         _api
             .loginCustomer(
               identifier: _currentUser.phone,
               password: _currentUser.password ?? 'Nori@2026',
             )
-            .then((res) {
-          if (res.ok) {
-            unawaited(refreshFromRemote());
+            .then((res) async {
+          if (res.ok && !_disposed) {
+            await refreshFromRemote(detectDiffs: false);
+            _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+            _startLiveRealtimeSync(forceWsReconnect: true);
+            notifyListeners();
           }
         }),
       );
@@ -425,19 +971,29 @@ class CustomerStore extends ChangeNotifier {
   // SCR_CUS_001 Authentication
   void loginWithFaceId() {
     if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(
-        _api
-            .loginCustomer(
-              identifier: _currentUser.phone,
-              useFaceId: true,
-            )
-            .then((res) {
-          if (res.ok) {
-            unawaited(refreshFromRemote());
-            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
-          }
-        }),
-      );
+      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+      _hasCompletedInitialRemoteSync = false;
+      unawaited(() async {
+        final hasBio =
+            _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
+        var res = await _api.loginCustomer(
+          identifier: _currentUser.phone,
+          password: hasBio ? null : (_currentUser.password ?? 'Nori@2026'),
+          useFaceId: hasBio,
+        );
+        if (!res.ok && hasBio) {
+          res = await _api.loginCustomer(
+            identifier: _currentUser.phone,
+            password: _currentUser.password ?? 'Nori@2026',
+          );
+        }
+        if (res.ok && !_disposed) {
+          await refreshFromRemote(detectDiffs: false);
+          _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+          _startLiveRealtimeSync(forceWsReconnect: true);
+          notifyListeners();
+        }
+      }());
     }
     emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
     _currentScreen = CustomerScreenId.scrCus005;
@@ -516,25 +1072,33 @@ class CustomerStore extends ChangeNotifier {
 
     _currentUser = matched;
     _resetTargetEmail = matched.email;
-    if (matched.companyCode == 'KEIHIN-VN') {
-      _activeHomeBookingId = 'BK-103';
+    if (NoriCustomerApiClient.isTestEnv) {
+      if (matched.companyCode == 'KEIHIN-VN') {
+        _activeHomeBookingId = 'BK-103';
+      } else {
+        _activeHomeBookingId = 'BK-101';
+      }
     } else {
-      _activeHomeBookingId = 'BK-101';
-    }
-    if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(
-        _api
-            .loginCustomer(
-              identifier: ident,
-              password: pw,
-            )
-            .then((res) {
-          if (res.ok) {
-            unawaited(refreshFromRemote());
-            _api.connectRealtimeWs(() => unawaited(refreshFromRemote()));
-          }
-        }),
-      );
+      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+      _hasCompletedInitialRemoteSync = false;
+      unawaited(() async {
+        var res = await _api.loginCustomer(
+          identifier: ident,
+          password: pw,
+        );
+        if (!res.ok && (pw == 'Nori2026' || pw == '123456aA')) {
+          res = await _api.loginCustomer(
+            identifier: ident,
+            password: 'Nori@2026',
+          );
+        }
+        if (res.ok && !_disposed) {
+          await refreshFromRemote(detectDiffs: false);
+          _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+          _startLiveRealtimeSync(forceWsReconnect: true);
+          notifyListeners();
+        }
+      }());
     }
     _currentScreen = CustomerScreenId.scrCus005;
     notifyListeners();
@@ -907,17 +1471,50 @@ class CustomerStore extends ChangeNotifier {
       }
     }
 
-    for (final b in _bookings) {
-      if (b.id == 'BK-101') addUnique(b);
+    if (NoriCustomerApiClient.isTestEnv) {
+      for (final b in _bookings) {
+        if (b.id == 'BK-101') addUnique(b);
+      }
+      for (final b in _bookings) {
+        if (b.id == 'BK-103') addUnique(b);
+      }
+      addUnique(active);
+    } else {
+      // Prioritize TODAY's active bookings first!
+      addUnique(active);
+      final todayList = _bookings
+          .where((b) =>
+              !b.monthlyOff &&
+              b.status != 'cancelled' &&
+              b.status != 'rejected' &&
+              _isBookingActiveOnDate(b, _today))
+          .toList()
+        ..sort((a, b) => a.start.compareTo(b.start));
+      for (final b in todayList) {
+        if (result.length >= 12) break;
+        addUnique(b);
+      }
+      // Next: upcoming bookings sorted chronologically
+      final upcomingList = _bookings
+          .where((b) =>
+              !b.monthlyOff &&
+              b.status != 'cancelled' &&
+              b.status != 'rejected' &&
+              b.date.compareTo(_today) > 0)
+          .toList()
+        ..sort((a, b) {
+          final dp = a.date.compareTo(b.date);
+          return dp != 0 ? dp : a.start.compareTo(b.start);
+        });
+      for (final b in upcomingList) {
+        if (result.length >= 12) break;
+        addUnique(b);
+      }
     }
-    for (final b in _bookings) {
-      if (b.id == 'BK-103') addUnique(b);
-    }
-    addUnique(active);
 
     for (final b in _bookings) {
       if (result.length >= 12) break;
-      if (!b.monthlyOff && b.status != 'cancelled' && b.date == _today) {
+      if (!b.monthlyOff && b.status != 'cancelled' && _isBookingActiveOnDate(b, _today)) {
         addUnique(b);
       }
     }
@@ -1445,6 +2042,10 @@ class CustomerStore extends ChangeNotifier {
   }
 
   void signOut() {
+    _livePollTimer?.cancel();
+    _pushBannerTimer?.cancel();
+    _activePushBanner = null;
+    _hasCompletedInitialRemoteSync = false;
     unawaited(_api.logout());
     _currentScreen = CustomerScreenId.scrCus001;
     notifyListeners();

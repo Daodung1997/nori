@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
 import '../state/driver_store.dart';
+import 'nori_driver_notifications_overlay.dart';
 
 /// Driver App Teal Gradient Header (`#0F766E` → `#0D9488`) matching `.nr-app-header.drv`.
 class NoriDriverHeader extends StatelessWidget {
@@ -99,8 +100,12 @@ class NoriDriverHeader extends StatelessWidget {
                 const SizedBox(width: 6),
                 trailing!,
               ],
+              if (!store.isAuthScreen) ...[
+                const SizedBox(width: 6),
+                NoriDriverNotifBell(store: store),
+              ],
               if (showLangDropdown) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 NoriLangDropdownPill(store: store),
               ],
               if (showSettingsButton) ...[

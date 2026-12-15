@@ -193,7 +193,8 @@ async fn list_contracts(
     } else {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     };
-    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+    let today_iso = state.active_today_iso().await;
+    let today = parse_date(&today_iso).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
     });
     let today_str = today.format("%Y-%m-%d").to_string();
@@ -322,7 +323,8 @@ async fn get_contract(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<ContractDto>>, ApiError> {
-    let today = parse_date(&state.demo_today).unwrap_or_else(|_| {
+    let today_iso = state.active_today_iso().await;
+    let today = parse_date(&today_iso).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
     });
     let r = crate::db::query(
@@ -427,8 +429,9 @@ async fn get_contract_form_options(
     })
     .collect();
 
+    let today_iso = state.active_today_iso().await;
     Ok(api_ok(serde_json::json!({
-        "today": state.demo_today,
+        "today": today_iso,
         "profiles": profiles,
         "drivers": drivers,
         "users": users

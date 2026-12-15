@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
+    let today_iso = state.active_today_iso().await;
     // 1. Branches
     let branch_rows = crate::db::query("SELECT * FROM branches ORDER BY id ASC")
         .fetch_all(&state.db)
@@ -131,7 +132,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             };
             let fd: String = m.get("from_date");
             let td: String = m.get("to_date");
-            if state.demo_today >= fd && state.demo_today <= td {
+            if today_iso >= fd && today_iso <= td {
                 active_maint = cap_t.to_string();
             }
             mlist.push(json!({
@@ -649,8 +650,41 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             .fetch_all(&state.db)
             .await?;
 
+    let app_notifications: Vec<Value> = crate::db::query(
+        "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+                notif_kind, severity, booking_id, booking_no,
+                title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, created_at
+         FROM app_notifications
+         ORDER BY created_at DESC LIMIT 120",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        json!({
+            "id": r.get::<String, _>("id"),
+            "targetRole": r.get::<String, _>("target_role"),
+            "targetAccountId": r.get::<Option<String>, _>("target_account_id"),
+            "targetCustomerProfileId": r.get::<Option<String>, _>("target_customer_profile_id"),
+            "targetDriverId": r.get::<Option<String>, _>("target_driver_id"),
+            "kind": r.get::<String, _>("notif_kind"),
+            "severity": r.get::<String, _>("severity"),
+            "bookingId": r.get::<Option<String>, _>("booking_id"),
+            "bookingNo": r.get::<String, _>("booking_no"),
+            "title_vi": r.get::<String, _>("title_vi"),
+            "title_ja": r.get::<String, _>("title_ja"),
+            "title_en": r.get::<String, _>("title_en"),
+            "body_vi": r.get::<String, _>("body_vi"),
+            "body_ja": r.get::<String, _>("body_ja"),
+            "body_en": r.get::<String, _>("body_en"),
+            "isRead": r.get::<i64, _>("is_read") != 0,
+            "createdAt": r.get::<String, _>("created_at"),
+        })
+    })
+    .collect();
+
     Ok(json!({
-        "today": state.demo_today,
+        "today": today_iso,
         "branches": branches,
         "profiles": {
             "cus": { "name": "Tanaka Kenji", "role": "R04", "email": "tanaka@sakura-vn.co.jp", "phone": "0901234567", "lang": "ja", "faceId": true },
@@ -671,6 +705,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         "chatRooms": chat_rooms,
         "chatMessages": chat_messages,
         "notifReadIds": notif_read_ids,
+        "appNotifications": app_notifications,
         "subReminders": sub_reminders,
     }))
 }
@@ -714,6 +749,12 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
         }
         obj.insert("users".to_string(), json!([]));
         obj.insert("memberRequests".to_string(), json!([]));
+        if let Some(arr) = obj.get_mut("appNotifications").and_then(Value::as_array_mut) {
+            arr.retain(|n| {
+                n["targetRole"].as_str() == Some("DRIVER")
+                    && n["targetDriverId"].as_str() == Some(did)
+            });
+        }
         return snap;
     }
 
@@ -822,6 +863,20 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
                 .unwrap_or(false)
         });
     }
+    if let Some(arr) = obj.get_mut("appNotifications").and_then(Value::as_array_mut) {
+        let is_mgr = claims.role == "R03";
+        arr.retain(|n| {
+            if n["targetRole"].as_str() != Some("CUSTOMER") {
+                return false;
+            }
+            if n["targetAccountId"].as_str() == Some(acc_id) {
+                return true;
+            }
+            !cprof.is_empty()
+                && n["targetCustomerProfileId"].as_str() == Some(cprof)
+                && (n["targetAccountId"].is_null() || is_mgr)
+        });
+    }
     snap
 }
 
@@ -847,9 +902,16 @@ async fn post_demo_reset(
     {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
+    let _ = crate::db::query("DELETE FROM app_notifications")
+        .execute(&state.db)
+        .await;
     reset_and_reseed(&state.db).await?;
+    let today_iso = state.today_iso();
+    if state.is_live_today_mode() {
+        let _ = crate::seed_extended::ensure_live_today_operational_data(&state.db, &today_iso).await;
+    }
     let _ = state.ws_tx.send(WsEvent::DatabaseReset {
-        today: state.demo_today.clone(),
+        today: today_iso,
     });
     let snap = build_full_snapshot(&state).await?;
     Ok(api_ok(snap))
@@ -1013,6 +1075,7 @@ async fn put_sync_collection(
     Json(items): Json<Value>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
     let br_rows = crate::db::query("SELECT id, code FROM branches")
         .fetch_all(&state.db)
         .await?;
@@ -1122,8 +1185,8 @@ async fn put_sync_collection(
                             .bind(&mid)
                             .bind(id)
                             .bind(mtype)
-                            .bind(m["from"].as_str().unwrap_or(&state.demo_today))
-                            .bind(m["to"].as_str().unwrap_or(&state.demo_today))
+                            .bind(m["from"].as_str().unwrap_or(&today_iso))
+                            .bind(m["to"].as_str().unwrap_or(&today_iso))
                             .bind(m["note"].as_str().unwrap_or(""))
                             .execute(&state.db)
                             .await?;
@@ -1261,8 +1324,8 @@ async fn put_sync_collection(
                             )
                             .bind(&lid)
                             .bind(did)
-                            .bind(lv["from"].as_str().unwrap_or(&state.demo_today))
-                            .bind(lv["to"].as_str().unwrap_or(&state.demo_today))
+                            .bind(lv["from"].as_str().unwrap_or(&today_iso))
+                            .bind(lv["to"].as_str().unwrap_or(&today_iso))
                             .bind(lv["session"].as_str().unwrap_or("all").to_uppercase())
                             .bind(lv["type"].as_str().unwrap_or("annual").to_uppercase())
                             .bind(lv["note"].as_str().unwrap_or(""))
@@ -1628,8 +1691,8 @@ async fn put_sync_collection(
                     .bind(b["guestPhone"].as_str().unwrap_or(""))
                     .bind(b["guestEmail"].as_str().unwrap_or(""))
                     .bind(b["dept_vi"].as_str().unwrap_or(""))
-                    .bind(b["date"].as_str().unwrap_or(&state.demo_today))
-                    .bind(b["endDate"].as_str().unwrap_or(&state.demo_today))
+                    .bind(b["date"].as_str().unwrap_or(&today_iso))
+                    .bind(b["endDate"].as_str().unwrap_or(&today_iso))
                     .bind(b["start"].as_str().unwrap_or("08:00"))
                     .bind(b["end"].as_str().unwrap_or("17:00"))
                     .bind(b["reqCarSeats"].as_i64().unwrap_or(7))
@@ -1694,7 +1757,7 @@ async fn put_sync_collection(
                             is_settled = excluded.is_settled",
                     )
                     .bind(id)
-                    .bind(m["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(m["date"].as_str().unwrap_or(&today_iso))
                     .bind(m["vehicleId"].as_str().unwrap_or("V01"))
                     .bind(m["driverId"].as_str().unwrap_or("D01"))
                     .bind(m["cusId"].as_str().filter(|s| !s.is_empty()))
@@ -1736,7 +1799,7 @@ async fn put_sync_collection(
                     .bind(&id)
                     .bind(vid)
                     .bind(m["driverId"].as_str().filter(|s| !s.is_empty()))
-                    .bind(m["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(m["date"].as_str().unwrap_or(&today_iso))
                     .bind(m["note_vi"].as_str().unwrap_or(""))
                     .bind(m["note_ja"].as_str().unwrap_or(""))
                     .bind(m["note_en"].as_str().unwrap_or(""))
@@ -1861,7 +1924,7 @@ async fn put_sync_collection(
                     .bind(bid)
                     .bind(sr["bookingNo"].as_str().unwrap_or(bid))
                     .bind(sr["passenger"].as_str().unwrap_or(""))
-                    .bind(sr["date"].as_str().unwrap_or(&state.demo_today))
+                    .bind(sr["date"].as_str().unwrap_or(&today_iso))
                     .bind(sr["start"].as_str().unwrap_or(""))
                     .bind(sr["end"].as_str().unwrap_or(""))
                     .bind(sr["sentAt"].as_str().unwrap_or(""))

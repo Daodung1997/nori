@@ -34,6 +34,24 @@ pub enum WsEvent {
         notif_type: String,
         title_vi: String,
     },
+    AppNotification {
+        id: String,
+        target_role: String,
+        target_account_id: Option<String>,
+        target_customer_profile_id: Option<String>,
+        target_driver_id: Option<String>,
+        notif_kind: String,
+        severity: String,
+        booking_id: Option<String>,
+        booking_no: String,
+        title_vi: String,
+        title_ja: String,
+        title_en: String,
+        body_vi: String,
+        body_ja: String,
+        body_en: String,
+        created_at: String,
+    },
     StateSynced {
         collection: String,
     },
@@ -85,7 +103,55 @@ pub struct AppState {
     pub jwt_access_expires_minutes: i64,
     pub jwt_refresh_expires_days: i64,
     pub demo_today: String,
+    pub last_live_seeded_date: Arc<Mutex<String>>,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,
     pub rate_limiter: AuthRateLimiter,
+}
+
+/// Returns the current calendar date in Vietnam timezone (`UTC+7`, `Asia/Ho_Chi_Minh`) as `YYYY-MM-DD`.
+pub fn live_vietnam_today_iso() -> String {
+    (chrono::Utc::now() + chrono::Duration::hours(7))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+impl AppState {
+    /// True when the server runs in dynamic real-date mode (`NORI_DEMO_TODAY` unset, empty, or `"LIVE"`).
+    pub fn is_live_today_mode(&self) -> bool {
+        let trimmed = self.demo_today.trim();
+        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("LIVE")
+    }
+
+    /// Synchronous current operational date (`YYYY-MM-DD`): dynamic Vietnam `UTC+7` date in live mode,
+    /// or the fixed date string when pinned (e.g., deterministic integration tests).
+    pub fn today_iso(&self) -> String {
+        if self.is_live_today_mode() {
+            live_vietnam_today_iso()
+        } else {
+            self.demo_today.clone()
+        }
+    }
+
+    /// Returns `today_iso()` and transparently ensures operational demo trips are seeded once per new live calendar day.
+    pub async fn active_today_iso(&self) -> String {
+        let today = self.today_iso();
+        if self.is_live_today_mode() {
+            let needs_seed = self
+                .last_live_seeded_date
+                .lock()
+                .map(|g| *g != today)
+                .unwrap_or(false);
+            if needs_seed
+                && crate::seed_extended::ensure_live_today_operational_data(&self.db, &today)
+                    .await
+                    .is_ok()
+            {
+                if let Ok(mut g) = self.last_live_seeded_date.lock() {
+                    *g = today.clone();
+                }
+            }
+        }
+        today
+    }
 }

@@ -168,6 +168,15 @@ pub async fn init_state_with_schema(
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
     seed_extended::ensure_extended_test_dataset(&pool).await?;
 
+    let is_live_mode = demo_today.trim().is_empty() || demo_today.trim().eq_ignore_ascii_case("LIVE");
+    let initial_seeded_date = if is_live_mode && isolated_schema.is_none() {
+        let live_today = state::live_vietnam_today_iso();
+        seed_extended::ensure_live_today_operational_data(&pool, &live_today).await?;
+        live_today
+    } else {
+        String::new()
+    };
+
     let jwt_access_expires_minutes: i64 = env::var("JWT_ACCESS_EXPIRES_MINUTES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -187,6 +196,7 @@ pub async fn init_state_with_schema(
         jwt_access_expires_minutes,
         jwt_refresh_expires_days,
         demo_today,
+        last_live_seeded_date: Arc::new(std::sync::Mutex::new(initial_seeded_date)),
         ws_tx,
         translator: Arc::new(NoriDictionaryTranslator),
         rate_limiter: AuthRateLimiter::default(),

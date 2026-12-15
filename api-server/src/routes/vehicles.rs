@@ -90,7 +90,8 @@ async fn hydrate_vehicle_item(
     idle_threshold: i64,
 ) -> Result<VehicleItemDto, ApiError> {
     let vid: String = r.get("id");
-    let today = &state.demo_today;
+    let today_iso = state.today_iso();
+    let today = &today_iso;
 
     let maints: Vec<MaintPeriodItem> = crate::db::query(
         "SELECT id, maint_type, from_date, to_date, note
@@ -175,7 +176,8 @@ async fn list_vehicles(
     let st_filter = query.status.unwrap_or_default().trim().to_lowercase();
     let kw = query.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
-    let today = &state.demo_today;
+    let today_iso = state.today_iso();
+    let today = &today_iso;
 
     let where_sql = "
         FROM vehicles v
@@ -372,7 +374,7 @@ async fn create_vehicle(
     .bind(color)
     .bind(color)
     .bind(req.current_odo_km.unwrap_or(0))
-    .bind(&state.demo_today)
+    .bind(state.today_iso())
     .execute(&state.db)
     .await?;
 

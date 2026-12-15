@@ -12,6 +12,7 @@ import 'screens/scr_drv_006_chat.dart';
 import 'screens/scr_drv_007_settings.dart';
 import 'state/driver_store.dart';
 import 'widgets/driver_route_map_widget.dart';
+import 'widgets/nori_driver_notifications_overlay.dart';
 
 void main() {
   runApp(const NoriDriverApp());
@@ -190,7 +191,17 @@ class _NoriDriverAppState extends State<NoriDriverApp> {
                     isAuthScreen ? NoriColors.protoBar : NoriColors.bg,
                 body: SafeArea(
                   top: isAuthScreen,
-                  child: _buildActiveScreen(),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(child: _buildActiveScreen()),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: NoriDriverLivePushBanner(store: _store),
+                      ),
+                    ],
+                  ),
                 ),
               );
             },

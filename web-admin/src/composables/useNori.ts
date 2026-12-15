@@ -10,7 +10,6 @@ import type {
 } from '~/types/nori'
 import {
   EN_FALLBACK_MAP,
-  NORI_TODAY,
   SPEC_MESSAGES
 } from '~/data/noriSpec'
 import {
@@ -45,6 +44,35 @@ export const WEEKDAYS_META = [
 ] as const
 
 const LIC_RANK: Record<LicenseClass, number> = { B2: 1, C: 2, D: 3, D2: 4, E: 5 }
+
+/**
+ * Returns the live current calendar date in Vietnam timezone (`Asia/Ho_Chi_Minh`, `UTC+7`) as `YYYY-MM-DD`.
+ */
+export function getRealTodayIso(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date())
+    const y = parts.find(p => p.type === 'year')?.value
+    const m = parts.find(p => p.type === 'month')?.value
+    const d = parts.find(p => p.type === 'day')?.value
+    if (y && m && d) return `${y}-${m}-${d}`
+  } catch {
+    // fallback below
+  }
+  const vnNow = new Date(Date.now() + 7 * 3600 * 1000)
+  return vnNow.toISOString().slice(0, 10)
+}
+
+export function addDaysIso(iso: string, days: number): string {
+  const base = iso || getRealTodayIso()
+  const dt = new Date(base + 'T00:00:00Z')
+  dt.setUTCDate(dt.getUTCDate() + (Number(days) || 0))
+  return dt.toISOString().slice(0, 10)
+}
 
 let initialized = false
 const langRef = ref<NoriLang>('vi')
@@ -374,7 +402,7 @@ export function useNori() {
   }
 
   const addMonthsIso = (iso: string, months: number): string => {
-    const base = iso || NORI_TODAY
+    const base = iso || getRealTodayIso()
     const dt = new Date(base + 'T00:00:00Z')
     dt.setUTCMonth(dt.getUTCMonth() + (Number(months) || 6))
     return dt.toISOString().slice(0, 10)
@@ -395,7 +423,8 @@ export function useNori() {
     pw.length >= 8 && pw.length <= 64 && !/\s/.test(pw) && /[A-Za-z]/.test(pw) && /\d/.test(pw)
 
   return {
-    TODAY: NORI_TODAY,
+    TODAY: getRealTodayIso(),
+    addDaysIso,
     LANG_SKILLS,
     WEEKDAYS_META,
     lang: langRef,

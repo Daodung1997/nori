@@ -11,6 +11,7 @@ class ChatRoom {
     this.subVi = '',
     this.subJa = '',
     this.subEn = '',
+    this.bookingId = '',
   });
 
   final String id;
@@ -22,6 +23,7 @@ class ChatRoom {
   final String subVi;
   final String subJa;
   final String subEn;
+  final String bookingId;
 
   String title(AppLang lang) => NoriI18n.tr(lang, titleVi, titleJa, titleEn);
   String subtitle(AppLang lang) => NoriI18n.tr(lang, subVi, subJa, subEn);
@@ -37,6 +39,7 @@ class ChatRoom {
       subVi: json['sub_vi'] as String? ?? '',
       subJa: json['sub_ja'] as String? ?? '',
       subEn: json['sub_en'] as String? ?? '',
+      bookingId: (json['bookingId'] ?? json['booking_id'] ?? '').toString(),
     );
   }
 

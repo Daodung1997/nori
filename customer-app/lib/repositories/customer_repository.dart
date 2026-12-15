@@ -15,6 +15,7 @@ class CustomerDataSnapshot {
     required this.chatRooms,
     required this.chatMessages,
     required this.subReminders,
+    this.appNotifications = const <AppNotificationItem>[],
   });
 
   final String today;
@@ -30,6 +31,7 @@ class CustomerDataSnapshot {
   final List<ChatRoom> chatRooms;
   final List<ChatMessage> chatMessages;
   final List<SubReminder> subReminders;
+  final List<AppNotificationItem> appNotifications;
 
   static List<T> _parseList<T>(
     dynamic raw,
@@ -63,6 +65,10 @@ class CustomerDataSnapshot {
       chatRooms: _parseList(json['chatRooms'], ChatRoom.fromJson),
       chatMessages: _parseList(json['chatMessages'], ChatMessage.fromJson),
       subReminders: _parseList(json['subReminders'], SubReminder.fromJson),
+      appNotifications: _parseList(
+        json['appNotifications'],
+        AppNotificationItem.fromJson,
+      ),
     );
   }
 }

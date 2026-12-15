@@ -9,6 +9,7 @@ class DriverSeedSnapshot {
     required this.mileageLogs,
     required this.chatRooms,
     required this.chatMessages,
+    this.appNotifications = const <AppNotificationItem>[],
   });
 
   final List<Vehicle> vehicles;
@@ -18,6 +19,7 @@ class DriverSeedSnapshot {
   final List<MileageLog> mileageLogs;
   final List<ChatRoom> chatRooms;
   final List<ChatMessage> chatMessages;
+  final List<AppNotificationItem> appNotifications;
 
   static List<T> _parseList<T>(
     dynamic raw,
@@ -42,6 +44,10 @@ class DriverSeedSnapshot {
       mileageLogs: _parseList(json['mileageLogs'], MileageLog.fromJson),
       chatRooms: _parseList(json['chatRooms'], ChatRoom.fromJson),
       chatMessages: _parseList(json['chatMessages'], ChatMessage.fromJson),
+      appNotifications: _parseList(
+        json['appNotifications'],
+        AppNotificationItem.fromJson,
+      ),
     );
   }
 }

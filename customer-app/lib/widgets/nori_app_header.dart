@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../state/customer_store.dart';
+import 'nori_notifications_overlay.dart';
 
 class NoriAppHeader extends StatelessWidget {
   const NoriAppHeader({
@@ -91,8 +92,12 @@ class NoriAppHeader extends StatelessWidget {
                   ],
                 ),
               ),
+              if (!store.currentScreen.isAuth) ...[
+                const SizedBox(width: 6),
+                const NoriHeaderNotifBell(),
+              ],
               if (showLangDropdown) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 NoriLangPillDropdown(
                   key: const Key('sel_cus_header_lang'),
                   currentLang: store.lang,
