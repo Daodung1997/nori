@@ -1092,11 +1092,37 @@ async fn download_release_file(
         return Err(ApiError::not_found("Invalid release file name"));
     }
 
+    let expected_db_sha: Option<String> = crate::db::query_scalar(
+        "SELECT checksum_sha256 FROM app_release_blobs WHERE platform = ? AND file_name = ?",
+    )
+    .bind(plat)
+    .bind(&safe_name)
+    .fetch_optional(&state.db)
+    .await?;
+
     let dir = format!("releases/{}", plat);
     let path = format!("{}/{}", dir, safe_name);
-    let mut bytes = match tokio::fs::read(&path).await {
-        Ok(b) if !b.is_empty() => b,
-        _ => {
+    let disk_candidate = match tokio::fs::read(&path).await {
+        Ok(b) if !b.is_empty() => {
+            if let Some(ref exp_sha) = expected_db_sha {
+                let mut hasher = Sha256::new();
+                hasher.update(&b);
+                let disk_sha = format!("{:x}", hasher.finalize());
+                if &disk_sha == exp_sha {
+                    Some(b)
+                } else {
+                    None
+                }
+            } else {
+                Some(b)
+            }
+        }
+        _ => None,
+    };
+
+    let mut bytes = match disk_candidate {
+        Some(b) => b,
+        None => {
             let Some(db_bytes) = load_release_blob(&state.db, plat, &safe_name).await? else {
                 return Err(ApiError::not_found("Release binary not found"));
             };
@@ -1151,6 +1177,10 @@ async fn download_release_file(
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+    headers.insert(
+        header::CACHE_CONTROL,
+        "no-cache, no-store, must-revalidate".parse().unwrap(),
+    );
     if !lower.ends_with(".plist") {
         if let Ok(disp) = format!("attachment; filename=\"{}\"", safe_name).parse() {
             headers.insert(header::CONTENT_DISPOSITION, disp);

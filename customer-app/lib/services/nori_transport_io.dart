@@ -18,6 +18,7 @@ bool get isAndroidPlatform => Platform.isAndroid;
 
 Map<String, String>? get mapTileHttpHeaders => const {
       'User-Agent': _kNoriUserAgent,
+      'Referer': 'https://nori-web-admin.vercel.app/',
       'Accept': 'image/png,image/jpeg,image/*;q=0.9',
     };
 

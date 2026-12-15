@@ -796,7 +796,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: const Text(
-                            '© OpenStreetMap · CARTO · OSRM',
+                            '© OpenStreetMap · Valhalla · OSRM',
                             style: TextStyle(
                               fontSize: 8.5,
                               color: Color(0xFF475569),
@@ -931,8 +931,6 @@ class _DriverSlippyTileLayer extends StatelessWidget {
   final double centerWorldX;
   final double centerWorldY;
 
-  static const _cartoSubdomains = ['a', 'b', 'c', 'd'];
-
   @override
   Widget build(BuildContext context) {
     if (isFlutterTestEnv) {
@@ -956,12 +954,10 @@ class _DriverSlippyTileLayer extends StatelessWidget {
       for (var ty = minTy; ty <= maxTy; ty++) {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
-        final sub = _cartoSubdomains[
-            (wrappedTx + ty).abs() % _cartoSubdomains.length];
-        final primaryCartoUrl =
-            'https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$wrappedTx/$ty.png';
-        final fallbackOsmUrl =
+        final primaryOsmUrl =
             'https://tile.openstreetmap.org/$zoom/$wrappedTx/$ty.png';
+        final fallbackOsmDeUrl =
+            'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 
@@ -973,13 +969,13 @@ class _DriverSlippyTileLayer extends StatelessWidget {
             width: 256.5,
             height: 256.5,
             child: Image.network(
-              primaryCartoUrl,
+              primaryOsmUrl,
               headers: tileHeaders,
               fit: BoxFit.fill,
               filterQuality: FilterQuality.medium,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => Image.network(
-                fallbackOsmUrl,
+                fallbackOsmDeUrl,
                 headers: tileHeaders,
                 fit: BoxFit.fill,
                 filterQuality: FilterQuality.medium,
