@@ -8,15 +8,17 @@
       </div>
       <div class="spacer" />
       <NuxtLink class="btn" data-testid="lnk_back_cus_prev" :to="backUrl">
-        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+        <ArrowLeft class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
       </NuxtLink>
     </div>
 
-    <div class="card card-pad">
-      <div class="font-extrabold text-[15px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2 mb-3.5">
-        {{ bi('Thông tin Khách hàng', '顧客情報', 'Customer Profile') }}
+    <div class="card card-pad nr-form-card">
+      <div class="font-extrabold text-[15px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2.5 mb-3.5">
+        {{ bi('Thông tin Hồ sơ Khách hàng', '顧客プロフィール情報', 'Customer Profile Details') }}
       </div>
 
+      <NoriFormLoading :loading="loadingProfile" :submitting="savingProfile" :rows="5">
       <div class="form-grid">
         <div class="field">
           <label class="req">{{ bi('Loại khách hàng', '顧客種別', 'Customer Type') }}</label>
@@ -243,13 +245,17 @@
           </template>
         </div>
       </div>
+      </NoriFormLoading>
 
-      <div class="flex flex-wrap justify-end gap-2.5 mt-4 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_profile" :to="backUrl">
-          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+      <div class="nr-form-actions mt-4">
+        <NuxtLink class="btn nr-btn-cancel" data-testid="btn_cancel_profile" :to="backUrl">
+          <X class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_profile" :disabled="savingProfile" @click="saveProfile">
-          {{ savingProfile ? '⏳ ...' : bi('💾 Lưu thông tin Khách hàng', '💾 顧客情報を保存', '💾 Save Customer Profile') }}
+        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_profile" :disabled="loadingProfile || savingProfile" @click="saveProfile">
+          <Loader2 v-if="savingProfile" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingProfile ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thông tin Khách hàng', '顧客情報を保存', 'Save Customer Profile') }}</span>
         </button>
       </div>
     </div>
@@ -259,10 +265,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { CustomerType } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 interface LoadedProfileDto {
   id: string
@@ -324,8 +332,11 @@ const form = reactive({
 
 let codeCheckTimer: ReturnType<typeof setTimeout> | null = null
 
+const loadingProfile = ref(false)
+
 async function loadExistingProfile(): Promise<void> {
   if (!editCode.value) return
+  loadingProfile.value = true
   try {
     const { status, envelope } = await apiRequest<{ profile: LoadedProfileDto }>(
       `/customers/${encodeURIComponent(editCode.value)}?contracts_per_page=1&accounts_per_page=1`
@@ -345,6 +356,8 @@ async function loadExistingProfile(): Promise<void> {
     }
   } catch {
     // handled by apiRequest
+  } finally {
+    loadingProfile.value = false
   }
 }
 

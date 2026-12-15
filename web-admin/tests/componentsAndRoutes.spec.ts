@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
 import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
@@ -279,5 +280,40 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(wrapper.find('[data-testid="dlg_smtp_settings"]').exists()).toBe(true)
     await wrapper.find('[data-testid="btn_preset_gmail"]').trigger('click')
     expect(wrapper.find('[data-testid="dlg_smtp_settings"]').text()).toContain('App Passwords')
+  })
+
+  it('NoriFormLoading renders top progress bar and skeleton states during API load and submit', async () => {
+    const loadWrapper = mount(NoriFormLoading, {
+      props: {
+        loading: true,
+        submitting: false,
+        rows: 3
+      },
+      slots: {
+        default: '<div class="real-form-slot">Form Body</div>'
+      }
+    })
+    expect(loadWrapper.find('[data-testid="bar_form_loading"]').exists()).toBe(true)
+    expect(loadWrapper.find('[data-testid="skl_form_loading"]').exists()).toBe(true)
+    expect(loadWrapper.find('[data-testid="skl_form_submitting"]').exists()).toBe(false)
+
+    const submitWrapper = mount(NoriFormLoading, {
+      props: {
+        loading: false,
+        submitting: true,
+        rows: 3
+      },
+      slots: {
+        default: '<div class="real-form-slot">Form Body</div>'
+      }
+    })
+    expect(submitWrapper.find('[data-testid="bar_form_loading"]').exists()).toBe(true)
+    expect(submitWrapper.find('[data-testid="skl_form_submitting"]').exists()).toBe(true)
+    expect(submitWrapper.text()).toContain('Form Body')
+
+    const css = readFileSync(resolve(__dirname, '../src/assets/css/globals.css'), 'utf8')
+    expect(css).toContain('min-width: 196px')
+    expect(css).toContain('min-width: 144px')
+    expect(css).toContain('.nr-modal.nr-modal-xl')
   })
 })

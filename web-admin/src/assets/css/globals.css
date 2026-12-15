@@ -182,6 +182,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
 .nr-page.narrow { max-width: 1180px; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
 .page-head h1 { font-size: 20px; color: var(--nr-text); line-height: 1.3; }
+.page-head > .btn { height: 40px; min-width: 148px; padding: 0 18px; border-radius: 10px; gap: 8px; }
 .spacer { flex: 1; }
 .nr-split-sales { display: grid; grid-template-columns: minmax(380px, 440px) minmax(0, 1fr); gap: 18px; align-items: start; }
 
@@ -442,31 +443,256 @@ table.tbl.tbl-matrix tbody td:first-child {
 .chat-meta { font-size: 10.5px; color: var(--nr-text-sub); margin-top: 2px; }
 
 /* ---------------- Modal & Toast ---------------- */
+/* ---------------- Modal, Form Actions, Loading Bar & Skeleton ---------------- */
+@keyframes nrModalPopIn {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes nrIndeterminateBar {
+  0% { transform: translateX(-100%) scaleX(.35); }
+  50% { transform: translateX(15%) scaleX(.65); }
+  100% { transform: translateX(135%) scaleX(.35); }
+}
+
+@keyframes nrSkeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.nr-fade-enter-active,
+.nr-fade-leave-active {
+  transition: opacity .18s ease;
+}
+.nr-fade-enter-from,
+.nr-fade-leave-to {
+  opacity: 0;
+}
+
+.nr-top-loading-track {
+  position: fixed; top: 0; left: 0; right: 0; height: 3.5px;
+  z-index: 9999; background: rgba(191, 219, 254, .38);
+  overflow: hidden; pointer-events: none;
+}
+.nr-top-loading-bar {
+  width: 65%; height: 100%;
+  background: linear-gradient(90deg, #1D4ED8 0%, #0D9488 50%, #38BDF8 100%);
+  box-shadow: 0 0 10px rgba(29, 78, 216, .55);
+  border-radius: 999px;
+  animation: nrIndeterminateBar 1.15s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
 .nr-modal-backdrop {
-  position: fixed; inset: 0; background: rgba(15, 23, 42, .52);
-  z-index: 200; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px;
+  position: fixed; inset: 0; background: rgba(15, 23, 42, .56);
+  backdrop-filter: blur(4px);
+  z-index: 200; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px 20px;
   overflow-x: hidden; overflow-y: auto;
 }
 .nr-modal {
-  background: #fff; border-radius: 12px; width: 100%;
-  max-width: min(560px, calc(100vw - 24px));
-  max-height: 90vh; display: flex; flex-direction: column; box-shadow: var(--nr-shadow-lg);
+  position: relative;
+  background: #fff; border-radius: 16px; width: 100%;
+  max-width: min(800px, calc(100vw - 32px));
+  max-height: 90vh; display: flex; flex-direction: column;
+  border: 1px solid rgba(203, 213, 225, .9);
+  box-shadow: 0 25px 65px -12px rgba(15, 23, 42, .30), 0 6px 20px rgba(15, 23, 42, .08);
   min-width: 0; overflow-x: hidden;
+  animation: nrModalPopIn .18s cubic-bezier(.16, 1, .3, 1);
+}
+.nr-modal.nr-modal-md {
+  max-width: min(640px, calc(100vw - 32px));
+}
+.nr-modal.nr-modal-lg {
+  max-width: min(900px, calc(100vw - 32px));
+}
+.nr-modal.nr-modal-xl {
+  max-width: min(1060px, calc(100vw - 32px));
 }
 .nr-modal-head {
-  padding: 14px 18px; border-bottom: 1px solid var(--nr-border);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-weight: 700; font-size: 15.5px; min-width: 0;
+  padding: 18px 24px; border-bottom: 1px solid var(--nr-border);
+  background: linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%);
+  border-radius: 16px 16px 0 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  font-weight: 700; font-size: 16.5px; color: #0F172A; min-width: 0;
 }
-.nr-modal-head > span { min-width: 0; overflow-wrap: anywhere; }
+.nr-modal-head > span,
+.nr-modal-head > h3 { min-width: 0; overflow-wrap: anywhere; font-size: 16.5px; }
+.nr-modal-title {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+}
+.nr-modal-icon {
+  width: 38px; height: 38px; border-radius: 11px;
+  background: linear-gradient(135deg, #EFF6FF 0%, #DBEAFE 100%);
+  border: 1px solid #BFDBFE; color: var(--nr-primary);
+  display: inline-grid; place-items: center; flex-shrink: 0;
+}
+.nr-modal-icon.teal {
+  background: linear-gradient(135deg, #F0FDFA 0%, #CCFBF1 100%);
+  border-color: #99F6E4; color: #0F766E;
+}
+.nr-modal-sub {
+  font-size: 12px; font-weight: 500; color: var(--nr-text-sub); margin-top: 1px;
+}
+.nr-modal-close {
+  width: 36px; height: 36px; border-radius: 10px;
+  border: 1px solid #E2E8F0; background: #FFFFFF; color: #475569;
+  display: inline-grid; place-items: center; cursor: pointer;
+  transition: all .15s ease; flex-shrink: 0;
+}
+.nr-modal-close:hover {
+  background: #FEE2E2; border-color: #FECACA; color: #DC2626;
+}
 .nr-modal-body {
-  padding: 16px 18px; overflow-y: auto; overflow-x: hidden;
-  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  position: relative;
+  padding: 22px 24px; overflow-y: auto; overflow-x: hidden;
+  display: flex; flex-direction: column; gap: 16px; min-width: 0;
   overscroll-behavior: contain;
 }
+.nr-modal-body .form-grid,
+.nr-form-card .form-grid {
+  gap: 15px 20px;
+}
+.nr-modal-body .input,
+.nr-modal-body select.input,
+.nr-form-card .input,
+.nr-form-card select.input {
+  height: 41px;
+  padding: 0 13px;
+  border-radius: 9px;
+}
+.nr-modal-body textarea.input,
+.nr-form-card textarea.input {
+  height: auto;
+  padding: 9px 13px;
+  border-radius: 9px;
+}
 .nr-modal-foot {
-  padding: 12px 18px; border-top: 1px solid var(--nr-border); background: #F8FAFC;
-  border-radius: 0 0 12px 12px; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+  padding: 16px 24px; border-top: 1px solid var(--nr-border); background: #F8FAFC;
+  border-radius: 0 0 16px 16px; display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap;
+}
+.nr-form-card {
+  position: relative; overflow: hidden;
+}
+.nr-form-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap;
+  padding-top: 16px; margin-top: 4px; border-top: 1px solid var(--nr-border);
+}
+
+/* Unified Wide Form Buttons with Fixed Min-Width & Crisp Icon Alignment */
+.nr-modal-foot > .btn:not(.btn-sm),
+.nr-form-actions > .btn,
+.nr-btn-cancel,
+.nr-btn-secondary,
+.nr-btn-submit {
+  height: 42px;
+  min-width: 144px;
+  padding: 0 22px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  gap: 8px;
+}
+.nr-modal-foot > .btn-primary:not(.btn-sm),
+.nr-form-actions > .btn-primary,
+.nr-btn-submit {
+  min-width: 196px;
+  padding: 0 26px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(29, 78, 216, .20);
+}
+.nr-modal-foot > .btn-primary:not(.btn-sm):hover:not(:disabled),
+.nr-form-actions > .btn-primary:hover:not(:disabled),
+.nr-btn-submit:hover:not(:disabled) {
+  box-shadow: 0 6px 16px rgba(30, 58, 138, .28);
+}
+.nr-modal-foot > .btn-warn:not(.btn-sm),
+.nr-modal-foot > .btn-teal:not(.btn-sm),
+.nr-form-actions > .btn-warn,
+.nr-form-actions > .btn-teal,
+.nr-btn-secondary {
+  min-width: 168px;
+  padding: 0 22px;
+  font-weight: 700;
+}
+
+/* Form Progress Bar & Shimmer Skeleton Loader */
+.nr-form-loading-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.nr-form-progress-track {
+  position: sticky; top: 0; left: 0; right: 0;
+  height: 4px; border-radius: 999px;
+  background: #DBEAFE; overflow: hidden; z-index: 25;
+  margin-bottom: 2px;
+}
+.nr-form-progress-bar {
+  width: 60%; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, #1D4ED8 0%, #0D9488 55%, #3B82F6 100%);
+  animation: nrIndeterminateBar 1.1s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.nr-shimmer {
+  background: linear-gradient(90deg, #E2E8F0 0%, #F1F5F9 48%, #E2E8F0 100%);
+  background-size: 220% 100%;
+  animation: nrSkeletonShimmer 1.35s ease-in-out infinite;
+}
+.nr-form-skeleton-wrap {
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 6px 2px 10px;
+}
+.nr-skl-status-row {
+  display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
+  padding: 6px 13px; border-radius: 999px;
+  background: #EFF6FF; border: 1px solid #BFDBFE;
+  color: #1E3A8A; font-size: 12.5px; font-weight: 700;
+}
+.nr-skl-grid,
+.nr-skl-veil-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 20px;
+}
+.nr-skl-grid.single-col,
+.nr-skl-veil-grid.single-col {
+  grid-template-columns: minmax(0, 1fr);
+}
+.nr-skl-field {
+  display: flex; flex-direction: column; gap: 7px; min-width: 0;
+}
+.nr-skl-field.full {
+  grid-column: 1 / -1;
+}
+.nr-skl-label {
+  height: 12px; border-radius: 6px;
+}
+.nr-skl-input {
+  height: 41px; border-radius: 9px; width: 100%;
+}
+.nr-skl-input.is-tall {
+  height: 76px;
+}
+.nr-form-slot-wrap {
+  position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+}
+.nr-form-submit-veil {
+  position: absolute; inset: -6px; z-index: 20;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .82);
+  backdrop-filter: blur(2.5px);
+  padding: 12px;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  overflow: hidden;
+}
+.nr-skl-veil-grid {
+  width: 100%; opacity: .55; pointer-events: none;
+}
+.nr-submit-pill {
+  position: absolute;
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 10px 18px; border-radius: 999px;
+  background: #FFFFFF; border: 1px solid #BFDBFE;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, .14);
+  color: #1E3A8A; font-size: 13.5px; font-weight: 700;
 }
 
 .nr-toast-wrap {
@@ -1167,13 +1393,19 @@ select.nr-ss-open {
     padding: 14px 15px;
   }
   .nr-modal-foot {
-    padding: 11px 15px calc(11px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 15px calc(12px + env(safe-area-inset-bottom, 0px));
     border-radius: 0;
     flex-wrap: wrap;
   }
-  .nr-modal-foot > .btn {
-    flex: 1 1 auto;
-    min-height: 38px;
+  .nr-modal-foot > .btn,
+  .nr-form-actions > .btn {
+    flex: 1 1 135px;
+    min-width: 126px;
+    min-height: 40px;
+  }
+  .nr-skl-grid,
+  .nr-skl-veil-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .nr-notif-panel {
     position: fixed;

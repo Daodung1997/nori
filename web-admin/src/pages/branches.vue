@@ -8,7 +8,8 @@
       </div>
       <div class="spacer" />
       <button type="button" class="btn btn-primary" data-testid="btn_add_branch" @click="openBr(null)">
-        {{ bi('＋ Thêm Chi nhánh', '＋ 拠点を追加', '＋ Add Branch') }}
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Thêm Chi nhánh', '拠点を追加', 'Add Branch') }}</span>
       </button>
     </div>
 
@@ -117,92 +118,109 @@
     </div>
 
     <!-- Modal Add / Edit Branch -->
-    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_branch_form" @click.self="modalOpen = false">
-      <div class="nr-modal !max-w-[560px]">
+    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_branch_form" @click.self="!savingBr && (modalOpen = false)">
+      <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <span>{{ curBrId ? bi('✏️ Chỉnh sửa Chi nhánh', '✏️ 拠点の編集', '✏️ Edit Branch') : bi('＋ Thêm Chi nhánh mới', '＋ 新規拠点の登録', '＋ Add New Branch') }}</span>
-          <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>
-        </div>
-        <div class="nr-modal-body">
-          <div class="form-grid">
-            <div class="field">
-              <label class="req">{{ bi('Mã chi nhánh', '拠点コード', 'Branch Code') }}</label>
-              <input
-                v-model="form.code"
-                class="input"
-                :class="{ invalid: Boolean(err('code')) }"
-                data-testid="inp_br_code"
-                :disabled="Boolean(curBrId)"
-                placeholder="DN / HCM / BN"
-                maxlength="15"
-                @input="onBranchCodeInput"
-                @blur="touch('code')"
-              >
-              <div v-if="err('code')" class="field-error">{{ err('code') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Trạng thái', 'ステータス', 'Status') }}</label>
-              <select v-model="form.status" class="input" data-testid="sel_br_form_status">
-                <option value="active">{{ bi('Đang hoạt động', '稼働中', 'Active') }}</option>
-                <option value="inactive">{{ bi('Tạm ngưng', '停止中', 'Inactive') }}</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="req">{{ bi('Tên chi nhánh (VI)', '拠点名（越）', 'Branch Name (VI)') }}</label>
-              <input
-                v-model="form.name_vi"
-                class="input"
-                :class="{ invalid: Boolean(err('name_vi')) }"
-                data-testid="inp_br_name_vi"
-                placeholder="Chi nhánh Đà Nẵng"
-                maxlength="100"
-                @input="touch('name_vi')"
-                @blur="touch('name_vi')"
-              >
-              <div v-if="err('name_vi')" class="field-error">{{ err('name_vi') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Tên chi nhánh (JA)', '拠点名（日）', 'Branch Name (JA)') }}</label>
-              <input v-model="form.name_ja" class="input" data-testid="inp_br_name_ja" placeholder="ダナン拠点" maxlength="100">
-            </div>
-            <div class="field">
-              <label>{{ bi('Tên chi nhánh (EN)', '拠点名（英）', 'Branch Name (EN)') }}</label>
-              <input v-model="form.name_en" class="input" data-testid="inp_br_name_en" placeholder="Da Nang Branch" maxlength="100">
-            </div>
-            <div class="field">
-              <label>{{ bi('Khu vực hoạt động', '担当エリア', 'Operating Region') }}</label>
-              <input v-model="form.region" class="input" data-testid="inp_br_region" placeholder="Đà Nẵng & Miền Trung" maxlength="100">
-            </div>
-            <div class="field">
-              <label>{{ bi('Người phụ trách', '拠点責任者', 'Branch Manager') }}</label>
-              <input v-model="form.manager" class="input" data-testid="inp_br_manager" placeholder="Nguyễn Văn A" maxlength="100">
-            </div>
-            <div class="field">
-              <label>{{ bi('Số điện thoại', '電話番号', 'Phone') }}</label>
-              <input
-                v-model="form.phone"
-                class="input"
-                :class="{ invalid: Boolean(err('phone')) }"
-                data-testid="inp_br_phone"
-                placeholder="0236-3888-9999"
-                maxlength="20"
-                @input="touch('phone')"
-                @blur="touch('phone')"
-              >
-              <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
-            </div>
-            <div class="field full">
-              <label>{{ bi('Địa chỉ văn phòng / bãi xe', '所在地・車庫住所', 'Office / Depot Address') }}</label>
-              <input v-model="form.address" class="input" data-testid="inp_br_address" placeholder="Hải Châu, Đà Nẵng" maxlength="255">
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Building2 class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ curBrId ? bi('Chỉnh sửa Chi nhánh', '拠点の編集', 'Edit Branch') : bi('Thêm Chi nhánh mới', '新規拠点の登録', 'Add New Branch') }}</div>
+              <div class="nr-modal-sub">{{ bi('Cập nhật thông tin định danh và vùng điều hành đội xe', '拠点コード・名称・担当エリアの設定', 'Configure branch code, names, and operating region') }}</div>
             </div>
           </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingBr" @click="modalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+        <div class="nr-modal-body">
+          <NoriFormLoading :submitting="savingBr" :rows="5">
+            <div class="form-grid">
+              <div class="field">
+                <label class="req">{{ bi('Mã chi nhánh', '拠点コード', 'Branch Code') }}</label>
+                <input
+                  v-model="form.code"
+                  class="input"
+                  :class="{ invalid: Boolean(err('code')) }"
+                  data-testid="inp_br_code"
+                  :disabled="Boolean(curBrId) || savingBr"
+                  placeholder="DN / HCM / BN"
+                  maxlength="15"
+                  @input="onBranchCodeInput"
+                  @blur="touch('code')"
+                >
+                <div v-if="err('code')" class="field-error">{{ err('code') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Trạng thái', 'ステータス', 'Status') }}</label>
+                <select v-model="form.status" class="input" data-testid="sel_br_form_status" :disabled="savingBr">
+                  <option value="active">{{ bi('Đang hoạt động', '稼働中', 'Active') }}</option>
+                  <option value="inactive">{{ bi('Tạm ngưng', '停止中', 'Inactive') }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="req">{{ bi('Tên chi nhánh (VI)', '拠点名（越）', 'Branch Name (VI)') }}</label>
+                <input
+                  v-model="form.name_vi"
+                  class="input"
+                  :class="{ invalid: Boolean(err('name_vi')) }"
+                  data-testid="inp_br_name_vi"
+                  :disabled="savingBr"
+                  placeholder="Chi nhánh Đà Nẵng"
+                  maxlength="100"
+                  @input="touch('name_vi')"
+                  @blur="touch('name_vi')"
+                >
+                <div v-if="err('name_vi')" class="field-error">{{ err('name_vi') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Tên chi nhánh (JA)', '拠点名（日）', 'Branch Name (JA)') }}</label>
+                <input v-model="form.name_ja" class="input" data-testid="inp_br_name_ja" :disabled="savingBr" placeholder="ダナン拠点" maxlength="100">
+              </div>
+              <div class="field">
+                <label>{{ bi('Tên chi nhánh (EN)', '拠点名（英）', 'Branch Name (EN)') }}</label>
+                <input v-model="form.name_en" class="input" data-testid="inp_br_name_en" :disabled="savingBr" placeholder="Da Nang Branch" maxlength="100">
+              </div>
+              <div class="field">
+                <label>{{ bi('Khu vực hoạt động', '担当エリア', 'Operating Region') }}</label>
+                <input v-model="form.region" class="input" data-testid="inp_br_region" :disabled="savingBr" placeholder="Đà Nẵng & Miền Trung" maxlength="100">
+              </div>
+              <div class="field">
+                <label>{{ bi('Người phụ trách', '拠点責任者', 'Branch Manager') }}</label>
+                <input v-model="form.manager" class="input" data-testid="inp_br_manager" :disabled="savingBr" placeholder="Nguyễn Văn A" maxlength="100">
+              </div>
+              <div class="field">
+                <label>{{ bi('Số điện thoại', '電話番号', 'Phone') }}</label>
+                <input
+                  v-model="form.phone"
+                  class="input"
+                  :class="{ invalid: Boolean(err('phone')) }"
+                  data-testid="inp_br_phone"
+                  :disabled="savingBr"
+                  placeholder="0236-3888-9999"
+                  maxlength="20"
+                  @input="touch('phone')"
+                  @blur="touch('phone')"
+                >
+                <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
+              </div>
+              <div class="field full">
+                <label>{{ bi('Địa chỉ văn phòng / bãi xe', '所在地・車庫住所', 'Office / Depot Address') }}</label>
+                <input v-model="form.address" class="input" data-testid="inp_br_address" :disabled="savingBr" placeholder="Hải Châu, Đà Nẵng" maxlength="255">
+              </div>
+            </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn" data-testid="btn_br_cancel" @click="modalOpen = false">
-            {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_br_cancel" :disabled="savingBr" @click="modalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_br_save" @click="saveBr">
-            {{ bi('💾 Lưu chi nhánh', '💾 拠点を保存', '💾 Save Branch') }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_br_save" :disabled="savingBr" @click="saveBr">
+            <Loader2 v-if="savingBr" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingBr ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu chi nhánh', '拠点を保存', 'Save Branch') }}</span>
           </button>
         </div>
       </div>
@@ -212,9 +230,11 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { Building2, Loader2, Plus, Save, X } from 'lucide-vue-next'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRowDto {
@@ -396,14 +416,20 @@ async function toggleBr(b: BranchRowDto): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingBr.value = false
   }
 }
 
+const savingBr = ref(false)
+
 async function saveBr(): Promise<void> {
+  if (savingBr.value) return
   if (!validateAll()) return
   const code = form.code.trim().toUpperCase().replace(/\s+/g, '_')
   const nameVi = form.name_vi.trim()
   const region = form.region.trim()
+  savingBr.value = true
   try {
     markLocalSyncActivity()
     const path = curBrId.value ? `/branches/${encodeURIComponent(curBrId.value)}` : '/branches'
@@ -437,6 +463,8 @@ async function saveBr(): Promise<void> {
     toast('MSG-WEB-S11', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingBr.value = false
   }
 }
 </script>

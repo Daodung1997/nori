@@ -48,6 +48,7 @@
         {{ alertMsg }}
       </div>
 
+      <NoriFormLoading :submitting="sendingOtp" :rows="2" single-column>
       <form class="flex flex-col gap-3.5" novalidate @submit.prevent="onSubmit">
         <div class="field">
           <label class="req">{{ bi('Email đã đăng ký', '登録メールアドレス', 'Registered Email') }}</label>
@@ -60,6 +61,7 @@
             placeholder="admin@nori-car.vn"
             autocomplete="email"
             maxlength="100"
+            :disabled="sendingOtp"
             @input="touch('email')"
             @blur="touch('email')"
           >
@@ -67,13 +69,16 @@
         </div>
         <button
           type="submit"
-          class="btn btn-primary btn-lg btn-block"
+          class="btn btn-primary btn-lg btn-block nr-btn-submit"
           data-testid="btn_send_reset_otp"
           :disabled="sendingOtp"
         >
-          {{ sendingOtp ? bi('⏳ Đang gửi mã OTP...', '⏳ 認証コード送信中...', '⏳ Sending OTP...') : bi('Gửi mã xác thực', '認証コードを送信', 'Send Verification Code') }}
+          <Loader2 v-if="sendingOtp" class="w-4 h-4 animate-spin shrink-0" />
+          <Send v-else class="w-4 h-4 shrink-0" />
+          <span>{{ sendingOtp ? bi('Đang gửi mã OTP...', '認証コード送信中...', 'Sending OTP...') : bi('Gửi mã xác thực', '認証コードを送信', 'Send Verification Code') }}</span>
         </button>
       </form>
+      </NoriFormLoading>
 
       <div class="mt-5 pt-4 border-t border-[#EEF2F6] text-center">
         <NuxtLink
@@ -91,11 +96,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Loader2, Send } from 'lucide-vue-next'
 import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 definePageMeta({ layout: 'auth' })
 

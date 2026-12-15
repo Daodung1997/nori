@@ -51,6 +51,8 @@ const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 
 export const apiOnlineRef = ref<boolean>(true)
 export const authAccountRef = ref<ApiAuthAccount | null>(null)
+export const pendingApiCountRef = ref<number>(0)
+export const pendingMutationCountRef = ref<number>(0)
 
 function isClientEnv(): boolean {
   return Boolean(import.meta.client) || typeof window !== 'undefined'
@@ -348,7 +350,19 @@ export async function apiRequest<T>(
     timeoutMs?: number
   } = {}
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
-  return executeApiRequest<T>(path, options, true)
+  const isMutation = Boolean(options.method && options.method !== 'GET')
+  pendingApiCountRef.value += 1
+  if (isMutation) {
+    pendingMutationCountRef.value += 1
+  }
+  try {
+    return await executeApiRequest<T>(path, options, true)
+  } finally {
+    pendingApiCountRef.value = Math.max(0, pendingApiCountRef.value - 1)
+    if (isMutation) {
+      pendingMutationCountRef.value = Math.max(0, pendingMutationCountRef.value - 1)
+    }
+  }
 }
 
 async function executeDownloadText(

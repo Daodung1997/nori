@@ -47,7 +47,8 @@
         {{ alertText }}
       </div>
 
-      <form v-if="!done" class="flex flex-col gap-3.5" novalidate @submit.prevent="onSubmit">
+      <NoriFormLoading v-if="!done" :submitting="submittingReset || resendingOtp" :rows="3" single-column>
+      <form class="flex flex-col gap-3.5" novalidate @submit.prevent="onSubmit">
         <div class="nr-email-chip">
           <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
             ✉️ <b data-testid="lbl_target_email">{{ targetEmail || bi('Chưa chọn Email', 'メール未指定', 'No email selected') }}</b>
@@ -152,12 +153,16 @@
 
         <button
           type="submit"
-          class="btn btn-primary btn-lg btn-block"
+          class="btn btn-primary btn-lg btn-block nr-btn-submit"
           data-testid="btn_confirm_reset_pw"
+          :disabled="submittingReset"
         >
-          {{ bi('Đặt lại mật khẩu', 'パスワードを再設定', 'Reset Password') }}
+          <Loader2 v-if="submittingReset" class="w-4 h-4 animate-spin shrink-0" />
+          <KeyRound v-else class="w-4 h-4 shrink-0" />
+          <span>{{ submittingReset ? bi('Đang cập nhật...', '更新中...', 'Resetting...') : bi('Đặt lại mật khẩu', 'パスワードを再設定', 'Reset Password') }}</span>
         </button>
       </form>
+      </NoriFormLoading>
 
       <div v-else class="text-center pt-2 pb-1">
         <div class="w-14 h-14 rounded-full bg-[#DCFCE7] text-[#16A34A] inline-grid place-items-center mb-3">
@@ -189,11 +194,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { KeyRound, Loader2 } from 'lucide-vue-next'
 import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 definePageMeta({ layout: 'auth' })
 
@@ -302,33 +309,41 @@ async function resendOtp() {
   toast('MSG-AUTH-S01', 'Success')
 }
 
+const submittingReset = ref(false)
+
 async function onSubmit() {
+  if (submittingReset.value) return
   alertText.value = ''
   if (!validateAll()) return
   const cleanOtp = otp.value.trim()
 
-  const apiRes = await resetPasswordApi({
-    email: targetEmail.value || 'admin@nori-car.vn',
-    otpCode: cleanOtp,
-    newPassword: newPw.value,
-    confirmPassword: confirmPw.value,
-    purpose: 'RESET_PW'
-  })
-  if (!apiRes.ok) {
-    alertClass.value = 'error'
-    alertText.value = apiRes.errorMsg || msgText('MSG-AUTH-E04')
-    return
-  }
-
-  if (import.meta.client) {
-    try {
-      window.sessionStorage.removeItem('nori_web_reset_email')
-      window.sessionStorage.removeItem('nori_web_otp_preview')
-    } catch {
-      // ignore
+  submittingReset.value = true
+  try {
+    const apiRes = await resetPasswordApi({
+      email: targetEmail.value || 'admin@nori-car.vn',
+      otpCode: cleanOtp,
+      newPassword: newPw.value,
+      confirmPassword: confirmPw.value,
+      purpose: 'RESET_PW'
+    })
+    if (!apiRes.ok) {
+      alertClass.value = 'error'
+      alertText.value = apiRes.errorMsg || msgText('MSG-AUTH-E04')
+      return
     }
+
+    if (import.meta.client) {
+      try {
+        window.sessionStorage.removeItem('nori_web_reset_email')
+        window.sessionStorage.removeItem('nori_web_otp_preview')
+      } catch {
+        // ignore
+      }
+    }
+    done.value = true
+    toast('MSG-COM-S01', 'Success')
+  } finally {
+    submittingReset.value = false
   }
-  done.value = true
-  toast('MSG-COM-S01', 'Success')
 }
 </script>

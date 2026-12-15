@@ -8,15 +8,17 @@
       </div>
       <div class="spacer" />
       <NuxtLink class="btn" data-testid="lnk_back_cus_users" :to="backUrl">
-        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+        <ArrowLeft class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
       </NuxtLink>
     </div>
 
-    <div class="card card-pad flex flex-col gap-4">
-      <div class="font-extrabold text-[14.5px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2">
-        {{ bi('Thông tin tài khoản', 'アカウント情報', 'Account Details') }}
+    <div class="card card-pad nr-form-card flex flex-col gap-4">
+      <div class="font-extrabold text-[15px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2.5">
+        {{ bi('Thông tin tài khoản Khách hàng', '顧客アカウント情報', 'Customer Account Details') }}
       </div>
 
+      <NoriFormLoading :loading="loadingCusUser" :submitting="savingCusUser" :rows="4">
       <div class="form-grid">
         <div class="field">
           <label class="req">{{ bi('Vai trò khách hàng', '顧客ロール・権限', 'Customer Role') }}</label>
@@ -191,13 +193,17 @@
           </template>
         </div>
       </div>
+      </NoriFormLoading>
 
-      <div class="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_cus_user" :to="backUrl">
-          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+      <div class="nr-form-actions">
+        <NuxtLink class="btn nr-btn-cancel" data-testid="btn_cancel_cus_user" :to="backUrl">
+          <X class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_cus_user" :disabled="savingCusUser" @click="saveCusUser">
-          {{ savingCusUser ? '⏳ ...' : bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
+        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_cus_user" :disabled="loadingCusUser || savingCusUser" @click="saveCusUser">
+          <Loader2 v-if="savingCusUser" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingCusUser ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu tài khoản', 'アカウントを保存', 'Save Account') }}</span>
         </button>
       </div>
     </div>
@@ -207,10 +213,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { UserRole } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 interface CorpOptionDto {
   id: string
@@ -280,7 +288,10 @@ const backUrl = computed(() => {
   return '/customer-accounts'
 })
 
+const loadingCusUser = ref(false)
+
 async function initForm(): Promise<void> {
+  loadingCusUser.value = true
   try {
     const corpRes = await apiRequest<{ items: CorpOptionDto[] }>('/customers?profile_type=corp&per_page=100')
     if (corpRes.status === 200 && corpRes.envelope.ok && corpRes.envelope.data) {
@@ -311,6 +322,8 @@ async function initForm(): Promise<void> {
     form.companyCode = presetCode.value || corpCompanies.value[0]?.code || 'SAKURA-VN'
   } catch {
     // handled by apiRequest
+  } finally {
+    loadingCusUser.value = false
   }
 }
 

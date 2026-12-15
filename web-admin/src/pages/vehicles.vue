@@ -13,7 +13,8 @@
         data-testid="btn_add_vehicle"
         @click="openVeh(null)"
       >
-        {{ bi('＋ Thêm Xe mới', '＋ 車両を登録', '＋ Add Vehicle') }}
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Thêm Xe mới', '車両を登録', 'Add Vehicle') }}</span>
       </button>
     </div>
 
@@ -178,135 +179,156 @@
     </div>
 
     <!-- Modal Add / Edit Vehicle -->
-    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_vehicle_form" @click.self="modalOpen = false">
-      <div class="nr-modal">
+    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_vehicle_form" @click.self="!savingVeh && (modalOpen = false)">
+      <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <span>{{ bi('Thêm / Sửa Thông tin Xe & Bảo dưỡng', '車両登録・編集・整備設定', 'Add / Edit Vehicle & Maintenance') }}</span>
-          <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Car class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ curVehId ? bi('Chỉnh sửa Phương tiện & Bảo dưỡng', '車両情報・整備設定の編集', 'Edit Vehicle & Maintenance') : bi('Thêm Phương tiện mới', '新規車両の登録', 'Register New Vehicle') }}</div>
+              <div class="nr-modal-sub">{{ bi('Cấu hình thông số xe, hạng bằng lái tối thiểu và lịch khóa kỹ thuật', 'ナンバー・定員・必要免許・整備期間を設定', 'Configure plate, seating, license requirement, and maintenance schedule') }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingVeh" @click="modalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
         <div class="nr-modal-body">
-          <div class="form-grid">
-            <div class="field">
-              <label class="req">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
-              <input
-                v-model="form.plate"
-                class="input"
-                :class="{ invalid: Boolean(err('plate')) }"
-                data-testid="inp_veh_plate"
-                placeholder="VD: 29K-111.22"
-                maxlength="20"
-                @input="onPlateInput"
-                @blur="touch('plate')"
-              >
-              <div v-if="err('plate')" class="field-error">{{ err('plate') }}</div>
-            </div>
-            <div class="field">
-              <label class="req">{{ bi('Dòng xe & Năm SX', '車種・年式', 'Vehicle Model & Year') }}</label>
-              <input
-                v-model="form.model"
-                class="input"
-                :class="{ invalid: Boolean(err('model')) }"
-                data-testid="inp_veh_model"
-                placeholder="VD: Toyota Innova Cross (2026)"
-                maxlength="100"
-                @input="touch('model')"
-                @blur="touch('model')"
-              >
-              <div v-if="err('model')" class="field-error">{{ err('model') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-              <select v-model="form.branch" class="input" data-testid="sel_veh_form_branch">
-                <option v-for="b in activeBranches" :key="b.id" :value="b.code">
-                  {{ tri(b, 'name') }}
-                </option>
-              </select>
-            </div>
-            <div class="field">
-              <label>{{ bi('Màu xe', '車体色', 'Color') }}</label>
-              <input v-model="form.color" class="input" data-testid="inp_veh_color" placeholder="VD: Trắng" maxlength="30">
-            </div>
-            <div class="field">
-              <label>{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
-              <input
-                v-model.number="form.seats"
-                type="number"
-                class="input"
-                :class="{ invalid: Boolean(err('seats')) }"
-                data-testid="inp_veh_seats"
-                @input="onSeatsInput(); touch('seats')"
-                @blur="touch('seats')"
-              >
-              <div v-if="err('seats')" class="field-error">{{ err('seats') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
-              <select v-model="form.minLicense" class="input" data-testid="sel_veh_min_license">
-                <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
-                <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
-                <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
-                <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
-                <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
-              <input
-                v-model.number="form.odo"
-                type="number"
-                class="input"
-                :class="{ invalid: Boolean(err('odo')) }"
-                data-testid="inp_veh_odo"
-                @input="touch('odo')"
-                @blur="touch('odo')"
-              >
-              <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
-              <select v-model="form.maintType" class="input" data-testid="sel_veh_maint_type">
-                <option value="">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
-                <option value="Repair">{{ bi('Đang sửa chữa', '修理中', 'Under Repair') }}</option>
-                <option value="Registry">{{ bi('Đi đăng kiểm', '車検中', 'Inspection') }}</option>
-                <option value="Repaint">{{ bi('Đồng sơn / Bảo dưỡng', '塗装・定期整備', 'Bodywork & Maintenance') }}</option>
-              </select>
-            </div>
-            <template v-if="form.maintType">
+          <NoriFormLoading :loading="vehModalLoading" :submitting="savingVeh" :rows="4">
+            <div class="form-grid">
               <div class="field">
-                <label class="req">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
+                <label class="req">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
                 <input
-                  v-model="form.maintFrom"
-                  type="date"
+                  v-model="form.plate"
                   class="input"
-                  :class="{ invalid: Boolean(err('maintFrom')) }"
-                  data-testid="inp_veh_maint_from"
-                  @input="touch('maintFrom'); touch('maintTo')"
-                  @blur="touch('maintFrom')"
+                  :class="{ invalid: Boolean(err('plate')) }"
+                  data-testid="inp_veh_plate"
+                  :disabled="savingVeh"
+                  placeholder="VD: 29K-111.22"
+                  maxlength="20"
+                  @input="onPlateInput"
+                  @blur="touch('plate')"
                 >
-                <div v-if="err('maintFrom')" class="field-error">{{ err('maintFrom') }}</div>
+                <div v-if="err('plate')" class="field-error">{{ err('plate') }}</div>
               </div>
               <div class="field">
-                <label class="req">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
+                <label class="req">{{ bi('Dòng xe & Năm SX', '車種・年式', 'Vehicle Model & Year') }}</label>
                 <input
-                  v-model="form.maintTo"
-                  type="date"
+                  v-model="form.model"
                   class="input"
-                  :class="{ invalid: Boolean(err('maintTo')) }"
-                  data-testid="inp_veh_maint_to"
-                  @input="touch('maintTo')"
-                  @blur="touch('maintTo')"
+                  :class="{ invalid: Boolean(err('model')) }"
+                  data-testid="inp_veh_model"
+                  :disabled="savingVeh"
+                  placeholder="VD: Toyota Innova Cross (2026)"
+                  maxlength="100"
+                  @input="touch('model')"
+                  @blur="touch('model')"
                 >
-                <div v-if="err('maintTo')" class="field-error">{{ err('maintTo') }}</div>
+                <div v-if="err('model')" class="field-error">{{ err('model') }}</div>
               </div>
-            </template>
-          </div>
+              <div class="field">
+                <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
+                <select v-model="form.branch" class="input" data-testid="sel_veh_form_branch" :disabled="savingVeh">
+                  <option v-for="b in activeBranches" :key="b.id" :value="b.code">
+                    {{ tri(b, 'name') }}
+                  </option>
+                </select>
+              </div>
+              <div class="field">
+                <label>{{ bi('Màu xe', '車体色', 'Color') }}</label>
+                <input v-model="form.color" class="input" data-testid="inp_veh_color" :disabled="savingVeh" placeholder="VD: Trắng" maxlength="30">
+              </div>
+              <div class="field">
+                <label>{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
+                <input
+                  v-model.number="form.seats"
+                  type="number"
+                  class="input"
+                  :class="{ invalid: Boolean(err('seats')) }"
+                  data-testid="inp_veh_seats"
+                  :disabled="savingVeh"
+                  @input="onSeatsInput(); touch('seats')"
+                  @blur="touch('seats')"
+                >
+                <div v-if="err('seats')" class="field-error">{{ err('seats') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
+                <select v-model="form.minLicense" class="input" data-testid="sel_veh_min_license" :disabled="savingVeh">
+                  <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
+                  <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
+                  <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
+                  <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
+                  <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
+                <input
+                  v-model.number="form.odo"
+                  type="number"
+                  class="input"
+                  :class="{ invalid: Boolean(err('odo')) }"
+                  data-testid="inp_veh_odo"
+                  :disabled="savingVeh"
+                  @input="touch('odo')"
+                  @blur="touch('odo')"
+                >
+                <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
+                <select v-model="form.maintType" class="input" data-testid="sel_veh_maint_type" :disabled="savingVeh">
+                  <option value="">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
+                  <option value="Repair">{{ bi('Đang sửa chữa', '修理中', 'Under Repair') }}</option>
+                  <option value="Registry">{{ bi('Đi đăng kiểm', '車検中', 'Inspection') }}</option>
+                  <option value="Repaint">{{ bi('Đồng sơn / Bảo dưỡng', '塗装・定期整備', 'Bodywork & Maintenance') }}</option>
+                </select>
+              </div>
+              <template v-if="form.maintType">
+                <div class="field">
+                  <label class="req">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
+                  <input
+                    v-model="form.maintFrom"
+                    type="date"
+                    class="input"
+                    :class="{ invalid: Boolean(err('maintFrom')) }"
+                    data-testid="inp_veh_maint_from"
+                    :disabled="savingVeh"
+                    @input="touch('maintFrom'); touch('maintTo')"
+                    @blur="touch('maintFrom')"
+                  >
+                  <div v-if="err('maintFrom')" class="field-error">{{ err('maintFrom') }}</div>
+                </div>
+                <div class="field">
+                  <label class="req">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
+                  <input
+                    v-model="form.maintTo"
+                    type="date"
+                    class="input"
+                    :class="{ invalid: Boolean(err('maintTo')) }"
+                    data-testid="inp_veh_maint_to"
+                    :disabled="savingVeh"
+                    @input="touch('maintTo')"
+                    @blur="touch('maintTo')"
+                  >
+                  <div v-if="err('maintTo')" class="field-error">{{ err('maintTo') }}</div>
+                </div>
+              </template>
+            </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn" data-testid="btn_veh_cancel" @click="modalOpen = false">
-            {{ bi('Đóng', '閉じる', 'Close') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_veh_cancel" :disabled="savingVeh" @click="modalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_veh_save" @click="saveVeh">
-            {{ bi('💾 Lưu thông tin Xe', '💾 車両を保存', '💾 Save Vehicle') }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_veh_save" :disabled="vehModalLoading || savingVeh" @click="saveVeh">
+            <Loader2 v-if="savingVeh" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingVeh ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thông tin Xe', '車両を保存', 'Save Vehicle') }}</span>
           </button>
         </div>
       </div>
@@ -316,10 +338,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Car, Loader2, Plus, Save, X } from 'lucide-vue-next'
 import type { LicenseClass, MaintType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRow {
@@ -487,6 +511,8 @@ async function toggleMaint(v: VehicleRowDto): Promise<void> {
     toast('MSG-WEB-S05', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVeh.value = false
   }
 }
 
@@ -506,6 +532,8 @@ async function scheduleEngineStart(vehId: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVeh.value = false
   }
 }
 
@@ -522,6 +550,8 @@ async function deleteVeh(vehId: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVeh.value = false
   }
 }
 
@@ -592,12 +622,17 @@ function onSeatsInput(): void {
   form.minLicense = s >= 29 ? 'E' : s >= 10 ? 'D' : 'B2'
 }
 
+const vehModalLoading = ref(false)
+const savingVeh = ref(false)
+
 async function openVeh(id: string | null): Promise<void> {
   resetValidation()
   curVehId.value = id
   const activeBr = activeBranches.value[0]?.code || 'HN'
+  modalOpen.value = true
   if (id) {
     let v = vehicles.value.find(x => x.id === id) || null
+    vehModalLoading.value = true
     try {
       const { status, envelope } = await apiRequest<VehicleRowDto>(`/vehicles/${encodeURIComponent(id)}`)
       if (status === 200 && envelope.ok && envelope.data) {
@@ -605,8 +640,13 @@ async function openVeh(id: string | null): Promise<void> {
       }
     } catch {
       // use table row if available
+    } finally {
+      vehModalLoading.value = false
     }
-    if (!v) return
+    if (!v) {
+      modalOpen.value = false
+      return
+    }
     const curM = v.active_maint || v.next_maint || null
     editingMaintPeriods.value = curM ? [curM] : []
     form.plate = v.plate
@@ -620,6 +660,7 @@ async function openVeh(id: string | null): Promise<void> {
     form.maintFrom = curM ? curM.from : TODAY
     form.maintTo = curM ? curM.to : '2026-12-09'
   } else {
+    vehModalLoading.value = false
     editingMaintPeriods.value = []
     form.plate = ''
     form.model = ''
@@ -632,14 +673,15 @@ async function openVeh(id: string | null): Promise<void> {
     form.maintFrom = TODAY
     form.maintTo = TODAY
   }
-  modalOpen.value = true
 }
 
 async function saveVeh(): Promise<void> {
+  if (savingVeh.value || vehModalLoading.value) return
   if (!validateAll()) return
   const plate = form.plate.trim()
   const model = form.model.trim()
   const colorVal = form.color.trim() || 'Trắng'
+  savingVeh.value = true
   try {
     markLocalSyncActivity()
     const path = curVehId.value ? `/vehicles/${encodeURIComponent(curVehId.value)}` : '/vehicles'
@@ -692,6 +734,8 @@ async function saveVeh(): Promise<void> {
     toast('MSG-WEB-S09', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVeh.value = false
   }
 }
 </script>

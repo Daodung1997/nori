@@ -8,7 +8,8 @@
       </div>
       <div class="spacer" />
       <button type="button" class="btn btn-primary" data-testid="btn_add_app_version" @click="openModal(null)">
-        {{ bi('＋ Phát hành Phiên bản mới', '＋ 新規バージョン登録', '＋ New App Release') }}
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Phát hành Phiên bản mới', '新規バージョン登録', 'New App Release') }}</span>
       </button>
     </div>
 
@@ -251,16 +252,27 @@
     </div>
 
     <!-- Modal Add / Edit App Version & Upload APK / IPA -->
-    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_app_version_form" @click.self="modalOpen = false">
-      <div class="nr-modal !max-w-[660px]">
+    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_app_version_form" @click.self="!(savingVersion || uploading) && (modalOpen = false)">
+      <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <span>
-            {{ curId ? bi('✏️ Cập nhật Phiên bản App', '✏️ アプリバージョン編集', '✏️ Edit App Release') : bi('🚀 Phát hành Phiên bản App mới (.APK / .IPA)', '🚀 新規アプリバージョン登録 (.APK / .IPA)', '🚀 Publish New Mobile App Version (.APK / .IPA)') }}
-          </span>
-          <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Smartphone class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>
+                {{ curId ? bi('Cập nhật Phiên bản App', 'アプリバージョン編集', 'Edit App Release') : bi('Phát hành Phiên bản App mới (.APK / .IPA)', '新規アプリバージョン登録 (.APK / .IPA)', 'Publish New Mobile App Version (.APK / .IPA)') }}
+              </div>
+              <div class="nr-modal-sub">{{ bi('Quản lý gói phân phối trực tiếp PostgreSQL Chunk Storage & Apple OTA Manifest', 'PostgreSQLバイナリ配信・iOS OTAマニフェスト管理', 'Manage persistent binary packages & iOS OTA Manifest') }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingVersion || uploading" @click="modalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
 
         <div class="nr-modal-body">
+          <NoriFormLoading :submitting="savingVersion || uploading" :rows="5">
           <div class="form-grid">
             <div class="field">
               <label class="req">{{ bi('Ứng dụng', '対象アプリ', 'Application') }}</label>
@@ -438,20 +450,24 @@
               />
             </div>
           </div>
+          </NoriFormLoading>
         </div>
 
         <div class="nr-modal-foot">
-          <button type="button" class="btn" @click="modalOpen = false">
-            {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+          <button type="button" class="btn nr-btn-cancel" :disabled="savingVersion || uploading" @click="modalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
           </button>
           <button
             type="button"
-            class="btn btn-primary"
+            class="btn btn-primary nr-btn-submit"
             data-testid="btn_save_app_version"
-            :disabled="uploading"
+            :disabled="uploading || savingVersion"
             @click="saveVersion"
           >
-            {{ bi('💾 Lưu Phiên bản', '💾 バージョンを保存', '💾 Save Release') }}
+            <Loader2 v-if="savingVersion || uploading" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingVersion ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Phiên bản', 'バージョンを保存', 'Save Release') }}</span>
           </button>
         </div>
       </div>
@@ -461,8 +477,10 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { Loader2, Plus, Save, Smartphone, X } from 'lucide-vue-next'
 import customerLogoUrl from '~/assets/images/nori-customer-logo.png'
 import driverLogoUrl from '~/assets/images/nori-driver-logo.png'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -790,8 +808,12 @@ async function onBinaryFileSelected(e: Event): Promise<void> {
   }
 }
 
+const savingVersion = ref(false)
+
 async function saveVersion(): Promise<void> {
+  if (savingVersion.value || uploading.value) return
   if (!validateAll()) return
+  savingVersion.value = true
   try {
     markLocalSyncActivity()
     const path = curId.value ? `/app-versions/${encodeURIComponent(curId.value)}` : '/app-versions'
@@ -837,6 +859,8 @@ async function saveVersion(): Promise<void> {
     toast('MSG-COM-S01', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVersion.value = false
   }
 }
 
@@ -854,6 +878,8 @@ async function toggleStatus(v: AppVersionRow): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVersion.value = false
   }
 }
 
@@ -870,6 +896,8 @@ async function toggleForceUpdate(v: AppVersionRow): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVersion.value = false
   }
 }
 
@@ -886,6 +914,8 @@ async function deleteVer(v: AppVersionRow): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVersion.value = false
   }
 }
 
@@ -905,6 +935,8 @@ async function copyIosOtaLink(v: AppVersionRow): Promise<void> {
     )
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingVersion.value = false
   }
 }
 </script>

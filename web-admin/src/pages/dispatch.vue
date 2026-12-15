@@ -13,7 +13,8 @@
         data-testid="btn_new_dispatch"
         @click="openModal(null)"
       >
-        {{ bi('＋ Tạo lịch điều xe mới', '＋ 新規配車を登録', '＋ New Dispatch') }}
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Tạo lịch điều xe mới', '新規配車を登録', 'New Dispatch') }}</span>
       </button>
     </div>
 
@@ -535,15 +536,26 @@
     </div>
 
     <!-- Modal Create / Edit Dispatch -->
-    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_dispatch_form" @click.self="modalOpen = false">
-      <div class="nr-modal !max-w-[900px]">
+    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_dispatch_form" @click.self="!savingDispatch && (modalOpen = false)">
+      <div class="nr-modal nr-modal-xl">
         <div class="nr-modal-head">
-          <span>{{ bi('Tạo / Sửa Lịch điều xe', '配車登録・編集', 'Create / Edit Dispatch') }}</span>
-          <button type="button" class="btn btn-sm" @click="modalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <CalendarPlus class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ editId ? bi('Cập nhật Lịch Điều phối Chuyến xe', '配車スケジュールの編集', 'Edit Dispatch Schedule') : bi('Tạo Lịch Điều phối Xe mới', '新規配車スケジュールの登録', 'Create New Dispatch Schedule') }}</div>
+              <div class="nr-modal-sub">{{ bi('Hệ thống tự động kiểm tra xung đột giờ chạy, hạng bằng lái và lịch nghỉ/bảo dưỡng', '運行時間・免許区分・休暇・整備の重複を自動検証', 'Auto-validates schedule overlaps, license class, leave, and maintenance') }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingDispatch" @click="modalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
         <div class="nr-modal-body">
-          <div v-if="formErr" class="alert error">{{ formErr }}</div>
-          <div class="form-grid">
+          <NoriFormLoading :loading="modalLoading" :submitting="savingDispatch" :rows="6">
+            <div v-if="formErr" class="alert error">{{ formErr }}</div>
+            <div class="form-grid">
             <div class="field">
               <label class="req">{{ bi('Khách hàng', '顧客', 'Customer') }}</label>
               <select
@@ -810,27 +822,35 @@
               <div v-if="err('mapsUrl')" class="field-error">{{ err('mapsUrl') }}</div>
             </div>
           </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn" data-testid="btn_disp_cancel" @click="modalOpen = false">
-            {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_disp_cancel" :disabled="savingDispatch" @click="modalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
           </button>
           <button
             v-if="form.canSaveDraft"
             type="button"
-            class="btn btn-warn"
+            class="btn btn-warn nr-btn-secondary"
             data-testid="btn_disp_save_draft"
+            :disabled="modalLoading || savingDispatch"
             @click="saveDispatch(true)"
           >
-            {{ bi('📝 Lưu nháp', '📝 下書き保存', '📝 Save Draft') }}
+            <Loader2 v-if="savingDispatch && draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
+            <FileEdit v-else class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Lưu nháp', '下書き保存', 'Save Draft') }}</span>
           </button>
           <button
             type="button"
-            class="btn btn-primary"
+            class="btn btn-primary nr-btn-submit"
             data-testid="btn_disp_save"
+            :disabled="modalLoading || savingDispatch"
             @click="saveDispatch(false)"
           >
-            {{ bi('💾 Lưu lịch điều phối', '💾 配車を保存', '💾 Save Dispatch') }}
+            <Loader2 v-if="savingDispatch && !draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingDispatch && !draftSaveMode ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu lịch điều phối', '配車を保存', 'Save Dispatch') }}</span>
           </button>
         </div>
       </div>
@@ -841,10 +861,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { CalendarPlus, FileEdit, Loader2, Plus, Save, X } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'avail'
@@ -1289,6 +1311,7 @@ function paymentDisplay(b: BookingRowDto): string {
 async function toggleMonthlyOff(b: BookingRowDto): Promise<void> {
   if (b.type !== 'fixed' || !b.vehicleId) return
   const d = filterDate.value || TODAY
+  savingDispatch.value = true
   try {
     markLocalSyncActivity()
     if (b.is_monthly_off && b.monthly_off_id) {
@@ -1316,6 +1339,7 @@ const sendingMailId = ref<string | null>(null)
 async function sendMailM(id: string): Promise<void> {
   if (sendingMailId.value) return
   sendingMailId.value = id
+  savingDispatch.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}/send-confirmation-email`, {
@@ -1336,6 +1360,7 @@ async function sendMailM(id: string): Promise<void> {
 
 async function deleteDraft(id: string): Promise<void> {
   if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+  savingDispatch.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}`, { method: 'DELETE' })
@@ -1530,17 +1555,25 @@ function onFormDriverChange(): void {
   }
 }
 
+const modalLoading = ref(false)
+const savingDispatch = ref(false)
+
 async function openModal(id: string | null): Promise<void> {
   resetValidation()
   draftSaveMode.value = false
   formErr.value = ''
   editId.value = id
   editingBooking.value = null
+  modalOpen.value = true
+  modalLoading.value = true
 
-  if (id) {
-    try {
+  try {
+    if (id) {
       const { status, envelope } = await apiRequest<BookingDetailDto>(`/bookings/${encodeURIComponent(id)}`)
-      if (status !== 200 || !envelope.ok || !envelope.data) return
+      if (status !== 200 || !envelope.ok || !envelope.data) {
+        modalOpen.value = false
+        return
+      }
       const b = envelope.data
       editingBooking.value = b
       form.date = b.start_date
@@ -1570,37 +1603,38 @@ async function openModal(id: string | null): Promise<void> {
       form.flightInfo = b.flight_info || ''
       form.route = tri(b, 'route')
       form.mapsUrl = b.maps_url || ''
-    } catch {
-      return
-    }
-  } else {
-    const defDate = filterDate.value || TODAY
-    form.date = defDate
-    form.endDate = defDate
-    form.start = '08:00'
-    form.end = '17:00'
-    form.driverId = ''
-    form.vehicleId = ''
-    await loadFormOptions()
+    } else {
+      const defDate = filterDate.value || TODAY
+      form.date = defDate
+      form.endDate = defDate
+      form.start = '08:00'
+      form.end = '17:00'
+      form.driverId = ''
+      form.vehicleId = ''
+      await loadFormOptions()
 
-    const firstCorp = formOptions.corp_profiles[0]
-    form.cusSelect = firstCorp ? `PROF:${firstCorp.id}` : 'WALKIN'
-    form.userId = ''
-    form.lockedContract = false
-    form.contractRoLabel = ''
-    form.canSaveDraft = true
-    form.passenger = ''
-    form.colorState = 'green'
-    form.paymentType = 'invoice'
-    form.cashAmount = ''
-    form.flightInfo = ''
-    form.route = ''
-    form.mapsUrl = ''
-    form.guestPhone = ''
-    form.guestEmail = ''
-    form.guestLang = 'vi'
+      const firstCorp = formOptions.corp_profiles[0]
+      form.cusSelect = firstCorp ? `PROF:${firstCorp.id}` : 'WALKIN'
+      form.userId = ''
+      form.lockedContract = false
+      form.contractRoLabel = ''
+      form.canSaveDraft = true
+      form.passenger = ''
+      form.colorState = 'green'
+      form.paymentType = 'invoice'
+      form.cashAmount = ''
+      form.flightInfo = ''
+      form.route = ''
+      form.mapsUrl = ''
+      form.guestPhone = ''
+      form.guestEmail = ''
+      form.guestLang = 'vi'
+    }
+  } catch {
+    modalOpen.value = false
+  } finally {
+    modalLoading.value = false
   }
-  modalOpen.value = true
 }
 
 async function dispatchFromAvail(vehId: string, drvId: string): Promise<void> {
@@ -1615,6 +1649,7 @@ async function dispatchFromAvail(vehId: string, drvId: string): Promise<void> {
 }
 
 async function saveDispatch(isDraft: boolean): Promise<void> {
+  if (savingDispatch.value || modalLoading.value) return
   draftSaveMode.value = isDraft
   formErr.value = ''
   if (!validateAll()) return
@@ -1650,6 +1685,7 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
     }
   }
 
+  savingDispatch.value = true
   try {
     markLocalSyncActivity()
     const path = editId.value ? `/bookings/${encodeURIComponent(editId.value)}` : '/bookings'
@@ -1705,6 +1741,8 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
     }
   } catch {
     formErr.value = msgText('MSG-COM-E01')
+  } finally {
+    savingDispatch.value = false
   }
 }
 </script>

@@ -21,10 +21,12 @@
         }} ↗
       </a>
       <button type="button" class="btn" data-testid="btn_open_test_email" @click="openTestModal">
-        🧪 {{ bi('Gửi Email / OTP Test', 'テストメール送信', 'Send Test Email / OTP') }}
+        <Send class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Gửi Email / OTP Test', 'テストメール送信', 'Send Test Email / OTP') }}</span>
       </button>
       <button type="button" class="btn btn-primary" data-testid="btn_open_smtp_config" @click="openSmtpModal">
-        ⚙️ {{ bi('Cấu hình Máy chủ SMTP', 'SMTPサーバー設定', 'Configure SMTP Server') }}
+        <Settings class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Cấu hình Máy chủ SMTP', 'SMTPサーバー設定', 'Configure SMTP Server') }}</span>
       </button>
     </div>
 
@@ -250,14 +252,26 @@
     </div>
 
     <!-- Modal 1: Configure SMTP Server (Mailpit / Gmail / Resend / AWS SES) -->
-    <div v-if="smtpModalOpen" class="nr-modal-backdrop" data-testid="dlg_smtp_settings" @click.self="smtpModalOpen = false">
+    <div v-if="smtpModalOpen" class="nr-modal-backdrop" data-testid="dlg_smtp_settings" @click.self="!savingSmtp && (smtpModalOpen = false)">
       <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <h3>⚙️ {{ bi('Cấu hình Máy chủ Gửi Email (SMTP)', 'SMTPメールサーバー設定', 'SMTP Mail Server Configuration') }}</h3>
-          <button type="button" class="btn btn-sm" @click="smtpModalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Settings class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Cấu hình Máy chủ Gửi Email (SMTP)', 'SMTPメールサーバー設定', 'SMTP Mail Server Configuration') }}</div>
+              <div class="nr-modal-sub">{{ bi('Hỗ trợ Mailpit Local, Mailtrap Cloud, Gmail App Password, Resend và AWS SES', 'Mailpit・Mailtrap・Gmail・Resend・AWS SES対応', 'Supports Mailpit, Mailtrap, Gmail App Password, Resend, and AWS SES') }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingSmtp" @click="smtpModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
 
-        <div class="nr-modal-body space-y-4">
+        <div class="nr-modal-body">
+          <NoriFormLoading :submitting="savingSmtp" :rows="4">
+          <div class="space-y-4">
           <!-- 1-Click Presets -->
           <div>
             <div class="text-xs font-bold text-[#334155] mb-1.5">
@@ -494,32 +508,50 @@
               <div v-if="smtpVal.err('from_email')" class="field-error">{{ smtpVal.err('from_email') }}</div>
             </div>
           </div>
+          </div>
+          </NoriFormLoading>
         </div>
 
         <div class="nr-modal-foot">
-          <button type="button" class="btn btn-sm" :disabled="savingSmtp" @click="onResetToEnv">
-            ↺ {{ bi('Khôi phục theo file .env', '.env設定に戻す', 'Reset to .env Defaults') }}
+          <button type="button" class="btn nr-btn-secondary" :disabled="savingSmtp" @click="onResetToEnv">
+            <RotateCcw class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Khôi phục theo file .env', '.env設定に戻す', 'Reset to .env Defaults') }}</span>
           </button>
           <div class="spacer" />
-          <button type="button" class="btn" @click="smtpModalOpen = false">
-            {{ bi('Đóng', '閉じる', 'Cancel') }}
+          <button type="button" class="btn nr-btn-cancel" :disabled="savingSmtp" @click="smtpModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Cancel') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_save_smtp" :disabled="savingSmtp" @click="onSaveSmtp">
-            {{ savingSmtp ? '...' : `💾 ${bi('Lưu Cấu hình SMTP', 'SMTP設定を保存', 'Save SMTP Settings')}` }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_smtp" :disabled="savingSmtp" @click="onSaveSmtp">
+            <Loader2 v-if="savingSmtp" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingSmtp ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Cấu hình SMTP', 'SMTP設定を保存', 'Save SMTP Settings') }}</span>
           </button>
         </div>
       </div>
     </div>
 
     <!-- Modal 2: Send Live Test Email / OTP -->
-    <div v-if="testModalOpen" class="nr-modal-backdrop" data-testid="dlg_test_email" @click.self="testModalOpen = false">
-      <div class="nr-modal">
+    <div v-if="testModalOpen" class="nr-modal-backdrop" data-testid="dlg_test_email" @click.self="!sendingTest && (testModalOpen = false)">
+      <div class="nr-modal nr-modal-md">
         <div class="nr-modal-head">
-          <h3>🧪 {{ bi('Gửi Email / Mã OTP Kiểm thử', 'テストメール・OTP送信', 'Send Test Email / Sample OTP') }}</h3>
-          <button type="button" class="btn btn-sm" @click="testModalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon teal">
+              <Mail class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Gửi Email / Mã OTP Kiểm thử', 'テストメール・OTP送信', 'Send Test Email / Sample OTP') }}</div>
+              <div class="nr-modal-sub">{{ bi('Kiểm tra trực tiếp kết nối SMTP và giao diện mẫu Email đơn ngữ', 'SMTP接続とメールテンプレートの即時送信テスト', 'Verify live SMTP transport and single-language email template') }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="sendingTest" @click="testModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
 
-        <div class="nr-modal-body space-y-3.5">
+        <div class="nr-modal-body">
+          <NoriFormLoading :submitting="sendingTest" :rows="3">
+          <div class="space-y-3.5">
           <div class="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs text-[#334155]">
             <div>
               <strong>{{ bi('Máy chủ hiện tại:', '現在の送信先サーバー:', 'Active Transport:') }}</strong>
@@ -608,27 +640,44 @@
               </a>
             </div>
           </div>
+          </div>
+          </NoriFormLoading>
         </div>
 
         <div class="nr-modal-foot">
-          <button type="button" class="btn" @click="testModalOpen = false">
-            {{ bi('Đóng', '閉じる', 'Close') }}
+          <button type="button" class="btn nr-btn-cancel" :disabled="sendingTest" @click="testModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Close') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_send_test_now" :disabled="sendingTest" @click="onSendTestEmail">
-            {{ sendingTest ? '...' : `🚀 ${bi('Gửi Kiểm thử ngay', '今すぐテスト送信', 'Send Test Now')}` }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_send_test_now" :disabled="sendingTest" @click="onSendTestEmail">
+            <Loader2 v-if="sendingTest" class="w-4 h-4 animate-spin shrink-0" />
+            <Send v-else class="w-4 h-4 shrink-0" />
+            <span>{{ sendingTest ? bi('Đang gửi...', '送信中...', 'Sending...') : bi('Gửi Kiểm thử ngay', '今すぐテスト送信', 'Send Test Now') }}</span>
           </button>
         </div>
       </div>
     </div>
 
     <!-- Modal 3: View Full Dispatched Email Body (Built-in Cloud Inbox Preview like Mailpit) -->
-    <div v-if="viewRow" class="nr-modal-backdrop" data-testid="dlg_view_email" @click.self="viewRow = null">
+    <div v-if="viewRow" class="nr-modal-backdrop" data-testid="dlg_view_email" @click.self="!resendingId && (viewRow = null)">
       <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <h3>📧 {{ viewRow.template_id }} · {{ viewRow.recipient_email }}</h3>
-          <button type="button" class="btn btn-sm" @click="viewRow = null">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Mail class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ viewRow.template_id }} · {{ viewRow.recipient_email }}</div>
+              <div class="nr-modal-sub">{{ viewRow.subject }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" @click="viewRow = null">
+            <X class="w-4 h-4" />
+          </button>
         </div>
-        <div class="nr-modal-body space-y-3">
+        <div class="nr-modal-body">
+          <NoriFormLoading :submitting="resendingId === viewRow.id" :rows="3">
+          <div class="space-y-3">
           <div class="grid grid-cols-2 gap-2 text-xs bg-[#F8FAFC] p-3 rounded-lg border border-[#E2E8F0]">
             <div><strong>{{ bi('Thời gian:', '送信日時:', 'Time:') }}</strong> {{ viewRow.created_at }}</div>
             <div><strong>{{ bi('Ngôn ngữ:', '言語:', 'Language:') }}</strong> {{ viewRow.lang.toUpperCase() }}</div>
@@ -736,19 +785,24 @@
               <pre class="p-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] text-[13px] text-[#1E293B] whitespace-pre-wrap font-sans leading-relaxed m-0">{{ viewRow.body }}</pre>
             </div>
           </div>
+          </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
+          <button type="button" class="btn nr-btn-cancel" @click="viewRow = null">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Close') }}</span>
+          </button>
           <button
             v-if="smtpConfig.enabled"
             type="button"
-            class="btn btn-primary"
+            class="btn btn-primary nr-btn-submit"
             :disabled="resendingId === viewRow.id"
             @click="onResendRow(viewRow)"
           >
-            ↻ {{ bi('Gửi lại Email này qua SMTP', 'このメールをSMTPで再送', 'Resend via SMTP') }}
-          </button>
-          <button type="button" class="btn" @click="viewRow = null">
-            {{ bi('Đóng', '閉じる', 'Close') }}
+            <Loader2 v-if="resendingId === viewRow.id" class="w-4 h-4 animate-spin shrink-0" />
+            <RotateCcw v-else class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Gửi lại Email này qua SMTP', 'このメールをSMTPで再送', 'Resend via SMTP') }}</span>
           </button>
         </div>
       </div>
@@ -758,6 +812,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Loader2, Mail, RotateCcw, Save, Send, Settings, X } from 'lucide-vue-next'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'

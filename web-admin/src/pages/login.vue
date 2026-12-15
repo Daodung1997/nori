@@ -31,6 +31,7 @@
         {{ errorMsg }}
       </div>
 
+      <NoriFormLoading :submitting="loggingIn" :rows="2" single-column>
       <form class="flex flex-col gap-3.5" novalidate @submit.prevent="onSubmit">
         <div class="field">
           <label class="req">{{ bi('Mã đăng nhập', 'ログインID', 'Staff ID') }}</label>
@@ -103,13 +104,17 @@
         </div>
 
         <button
-          class="btn btn-primary btn-lg btn-block"
+          class="btn btn-primary btn-lg btn-block nr-btn-submit"
           type="submit"
           data-testid="btn_login_web"
+          :disabled="loggingIn"
         >
-          {{ bi('🔐 Đăng nhập', '🔐 ログイン', '🔐 Sign In') }}
+          <Loader2 v-if="loggingIn" class="w-4 h-4 animate-spin shrink-0" />
+          <LogIn v-else class="w-4 h-4 shrink-0" />
+          <span>{{ loggingIn ? bi('Đang xác thực...', '認証中...', 'Signing in...') : bi('Đăng nhập', 'ログイン', 'Sign In') }}</span>
         </button>
       </form>
+      </NoriFormLoading>
 
       <div class="mt-[18px] pt-4 border-t border-[#EEF2F6] text-center">
         <NuxtLink
@@ -127,11 +132,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { Loader2, LogIn } from 'lucide-vue-next'
 import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 definePageMeta({ layout: 'auth' })
 
@@ -142,6 +149,7 @@ const staffId = ref('')
 const password = ref('')
 const showPw = ref(false)
 const errorMsg = ref('')
+const loggingIn = ref(false)
 
 const { touch, err, resetValidation, validateAll } = useFormValidation<'staffId' | 'password'>(() => {
   const id = staffId.value.trim()
@@ -171,15 +179,21 @@ function onLangSelect(e: Event) {
 }
 
 async function onSubmit() {
+  if (loggingIn.value) return
   errorMsg.value = ''
   if (!validateAll()) return
   const id = staffId.value.trim().toUpperCase()
   const pw = password.value.trim()
-  const res = await loginWebApi(id, pw)
-  if (!res.ok) {
-    errorMsg.value = res.errorMsg || msgText('MSG-AUTH-E01')
-    return
+  loggingIn.value = true
+  try {
+    const res = await loginWebApi(id, pw)
+    if (!res.ok) {
+      errorMsg.value = res.errorMsg || msgText('MSG-AUTH-E01')
+      return
+    }
+    await router.push('/dispatch')
+  } finally {
+    loggingIn.value = false
   }
-  await router.push('/dispatch')
 }
 </script>

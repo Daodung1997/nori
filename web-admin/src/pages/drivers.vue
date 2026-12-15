@@ -13,7 +13,8 @@
         data-testid="btn_add_driver"
         @click="openDrv(null)"
       >
-        {{ bi('＋ Thêm Tài xế mới', '＋ 運転手を登録', '+ Add Driver') }}
+        <Plus class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Thêm Tài xế mới', '運転手を登録', 'Add Driver') }}</span>
       </button>
     </div>
 
@@ -240,257 +241,302 @@
     </div>
 
     <!-- Modal Add / Edit Driver -->
-    <div v-if="drvModalOpen" class="nr-modal-backdrop" data-testid="dlg_driver_form" @click.self="drvModalOpen = false">
-      <div class="nr-modal !max-w-[740px]">
+    <div v-if="drvModalOpen" class="nr-modal-backdrop" data-testid="dlg_driver_form" @click.self="!savingDrv && (drvModalOpen = false)">
+      <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <span>{{ bi('Thông tin Tài xế', '運転手情報', 'Driver Information') }}</span>
-          <button type="button" class="btn btn-sm" @click="drvModalOpen = false">✕</button>
-        </div>
-        <div class="nr-modal-body">
-          <div class="form-grid">
-            <div class="field">
-              <label class="req">{{ bi('Họ tên Tài xế', '運転手氏名', 'Driver Full Name') }}</label>
-              <input
-                v-model="drvForm.name"
-                class="input"
-                :class="{ invalid: Boolean(err('name')) }"
-                data-testid="inp_drv_name"
-                placeholder="VD: Nguyễn Văn Hùng"
-                maxlength="100"
-                @input="touch('name')"
-                @blur="touch('name')"
-              >
-              <div v-if="err('name')" class="field-error">{{ err('name') }}</div>
-            </div>
-            <div class="field">
-              <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
-              <input
-                v-model="drvForm.phone"
-                class="input"
-                :class="{ invalid: Boolean(err('phone')) }"
-                data-testid="inp_drv_phone"
-                placeholder="0912345001"
-                maxlength="11"
-                @input="onDrvContactInput('phone')"
-                @blur="touch('phone')"
-              >
-              <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
-            </div>
-            <div class="field">
-              <label class="req">{{ bi('Email', 'メールアドレス', 'Email') }}</label>
-              <input
-                v-model="drvForm.email"
-                type="email"
-                class="input"
-                :class="{ invalid: Boolean(err('email')) }"
-                data-testid="inp_drv_email"
-                placeholder="driver@nori-car.vn"
-                maxlength="100"
-                @input="onDrvContactInput('email')"
-                @blur="touch('email')"
-              >
-              <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
-            </div>
-            <div class="field">
-              <label :class="{ req: !curDrvId }">{{ bi('Mật khẩu', 'パスワード', 'Password') }}</label>
-              <input
-                v-model="drvForm.password"
-                type="password"
-                class="input"
-                :class="{ invalid: Boolean(err('password')) }"
-                data-testid="inp_drv_password"
-                :placeholder="curDrvId ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password') : bi('8–64 ký tự (gồm chữ và số)', '英数字8〜64文字', '8–64 chars (letters & numbers)')"
-                maxlength="64"
-                @input="touch('password')"
-                @blur="touch('password')"
-              >
-              <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-              <select v-model="drvForm.branch" class="input" data-testid="sel_drv_form_branch">
-                <option v-for="b in activeBranches" :key="b.id" :value="b.code">
-                  {{ tri(b, 'name') }}
-                </option>
-              </select>
-            </div>
-            <div class="field">
-              <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
-              <select v-model="drvForm.license" class="input" data-testid="sel_drv_license" @change="touch('defaultVeh')">
-                <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
-                <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
-                <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
-                <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
-                <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
-              </select>
-            </div>
-            <div class="field full">
-              <label>{{ bi('Xe mặc định', '標準車両', 'Default Vehicle') }}</label>
-              <select
-                v-model="drvForm.defaultVeh"
-                class="input"
-                :class="{ invalid: Boolean(err('defaultVeh')) }"
-                data-testid="sel_drv_def_veh"
-                @change="touch('defaultVeh')"
-              >
-                <option value="">— {{ bi('Chưa gán xe cố định', '担当車両なし', 'No Default Vehicle') }} —</option>
-                <option v-for="v in vehicleOptions" :key="v.id" :value="v.id">
-                  {{ v.plate }} — {{ v.model }} (≥{{ v.minLicense }})
-                </option>
-              </select>
-              <div v-if="err('defaultVeh')" class="field-error">{{ err('defaultVeh') }}</div>
-            </div>
-            <div class="field">
-              <label>{{ bi('Ngôn ngữ App', 'アプリ言語', 'App Language') }}</label>
-              <select v-model="drvForm.appLang" class="input" data-testid="sel_drv_app_lang">
-                <option value="vi">🇻🇳 Tiếng Việt</option>
-                <option value="ja">🇯🇵 日本語</option>
-                <option value="en">🇬🇧 English</option>
-              </select>
-            </div>
-            <div class="field full">
-              <label>{{ bi('Ngoại ngữ', '対応言語', 'Languages') }}</label>
-              <div class="flex gap-2 flex-wrap p-2.5 bg-[#F8FAFC] border border-[var(--nr-border)] rounded-lg" data-testid="chk_drv_langs">
-                <label
-                  v-for="sk in LANG_SKILLS"
-                  :key="sk.code"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1 border border-[#CBD5E1] rounded-full bg-white cursor-pointer text-[12.5px] font-semibold"
-                >
-                  <input v-model="drvForm.langs" type="checkbox" :value="sk.code" class="accent-[var(--nr-primary)]">
-                  <span>{{ sk.flag }} {{ bi(sk.vi, sk.ja, sk.en) }} ({{ sk.code }})</span>
-                </label>
-              </div>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <UserCheck class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ curDrvId ? bi('Chỉnh sửa Hồ sơ Tài xế', '運転手情報の編集', 'Edit Driver Profile') : bi('Thêm Tài xế mới', '新規運転手の登録', 'Add New Driver') }}</div>
+              <div class="nr-modal-sub">{{ bi('Cấp tài khoản đăng nhập Driver App, hạng bằng lái và xe mặc định', '運転手アプリ認証・免許区分・標準車両を設定', 'Configure Driver App login, license class, and paired vehicle') }}</div>
             </div>
           </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingDrv" @click="drvModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+        <div class="nr-modal-body">
+          <NoriFormLoading :loading="drvModalLoading" :submitting="savingDrv" :rows="5">
+            <div class="form-grid">
+              <div class="field">
+                <label class="req">{{ bi('Họ tên Tài xế', '運転手氏名', 'Driver Full Name') }}</label>
+                <input
+                  v-model="drvForm.name"
+                  class="input"
+                  :class="{ invalid: Boolean(err('name')) }"
+                  data-testid="inp_drv_name"
+                  :disabled="savingDrv"
+                  placeholder="VD: Nguyễn Văn Hùng"
+                  maxlength="100"
+                  @input="touch('name')"
+                  @blur="touch('name')"
+                >
+                <div v-if="err('name')" class="field-error">{{ err('name') }}</div>
+              </div>
+              <div class="field">
+                <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
+                <input
+                  v-model="drvForm.phone"
+                  class="input"
+                  :class="{ invalid: Boolean(err('phone')) }"
+                  data-testid="inp_drv_phone"
+                  :disabled="savingDrv"
+                  placeholder="0912345001"
+                  maxlength="11"
+                  @input="onDrvContactInput('phone')"
+                  @blur="touch('phone')"
+                >
+                <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
+              </div>
+              <div class="field">
+                <label class="req">{{ bi('Email', 'メールアドレス', 'Email') }}</label>
+                <input
+                  v-model="drvForm.email"
+                  type="email"
+                  class="input"
+                  :class="{ invalid: Boolean(err('email')) }"
+                  data-testid="inp_drv_email"
+                  :disabled="savingDrv"
+                  placeholder="driver@nori-car.vn"
+                  maxlength="100"
+                  @input="onDrvContactInput('email')"
+                  @blur="touch('email')"
+                >
+                <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
+              </div>
+              <div class="field">
+                <label :class="{ req: !curDrvId }">{{ bi('Mật khẩu', 'パスワード', 'Password') }}</label>
+                <input
+                  v-model="drvForm.password"
+                  type="password"
+                  class="input"
+                  :class="{ invalid: Boolean(err('password')) }"
+                  data-testid="inp_drv_password"
+                  :disabled="savingDrv"
+                  :placeholder="curDrvId ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password') : bi('8–64 ký tự (gồm chữ và số)', '英数字8〜64文字', '8–64 chars (letters & numbers)')"
+                  maxlength="64"
+                  @input="touch('password')"
+                  @blur="touch('password')"
+                >
+                <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
+                <select v-model="drvForm.branch" class="input" data-testid="sel_drv_form_branch" :disabled="savingDrv">
+                  <option v-for="b in activeBranches" :key="b.id" :value="b.code">
+                    {{ tri(b, 'name') }}
+                  </option>
+                </select>
+              </div>
+              <div class="field">
+                <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
+                <select v-model="drvForm.license" class="input" data-testid="sel_drv_license" :disabled="savingDrv" @change="touch('defaultVeh')">
+                  <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
+                  <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
+                  <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
+                  <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
+                  <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>{{ bi('Xe mặc định', '標準車両', 'Default Vehicle') }}</label>
+                <select
+                  v-model="drvForm.defaultVeh"
+                  class="input"
+                  :class="{ invalid: Boolean(err('defaultVeh')) }"
+                  data-testid="sel_drv_def_veh"
+                  :disabled="savingDrv"
+                  @change="touch('defaultVeh')"
+                >
+                  <option value="">— {{ bi('Chưa gán xe cố định', '担当車両なし', 'No Default Vehicle') }} —</option>
+                  <option v-for="v in vehicleOptions" :key="v.id" :value="v.id">
+                    {{ v.plate }} — {{ v.model }} (≥{{ v.minLicense }})
+                  </option>
+                </select>
+                <div v-if="err('defaultVeh')" class="field-error">{{ err('defaultVeh') }}</div>
+              </div>
+              <div class="field">
+                <label>{{ bi('Ngôn ngữ App', 'アプリ言語', 'App Language') }}</label>
+                <select v-model="drvForm.appLang" class="input" data-testid="sel_drv_app_lang" :disabled="savingDrv">
+                  <option value="vi">🇻🇳 Tiếng Việt</option>
+                  <option value="ja">🇯🇵 日本語</option>
+                  <option value="en">🇬🇧 English</option>
+                </select>
+              </div>
+              <div class="field full">
+                <label>{{ bi('Ngoại ngữ giao tiếp', '対応言語', 'Spoken Languages') }}</label>
+                <div class="flex gap-2.5 flex-wrap p-3 bg-[#F8FAFC] border border-[var(--nr-border)] rounded-lg" data-testid="chk_drv_langs">
+                  <label
+                    v-for="sk in LANG_SKILLS"
+                    :key="sk.code"
+                    class="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#CBD5E1] rounded-full bg-white cursor-pointer text-[12.5px] font-semibold"
+                  >
+                    <input v-model="drvForm.langs" type="checkbox" :value="sk.code" :disabled="savingDrv" class="accent-[var(--nr-primary)]">
+                    <span>{{ sk.flag }} {{ bi(sk.vi, sk.ja, sk.en) }} ({{ sk.code }})</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn" data-testid="btn_drv_cancel" @click="drvModalOpen = false">
-            {{ bi('Đóng', '閉じる', 'Close') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_drv_cancel" :disabled="savingDrv" @click="drvModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Close') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_drv_save" :disabled="savingDrv" @click="saveDrv">
-            {{ savingDrv ? '⏳ ...' : bi('💾 Lưu hồ sơ Tài xế', '💾 運転手を保存', '💾 Save Driver') }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_drv_save" :disabled="drvModalLoading || savingDrv" @click="saveDrv">
+            <Loader2 v-if="savingDrv" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingDrv ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu hồ sơ Tài xế', '運転手を保存', 'Save Driver') }}</span>
           </button>
         </div>
       </div>
     </div>
 
     <!-- Modal Manage Leave Schedule -->
-    <div v-if="leaveModalOpen && activeLeaveDriver" class="nr-modal-backdrop" data-testid="dlg_leave_schedule" @click.self="leaveModalOpen = false">
-      <div class="nr-modal !max-w-[600px]">
+    <div v-if="leaveModalOpen" class="nr-modal-backdrop" data-testid="dlg_leave_schedule" @click.self="!savingLeave && (leaveModalOpen = false)">
+      <div class="nr-modal nr-modal-lg">
         <div class="nr-modal-head">
-          <span>{{ bi('📅 Lịch Nghỉ phép', '📅 休暇スケジュール', '📅 Leave Schedule') }}</span>
-          <button type="button" class="btn btn-sm" @click="leaveModalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon teal">
+              <CalendarDays class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Quản lý Lịch Nghỉ phép Tài xế', '運転手休暇スケジュール管理', 'Driver Leave Schedule') }}</div>
+              <div v-if="activeLeaveDriver" class="nr-modal-sub">
+                {{ activeLeaveDriver.name }} · {{ activeLeaveDriver.id }} · {{ branchName(activeLeaveDriver.branch, branchList) }}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingLeave" @click="leaveModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
         <div class="nr-modal-body">
-          <div class="alert info text-[13px]" data-testid="lbl_leave_driver_info">
-            👤 <b>{{ activeLeaveDriver.name }}</b> ({{ activeLeaveDriver.id }} · {{ branchName(activeLeaveDriver.branch, branchList) }})
-          </div>
+          <NoriFormLoading :loading="leaveModalLoading" :submitting="savingLeave" :rows="3">
+            <template v-if="activeLeaveDriver">
+              <div class="alert info text-[13px]" data-testid="lbl_leave_driver_info">
+                👤 <b>{{ activeLeaveDriver.name }}</b> ({{ activeLeaveDriver.id }} · {{ branchName(activeLeaveDriver.branch, branchList) }})
+              </div>
 
-          <div class="bg-[#F8FAFC] border border-[var(--nr-border)] rounded-[10px] p-3 flex flex-col gap-2.5">
-            <div class="font-bold text-[13px] text-[#1E3A8A]">
-              {{ bi('Thêm kỳ nghỉ phép', '休暇期間を追加', 'Add Leave Period') }}
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label class="req">{{ bi('Từ ngày', '開始日', 'From Date') }}</label>
-                <input
-                  v-model="leaveForm.from"
-                  type="date"
-                  class="input"
-                  :class="{ invalid: Boolean(lvErr('from')) }"
-                  data-testid="inp_leave_from"
-                  @input="lvTouch('from'); lvTouch('to')"
-                  @blur="lvTouch('from')"
-                >
-                <div v-if="lvErr('from')" class="field-error">{{ lvErr('from') }}</div>
-              </div>
-              <div class="field">
-                <label class="req">{{ bi('Đến ngày', '終了日', 'To Date') }}</label>
-                <input
-                  v-model="leaveForm.to"
-                  type="date"
-                  class="input"
-                  :class="{ invalid: Boolean(lvErr('to')) }"
-                  data-testid="inp_leave_to"
-                  @input="lvTouch('to')"
-                  @blur="lvTouch('to')"
-                >
-                <div v-if="lvErr('to')" class="field-error">{{ lvErr('to') }}</div>
-              </div>
-              <div class="field">
-                <label>{{ bi('Buổi nghỉ', '時間帯', 'Session') }}</label>
-                <select v-model="leaveForm.session" class="input" data-testid="sel_leave_session">
-                  <option value="all">{{ bi('Cả ngày', '終日', 'Full Day') }}</option>
-                  <option value="am">{{ bi('Buổi sáng', '午前', 'Morning') }}</option>
-                  <option value="pm">{{ bi('Buổi chiều', '午後', 'Afternoon') }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>{{ bi('Loại nghỉ phép', '休暇種別', 'Leave Type') }}</label>
-                <select v-model="leaveForm.type" class="input" data-testid="sel_leave_type">
-                  <option value="annual">{{ bi('Nghỉ phép năm', '有給休暇', 'Annual Leave') }}</option>
-                  <option value="sick">{{ bi('Nghỉ ốm', '病欠', 'Sick Leave') }}</option>
-                  <option value="personal">{{ bi('Việc riêng', '私用休暇', 'Personal Leave') }}</option>
-                  <option value="comp">{{ bi('Nghỉ bù', '代休', 'Compensatory Off') }}</option>
-                </select>
-              </div>
-              <div class="field full">
-                <label>{{ bi('Lý do / Ghi chú', '理由・備考', 'Reason / Note') }}</label>
-                <input
-                  v-model="leaveForm.note"
-                  class="input"
-                  data-testid="inp_leave_note"
-                  :placeholder="bi('VD: Nghỉ phép về quê 3 ngày...', '例：帰省のため3日間休暇...', 'e.g. 3-day family trip...')"
-                  maxlength="200"
-                >
-              </div>
-            </div>
-            <button type="button" class="btn btn-primary btn-sm self-start" data-testid="btn_leave_add" @click="addLeave">
-              {{ bi('＋ Thêm lịch nghỉ phép', '＋ 休暇期間を追加', '+ Add Leave Period') }}
-            </button>
-          </div>
-
-          <div>
-            <div class="font-bold text-[13px] mb-1.5">
-              {{ bi('Các kỳ nghỉ phép đã đăng ký:', '登録済み休暇スケジュール一覧：', 'Registered Leave Periods:') }}
-            </div>
-            <div v-if="!sortedActiveLeaves.length" class="muted p-3 text-center border border-dashed border-[var(--nr-border)] rounded-lg">
-              {{ bi('Chưa có lịch nghỉ phép nào được đăng ký.', '登録された休暇スケジュールはありません。', 'No leave periods registered yet.') }}
-            </div>
-            <div v-else class="flex flex-col gap-2" data-testid="lst_leave_periods">
-              <div
-                v-for="lv in sortedActiveLeaves"
-                :key="lv.id"
-                class="flex items-center justify-between gap-2.5 px-3 py-2.5 border border-[var(--nr-border)] rounded-lg"
-                :class="TODAY >= lv.from && TODAY <= (lv.to || lv.from) ? 'bg-[#FFF7ED]' : 'bg-white'"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <span v-if="TODAY >= lv.from && TODAY <= (lv.to || lv.from)" class="badge orange">
-                      🟠 {{ bi('Đang nghỉ', '休暇中', 'Active Now') }}
-                    </span>
-                    <span v-else-if="(lv.to || lv.from) < TODAY" class="badge">
-                      ✔ {{ bi('Đã kết thúc', '終了済', 'Ended') }}
-                    </span>
-                    <span v-else class="badge info">
-                      📅 {{ bi('Sắp tới', '予定', 'Upcoming') }}
-                    </span>
-                    <b>{{ lv.from }} → {{ lv.to }}</b>
-                    <span class="badge">{{ lv.days_count || countDays(lv.from, lv.to) }} {{ bi('ngày', '日間', 'day(s)') }} · {{ leaveSessionLabel(lv.session) }}</span>
-                    <span class="badge teal">{{ leaveTypeLabel(lv.type) }}</span>
-                  </div>
-                  <div v-if="lv.note" class="muted text-xs mt-1 break-words">📝 {{ lv.note }}</div>
+              <div class="bg-[#F8FAFC] border border-[var(--nr-border)] rounded-[12px] p-4 flex flex-col gap-3">
+                <div class="font-bold text-[13.5px] text-[#1E3A8A]">
+                  {{ bi('Thêm kỳ nghỉ phép mới', '休暇期間を追加', 'Add New Leave Period') }}
                 </div>
-                <button type="button" class="btn btn-sm btn-danger shrink-0" @click="deleteLeave(lv.id)">
-                  🗑️ {{ bi('Xóa', '削除', 'Delete') }}
-                </button>
+                <div class="form-grid">
+                  <div class="field">
+                    <label class="req">{{ bi('Từ ngày', '開始日', 'From Date') }}</label>
+                    <input
+                      v-model="leaveForm.from"
+                      type="date"
+                      class="input"
+                      :class="{ invalid: Boolean(lvErr('from')) }"
+                      data-testid="inp_leave_from"
+                      :disabled="savingLeave"
+                      @input="lvTouch('from'); lvTouch('to')"
+                      @blur="lvTouch('from')"
+                    >
+                    <div v-if="lvErr('from')" class="field-error">{{ lvErr('from') }}</div>
+                  </div>
+                  <div class="field">
+                    <label class="req">{{ bi('Đến ngày', '終了日', 'To Date') }}</label>
+                    <input
+                      v-model="leaveForm.to"
+                      type="date"
+                      class="input"
+                      :class="{ invalid: Boolean(lvErr('to')) }"
+                      data-testid="inp_leave_to"
+                      :disabled="savingLeave"
+                      @input="lvTouch('to')"
+                      @blur="lvTouch('to')"
+                    >
+                    <div v-if="lvErr('to')" class="field-error">{{ lvErr('to') }}</div>
+                  </div>
+                  <div class="field">
+                    <label>{{ bi('Buổi nghỉ', '時間帯', 'Session') }}</label>
+                    <select v-model="leaveForm.session" class="input" data-testid="sel_leave_session" :disabled="savingLeave">
+                      <option value="all">{{ bi('Cả ngày', '終日', 'Full Day') }}</option>
+                      <option value="am">{{ bi('Buổi sáng', '午前', 'Morning') }}</option>
+                      <option value="pm">{{ bi('Buổi chiều', '午後', 'Afternoon') }}</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>{{ bi('Loại nghỉ phép', '休暇種別', 'Leave Type') }}</label>
+                    <select v-model="leaveForm.type" class="input" data-testid="sel_leave_type" :disabled="savingLeave">
+                      <option value="annual">{{ bi('Nghỉ phép năm', '有給休暇', 'Annual Leave') }}</option>
+                      <option value="sick">{{ bi('Nghỉ ốm', '病欠', 'Sick Leave') }}</option>
+                      <option value="personal">{{ bi('Việc riêng', '私用休暇', 'Personal Leave') }}</option>
+                      <option value="comp">{{ bi('Nghỉ bù', '代休', 'Compensatory Off') }}</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label>{{ bi('Lý do / Ghi chú', '理由・備考', 'Reason / Note') }}</label>
+                    <input
+                      v-model="leaveForm.note"
+                      class="input"
+                      data-testid="inp_leave_note"
+                      :disabled="savingLeave"
+                      :placeholder="bi('VD: Nghỉ phép về quê 3 ngày...', '例：帰省のため3日間休暇...', 'e.g. 3-day family trip...')"
+                      maxlength="200"
+                    >
+                  </div>
+                </div>
+                <div class="flex justify-end pt-1">
+                  <button type="button" class="btn btn-primary nr-btn-secondary" data-testid="btn_leave_add" :disabled="savingLeave" @click="addLeave">
+                    <Loader2 v-if="savingLeave" class="w-4 h-4 animate-spin shrink-0" />
+                    <Plus v-else class="w-4 h-4 shrink-0" />
+                    <span>{{ bi('Thêm lịch nghỉ phép', '休暇期間を追加', 'Add Leave Period') }}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
+
+              <div>
+                <div class="font-bold text-[13.5px] mb-2">
+                  {{ bi('Các kỳ nghỉ phép đã đăng ký:', '登録済み休暇スケジュール一覧：', 'Registered Leave Periods:') }}
+                </div>
+                <div v-if="!sortedActiveLeaves.length" class="muted p-4 text-center border border-dashed border-[var(--nr-border)] rounded-lg">
+                  {{ bi('Chưa có lịch nghỉ phép nào được đăng ký.', '登録された休暇スケジュールはありません。', 'No leave periods registered yet.') }}
+                </div>
+                <div v-else class="flex flex-col gap-2" data-testid="lst_leave_periods">
+                  <div
+                    v-for="lv in sortedActiveLeaves"
+                    :key="lv.id"
+                    class="flex items-center justify-between gap-3 px-3.5 py-2.5 border border-[var(--nr-border)] rounded-lg"
+                    :class="TODAY >= lv.from && TODAY <= (lv.to || lv.from) ? 'bg-[#FFF7ED]' : 'bg-white'"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span v-if="TODAY >= lv.from && TODAY <= (lv.to || lv.from)" class="badge orange">
+                          🟠 {{ bi('Đang nghỉ', '休暇中', 'Active Now') }}
+                        </span>
+                        <span v-else-if="(lv.to || lv.from) < TODAY" class="badge">
+                          ✔ {{ bi('Đã kết thúc', '終了済', 'Ended') }}
+                        </span>
+                        <span v-else class="badge info">
+                          📅 {{ bi('Sắp tới', '予定', 'Upcoming') }}
+                        </span>
+                        <b>{{ lv.from }} → {{ lv.to }}</b>
+                        <span class="badge">{{ lv.days_count || countDays(lv.from, lv.to) }} {{ bi('ngày', '日間', 'day(s)') }} · {{ leaveSessionLabel(lv.session) }}</span>
+                        <span class="badge teal">{{ leaveTypeLabel(lv.type) }}</span>
+                      </div>
+                      <div v-if="lv.note" class="muted text-xs mt-1 break-words">📝 {{ lv.note }}</div>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-danger shrink-0 !min-w-[84px]" :disabled="savingLeave" @click="deleteLeave(lv.id)">
+                      <Trash2 class="w-3.5 h-3.5 shrink-0" />
+                      <span>{{ bi('Xóa', '削除', 'Delete') }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn btn-primary" data-testid="btn_leave_close" @click="leaveModalOpen = false">
-            {{ bi('Đóng', '閉じる', 'Close') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_leave_close" :disabled="savingLeave" @click="leaveModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng cửa sổ', '閉じる', 'Close') }}</span>
           </button>
         </div>
       </div>
@@ -501,10 +547,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { CalendarDays, Loader2, Plus, Save, Trash2, UserCheck, X } from 'lucide-vue-next'
 import type { LeaveSession, LeaveType, LicenseClass, NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRow {
@@ -768,42 +816,52 @@ function onDrvContactInput(f: 'phone' | 'email'): void {
   )
 }
 
+const drvModalLoading = ref(false)
+
 async function openDrv(id: string | null): Promise<void> {
   resetValidation()
   curDrvId.value = id
   drvForm.password = ''
-  await loadVehicleOptions()
-  const activeBr = activeBranches.value[0]?.code || 'HN'
-  if (id) {
-    let d = driverRows.value.find(x => x.id === id) || null
-    try {
-      const { status, envelope } = await apiRequest<DriverRowDto>(`/drivers/${encodeURIComponent(id)}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        d = envelope.data
-      }
-    } catch {
-      // use cached row
-    }
-    if (!d) return
-    drvForm.name = d.name
-    drvForm.phone = d.phone
-    drvForm.email = d.email || ''
-    drvForm.branch = d.branch || activeBr
-    drvForm.license = d.license
-    drvForm.defaultVeh = d.defaultVeh || ''
-    drvForm.appLang = d.appLang || 'vi'
-    drvForm.langs = [...(d.langs || ['VI'])]
-  } else {
-    drvForm.name = ''
-    drvForm.phone = ''
-    drvForm.email = ''
-    drvForm.branch = activeBr
-    drvForm.license = 'B2'
-    drvForm.defaultVeh = ''
-    drvForm.appLang = 'vi'
-    drvForm.langs = ['VI']
-  }
   drvModalOpen.value = true
+  drvModalLoading.value = true
+  try {
+    await loadVehicleOptions()
+    const activeBr = activeBranches.value[0]?.code || 'HN'
+    if (id) {
+      let d = driverRows.value.find(x => x.id === id) || null
+      try {
+        const { status, envelope } = await apiRequest<DriverRowDto>(`/drivers/${encodeURIComponent(id)}`)
+        if (status === 200 && envelope.ok && envelope.data) {
+          d = envelope.data
+        }
+      } catch {
+        // use cached row
+      }
+      if (!d) {
+        drvModalOpen.value = false
+        return
+      }
+      drvForm.name = d.name
+      drvForm.phone = d.phone
+      drvForm.email = d.email || ''
+      drvForm.branch = d.branch || activeBr
+      drvForm.license = d.license
+      drvForm.defaultVeh = d.defaultVeh || ''
+      drvForm.appLang = d.appLang || 'vi'
+      drvForm.langs = [...(d.langs || ['VI'])]
+    } else {
+      drvForm.name = ''
+      drvForm.phone = ''
+      drvForm.email = ''
+      drvForm.branch = activeBr
+      drvForm.license = 'B2'
+      drvForm.defaultVeh = ''
+      drvForm.appLang = 'vi'
+      drvForm.langs = ['VI']
+    }
+  } finally {
+    drvModalLoading.value = false
+  }
 }
 
 const savingDrv = ref(false)
@@ -874,6 +932,8 @@ async function deleteDrv(id: string): Promise<void> {
 
 // Leave Modal
 const leaveModalOpen = ref(false)
+const leaveModalLoading = ref(false)
+const savingLeave = ref(false)
 const activeLeaveDriver = ref<DriverRowDto | null>(null)
 const leaveForm = reactive({
   from: '2026-12-08',
@@ -915,21 +975,30 @@ async function fetchDriverDetailForLeave(id: string): Promise<void> {
 async function openLeaveModal(id: string): Promise<void> {
   resetLeaveValidation()
   activeLeaveDriver.value = driverRows.value.find(d => d.id === id) || null
-  await fetchDriverDetailForLeave(id)
-  if (!activeLeaveDriver.value) return
   leaveForm.from = '2026-12-08'
   leaveForm.to = '2026-12-10'
   leaveForm.session = 'all'
   leaveForm.type = 'annual'
   leaveForm.note = ''
   leaveModalOpen.value = true
+  leaveModalLoading.value = true
+  try {
+    await fetchDriverDetailForLeave(id)
+    if (!activeLeaveDriver.value) {
+      leaveModalOpen.value = false
+    }
+  } finally {
+    leaveModalLoading.value = false
+  }
 }
 
 async function addLeave(): Promise<void> {
+  if (savingLeave.value) return
   if (!validateLeaveAll()) return
   const d = activeLeaveDriver.value
   if (!d) return
   const to = leaveForm.to || leaveForm.from
+  savingLeave.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/drivers/${encodeURIComponent(d.id)}/leaves`, {
@@ -953,13 +1022,15 @@ async function addLeave(): Promise<void> {
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
-    savingDrv.value = false
+    savingLeave.value = false
   }
 }
 
 async function deleteLeave(lvId: string): Promise<void> {
+  if (savingLeave.value) return
   const d = activeLeaveDriver.value
   if (!d) return
+  savingLeave.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(
@@ -974,7 +1045,7 @@ async function deleteLeave(lvId: string): Promise<void> {
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
-    savingDrv.value = false
+    savingLeave.value = false
   }
 }
 </script>

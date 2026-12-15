@@ -8,7 +8,8 @@
       </div>
       <div class="spacer" />
       <button type="button" class="btn btn-primary" data-testid="btn_export_csv" @click="exportCsv">
-        {{ bi('📥 Xuất bảng kê CSV', '📥 精算明細CSV出力', '📥 Export CSV') }}
+        <Download class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Xuất bảng kê CSV', '精算明細CSV出力', 'Export CSV') }}</span>
       </button>
     </div>
 
@@ -120,51 +121,69 @@
     </div>
 
     <!-- Modal Edit GPS Km -->
-    <div v-if="editModalOpen" class="nr-modal-backdrop" data-testid="dlg_edit_km" @click.self="editModalOpen = false">
-      <div class="nr-modal !max-w-[460px]">
+    <div v-if="editModalOpen" class="nr-modal-backdrop" data-testid="dlg_edit_km" @click.self="!savingKm && (editModalOpen = false)">
+      <div class="nr-modal nr-modal-md">
         <div class="nr-modal-head">
-          <span>{{ bi('✏️ Điều chỉnh Km phục vụ (GPS)', '✏️ GPS走行距離の調整', '✏️ Adjust Service Distance (GPS)') }}</span>
-          <button type="button" class="btn btn-sm" @click="editModalOpen = false">✕</button>
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon">
+              <Gauge class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Điều chỉnh Km phục vụ (GPS)', 'GPS走行距離の調整', 'Adjust Service Distance (GPS)') }}</div>
+              <div class="nr-modal-sub">{{ editInfoLabel }}</div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingKm" @click="editModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
         </div>
         <div class="nr-modal-body">
-          <div class="muted text-[12.5px]">{{ editInfoLabel }}</div>
-          <div class="field">
-            <label class="req">{{ bi('Km phục vụ thực tế (Đón → Trả)', '実走行距離（乗車→降車）', 'Actual Service Distance (km)') }}</label>
-            <input
-              v-model="editGpsKm"
-              class="input"
-              :class="{ invalid: Boolean(err('gpsKm')) }"
-              type="number"
-              min="0"
-              step="0.1"
-              data-testid="inp_edit_gps_km"
-              @input="touch('gpsKm')"
-              @blur="touch('gpsKm')"
-            >
-            <div v-if="err('gpsKm')" class="field-error">{{ err('gpsKm') }}</div>
-          </div>
-          <div class="field">
-            <label class="req">{{ bi('Lý do điều chỉnh', '調整理由', 'Adjustment Reason') }}</label>
-            <input
-              v-model="editKmNote"
-              class="input"
-              :class="{ invalid: Boolean(err('note')) }"
-              type="text"
-              maxlength="200"
-              data-testid="inp_edit_km_note"
-              :placeholder="bi('VD: Mất sóng GPS đoạn hầm / cao tốc', '例：トンネル内でGPS信号ロスト', 'e.g. Lost GPS signal in tunnel / expressway')"
-              @input="touch('note')"
-              @blur="touch('note')"
-            >
-            <div v-if="err('note')" class="field-error">{{ err('note') }}</div>
-          </div>
+          <NoriFormLoading :submitting="savingKm" :rows="2" single-column>
+            <div class="flex flex-col gap-3.5">
+              <div class="field">
+                <label class="req">{{ bi('Km phục vụ thực tế (Đón → Trả)', '実走行距離（乗車→降車）', 'Actual Service Distance (km)') }}</label>
+                <input
+                  v-model="editGpsKm"
+                  class="input"
+                  :class="{ invalid: Boolean(err('gpsKm')) }"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  :disabled="savingKm"
+                  data-testid="inp_edit_gps_km"
+                  @input="touch('gpsKm')"
+                  @blur="touch('gpsKm')"
+                >
+                <div v-if="err('gpsKm')" class="field-error">{{ err('gpsKm') }}</div>
+              </div>
+              <div class="field">
+                <label class="req">{{ bi('Lý do điều chỉnh', '調整理由', 'Adjustment Reason') }}</label>
+                <input
+                  v-model="editKmNote"
+                  class="input"
+                  :class="{ invalid: Boolean(err('note')) }"
+                  type="text"
+                  maxlength="200"
+                  :disabled="savingKm"
+                  data-testid="inp_edit_km_note"
+                  :placeholder="bi('VD: Mất sóng GPS đoạn hầm / cao tốc', '例：トンネル内でGPS信号ロスト', 'e.g. Lost GPS signal in tunnel / expressway')"
+                  @input="touch('note')"
+                  @blur="touch('note')"
+                >
+                <div v-if="err('note')" class="field-error">{{ err('note') }}</div>
+              </div>
+            </div>
+          </NoriFormLoading>
         </div>
         <div class="nr-modal-foot">
-          <button type="button" class="btn" data-testid="btn_cancel_km" @click="editModalOpen = false">
-            {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+          <button type="button" class="btn nr-btn-cancel" data-testid="btn_cancel_km" :disabled="savingKm" @click="editModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
           </button>
-          <button type="button" class="btn btn-primary" data-testid="btn_save_km" @click="saveEditedKm">
-            {{ bi('💾 Lưu Km điều chỉnh', '💾 調整距離を保存', '💾 Save Adjusted Km') }}
+          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_km" :disabled="savingKm" @click="saveEditedKm">
+            <Loader2 v-if="savingKm" class="w-4 h-4 animate-spin shrink-0" />
+            <Save v-else class="w-4 h-4 shrink-0" />
+            <span>{{ savingKm ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Km điều chỉnh', '調整距離を保存', 'Save Adjusted Km') }}</span>
           </button>
         </div>
       </div>
@@ -174,9 +193,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface MileageRowDto {
@@ -305,10 +326,14 @@ function openEditKm(row: MileageRowDto): void {
   editModalOpen.value = true
 }
 
+const savingKm = ref(false)
+
 async function saveEditedKm(): Promise<void> {
+  if (savingKm.value) return
   if (!validateAll() || !editingLogId.value) return
   const val = Math.round(Number(String(editGpsKm.value).trim()) * 10) / 10
   const reason = editKmNote.value.trim()
+  savingKm.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(
@@ -327,6 +352,8 @@ async function saveEditedKm(): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingKm.value = false
   }
 }
 
@@ -342,6 +369,8 @@ async function settleRow(id: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingKm.value = false
   }
 }
 

@@ -8,11 +8,17 @@
       </div>
       <div class="spacer" />
       <NuxtLink class="btn" data-testid="lnk_back_contracts" :to="backUrl">
-        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+        <ArrowLeft class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
       </NuxtLink>
     </div>
 
-    <div class="card card-pad flex flex-col gap-4">
+    <div class="card card-pad nr-form-card flex flex-col gap-4">
+      <div class="font-extrabold text-[15px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2.5">
+        {{ bi('Thông tin & Điều khoản Hợp đồng Thuê xe', '契約条件・配車設定', 'Rental Contract Terms & Pairing') }}
+      </div>
+
+      <NoriFormLoading :loading="loadingContract" :submitting="savingContract" :rows="5">
       <div class="form-grid">
         <div class="field">
           <label class="req">{{ bi('Loại khách hàng', '顧客種別', 'Customer Type') }}</label>
@@ -244,13 +250,17 @@
           />
         </div>
       </div>
+      </NoriFormLoading>
 
-      <div class="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" :to="backUrl">
-          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+      <div class="nr-form-actions">
+        <NuxtLink class="btn nr-btn-cancel" :to="backUrl">
+          <X class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_contract" @click="saveContract">
-          {{ bi('💾 Lưu Hợp đồng', '💾 契約を保存', '💾 Save Contract') }}
+        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_contract" :disabled="loadingContract || savingContract" @click="saveContract">
+          <Loader2 v-if="savingContract" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingContract ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Hợp đồng', '契約を保存', 'Save Contract') }}</span>
         </button>
       </div>
     </div>
@@ -260,10 +270,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { CustomerType, RentalModel } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 interface ProfileOptionDto {
   id: string
@@ -426,7 +438,11 @@ function onProfileChange(): void {
   autoFillTitle()
 }
 
+const loadingContract = ref(false)
+const savingContract = ref(false)
+
 async function initForm(): Promise<void> {
+  loadingContract.value = true
   try {
     const { status, envelope } = await apiRequest<{
       profiles: ProfileOptionDto[]
@@ -473,6 +489,8 @@ async function initForm(): Promise<void> {
     onProfileChange()
   } catch {
     // handled by apiRequest
+  } finally {
+    loadingContract.value = false
   }
 }
 
@@ -529,6 +547,7 @@ const { touch, err, validateAll } = useFormValidation<ContractField>(() => {
 })
 
 async function saveContract(): Promise<void> {
+  if (savingContract.value || loadingContract.value) return
   if (!validateAll()) return
   const p = selectedProfileObj.value
   if (!p) return
@@ -538,6 +557,7 @@ async function saveContract(): Promise<void> {
     : null
   const pairedVehId = pairedDrvObj ? pairedDrvObj.defaultVeh : ''
 
+  savingContract.value = true
   try {
     markLocalSyncActivity()
     const path = editId.value ? `/contracts/${encodeURIComponent(editId.value)}` : '/contracts'
@@ -574,6 +594,8 @@ async function saveContract(): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingContract.value = false
   }
 }
 </script>

@@ -8,16 +8,18 @@
       </div>
       <div class="spacer" />
       <NuxtLink class="btn" data-testid="lnk_back_admin_users" to="/admin-accounts">
-        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+        <ArrowLeft class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
       </NuxtLink>
     </div>
 
-    <div class="card card-pad flex flex-col gap-4">
-      <div class="font-extrabold text-[14.5px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2">
-        {{ bi('Thông tin tài khoản', 'アカウント情報', 'Account Details') }}
+    <div class="card card-pad nr-form-card flex flex-col gap-4">
+      <div class="font-extrabold text-[15px] text-[#1E3A8A] border-b border-[var(--nr-border)] pb-2.5">
+        {{ bi('Thông tin tài khoản Quản trị & Điều phối', '管理者アカウント情報', 'Admin Account Details') }}
       </div>
 
-      <div class="form-grid">
+      <NoriFormLoading :loading="loadingAdminUser" :submitting="savingAdminUser" :rows="3">
+        <div class="form-grid">
         <div class="field">
           <label class="req">{{ bi('Mã đăng nhập ID', 'ログインID', 'Login ID') }}</label>
           <input
@@ -86,13 +88,17 @@
           >
         </div>
       </div>
+      </NoriFormLoading>
 
-      <div class="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-[var(--nr-border)]">
-        <NuxtLink class="btn btn-lg flex-1 sm:flex-initial" data-testid="btn_cancel_admin_user" to="/admin-accounts">
-          {{ bi('Hủy', 'キャンセル', 'Cancel') }}
+      <div class="nr-form-actions">
+        <NuxtLink class="btn nr-btn-cancel" data-testid="btn_cancel_admin_user" to="/admin-accounts">
+          <X class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
         </NuxtLink>
-        <button type="button" class="btn btn-primary btn-lg flex-1 sm:flex-initial" data-testid="btn_save_admin_user" :disabled="savingAdminUser" @click="saveAdminUser">
-          {{ savingAdminUser ? '⏳ ...' : bi('💾 Lưu tài khoản', '💾 アカウントを保存', '💾 Save Account') }}
+        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_admin_user" :disabled="loadingAdminUser || savingAdminUser" @click="saveAdminUser">
+          <Loader2 v-if="savingAdminUser" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingAdminUser ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu tài khoản', 'アカウントを保存', 'Save Account') }}</span>
         </button>
       </div>
     </div>
@@ -102,9 +108,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 interface LoadedAdminDto {
   id: string
@@ -178,8 +186,11 @@ function onAdminUniqueInput(f: AdminField): void {
   )
 }
 
+const loadingAdminUser = ref(false)
+
 async function loadExistingAdmin(): Promise<void> {
   if (!curUserId.value) return
+  loadingAdminUser.value = true
   try {
     const { status, envelope } = await apiRequest<LoadedAdminDto>(
       `/accounts/admins/${encodeURIComponent(curUserId.value)}`
@@ -194,6 +205,8 @@ async function loadExistingAdmin(): Promise<void> {
     }
   } catch {
     // handled by apiRequest
+  } finally {
+    loadingAdminUser.value = false
   }
 }
 

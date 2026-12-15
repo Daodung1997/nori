@@ -8,7 +8,8 @@
       </div>
       <div class="spacer" />
       <NuxtLink class="btn" data-testid="btn_back_prev" :to="backHref">
-        {{ bi('← Quay lại', '← 戻る', '← Back') }}
+        <ArrowLeft class="w-4 h-4 shrink-0" />
+        <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
       </NuxtLink>
     </div>
 
@@ -39,13 +40,14 @@
       </div>
     </div>
 
-    <div class="card card-pad flex flex-col gap-3.5">
+    <div class="card card-pad nr-form-card flex flex-col gap-3.5">
       <div class="font-bold text-[15px] text-[#1E3A8A]">
-        {{ bi('🔐 Đổi mật khẩu', '🔐 パスワード変更', '🔐 Change Password') }}
+        {{ bi('🔐 Đổi mật khẩu & Email bảo mật', '🔐 パスワード・登録メール変更', '🔐 Change Password & Security Email') }}
       </div>
+      <NoriFormLoading :loading="loadingMe" :submitting="savingSettings" :rows="2">
       <div class="field">
         <label class="req">{{ bi('Email nhận mã xác thực', '登録メールアドレス', 'Registered Email') }}</label>
-        <div class="flex flex-col sm:flex-row gap-2">
+        <div class="flex flex-col sm:flex-row gap-2.5">
           <input
             v-model="accountEmail"
             class="input flex-1"
@@ -59,12 +61,14 @@
           >
           <button
             type="button"
-            class="btn btn-teal w-full sm:w-auto"
+            class="btn btn-teal nr-btn-secondary w-full sm:w-auto"
             data-testid="btn_send_pw_otp"
-            :disabled="sendingOtp"
+            :disabled="sendingOtp || savingSettings"
             @click="sendOtp"
           >
-            {{ sendingOtp ? bi('⏳ Đang gửi...', '⏳ 送信中...', '⏳ Sending...') : bi('📧 Gửi mã xác thực', '📧 認証コードを送信', '📧 Send Code') }}
+            <Loader2 v-if="sendingOtp" class="w-4 h-4 animate-spin shrink-0" />
+            <Mail v-else class="w-4 h-4 shrink-0" />
+            <span>{{ sendingOtp ? bi('Đang gửi...', '送信中...', 'Sending...') : bi('Gửi mã xác thực', '認証コードを送信', 'Send Code') }}</span>
           </button>
         </div>
         <div v-if="err('accountEmail')" class="field-error">{{ err('accountEmail') }}</div>
@@ -106,10 +110,17 @@
           <div v-if="err('newPassword')" class="field-error">{{ err('newPassword') }}</div>
         </div>
       </div>
+      </NoriFormLoading>
 
-      <div class="flex justify-end gap-2.5 pt-1.5 border-t border-[#EEF2F6]">
-        <button type="button" class="btn btn-primary btn-lg w-full sm:w-auto" data-testid="btn_save_settings" @click="saveSettings">
-          {{ bi('💾 Lưu thay đổi', '💾 変更を保存', '💾 Save Changes') }}
+      <div class="nr-form-actions">
+        <NuxtLink class="btn nr-btn-cancel" :to="backHref">
+          <X class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
+        </NuxtLink>
+        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_settings" :disabled="loadingMe || savingSettings" @click="saveSettings">
+          <Loader2 v-if="savingSettings" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingSettings ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thay đổi', '変更を保存', 'Save Changes') }}</span>
         </button>
       </div>
     </div>
@@ -119,10 +130,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { ArrowLeft, Loader2, Mail, Save, X } from 'lucide-vue-next'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
+import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 const route = useRoute()
 const {
@@ -145,6 +158,8 @@ const otpCode = ref('')
 const newPassword = ref('')
 const otpHintText = ref('')
 const sendingOtp = ref(false)
+const loadingMe = ref(false)
+const savingSettings = ref(false)
 
 const currentAdminName = computed(() => authAccount.value?.full_name || 'Admin NORI')
 const currentAdminCode = computed(() => authAccount.value?.login_id || 'ADMIN-01')
@@ -185,8 +200,13 @@ const backHref = computed(() => {
 })
 
 onMounted(async () => {
-  const me = await fetchMeApi()
-  accountEmail.value = me?.email || authAccount.value?.email || ''
+  loadingMe.value = true
+  try {
+    const me = await fetchMeApi()
+    accountEmail.value = me?.email || authAccount.value?.email || ''
+  } finally {
+    loadingMe.value = false
+  }
 })
 
 function onLangChange(e: Event): void {
@@ -217,35 +237,40 @@ async function sendOtp(): Promise<void> {
 }
 
 async function saveSettings(): Promise<void> {
+  if (savingSettings.value) return
   if (!validateAll()) return
   const email = accountEmail.value.trim()
-
-  const setRes = await updateSettingsApi({
-    email,
-    ui_lang: lang.value
-  })
-  if (!setRes.ok) {
-    toast(setRes.errorMsg || 'MSG-WEB-E06', 'Error')
-    return
-  }
-
-  if (newPassword.value) {
-    const res = await resetPasswordApi({
+  savingSettings.value = true
+  try {
+    const setRes = await updateSettingsApi({
       email,
-      otpCode: otpCode.value.trim(),
-      newPassword: newPassword.value,
-      confirmPassword: newPassword.value,
-      purpose: 'CHANGE_PW'
+      ui_lang: lang.value
     })
-    if (!res.ok) {
-      toast(res.errorMsg || 'MSG-AUTH-E04', 'Error')
+    if (!setRes.ok) {
+      toast(setRes.errorMsg || 'MSG-WEB-E06', 'Error')
       return
     }
-  }
 
-  newPassword.value = ''
-  otpCode.value = ''
-  resetValidation()
-  toast('MSG-COM-S01', 'Success')
+    if (newPassword.value) {
+      const res = await resetPasswordApi({
+        email,
+        otpCode: otpCode.value.trim(),
+        newPassword: newPassword.value,
+        confirmPassword: newPassword.value,
+        purpose: 'CHANGE_PW'
+      })
+      if (!res.ok) {
+        toast(res.errorMsg || 'MSG-AUTH-E04', 'Error')
+        return
+      }
+    }
+
+    newPassword.value = ''
+    otpCode.value = ''
+    resetValidation()
+    toast('MSG-COM-S01', 'Success')
+  } finally {
+    savingSettings.value = false
+  }
 }
 </script>
