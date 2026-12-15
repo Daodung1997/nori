@@ -562,6 +562,12 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                 "bookingId": r.get::<Option<String>, _>("booking_id"),
                 "customerAccountId": r.get::<Option<String>, _>("customer_account_id"),
                 "driverId": r.get::<Option<String>, _>("driver_id"),
+                "customerLabel": clbl,
+                "driverLabel": dlbl,
+                "plateNoLabel": r.get::<String, _>("plate_no_label"),
+                "unreadAdmin": r.get::<i64, _>("unread_admin"),
+                "unreadDrv": r.get::<i64, _>("unread_drv"),
+                "unreadCus": r.get::<i64, _>("unread_cus"),
                 "bookingNo": bno,
                 "title_vi": tvi,
                 "title_ja": tja,
@@ -573,50 +579,60 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
-    let cm_rows = crate::db::query("SELECT * FROM chat_messages ORDER BY created_at ASC, id ASC")
-        .fetch_all(&state.db)
-        .await?;
+    let cm_rows = crate::db::query(
+        "SELECT m.*,
+                t_vi.translated_text AS tr_vi,
+                t_ja.translated_text AS tr_ja,
+                t_en.translated_text AS tr_en
+         FROM chat_messages m
+         LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
+         LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
+         LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
+         ORDER BY m.created_at ASC, m.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
     let mut chat_messages = Vec::new();
     for r in cm_rows {
         let mid: String = r.get("id");
         let olang: String = r.get("orig_lang");
         let otext: String = r.get("orig_text");
         let created_at: String = r.get("created_at");
-        let hhmm = if created_at.len() >= 16 && created_at.contains('T') {
+        let hhmm = if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&created_at) {
+            (dt.with_timezone(&chrono::Utc) + chrono::Duration::hours(7))
+                .format("%H:%M")
+                .to_string()
+        } else if created_at.len() >= 16 && created_at.contains('T') {
             created_at[11..16].to_string()
         } else {
             created_at.clone()
         };
 
-        let tr_rows = crate::db::query(
-            "SELECT lang, translated_text FROM chat_message_translations WHERE message_id = ?",
-        )
-        .bind(&mid)
-        .fetch_all(&state.db)
-        .await?;
-        let mut tmap: HashMap<String, String> = HashMap::new();
-        tmap.insert(olang.clone(), otext.clone());
-        for tr in tr_rows {
-            tmap.insert(tr.get("lang"), tr.get("translated_text"));
-        }
+        let tr_vi: Option<String> = r.get("tr_vi");
+        let tr_ja: Option<String> = r.get("tr_ja");
+        let tr_en: Option<String> = r.get("tr_en");
 
-        let vi = tmap
-            .get("vi")
-            .cloned()
-            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"));
-        let ja = tmap
-            .get("ja")
-            .cloned()
-            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"));
-        let en = tmap
-            .get("en")
-            .cloned()
-            .unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"));
+        let vi = if olang == "vi" {
+            otext.clone()
+        } else {
+            tr_vi.unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
+        };
+        let ja = if olang == "ja" {
+            otext.clone()
+        } else {
+            tr_ja.unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
+        };
+        let en = if olang == "en" {
+            otext.clone()
+        } else {
+            tr_en.unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"))
+        };
 
         chat_messages.push(json!({
             "id": mid,
             "roomId": r.get::<String, _>("room_id"),
             "sender": r.get::<String, _>("sender_role").to_lowercase(),
+            "senderName": r.get::<String, _>("sender_name"),
             "origLang": olang,
             "time": hhmm,
             "vi": vi,

@@ -35,6 +35,7 @@ class NoriCustomerBottomNav extends StatelessWidget {
         id: CustomerScreenId.scrCus009,
         emoji: '💬',
         label: bi(lang, 'Chat dịch', '翻訳チャット', 'Chat'),
+        badgeCount: store.unreadChatMessagesCount,
       ),
       _BottomTabSpec(
         id: CustomerScreenId.scrCus008,

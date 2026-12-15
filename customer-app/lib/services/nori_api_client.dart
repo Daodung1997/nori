@@ -448,12 +448,12 @@ class NoriCustomerApiClient {
     );
   }
 
-  Future<bool> sendChatMessageRemote({
+  Future<Map<String, dynamic>?> sendChatMessageRemote({
     required String roomId,
     required String text,
     required String origLang,
   }) async {
-    if (authToken == null) return false;
+    if (authToken == null) return null;
     markLocalMutation();
     final res = await requestJson(
       '/chat/rooms/${Uri.encodeComponent(roomId)}/messages',
@@ -463,7 +463,18 @@ class NoriCustomerApiClient {
         'orig_lang': origLang,
       },
     );
-    return res.ok;
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
+  Future<void> markChatRoomReadRemote(String roomId) async {
+    if (authToken == null || roomId.isEmpty) return;
+    await requestJson(
+      '/chat/rooms/${Uri.encodeComponent(roomId)}/read',
+      method: 'POST',
+    );
   }
 
   Future<bool> requestCustomerBookingRemote({
@@ -596,6 +607,7 @@ class NoriCustomerApiClient {
     void Function() onExternalChange, {
     bool forceReconnect = false,
     void Function(Map<String, dynamic> payload)? onAppNotification,
+    void Function(Map<String, dynamic> payload)? onChatMessage,
   }) {
     if (isTestEnv || _disposed) return;
     if (forceReconnect) {
@@ -626,8 +638,17 @@ class NoriCustomerApiClient {
               onExternalChange();
               return;
             }
+            if (evtName == 'ChatMessage' &&
+                parsed['payload'] is Map &&
+                onChatMessage != null) {
+              onChatMessage(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              return;
+            }
             if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
-                evtName != 'DatabaseReset') {
+                evtName != 'DatabaseReset' &&
+                evtName != 'ChatMessage') {
               return;
             }
             onExternalChange();
@@ -639,6 +660,7 @@ class NoriCustomerApiClient {
         _scheduleReconnect(
           onExternalChange,
           onAppNotification: onAppNotification,
+          onChatMessage: onChatMessage,
         );
       },
     ).then((sub) {
@@ -653,6 +675,7 @@ class NoriCustomerApiClient {
       _scheduleReconnect(
         onExternalChange,
         onAppNotification: onAppNotification,
+        onChatMessage: onChatMessage,
       );
     });
   }
@@ -660,6 +683,7 @@ class NoriCustomerApiClient {
   void _scheduleReconnect(
     void Function() onExternalChange, {
     void Function(Map<String, dynamic> payload)? onAppNotification,
+    void Function(Map<String, dynamic> payload)? onChatMessage,
   }) {
     if (isTestEnv || _disposed) return;
     _reconnectTimer?.cancel();
@@ -668,6 +692,7 @@ class NoriCustomerApiClient {
         connectRealtimeWs(
           onExternalChange,
           onAppNotification: onAppNotification,
+          onChatMessage: onChatMessage,
         );
       }
     });

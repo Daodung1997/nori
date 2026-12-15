@@ -113,23 +113,33 @@ pub async fn ensure_viewport_translations(
         _ => "vi",
     };
 
-    for (mid, orig_lang, orig_text) in messages {
-        let existing = crate::db::query(
-            "SELECT lang, translated_text FROM chat_message_translations WHERE message_id = ?",
-        )
-        .bind(mid)
-        .fetch_all(pool)
-        .await?;
+    let mids: Vec<String> = messages.iter().map(|(mid, _, _)| mid.clone()).collect();
+    let existing_rows = sqlx::query(
+        "SELECT message_id, lang, translated_text FROM chat_message_translations WHERE message_id = ANY($1)",
+    )
+    .bind(&mids)
+    .fetch_all(pool)
+    .await?;
 
+    for (mid, orig_lang, orig_text) in messages {
         let mut map = HashMap::new();
         map.insert(orig_lang.clone(), orig_text.clone());
-        for row in existing {
-            let l: String = row.get("lang");
-            let txt: String = row.get("translated_text");
+        result.insert(mid.clone(), map);
+    }
+    for row in existing_rows {
+        let mid: String = row.get("message_id");
+        let l: String = row.get("lang");
+        let txt: String = row.get("translated_text");
+        if let Some(map) = result.get_mut(&mid) {
             map.insert(l, txt);
         }
+    }
 
-        if !map.contains_key(t_lang) {
+    for (mid, orig_lang, orig_text) in messages {
+        let needs_insert = result
+            .get(mid)
+            .is_none_or(|m| !m.contains_key(t_lang));
+        if needs_insert {
             let translated = translator.translate(orig_text, orig_lang, t_lang);
             crate::db::query(
                 "INSERT INTO chat_message_translations (message_id, lang, translated_text)
@@ -141,10 +151,10 @@ pub async fn ensure_viewport_translations(
             .bind(&translated)
             .execute(pool)
             .await?;
-            map.insert(t_lang.to_string(), translated);
+            if let Some(map) = result.get_mut(mid) {
+                map.insert(t_lang.to_string(), translated);
+            }
         }
-
-        result.insert(mid.clone(), map);
     }
 
     Ok(result)

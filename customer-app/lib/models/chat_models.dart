@@ -11,6 +11,10 @@ class ChatRoom {
     required this.subVi,
     required this.subJa,
     required this.subEn,
+    this.bookingId = '',
+    this.customerAccountId = '',
+    this.driverLabel = '',
+    this.unreadCus = 0,
   });
 
   final String id;
@@ -22,6 +26,10 @@ class ChatRoom {
   final String subVi;
   final String subJa;
   final String subEn;
+  final String bookingId;
+  final String customerAccountId;
+  final String driverLabel;
+  final int unreadCus;
 
   String titleFor(AppLang lang) => bi(lang, titleVi, titleJa, titleEn);
   String subFor(AppLang lang) => bi(lang, subVi, subJa, subEn);
@@ -37,6 +45,12 @@ class ChatRoom {
       subVi: (json['sub_vi'] ?? '').toString(),
       subJa: (json['sub_ja'] ?? '').toString(),
       subEn: (json['sub_en'] ?? '').toString(),
+      bookingId: (json['bookingId'] ?? json['booking_id'] ?? '').toString(),
+      customerAccountId: (json['customerAccountId'] ?? json['customer_account_id'] ?? '').toString(),
+      driverLabel: (json['driverLabel'] ?? json['driver_label'] ?? '').toString(),
+      unreadCus: (json['unreadCus'] as num?)?.toInt() ??
+          (json['unread_count'] as num?)?.toInt() ??
+          0,
     );
   }
 
@@ -63,6 +77,7 @@ class ChatMessage {
     required this.vi,
     required this.ja,
     required this.en,
+    this.senderName = '',
   });
 
   final String id;
@@ -73,6 +88,7 @@ class ChatMessage {
   final String vi;
   final String ja;
   final String en;
+  final String senderName;
 
   String textFor(AppLang lang) => bi(lang, vi, ja, en);
 
@@ -90,13 +106,47 @@ class ChatMessage {
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     return ChatMessage(
       id: (json['id'] ?? '').toString(),
-      roomId: (json['roomId'] ?? 'ROOM-TRIP-101').toString(),
-      sender: (json['sender'] ?? 'cus').toString(),
-      origLang: (json['origLang'] ?? 'vi').toString(),
+      roomId: (json['roomId'] ?? json['room_id'] ?? 'ROOM-TRIP-101').toString(),
+      sender: (json['sender'] ?? json['sender_role'] ?? 'cus')
+          .toString()
+          .toLowerCase(),
+      senderName: (json['senderName'] ?? json['sender_name'] ?? '').toString(),
+      origLang: (json['origLang'] ?? json['orig_lang'] ?? 'vi').toString(),
       time: (json['time'] ?? '').toString(),
       vi: (json['vi'] ?? '').toString(),
       ja: (json['ja'] ?? '').toString(),
       en: (json['en'] ?? json['vi'] ?? '').toString(),
+    );
+  }
+
+  factory ChatMessage.fromWsPayload(Map<String, dynamic> payload) {
+    final tr = payload['translations'] is Map
+        ? Map<String, dynamic>.from(payload['translations'] as Map)
+        : <String, dynamic>{};
+    final origText = (payload['orig_text'] ?? '').toString();
+    final origLang = (payload['orig_lang'] ?? 'vi').toString().toLowerCase();
+    final rawCreated = (payload['created_at'] ?? '').toString();
+    var hhmm = (payload['time'] ?? '').toString();
+    if (hhmm.isEmpty && rawCreated.isNotEmpty) {
+      final dt = DateTime.tryParse(rawCreated);
+      if (dt != null) {
+        final vn = dt.toUtc().add(const Duration(hours: 7));
+        hhmm =
+            '${vn.hour.toString().padLeft(2, '0')}:${vn.minute.toString().padLeft(2, '0')}';
+      } else if (rawCreated.length >= 16 && rawCreated.contains('T')) {
+        hhmm = rawCreated.substring(11, 16);
+      }
+    }
+    return ChatMessage(
+      id: (payload['message_id'] ?? payload['id'] ?? '').toString(),
+      roomId: (payload['room_id'] ?? '').toString(),
+      sender: (payload['sender_role'] ?? 'cus').toString().toLowerCase(),
+      senderName: (payload['sender_name'] ?? '').toString(),
+      origLang: origLang,
+      time: hhmm,
+      vi: (tr['vi'] ?? origText).toString(),
+      ja: (tr['ja'] ?? origText).toString(),
+      en: (tr['en'] ?? origText).toString(),
     );
   }
 

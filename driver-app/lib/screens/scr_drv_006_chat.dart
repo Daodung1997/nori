@@ -20,6 +20,8 @@ class ScrDrv006Chat extends StatefulWidget {
 class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  int _lastMsgCount = -1;
+  String _lastRoomId = '';
 
   DriverStore get _store => widget.store;
 
@@ -106,8 +108,13 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
   String _passengerNameForRoom(String roomId) {
     if (roomId == 'ROOM-TRIP-105') return 'Mr. Arino';
     if (roomId == 'ROOM-TRIP-101') return 'Tanaka Kenji';
+    for (final r in _store.chatRooms) {
+      if (r.id == roomId && r.customerLabel.isNotEmpty) {
+        return r.customerLabel;
+      }
+    }
     for (final b in _store.bookings) {
-      if (DriverStore.roomIdForBooking(b.id) == roomId) {
+      if (_store.resolveRoomIdForBooking(b.id) == roomId) {
         return b.passenger;
       }
     }
@@ -139,13 +146,24 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
         .where((b) => !b.isWalkIn)
         .toList();
     final selectedTrip = chatTrips.firstWhere(
-      (t) => DriverStore.roomIdForBooking(t.id) == activeRoomId,
+      (t) => _store.resolveRoomIdForBooking(t.id) == activeRoomId,
       orElse: () =>
           chatTrips.isNotEmpty ? chatTrips.first : _store.activeBooking,
     );
-    final selectedTripRoomId = DriverStore.roomIdForBooking(selectedTrip.id);
+    final selectedTripRoomId = _store.resolveRoomIdForBooking(selectedTrip.id);
     final effectiveRoomId = isAdminRoom ? adminRoomId : selectedTripRoomId;
     final messages = _store.messagesForRoom(effectiveRoomId);
+
+    if (_lastRoomId != effectiveRoomId || _lastMsgCount != messages.length) {
+      _lastRoomId = effectiveRoomId;
+      _lastMsgCount = messages.length;
+      if (_store.unreadCountForRoom(effectiveRoomId) > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _store.markChatRoomRead(effectiveRoomId);
+        });
+      }
+      _scrollToBottom();
+    }
     final quickChips = _quickReplies(isAdminRoom, lang);
     final passengerName = !isAdminRoom && chatTrips.isNotEmpty
         ? selectedTrip.passenger
@@ -198,7 +216,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                           onTap: () {
                             if (isAdminRoom) {
                               final fallbackRoom = chatTrips.isNotEmpty
-                                  ? DriverStore.roomIdForBooking(
+                                  ? _store.resolveRoomIdForBooking(
                                       chatTrips.first.id,
                                     )
                                   : 'ROOM-TRIP-101';
@@ -261,7 +279,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                               if (bkId != null) {
                                 _store.selectBooking(bkId);
                                 _store.selectChatRoom(
-                                  DriverStore.roomIdForBooking(bkId),
+                                  _store.resolveRoomIdForBooking(bkId),
                                 );
                                 _scrollToBottom();
                               }
@@ -521,7 +539,7 @@ class _ChatBubbleRow extends StatelessWidget {
           )
         : (isAdmin
             ? store.bi('🛡️ Admin NORI', '🛡️ 管理者 NORI', '🛡️ NORI Admin')
-            : '👤 $passengerName');
+            : '👤 ${message.senderName.isNotEmpty ? message.senderName : passengerName}');
 
     final trSuffix = showTranslatedMeta
         ? store.bi(

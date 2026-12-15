@@ -37,6 +37,13 @@ export interface NoriWsEvent {
   payload?: Record<string, unknown>
   collection?: string
   room_id?: string
+  message_id?: string
+  sender_role?: string
+  sender_name?: string
+  orig_lang?: string
+  orig_text?: string
+  translations?: Record<string, string>
+  created_at?: string
   message?: Record<string, unknown>
   notif_type?: string
   title_vi?: string

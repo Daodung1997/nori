@@ -55,7 +55,15 @@
               <span v-if="normRoomType(r.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Nhóm chuyến đi', '運行グループ', 'Trip Group') }}</span>
               <span v-else-if="normRoomType(r.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Khách hàng', '顧客', 'Customer') }}</span>
               <span v-else class="badge teal">🚘 {{ bi('Tài xế', '運転手', 'Driver') }}</span>
-              <span class="muted text-[11px]">{{ r.last_message_time || '' }}</span>
+              <div class="flex items-center gap-1.5">
+                <span class="muted text-[11px]">{{ r.last_message_time || '' }}</span>
+                <span
+                  v-if="(r.unread_count || 0) > 0 && r.id !== activeRoom?.id"
+                  class="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10.5px] font-extrabold leading-tight"
+                >
+                  {{ r.unread_count }}
+                </span>
+              </div>
             </div>
             <div class="font-bold text-[13px] text-[#0F172A]">{{ tri(r, 'title') || r.perspective_title }}</div>
             <div class="muted text-[11.5px] truncate">{{ lastMessageText(r) }}</div>
@@ -151,7 +159,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
@@ -159,6 +168,7 @@ import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 interface ChatRoomDto {
   id: string
   room_type: string
+  booking_id?: string | null
   booking_no: string
   perspective_title: string
   title_vi: string
@@ -169,6 +179,7 @@ interface ChatRoomDto {
   sub_en: string
   customer_label: string
   driver_label: string
+  unread_count?: number
   last_message_vi: string
   last_message_ja: string
   last_message_en: string
@@ -188,6 +199,7 @@ interface ChatMessageDto {
   time: string
 }
 
+const route = useRoute()
 const { lang, bi, tri, msgText, toast } = useNori()
 
 const rooms = ref<ChatRoomDto[]>([])
@@ -202,6 +214,21 @@ const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+let chatPollTimer: ReturnType<typeof setInterval> | null = null
+
+function formatNowVnHhMm(isoTs?: string): string {
+  try {
+    const dt = isoTs ? new Date(isoTs) : new Date()
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(dt)
+  } catch {
+    return ''
+  }
+}
 
 const QUICK_ADMIN = {
   vi: [
@@ -300,8 +327,22 @@ async function loadRooms(reloadActiveMsgs = true): Promise<void> {
     if (status === 200 && envelope.ok && envelope.data) {
       rooms.value = envelope.data.items
       roomsTotal.value = envelope.data.total
+      const qRoom = String(route.query.room_id || '').trim()
+      const qBooking = String(route.query.booking_id || '').trim()
+      if (!curRoomId.value && (qRoom || qBooking)) {
+        const hit = rooms.value.find(
+          r => (qRoom && r.id === qRoom) || (qBooking && r.booking_id === qBooking)
+        )
+        if (hit) curRoomId.value = hit.id
+      }
       if (!rooms.value.some(r => r.id === curRoomId.value)) {
         curRoomId.value = rooms.value[0]?.id || ''
+      }
+      if (curRoomId.value) {
+        const activeIdx = rooms.value.findIndex(r => r.id === curRoomId.value)
+        if (activeIdx >= 0 && rooms.value[activeIdx]) {
+          rooms.value[activeIdx] = { ...rooms.value[activeIdx], unread_count: 0 }
+        }
       }
       if (reloadActiveMsgs && curRoomId.value) {
         await loadRoomMessages(curRoomId.value)
@@ -327,6 +368,10 @@ function onSearchInput(): void {
 function selectRoom(roomId: string): void {
   curRoomId.value = roomId
   mobileShowThread.value = true
+  const idx = rooms.value.findIndex(r => r.id === roomId)
+  if (idx >= 0 && rooms.value[idx]) {
+    rooms.value[idx] = { ...rooms.value[idx], unread_count: 0 }
+  }
   void loadRoomMessages(roomId)
 }
 
@@ -338,9 +383,46 @@ watch(lang, () => {
 
 onMounted(() => {
   void loadRooms(true)
+  chatPollTimer = setInterval(() => {
+    void loadRooms(false)
+    if (activeRoom.value) {
+      void loadRoomMessages(activeRoom.value.id)
+    }
+  }, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+  if (chatPollTimer) clearInterval(chatPollTimer)
 })
 
 onNoriRealtime(['chat', 'bookings'], (evt) => {
+  if (evt.event === 'ChatMessage' && evt.message_id && evt.room_id) {
+    if (activeRoom.value && evt.room_id === activeRoom.value.id) {
+      if (!activeMessages.value.some(m => m.id === evt.message_id)) {
+        const trMap = evt.translations || {}
+        const origText = String(evt.orig_text || '')
+        const origLang = String(evt.orig_lang || 'vi')
+        const isOwn = evt.sender_role === 'ADMIN'
+        activeMessages.value.push({
+          id: evt.message_id,
+          room_id: evt.room_id,
+          sender_role: String(evt.sender_role || 'CUS'),
+          sender_name: String(evt.sender_name || ''),
+          is_own_message: isOwn,
+          orig_lang: origLang,
+          orig_text: origText,
+          display_text: isOwn ? origText : (trMap[lang.value] || origText),
+          translations: trMap,
+          time: formatNowVnHhMm(evt.created_at)
+        })
+        void scrollToBottom()
+      }
+      void apiRequest(`/chat/rooms/${encodeURIComponent(evt.room_id)}/read`, { method: 'POST' }).catch(() => {})
+      void loadRooms(false)
+      return
+    }
+  }
   void loadRooms(false)
   if (activeRoom.value && (!evt.room_id || evt.room_id === activeRoom.value.id)) {
     void loadRoomMessages(activeRoom.value.id)

@@ -98,6 +98,9 @@ class CustomerStore extends ChangeNotifier {
   Map<String, Booking> _prevRemoteBookings = <String, Booking>{};
   final Set<String> _alertedNotifKeys = <String>{};
   final Set<String> _locallyReadNotifIds = <String>{};
+  final Set<String> _seenChatMsgIds = <String>{};
+  final Map<String, int> _localUnreadChatByRoom = <String, int>{};
+  bool _chatSupportTabSelected = false;
 
   static String resolveLiveTodayIso() {
     if (NoriCustomerApiClient.isTestEnv) {
@@ -138,6 +141,9 @@ class CustomerStore extends ChangeNotifier {
   int get unreadNotificationsCount =>
       _appNotifications.where((n) => !n.isRead).length;
   AppNotificationItem? get activePushBanner => _activePushBanner;
+  bool get chatSupportTabSelected => _chatSupportTabSelected;
+  int get unreadChatMessagesCount =>
+      _localUnreadChatByRoom.values.fold<int>(0, (sum, c) => sum + c);
 
   UserProfile get currentUser => _currentUser;
   String get activeHomeBookingId => _activeHomeBookingId;
@@ -201,6 +207,27 @@ class CustomerStore extends ChangeNotifier {
     markNotificationRead(item.id);
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
+    if (item.kind == 'CHAT_MESSAGE') {
+      final targetRoom = item.bookingNo; // stores roomId for CHAT_MESSAGE banners
+      if (targetRoom.startsWith('ROOM-CUS-ADMIN')) {
+        _chatSupportTabSelected = true;
+      } else {
+        _chatSupportTabSelected = false;
+        if (item.bookingId.isNotEmpty &&
+            _bookings.any((b) => b.id == item.bookingId)) {
+          _activeHomeBookingId = item.bookingId;
+          _gpsPosStep = 0;
+        }
+      }
+      if (targetRoom.isNotEmpty) {
+        markChatRoomRead(targetRoom);
+      }
+      if (!_currentScreen.isAuth) {
+        _currentScreen = CustomerScreenId.scrCus009;
+      }
+      notifyListeners();
+      return;
+    }
     if (item.bookingId.isNotEmpty &&
         _bookings.any((b) => b.id == item.bookingId)) {
       _activeHomeBookingId = item.bookingId;
@@ -262,6 +289,7 @@ class CustomerStore extends ChangeNotifier {
         final item = AppNotificationItem.fromJson(payload);
         _triggerLiveBanner(item, autoSelectBooking: true);
       },
+      onChatMessage: _handleIncomingWsChatMessage,
     );
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
@@ -270,6 +298,82 @@ class CustomerStore extends ChangeNotifier {
         unawaited(refreshFromRemote(detectDiffs: true));
       }
     });
+  }
+
+  void _handleIncomingWsChatMessage(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final msg = ChatMessage.fromWsPayload(payload);
+    if (msg.id.isEmpty || msg.roomId.isEmpty) return;
+
+    final alreadyHad = _chatMessages.any((m) => m.id == msg.id);
+    if (!alreadyHad) {
+      // Remove any matching optimistic CM- bubble if this echo is our own message
+      if (msg.sender == 'cus') {
+        final optIdx = _chatMessages.lastIndexWhere(
+          (m) =>
+              m.id.startsWith('CM-') &&
+              m.roomId == msg.roomId &&
+              m.sender == 'cus' &&
+              m.originalText == msg.originalText,
+        );
+        if (optIdx >= 0) {
+          _chatMessages[optIdx] = msg;
+        } else {
+          _chatMessages.add(msg);
+        }
+      } else {
+        _chatMessages.add(msg);
+      }
+    }
+    _seenChatMsgIds.add(msg.id);
+
+    if (msg.sender != 'cus' && !alreadyHad) {
+      final viewingRoom = _currentScreen == CustomerScreenId.scrCus009
+          ? (_chatSupportTabSelected
+              ? activeSupportChatRoomId
+              : activeTripChatRoomId)
+          : '';
+      if (viewingRoom == msg.roomId) {
+        markChatRoomRead(msg.roomId, notify: false);
+      } else {
+        _localUnreadChatByRoom[msg.roomId] =
+            (_localUnreadChatByRoom[msg.roomId] ?? 0) + 1;
+        ChatRoom? hitRoom;
+        for (final r in _chatRooms) {
+          if (r.id == msg.roomId) {
+            hitRoom = r;
+            break;
+          }
+        }
+        final whoVi = msg.sender == 'admin'
+            ? 'Admin NORI'
+            : (msg.senderName.isNotEmpty ? 'Tài xế ${msg.senderName}' : 'Tài xế');
+        final whoJa = msg.sender == 'admin'
+            ? '管理者 NORI'
+            : (msg.senderName.isNotEmpty ? '運転手 ${msg.senderName}' : 'ドライバー');
+        final whoEn = msg.sender == 'admin'
+            ? 'NORI Admin'
+            : (msg.senderName.isNotEmpty ? 'Driver ${msg.senderName}' : 'Driver');
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'CHAT-${msg.id}',
+            kind: 'CHAT_MESSAGE',
+            severity: 'INFO',
+            bookingId: hitRoom?.bookingId ?? '',
+            bookingNo: msg.roomId,
+            titleVi: '💬 Tin nhắn mới từ $whoVi',
+            titleJa: '💬 $whoJa からの新着メッセージ',
+            titleEn: '💬 New message from $whoEn',
+            bodyVi: msg.vi,
+            bodyJa: msg.ja,
+            bodyEn: msg.en,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+      }
+    }
+    notifyListeners();
   }
 
   Future<void> initRemoteSync() async {
@@ -290,6 +394,15 @@ class CustomerStore extends ChangeNotifier {
     for (final n in _appNotifications) {
       _alertedNotifKeys.add('${n.kind}:${n.bookingId}:${n.id}');
     }
+    for (final m in _chatMessages) {
+      _seenChatMsgIds.add(m.id);
+    }
+    _localUnreadChatByRoom.clear();
+    for (final r in _chatRooms) {
+      if (r.unreadCus > 0) {
+        _localUnreadChatByRoom[r.id] = r.unreadCus;
+      }
+    }
     _hasCompletedInitialRemoteSync = true;
   }
 
@@ -308,6 +421,7 @@ class CustomerStore extends ChangeNotifier {
         _seedPrevBookingsBaseline();
       } else {
         _detectRealtimeBookingDiffs(oldMap, snap);
+        _detectNewPolledChatMessages(snap.chatMessages);
         _prevRemoteBookings = <String, Booking>{
           for (final b in _bookings) b.id: b,
         };
@@ -1908,12 +2022,107 @@ class CustomerStore extends ChangeNotifier {
     emitToast('MSG-CUS-S06', forceType: NoriMsgType.success);
   }
 
+  void _detectNewPolledChatMessages(List<ChatMessage> snapMessages) {
+    final viewingRoom = _currentScreen == CustomerScreenId.scrCus009
+        ? (_chatSupportTabSelected
+            ? activeSupportChatRoomId
+            : activeTripChatRoomId)
+        : '';
+    for (final m in snapMessages) {
+      if (m.id.isEmpty || !_seenChatMsgIds.add(m.id)) continue;
+      if (m.sender == 'cus') continue;
+      if (viewingRoom == m.roomId) {
+        markChatRoomRead(m.roomId, notify: false);
+      } else {
+        _localUnreadChatByRoom[m.roomId] =
+            (_localUnreadChatByRoom[m.roomId] ?? 0) + 1;
+        ChatRoom? hitRoom;
+        for (final r in _chatRooms) {
+          if (r.id == m.roomId) {
+            hitRoom = r;
+            break;
+          }
+        }
+        final whoVi = m.sender == 'admin'
+            ? 'Admin NORI'
+            : (m.senderName.isNotEmpty ? 'Tài xế ${m.senderName}' : 'Tài xế');
+        final whoJa = m.sender == 'admin'
+            ? '管理者 NORI'
+            : (m.senderName.isNotEmpty ? '運転手 ${m.senderName}' : 'ドライバー');
+        final whoEn = m.sender == 'admin'
+            ? 'NORI Admin'
+            : (m.senderName.isNotEmpty ? 'Driver ${m.senderName}' : 'Driver');
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'CHAT-${m.id}',
+            kind: 'CHAT_MESSAGE',
+            severity: 'INFO',
+            bookingId: hitRoom?.bookingId ?? '',
+            bookingNo: m.roomId,
+            titleVi: '💬 Tin nhắn mới từ $whoVi',
+            titleJa: '💬 $whoJa からの新着メッセージ',
+            titleEn: '💬 New message from $whoEn',
+            bodyVi: m.vi,
+            bodyJa: m.ja,
+            bodyEn: m.en,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+      }
+    }
+  }
+
   // SCR_CUS_009 3-Party Auto-Translated Chat
+  void setChatSupportTab(bool isSupport) {
+    if (_chatSupportTabSelected == isSupport) return;
+    _chatSupportTabSelected = isSupport;
+    final rm = isSupport ? activeSupportChatRoomId : activeTripChatRoomId;
+    markChatRoomRead(rm, notify: false);
+    notifyListeners();
+  }
+
+  void markChatRoomRead(String roomId, {bool notify = true}) {
+    if (roomId.isEmpty) return;
+    final removed = _localUnreadChatByRoom.remove(roomId);
+    if (!NoriCustomerApiClient.isTestEnv) {
+      unawaited(_api.markChatRoomReadRemote(roomId));
+    }
+    if (notify && removed != null && removed > 0) {
+      notifyListeners();
+    }
+  }
+
+  int unreadCountForRoom(String roomId) => _localUnreadChatByRoom[roomId] ?? 0;
+
+  String resolveTripRoomId(String bookingId) {
+    if (bookingId.isEmpty) return 'ROOM-TRIP-101';
+    for (final r in _chatRooms) {
+      if (r.type == 'trip_group' &&
+          r.bookingId == bookingId &&
+          r.id.isNotEmpty) {
+        return r.id;
+      }
+    }
+    final expectedId =
+        'ROOM-TRIP-${bookingId.replaceFirst(RegExp(r'^BK-'), '')}';
+    return expectedId;
+  }
+
   String get activeSupportChatRoomId {
-    final supportRooms =
-        _chatRooms.where((r) => r.type == 'cus_admin').toList();
+    final supportRooms = _chatRooms
+        .where((r) =>
+            r.type == 'cus_admin' &&
+            (r.customerAccountId.isEmpty ||
+                r.customerAccountId == _currentUser.id))
+        .toList();
     if (supportRooms.isNotEmpty) {
       return supportRooms.first.id;
+    }
+    final anySupport =
+        _chatRooms.where((r) => r.type == 'cus_admin').toList();
+    if (anySupport.isNotEmpty) {
+      return anySupport.first.id;
     }
     return _currentUser.id == 'U-C01'
         ? 'ROOM-CUS-ADMIN'
@@ -1923,17 +2132,14 @@ class CustomerStore extends ChangeNotifier {
   String get activeTripChatRoomId {
     if (_bookings.isNotEmpty) {
       final homeBk = activeHomeBooking;
-      final expectedId =
-          'ROOM-TRIP-${homeBk.id.replaceFirst(RegExp(r'^BK-'), '')}';
-      if (_chatRooms.any((r) => r.id == expectedId)) {
-        return expectedId;
+      if (homeBk.id != 'BK-STANDBY') {
+        return resolveTripRoomId(homeBk.id);
       }
       final tripRooms =
           _chatRooms.where((r) => r.type == 'trip_group').toList();
       if (tripRooms.isNotEmpty) {
         return tripRooms.first.id;
       }
-      return expectedId;
     }
     return 'ROOM-TRIP-101';
   }
@@ -1949,15 +2155,18 @@ class CustomerStore extends ChangeNotifier {
     final clean = rawText.trim();
     if (clean.isEmpty) return;
     final trPayload = NoriTranslator.translateMessage(clean);
-    final now = TimeOfDay.now();
-    final hhmm =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final vnNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+    final hhmm = NoriCustomerApiClient.isTestEnv
+        ? '${TimeOfDay.now().hour.toString().padLeft(2, '0')}:${TimeOfDay.now().minute.toString().padLeft(2, '0')}'
+        : '${vnNow.hour.toString().padLeft(2, '0')}:${vnNow.minute.toString().padLeft(2, '0')}';
 
+    final tempId = 'CM-${DateTime.now().microsecondsSinceEpoch}';
     _chatMessages.add(
       ChatMessage(
-        id: 'CM-${DateTime.now().millisecondsSinceEpoch}',
+        id: tempId,
         roomId: roomId,
         sender: sender,
+        senderName: _currentUser.name,
         origLang: trPayload.origLang,
         time: hhmm,
         vi: trPayload.vi,
@@ -1965,13 +2174,46 @@ class CustomerStore extends ChangeNotifier {
         en: trPayload.en,
       ),
     );
+    markChatRoomRead(roomId, notify: false);
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(
-        _api.sendChatMessageRemote(
-          roomId: roomId,
-          text: clean,
-          origLang: trPayload.origLang,
-        ),
+        _api
+            .sendChatMessageRemote(
+              roomId: roomId,
+              text: clean,
+              origLang: trPayload.origLang,
+            )
+            .then((dto) {
+          if (_disposed || dto == null) return;
+          final serverId = (dto['id'] ?? '').toString();
+          final serverRoomId = (dto['room_id'] ?? roomId).toString();
+          final tr = dto['translations'] is Map
+              ? Map<String, dynamic>.from(dto['translations'] as Map)
+              : <String, dynamic>{};
+          if (serverId.isNotEmpty) {
+            _seenChatMsgIds.add(serverId);
+            final idx = _chatMessages.indexWhere((m) => m.id == tempId);
+            final canonicalMsg = ChatMessage(
+              id: serverId,
+              roomId: serverRoomId,
+              sender: 'cus',
+              senderName: (dto['sender_name'] ?? _currentUser.name).toString(),
+              origLang: (dto['orig_lang'] ?? trPayload.origLang).toString(),
+              time: (dto['time'] ?? hhmm).toString(),
+              vi: (tr['vi'] ?? trPayload.vi).toString(),
+              ja: (tr['ja'] ?? trPayload.ja).toString(),
+              en: (tr['en'] ?? trPayload.en).toString(),
+            );
+            if (_chatMessages.any((m) => m.id == serverId)) {
+              if (idx >= 0) _chatMessages.removeAt(idx);
+            } else if (idx >= 0) {
+              _chatMessages[idx] = canonicalMsg;
+            } else {
+              _chatMessages.add(canonicalMsg);
+            }
+            notifyListeners();
+          }
+        }),
       );
     }
     emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);

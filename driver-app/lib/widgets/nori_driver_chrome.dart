@@ -240,6 +240,8 @@ class NoriDriverBottomNav extends StatelessWidget {
           final ico = item.$2;
           final label = item.$3;
           final isActive = activeId == id;
+          final badgeCount =
+              id == 'SCR_DRV_006' ? store.unreadChatMessagesCount : 0;
 
           return Expanded(
             child: Padding(
@@ -258,27 +260,58 @@ class NoriDriverBottomNav extends StatelessWidget {
                     color: isActive ? NoriColors.tealLight : Colors.transparent,
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    alignment: Alignment.center,
                     children: [
-                      Text(
-                        ico,
-                        style: const TextStyle(fontSize: 17, height: 1.15),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            ico,
+                            style: const TextStyle(fontSize: 17, height: 1.15),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight:
+                                  isActive ? FontWeight.w800 : FontWeight.w600,
+                              color: isActive
+                                  ? NoriColors.teal
+                                  : NoriColors.textSub,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight:
-                              isActive ? FontWeight.w800 : FontWeight.w600,
-                          color: isActive
-                              ? NoriColors.teal
-                              : NoriColors.textSub,
+                      if (badgeCount > 0)
+                        Positioned(
+                          top: -2,
+                          right: 14,
+                          child: Container(
+                            constraints: const BoxConstraints(
+                              minWidth: 17,
+                              minHeight: 16,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: NoriColors.danger,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              badgeCount > 99 ? '99+' : '$badgeCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),

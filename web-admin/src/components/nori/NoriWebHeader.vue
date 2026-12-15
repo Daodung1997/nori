@@ -100,6 +100,13 @@
 
         <NuxtLink to="/chat" :class="{ active: activeSection === 'chat' }">
           <span>{{ bi('💬 Chat', '💬 チャット', '💬 Chat') }}</span>
+          <span
+            v-if="chatUnreadCount > 0"
+            data-testid="badge_header_chat_unread"
+            class="ml-1 px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10.5px] font-extrabold leading-tight"
+          >
+            {{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }}
+          </span>
         </NuxtLink>
       </nav>
 
@@ -260,7 +267,13 @@
             </NuxtLink>
             <NuxtLink to="/chat" class="nr-drawer-link" :class="{ active: activeSection === 'chat' }" @click="closeAll">
               <span>💬</span>
-              <span>{{ bi('Trung tâm Tin nhắn', 'チャット', 'Message Center') }}</span>
+              <span class="flex-1">{{ bi('Trung tâm Tin nhắn', 'チャット', 'Message Center') }}</span>
+              <span
+                v-if="chatUnreadCount > 0"
+                class="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10.5px] font-extrabold"
+              >
+                {{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }}
+              </span>
             </NuxtLink>
           </div>
 
@@ -350,13 +363,14 @@ interface WebNotifDto {
 
 const route = useRoute()
 const router = useRouter()
-const { bi, tri, lang, setLang, logoutWeb } = useNori()
+const { bi, tri, lang, setLang, logoutWeb, toast } = useNori()
 
 const headerRef = ref<HTMLElement | null>(null)
 const openDrop = ref<'customer' | 'admin' | null>(null)
 const notifOpen = ref(false)
 const mobileMenuOpen = ref(false)
 const notifTab = ref<'all' | 'unread' | 'read'>('all')
+const chatUnreadCount = ref(0)
 
 const notifItems = ref<WebNotifDto[]>([])
 const unreadCount = ref(0)
@@ -576,10 +590,34 @@ function handleEsc(e: KeyboardEvent): void {
   if (e.key === 'Escape') closeAll()
 }
 
+async function loadChatUnreadCount(): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<{
+      items: Array<{ unread_count?: number }>
+    }>('/chat/rooms?page=1&per_page=100')
+    if (status === 200 && envelope.ok && envelope.data?.items) {
+      chatUnreadCount.value = envelope.data.items.reduce(
+        (sum, r) => sum + (Number(r.unread_count) || 0),
+        0
+      )
+    }
+  } catch {
+    // ignore
+  }
+}
+
+watch(
+  () => route.path,
+  () => {
+    void loadChatUnreadCount()
+  }
+)
+
 onMounted(() => {
   document.addEventListener('click', handleDocClick)
   document.addEventListener('keydown', handleEsc)
   void loadNotifications()
+  void loadChatUnreadCount()
 })
 
 onBeforeUnmount(() => {
@@ -594,4 +632,19 @@ onNoriRealtime(
     void loadNotifications()
   }
 )
+
+onNoriRealtime(['chat'], (evt) => {
+  void loadChatUnreadCount()
+  if (
+    evt.event === 'ChatMessage'
+    && evt.sender_role
+    && evt.sender_role !== 'ADMIN'
+    && !route.path.startsWith('/chat')
+  ) {
+    const sender = evt.sender_name || (evt.sender_role === 'DRV' ? 'Tài xế' : 'Khách hàng')
+    const preview = evt.translations?.[lang.value] || evt.orig_text || ''
+    const shortPreview = preview.length > 72 ? `${preview.slice(0, 72)}...` : preview
+    toast(`💬 ${sender}: ${shortPreview}`, 'Info')
+  }
+})
 </script>

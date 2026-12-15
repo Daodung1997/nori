@@ -63,6 +63,8 @@ class DriverStore extends ChangeNotifier {
   Map<String, Booking> _prevRemoteBookings = <String, Booking>{};
   final Set<String> _alertedNotifKeys = <String>{};
   final Set<String> _locallyReadNotifIds = <String>{};
+  final Set<String> _seenChatMsgIds = <String>{};
+  final Map<String, int> _localUnreadChatByRoom = <String, int>{};
 
   static bool _isBookingActiveOnDate(Booking b, String iso) {
     final effEnd = b.endDate.isNotEmpty ? b.endDate : b.date;
@@ -89,6 +91,8 @@ class DriverStore extends ChangeNotifier {
   int get unreadNotificationsCount =>
       _appNotifications.where((n) => !n.isRead).length;
   AppNotificationItem? get activePushBanner => _activePushBanner;
+  int get unreadChatMessagesCount =>
+      _localUnreadChatByRoom.values.fold<int>(0, (sum, c) => sum + c);
   bool get apiOnline => _api.isOnline;
   NoriDriverApiClient get apiClient => _api;
 
@@ -145,6 +149,22 @@ class DriverStore extends ChangeNotifier {
     markNotificationRead(item.id);
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
+    if (item.kind == 'CHAT_MESSAGE') {
+      final targetRoom = item.bookingNo; // stores roomId for CHAT_MESSAGE
+      if (item.bookingId.isNotEmpty &&
+          _bookings.any((b) => b.id == item.bookingId)) {
+        _selectedBookingId = item.bookingId;
+      }
+      if (targetRoom.isNotEmpty) {
+        _activeChatRoomId = targetRoom;
+        markChatRoomRead(targetRoom);
+      }
+      if (!isAuthScreen) {
+        _currentScreenId = 'SCR_DRV_006';
+      }
+      notifyListeners();
+      return;
+    }
     if (item.bookingId.isNotEmpty &&
         _bookings.any((b) => b.id == item.bookingId)) {
       _selectedBookingId = item.bookingId;
@@ -206,6 +226,7 @@ class DriverStore extends ChangeNotifier {
         final item = AppNotificationItem.fromJson(payload);
         _triggerLiveBanner(item, autoSelectBooking: true);
       },
+      onChatMessage: _handleIncomingWsChatMessage,
     );
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
@@ -216,6 +237,78 @@ class DriverStore extends ChangeNotifier {
     });
   }
 
+  void _handleIncomingWsChatMessage(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final msg = ChatMessage.fromWsPayload(payload);
+    if (msg.id.isEmpty || msg.roomId.isEmpty) return;
+
+    final alreadyHad = _chatMessages.any((m) => m.id == msg.id);
+    if (!alreadyHad) {
+      if (msg.sender == 'drv') {
+        final optIdx = _chatMessages.lastIndexWhere(
+          (m) =>
+              m.id.startsWith('CM-') &&
+              m.roomId == msg.roomId &&
+              m.sender == 'drv' &&
+              m.originalText == msg.originalText,
+        );
+        if (optIdx >= 0) {
+          _chatMessages[optIdx] = msg;
+        } else {
+          _chatMessages.add(msg);
+        }
+      } else {
+        _chatMessages.add(msg);
+      }
+    }
+    _seenChatMsgIds.add(msg.id);
+
+    if (msg.sender != 'drv' && !alreadyHad) {
+      final viewingRoom =
+          _currentScreenId == 'SCR_DRV_006' ? _activeChatRoomId : '';
+      if (viewingRoom == msg.roomId) {
+        markChatRoomRead(msg.roomId, notify: false);
+      } else {
+        _localUnreadChatByRoom[msg.roomId] =
+            (_localUnreadChatByRoom[msg.roomId] ?? 0) + 1;
+        ChatRoom? hitRoom;
+        for (final r in _chatRooms) {
+          if (r.id == msg.roomId) {
+            hitRoom = r;
+            break;
+          }
+        }
+        final whoVi = msg.sender == 'admin'
+            ? 'Admin NORI'
+            : (msg.senderName.isNotEmpty ? 'Khách ${msg.senderName}' : 'Khách hàng');
+        final whoJa = msg.sender == 'admin'
+            ? '管理者 NORI'
+            : (msg.senderName.isNotEmpty ? '顧客 ${msg.senderName}' : '顧客');
+        final whoEn = msg.sender == 'admin'
+            ? 'NORI Admin'
+            : (msg.senderName.isNotEmpty ? 'Customer ${msg.senderName}' : 'Customer');
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'CHAT-${msg.id}',
+            kind: 'CHAT_MESSAGE',
+            severity: 'INFO',
+            bookingId: hitRoom?.bookingId ?? '',
+            bookingNo: msg.roomId,
+            titleVi: '💬 Tin nhắn mới từ $whoVi',
+            titleJa: '💬 $whoJa からの新着メッセージ',
+            titleEn: '💬 New message from $whoEn',
+            bodyVi: msg.vi,
+            bodyJa: msg.ja,
+            bodyEn: msg.en,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
   void _seedPrevBookingsBaseline() {
     _prevRemoteBookings = <String, Booking>{
       for (final b in _bookings)
@@ -223,6 +316,15 @@ class DriverStore extends ChangeNotifier {
     };
     for (final n in _appNotifications) {
       _alertedNotifKeys.add('${n.kind}:${n.bookingId}:${n.id}');
+    }
+    for (final m in _chatMessages) {
+      _seenChatMsgIds.add(m.id);
+    }
+    _localUnreadChatByRoom.clear();
+    for (final r in _chatRooms) {
+      if (r.unreadDrv > 0) {
+        _localUnreadChatByRoom[r.id] = r.unreadDrv;
+      }
     }
     _hasCompletedInitialRemoteSync = true;
   }
@@ -253,6 +355,7 @@ class DriverStore extends ChangeNotifier {
         _seedPrevBookingsBaseline();
       } else {
         _detectRealtimeDriverDiffs(oldMap, snap);
+        _detectNewPolledChatMessages(snap.chatMessages);
         _prevRemoteBookings = <String, Booking>{
           for (final b in _bookings)
             if (b.driverId == _loggedDriverId) b.id: b,
@@ -1312,7 +1415,68 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _detectNewPolledChatMessages(List<ChatMessage> snapMessages) {
+    final viewingRoom =
+        _currentScreenId == 'SCR_DRV_006' ? _activeChatRoomId : '';
+    for (final m in snapMessages) {
+      if (m.id.isEmpty || !_seenChatMsgIds.add(m.id)) continue;
+      if (m.sender == 'drv') continue;
+      if (viewingRoom == m.roomId) {
+        markChatRoomRead(m.roomId, notify: false);
+      } else {
+        _localUnreadChatByRoom[m.roomId] =
+            (_localUnreadChatByRoom[m.roomId] ?? 0) + 1;
+        ChatRoom? hitRoom;
+        for (final r in _chatRooms) {
+          if (r.id == m.roomId) {
+            hitRoom = r;
+            break;
+          }
+        }
+        final whoVi = m.sender == 'admin'
+            ? 'Admin NORI'
+            : (m.senderName.isNotEmpty ? 'Khách ${m.senderName}' : 'Khách hàng');
+        final whoJa = m.sender == 'admin'
+            ? '管理者 NORI'
+            : (m.senderName.isNotEmpty ? '顧客 ${m.senderName}' : '顧客');
+        final whoEn = m.sender == 'admin'
+            ? 'NORI Admin'
+            : (m.senderName.isNotEmpty ? 'Customer ${m.senderName}' : 'Customer');
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'CHAT-${m.id}',
+            kind: 'CHAT_MESSAGE',
+            severity: 'INFO',
+            bookingId: hitRoom?.bookingId ?? '',
+            bookingNo: m.roomId,
+            titleVi: '💬 Tin nhắn mới từ $whoVi',
+            titleJa: '💬 $whoJa からの新着メッセージ',
+            titleEn: '💬 New message from $whoEn',
+            bodyVi: m.vi,
+            bodyJa: m.ja,
+            bodyEn: m.en,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+      }
+    }
+  }
+
   // ---------------- 3-Party Auto-Translated Chat ----------------
+
+  void markChatRoomRead(String roomId, {bool notify = true}) {
+    if (roomId.isEmpty) return;
+    final removed = _localUnreadChatByRoom.remove(roomId);
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(_api.markChatRoomReadRemote(roomId));
+    }
+    if (notify && removed != null && removed > 0) {
+      notifyListeners();
+    }
+  }
+
+  int unreadCountForRoom(String roomId) => _localUnreadChatByRoom[roomId] ?? 0;
 
   String resolveRoomIdForBooking(String bookingId) {
     for (final r in _chatRooms) {
@@ -1344,6 +1508,7 @@ class DriverStore extends ChangeNotifier {
 
   void selectChatRoom(String roomId) {
     _activeChatRoomId = roomId;
+    markChatRoomRead(roomId, notify: false);
     notifyListeners();
   }
 
@@ -1356,29 +1521,67 @@ class DriverStore extends ChangeNotifier {
     if (clean.isEmpty) return;
 
     final translated = NoriI18n.translateMessage(clean);
-    final now = DateTime.now();
+    final now = NoriDriverApiClient.isTestEnv
+        ? DateTime.now()
+        : DateTime.now().toUtc().add(const Duration(hours: 7));
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
+    final hhmm = '$hh:$mm';
+    final tempId = 'CM-${DateTime.now().microsecondsSinceEpoch}';
 
     _chatMessages.add(
       ChatMessage(
-        id: 'CM-${now.millisecondsSinceEpoch}',
+        id: tempId,
         roomId: roomId,
         sender: 'drv',
+        senderName: currentDriver.name,
         origLang: translated.origLang,
-        time: '$hh:$mm',
+        time: hhmm,
         vi: translated.vi,
         ja: translated.ja,
         en: translated.en,
       ),
     );
+    markChatRoomRead(roomId, notify: false);
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
-        _api.sendChatMessageRemote(
-          roomId: roomId,
-          text: clean,
-          origLang: translated.origLang,
-        ),
+        _api
+            .sendChatMessageRemote(
+              roomId: roomId,
+              text: clean,
+              origLang: translated.origLang,
+            )
+            .then((dto) {
+          if (_disposed || dto == null) return;
+          final serverId = (dto['id'] ?? '').toString();
+          final serverRoomId = (dto['room_id'] ?? roomId).toString();
+          final tr = dto['translations'] is Map
+              ? Map<String, dynamic>.from(dto['translations'] as Map)
+              : <String, dynamic>{};
+          if (serverId.isNotEmpty) {
+            _seenChatMsgIds.add(serverId);
+            final idx = _chatMessages.indexWhere((m) => m.id == tempId);
+            final canonicalMsg = ChatMessage(
+              id: serverId,
+              roomId: serverRoomId,
+              sender: 'drv',
+              senderName: (dto['sender_name'] ?? currentDriver.name).toString(),
+              origLang: (dto['orig_lang'] ?? translated.origLang).toString(),
+              time: (dto['time'] ?? hhmm).toString(),
+              vi: (tr['vi'] ?? translated.vi).toString(),
+              ja: (tr['ja'] ?? translated.ja).toString(),
+              en: (tr['en'] ?? translated.en).toString(),
+            );
+            if (_chatMessages.any((m) => m.id == serverId)) {
+              if (idx >= 0) _chatMessages.removeAt(idx);
+            } else if (idx >= 0) {
+              _chatMessages[idx] = canonicalMsg;
+            } else {
+              _chatMessages.add(canonicalMsg);
+            }
+            notifyListeners();
+          }
+        }),
       );
     }
     emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);

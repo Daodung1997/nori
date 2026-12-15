@@ -492,12 +492,12 @@ class NoriDriverApiClient {
     return res.ok;
   }
 
-  Future<bool> sendChatMessageRemote({
+  Future<Map<String, dynamic>?> sendChatMessageRemote({
     required String roomId,
     required String text,
     required String origLang,
   }) async {
-    if (authToken == null) return false;
+    if (authToken == null) return null;
     markLocalMutation();
     final res = await requestJson(
       '/chat/rooms/${Uri.encodeComponent(roomId)}/messages',
@@ -507,7 +507,18 @@ class NoriDriverApiClient {
         'orig_lang': origLang,
       },
     );
-    return res.ok;
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
+  Future<void> markChatRoomReadRemote(String roomId) async {
+    if (authToken == null || roomId.isEmpty) return;
+    await requestJson(
+      '/chat/rooms/${Uri.encodeComponent(roomId)}/read',
+      method: 'POST',
+    );
   }
 
   Future<void> syncCollection(
@@ -542,6 +553,7 @@ class NoriDriverApiClient {
     void Function() onExternalChange, {
     bool forceReconnect = false,
     void Function(Map<String, dynamic> payload)? onAppNotification,
+    void Function(Map<String, dynamic> payload)? onChatMessage,
   }) {
     if (isTestEnv || _disposed) return;
     if (forceReconnect) {
@@ -572,8 +584,17 @@ class NoriDriverApiClient {
               onExternalChange();
               return;
             }
+            if (evtName == 'ChatMessage' &&
+                parsed['payload'] is Map &&
+                onChatMessage != null) {
+              onChatMessage(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              return;
+            }
             if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
-                evtName != 'DatabaseReset') {
+                evtName != 'DatabaseReset' &&
+                evtName != 'ChatMessage') {
               return;
             }
             onExternalChange();
@@ -585,6 +606,7 @@ class NoriDriverApiClient {
         _scheduleReconnect(
           onExternalChange,
           onAppNotification: onAppNotification,
+          onChatMessage: onChatMessage,
         );
       },
     ).then((sub) {
@@ -599,6 +621,7 @@ class NoriDriverApiClient {
       _scheduleReconnect(
         onExternalChange,
         onAppNotification: onAppNotification,
+        onChatMessage: onChatMessage,
       );
     });
   }
@@ -606,6 +629,7 @@ class NoriDriverApiClient {
   void _scheduleReconnect(
     void Function() onExternalChange, {
     void Function(Map<String, dynamic> payload)? onAppNotification,
+    void Function(Map<String, dynamic> payload)? onChatMessage,
   }) {
     if (isTestEnv || _disposed) return;
     _reconnectTimer?.cancel();
@@ -614,6 +638,7 @@ class NoriDriverApiClient {
         connectRealtimeWs(
           onExternalChange,
           onAppNotification: onAppNotification,
+          onChatMessage: onChatMessage,
         );
       }
     });

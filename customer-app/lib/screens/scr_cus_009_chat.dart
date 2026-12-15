@@ -13,9 +13,10 @@ class ScrCus009Chat extends StatefulWidget {
 }
 
 class _ScrCus009ChatState extends State<ScrCus009Chat> {
-  bool _isSupportTab = false;
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  int _lastMsgCount = -1;
+  String _lastRoomId = '';
 
   static const Map<String, Map<AppLang, List<String>>> _quickReplies = {
     'ROOM-TRIP-101': {
@@ -69,9 +70,8 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
     });
   }
 
-  void _switchSupportTab(bool support) {
-    if (_isSupportTab == support) return;
-    setState(() => _isSupportTab = support);
+  void _switchSupportTab(CustomerStore store, bool support) {
+    store.setChatSupportTab(support);
     _scrollToBottom();
   }
 
@@ -85,8 +85,9 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   void _send(CustomerStore store, String text) {
     final clean = text.trim();
     if (clean.isEmpty) return;
-    final roomId =
-        _isSupportTab ? store.activeSupportChatRoomId : store.activeTripChatRoomId;
+    final roomId = store.chatSupportTabSelected
+        ? store.activeSupportChatRoomId
+        : store.activeTripChatRoomId;
     store.sendChatMessage(roomId: roomId, rawText: clean);
     _msgCtrl.clear();
     _scrollToBottom();
@@ -96,10 +97,22 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
-    final isPrivate = _isSupportTab;
+    final isPrivate = store.chatSupportTabSelected;
     final effectiveRoomId =
         isPrivate ? store.activeSupportChatRoomId : store.activeTripChatRoomId;
     final messages = store.messagesForRoom(effectiveRoomId);
+
+    if (_lastRoomId != effectiveRoomId || _lastMsgCount != messages.length) {
+      _lastRoomId = effectiveRoomId;
+      _lastMsgCount = messages.length;
+      if (store.unreadCountForRoom(effectiveRoomId) > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.markChatRoomRead(effectiveRoomId);
+        });
+      }
+      _scrollToBottom();
+    }
+
     final quickList = isPrivate
         ? (_quickReplies['ROOM-CUS-ADMIN']![lang] ??
             _quickReplies['ROOM-CUS-ADMIN']![AppLang.vi]!)
@@ -107,12 +120,27 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
             _quickReplies['ROOM-TRIP-101']![AppLang.vi]!);
 
     final activeBk = store.bookings.isNotEmpty ? store.activeHomeBooking : null;
-    final drvName = activeBk != null
-        ? (store.driverById(activeBk.driverId)?.name ?? 'NORI Driver')
-        : 'Nguyễn Văn Hùng';
+    ChatRoom? activeRoomMeta;
+    for (final r in store.chatRooms) {
+      if (r.id == effectiveRoomId) {
+        activeRoomMeta = r;
+        break;
+      }
+    }
+    final drvName = activeBk != null && activeBk.driverId.isNotEmpty
+        ? (store.driverById(activeBk.driverId)?.name ??
+            (activeRoomMeta != null && activeRoomMeta.driverLabel.isNotEmpty
+                ? activeRoomMeta.driverLabel
+                : 'Tài xế NORI'))
+        : (activeRoomMeta != null && activeRoomMeta.driverLabel.isNotEmpty
+            ? activeRoomMeta.driverLabel
+            : 'Tài xế NORI');
     final bno = activeBk != null && activeBk.bookingNo.isNotEmpty
         ? activeBk.bookingNo
         : '#1550';
+    final selectableTrips = store.homeScenarioBookings
+        .where((b) => b.id != 'BK-STANDBY' && b.status != 'cancelled')
+        .toList();
 
     final headerTitle = isPrivate
         ? bi(lang, '🛡️ Hỗ trợ NORI (Customer ⇄ Admin)',
@@ -156,7 +184,7 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                       '👥 Trip Group (3-Party)',
                     ),
                     active: !isPrivate,
-                    onTap: () => _switchSupportTab(false),
+                    onTap: () => _switchSupportTab(store, false),
                   ),
                 ),
                 const SizedBox(width: 4),
@@ -169,29 +197,102 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                       '🛡️ Dispatch Support',
                     ),
                     active: isPrivate,
-                    onTap: () => _switchSupportTab(true),
+                    onTap: () => _switchSupportTab(store, true),
                   ),
                 ),
               ],
             ),
           ),
         ),
+        if (!isPrivate && selectableTrips.length >= 2 && activeBk != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+            child: Row(
+              children: [
+                Text(
+                  bi(lang, 'Chuyến:', '対象便:', 'Trip:'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: NoriTheme.textSub,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    key: const Key('sel_cus_chat_trip'),
+                    initialValue: selectableTrips.any((t) => t.id == activeBk.id)
+                        ? activeBk.id
+                        : selectableTrips.first.id,
+                    isDense: true,
+                    isExpanded: true,
+                    items: selectableTrips.map((t) {
+                      final roomUnread =
+                          store.unreadCountForRoom(store.resolveTripRoomId(t.id));
+                      final unreadSuffix = roomUnread > 0 ? ' ($roomUnread mới)' : '';
+                      final lbl =
+                          '${t.bookingNo} · ${t.date.length >= 10 ? t.date.substring(5) : t.date} ${t.start} · ${t.passenger}$unreadSuffix';
+                      return DropdownMenuItem<String>(
+                        value: t.id,
+                        child: Text(
+                          lbl,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                    onChanged: (bkId) {
+                      if (bkId != null) {
+                        store.setHomeScenario(bkId);
+                        store.markChatRoomRead(store.resolveTripRoomId(bkId));
+                        _scrollToBottom();
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
 
         // Message List
         Expanded(
-          child: ListView.separated(
-            controller: _scrollCtrl,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            itemCount: messages.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              return _ChatBubbleItem(
-                message: messages[index],
-                appLang: lang,
-                customerName: store.currentUser.name,
-              );
-            },
-          ),
+          child: messages.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      bi(
+                        lang,
+                        'Chưa có tin nhắn nào trong phòng này. Hãy gửi tin nhắn để trao đổi trực tiếp (tự động dịch 3 ngôn ngữ)!',
+                        'このルームにはまだメッセージがありません。メッセージを送信すると自動翻訳されます。',
+                        'No messages in this room yet. Send a message to start chatting (auto-translated)!',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: NoriTheme.textSub,
+                      ),
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  controller: _scrollCtrl,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  itemCount: messages.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    return _ChatBubbleItem(
+                      message: messages[index],
+                      appLang: lang,
+                      customerName: store.currentUser.name,
+                      driverName: drvName,
+                    );
+                  },
+                ),
         ),
 
         // Quick Reply Chips
@@ -322,11 +423,13 @@ class _ChatBubbleItem extends StatelessWidget {
     required this.message,
     required this.appLang,
     required this.customerName,
+    required this.driverName,
   });
 
   final ChatMessage message;
   final AppLang appLang;
   final String customerName;
+  final String driverName;
 
   @override
   Widget build(BuildContext context) {
@@ -350,9 +453,9 @@ class _ChatBubbleItem extends StatelessWidget {
             ? bi(appLang, '🛡️ Admin NORI', '🛡️ 管理者 NORI', '🛡️ NORI Admin')
             : bi(
                 appLang,
-                '🚘 Tài xế Hùng',
-                '🚘 運転手 フン',
-                '🚘 Driver Hung',
+                '🚘 Tài xế ${message.senderName.isNotEmpty ? message.senderName : driverName}',
+                '🚘 運転手 ${message.senderName.isNotEmpty ? message.senderName : driverName}',
+                '🚘 Driver ${message.senderName.isNotEmpty ? message.senderName : driverName}',
               ));
 
     final trTag = showTranslatedMeta

@@ -903,6 +903,37 @@ pub async fn ensure_live_today_operational_data(
         .format("%Y-%m-%d")
         .to_string();
 
+    // Migrate any earlier ROOM-LIVE-<ymd>-01 room ID to canonical ROOM-TRIP-LIVE-<ymd>-01 so all 3 apps match 100%
+    let legacy_room_id = format!("ROOM-LIVE-{}-01", ymd);
+    let canonical_room_id = format!("ROOM-TRIP-LIVE-{}-01", ymd);
+    let has_legacy_rm: i64 =
+        crate::db::query_scalar("SELECT COUNT(*) FROM chat_rooms WHERE id = ?")
+            .bind(&legacy_room_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+    if has_legacy_rm > 0 {
+        let _ = crate::db::query(
+            "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
+             SELECT ?, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu
+             FROM chat_rooms WHERE id = ?
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&canonical_room_id)
+        .bind(&legacy_room_id)
+        .execute(pool)
+        .await;
+        let _ = crate::db::query("UPDATE chat_messages SET room_id = ? WHERE room_id = ?")
+            .bind(&canonical_room_id)
+            .bind(&legacy_room_id)
+            .execute(pool)
+            .await;
+        let _ = crate::db::query("DELETE FROM chat_rooms WHERE id = ?")
+            .bind(&legacy_room_id)
+            .execute(pool)
+            .await;
+    }
+
     let marker_id = format!("BK-LIVE-{}-01", ymd);
     let exists: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM bookings WHERE id = ?")
         .bind(&marker_id)
@@ -1075,7 +1106,7 @@ pub async fn ensure_live_today_operational_data(
     }
 
     // 6. Seed 3-party chat room for today's primary trip (Tanaka Kenji & Nguyễn Văn Hùng)
-    let room_id = format!("ROOM-LIVE-{}-01", ymd);
+    let room_id = format!("ROOM-TRIP-LIVE-{}-01", ymd);
     crate::db::query(
         "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
          VALUES (?, 'TRIP_GROUP', ?, 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', ?, '29LD-321.10',

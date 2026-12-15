@@ -27,7 +27,21 @@ pub fn router() -> Router<AppState> {
             "/chat/rooms/{id}/messages",
             get(get_room_messages).post(send_room_message),
         )
+        .route("/chat/rooms/{id}/read", axum::routing::post(mark_chat_room_read))
         .route("/ws/chat", get(ws_chat_handler))
+}
+
+fn format_vn_hhmm(iso_ts: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso_ts) {
+        return (dt.with_timezone(&Utc) + chrono::Duration::hours(7))
+            .format("%H:%M")
+            .to_string();
+    }
+    if iso_ts.len() >= 16 && iso_ts.contains('T') {
+        iso_ts[11..16].to_string()
+    } else {
+        iso_ts.to_string()
+    }
 }
 
 #[derive(Deserialize)]
@@ -44,6 +58,8 @@ pub struct ChatRoomDto {
     pub room_type: String,
     pub booking_id: Option<String>,
     pub booking_no: String,
+    pub customer_account_id: Option<String>,
+    pub driver_id: Option<String>,
     pub perspective_title: String,
     pub title_vi: String,
     pub title_ja: String,
@@ -173,7 +189,10 @@ pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> R
                             b.is_substitute_bu, COALESCE(v.plate_no, '') AS plate_no
                      FROM bookings b
                      LEFT JOIN vehicles v ON v.id = b.vehicle_id
-                     WHERE b.driver_id = ? AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED')",
+                     LEFT JOIN chat_rooms cr ON cr.booking_id = b.id AND cr.room_type = 'TRIP_GROUP'
+                     WHERE b.driver_id = ?
+                       AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+                       AND cr.id IS NULL",
                 )
                 .bind(did)
                 .fetch_all(pool)
@@ -181,40 +200,32 @@ pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> R
 
                 for tr in trip_rows {
                     let bid: String = tr.get("id");
-                    let has_rm: Option<String> = crate::db::query_scalar(
-                        "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
+                    let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
+                    let bno: String = tr.get("booking_no");
+                    let pax: String = tr.get("passenger_name");
+                    let req_acc: Option<String> = tr.get("requester_account_id");
+                    let tplate: String = tr.get("plate_no");
+                    let is_bu: i64 = tr.get("is_substitute_bu");
+                    let ttitle = format!("{} · {} & {}", bno, pax, dname);
+                    crate::db::query(
+                        "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
+                         VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (id) DO NOTHING",
                     )
+                    .bind(&rm_id)
                     .bind(&bid)
-                    .fetch_optional(pool)
+                    .bind(req_acc)
+                    .bind(did)
+                    .bind(&pax)
+                    .bind(&dname)
+                    .bind(&bno)
+                    .bind(&tplate)
+                    .bind(&ttitle)
+                    .bind(&ttitle)
+                    .bind(&ttitle)
+                    .bind(is_bu)
+                    .execute(pool)
                     .await?;
-                    if has_rm.is_none() {
-                        let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
-                        let bno: String = tr.get("booking_no");
-                        let pax: String = tr.get("passenger_name");
-                        let req_acc: Option<String> = tr.get("requester_account_id");
-                        let tplate: String = tr.get("plate_no");
-                        let is_bu: i64 = tr.get("is_substitute_bu");
-                        let ttitle = format!("{} · {} & {}", bno, pax, dname);
-                        crate::db::query(
-                            "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
-                             VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (id) DO NOTHING",
-                        )
-                        .bind(&rm_id)
-                        .bind(&bid)
-                        .bind(req_acc)
-                        .bind(did)
-                        .bind(&pax)
-                        .bind(&dname)
-                        .bind(&bno)
-                        .bind(&tplate)
-                        .bind(&ttitle)
-                        .bind(&ttitle)
-                        .bind(&ttitle)
-                        .bind(is_bu)
-                        .execute(pool)
-                        .await?;
-                    }
                 }
             }
         }
@@ -273,7 +284,9 @@ pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> R
                      LEFT JOIN vehicles v ON v.id = b.vehicle_id
                      LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
                      LEFT JOIN accounts da ON da.id = dp.account_id
+                     LEFT JOIN chat_rooms cr ON cr.booking_id = b.id AND cr.room_type = 'TRIP_GROUP'
                      WHERE b.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+                       AND cr.id IS NULL
                        AND (b.requester_account_id = ? OR (? != '' AND b.customer_profile_id = ?))",
                 )
                 .bind(&claims.sub)
@@ -284,46 +297,38 @@ pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> R
 
                 for tr in trip_rows {
                     let bid: String = tr.get("id");
-                    let has_rm: Option<String> = crate::db::query_scalar(
-                        "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
+                    let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
+                    let bno: String = tr.get("booking_no");
+                    let pax: String = tr.get("passenger_name");
+                    let req_acc: Option<String> = tr.get("requester_account_id");
+                    let did: Option<String> = tr.get("driver_id");
+                    let dname: String = tr.get("drv_name");
+                    let tplate: String = tr.get("plate_no");
+                    let is_bu: i64 = tr.get("is_substitute_bu");
+                    let ttitle = if dname.is_empty() {
+                        format!("{} · {}", bno, pax)
+                    } else {
+                        format!("{} · {} & {}", bno, pax, dname)
+                    };
+                    crate::db::query(
+                        "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
+                         VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (id) DO NOTHING",
                     )
+                    .bind(&rm_id)
                     .bind(&bid)
-                    .fetch_optional(pool)
+                    .bind(req_acc.or_else(|| Some(claims.sub.clone())))
+                    .bind(did)
+                    .bind(&pax)
+                    .bind(&dname)
+                    .bind(&bno)
+                    .bind(&tplate)
+                    .bind(&ttitle)
+                    .bind(&ttitle)
+                    .bind(&ttitle)
+                    .bind(is_bu)
+                    .execute(pool)
                     .await?;
-                    if has_rm.is_none() {
-                        let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
-                        let bno: String = tr.get("booking_no");
-                        let pax: String = tr.get("passenger_name");
-                        let req_acc: Option<String> = tr.get("requester_account_id");
-                        let did: Option<String> = tr.get("driver_id");
-                        let dname: String = tr.get("drv_name");
-                        let tplate: String = tr.get("plate_no");
-                        let is_bu: i64 = tr.get("is_substitute_bu");
-                        let ttitle = if dname.is_empty() {
-                            format!("{} · {}", bno, pax)
-                        } else {
-                            format!("{} · {} & {}", bno, pax, dname)
-                        };
-                        crate::db::query(
-                            "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
-                             VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (id) DO NOTHING",
-                        )
-                        .bind(&rm_id)
-                        .bind(&bid)
-                        .bind(req_acc.or_else(|| Some(claims.sub.clone())))
-                        .bind(did)
-                        .bind(&pax)
-                        .bind(&dname)
-                        .bind(&bno)
-                        .bind(&tplate)
-                        .bind(&ttitle)
-                        .bind(&ttitle)
-                        .bind(&ttitle)
-                        .bind(is_bu)
-                        .execute(pool)
-                        .await?;
-                    }
                 }
             }
         }
@@ -348,10 +353,35 @@ async fn list_chat_rooms(
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
 
     let rows = crate::db::query(
-        "SELECT r.*, b.customer_profile_id AS booking_cprof, a.customer_profile_id AS room_cus_cprof
+        "SELECT r.*,
+                b.customer_profile_id AS booking_cprof,
+                a.customer_profile_id AS room_cus_cprof,
+                lm.id AS lm_id,
+                lm.orig_lang AS lm_orig_lang,
+                lm.orig_text AS lm_orig_text,
+                lm.created_at AS lm_created_at,
+                lm.tr_vi AS lm_tr_vi,
+                lm.tr_ja AS lm_tr_ja,
+                lm.tr_en AS lm_tr_en
          FROM chat_rooms r
          LEFT JOIN bookings b ON b.id = r.booking_id
          LEFT JOIN accounts a ON a.id = r.customer_account_id
+         LEFT JOIN (
+             SELECT DISTINCT ON (m.room_id)
+                    m.room_id,
+                    m.id,
+                    m.orig_lang,
+                    m.orig_text,
+                    m.created_at,
+                    t_vi.translated_text AS tr_vi,
+                    t_ja.translated_text AS tr_ja,
+                    t_en.translated_text AS tr_en
+             FROM chat_messages m
+             LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
+             LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
+             LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
+             ORDER BY m.room_id, m.created_at DESC, m.id DESC
+         ) lm ON lm.room_id = r.id
          ORDER BY r.updated_at DESC, r.id ASC",
     )
     .fetch_all(&state.db)
@@ -423,58 +453,31 @@ async fn list_chat_rooms(
             if s.is_empty() { svi.clone() } else { s }
         };
 
-        let last_msg = crate::db::query(
-            "SELECT id, orig_lang, orig_text, created_at FROM chat_messages
-             WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
-        )
-        .bind(&rid)
-        .fetch_optional(&state.db)
-        .await?;
-
+        let lm_id: Option<String> = r.get("lm_id");
         let (mut lvi, mut lja, mut len, mut ltime) =
             ("—".to_string(), "—".to_string(), "—".to_string(), String::new());
-        if let Some(lm) = last_msg {
-            let mid: String = lm.get("id");
-            let olang: String = lm.get("orig_lang");
-            let otext: String = lm.get("orig_text");
-            let cat: String = lm.get("created_at");
-            ltime = if cat.len() >= 16 && cat.contains('T') {
-                cat[11..16].to_string()
-            } else {
-                cat
-            };
+        if lm_id.is_some() {
+            let olang: String = r.get::<Option<String>, _>("lm_orig_lang").unwrap_or_default();
+            let otext: String = r.get::<Option<String>, _>("lm_orig_text").unwrap_or_default();
+            let cat: String = r.get::<Option<String>, _>("lm_created_at").unwrap_or_default();
+            let tr_vi: Option<String> = r.get("lm_tr_vi");
+            let tr_ja: Option<String> = r.get("lm_tr_ja");
+            let tr_en: Option<String> = r.get("lm_tr_en");
+            ltime = format_vn_hhmm(&cat);
             lvi = if olang == "vi" {
                 otext.clone()
             } else {
-                crate::db::query_scalar(
-                    "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'vi'",
-                )
-                .bind(&mid)
-                .fetch_optional(&state.db)
-                .await?
-                .unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
+                tr_vi.unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
             };
             lja = if olang == "ja" {
                 otext.clone()
             } else {
-                crate::db::query_scalar(
-                    "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'ja'",
-                )
-                .bind(&mid)
-                .fetch_optional(&state.db)
-                .await?
-                .unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
+                tr_ja.unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
             };
             len = if olang == "en" {
                 otext
             } else {
-                crate::db::query_scalar(
-                    "SELECT translated_text FROM chat_message_translations WHERE message_id = ? AND lang = 'en'",
-                )
-                .bind(&mid)
-                .fetch_optional(&state.db)
-                .await?
-                .unwrap_or_else(|| state.translator.translate(&lvi, "vi", "en"))
+                tr_en.unwrap_or_else(|| state.translator.translate(&lvi, "vi", "en"))
             };
         }
 
@@ -491,6 +494,8 @@ async fn list_chat_rooms(
             room_type: rtype,
             booking_id: r.get("booking_id"),
             booking_no: bno,
+            customer_account_id: cus_acc,
+            driver_id: drv_id,
             perspective_title: ptitle,
             title_vi: tvi,
             title_ja: tja,
@@ -553,13 +558,88 @@ pub struct ChatMessageDto {
     pub created_at: String,
 }
 
-/// Verifies room existence AND enforces strict horizontal tenant/driver isolation (prevents IDOR).
+/// Verifies room existence (auto-creating deterministic `ROOM-TRIP-*` rooms for valid bookings if needed),
+/// resolves canonical room ID so all 3 parties always share 1 room per booking,
+/// and enforces strict horizontal tenant/driver isolation (prevents IDOR).
 async fn authorize_room_access(
     pool: &PgPool,
     claims: &Claims,
     room_id: &str,
-) -> Result<String, ApiError> {
+) -> Result<(String, String), ApiError> {
     ensure_role_default_chat_rooms(pool, claims).await?;
+
+    let mut effective_room_id = room_id.to_string();
+    let direct_hit: Option<String> =
+        crate::db::query_scalar("SELECT id FROM chat_rooms WHERE id = ? LIMIT 1")
+            .bind(&effective_room_id)
+            .fetch_optional(pool)
+            .await?;
+
+    if direct_hit.is_none() {
+        if let Some(suffix) = room_id.strip_prefix("ROOM-TRIP-") {
+            let candidate_bid = if suffix.starts_with("BK-") {
+                suffix.to_string()
+            } else {
+                format!("BK-{}", suffix)
+            };
+            if let Some(existing_rm) = crate::db::query_scalar::<_, String>(
+                "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' ORDER BY updated_at DESC LIMIT 1",
+            )
+            .bind(&candidate_bid)
+            .fetch_optional(pool)
+            .await?
+            {
+                effective_room_id = existing_rm;
+            } else if let Some(bk) = crate::db::query(
+                "SELECT b.id, b.booking_no, b.passenger_name, b.requester_account_id, b.driver_id,
+                        b.is_substitute_bu, COALESCE(v.plate_no, '') AS plate_no,
+                        COALESCE(da.full_name, '') AS drv_name
+                 FROM bookings b
+                 LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                 LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+                 LEFT JOIN accounts da ON da.id = dp.account_id
+                 WHERE b.id = ? LIMIT 1",
+            )
+            .bind(&candidate_bid)
+            .fetch_optional(pool)
+            .await?
+            {
+                let bid: String = bk.get("id");
+                let bno: String = bk.get("booking_no");
+                let pax: String = bk.get("passenger_name");
+                let req_acc: Option<String> = bk.get("requester_account_id");
+                let did: Option<String> = bk.get("driver_id");
+                let dname: String = bk.get("drv_name");
+                let tplate: String = bk.get("plate_no");
+                let is_bu: i64 = bk.get("is_substitute_bu");
+                let ttitle = if dname.is_empty() {
+                    format!("{} · {}", bno, pax)
+                } else {
+                    format!("{} · {} & {}", bno, pax, dname)
+                };
+                crate::db::query(
+                    "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
+                     VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT (id) DO NOTHING",
+                )
+                .bind(&effective_room_id)
+                .bind(&bid)
+                .bind(req_acc)
+                .bind(did)
+                .bind(&pax)
+                .bind(&dname)
+                .bind(&bno)
+                .bind(&tplate)
+                .bind(&ttitle)
+                .bind(&ttitle)
+                .bind(&ttitle)
+                .bind(is_bu)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+
     let room = crate::db::query(
         "SELECT r.room_type, r.customer_account_id, r.driver_id,
                 b.customer_profile_id AS booking_cprof, a.customer_profile_id AS room_cus_cprof
@@ -568,7 +648,7 @@ async fn authorize_room_access(
          LEFT JOIN accounts a ON a.id = r.customer_account_id
          WHERE r.id = ?",
     )
-    .bind(room_id)
+    .bind(&effective_room_id)
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| ApiError::not_found("Chat room not found"))?;
@@ -580,12 +660,12 @@ async fn authorize_room_access(
     let room_cus_cprof: Option<String> = room.get("room_cus_cprof");
 
     match claims.role.as_str() {
-        "R01" => Ok(rtype),
+        "R01" => Ok((effective_room_id, rtype)),
         "R02" => {
             if rtype == "CUS_ADMIN" || room_drv_id != claims.driver_id {
                 return Err(ApiError::forbidden("MSG-AUTH-E99"));
             }
-            Ok(rtype)
+            Ok((effective_room_id, rtype))
         }
         "R03" | "R04" | "R05" => {
             if rtype == "DRV_ADMIN" {
@@ -598,10 +678,30 @@ async fn authorize_room_access(
             if !is_direct_owner && !same_company {
                 return Err(ApiError::forbidden("MSG-AUTH-E99"));
             }
-            Ok(rtype)
+            Ok((effective_room_id, rtype))
         }
         _ => Err(ApiError::forbidden("MSG-AUTH-E99")),
     }
+}
+
+async fn reset_room_unread_for_role(pool: &PgPool, room_id: &str, role: &str) -> Result<(), ApiError> {
+    let sql = match role {
+        "R01" => "UPDATE chat_rooms SET unread_admin = 0 WHERE id = ? AND unread_admin > 0",
+        "R02" => "UPDATE chat_rooms SET unread_drv = 0 WHERE id = ? AND unread_drv > 0",
+        _ => "UPDATE chat_rooms SET unread_cus = 0 WHERE id = ? AND unread_cus > 0",
+    };
+    crate::db::query(sql).bind(room_id).execute(pool).await?;
+    Ok(())
+}
+
+async fn mark_chat_room_read(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(room_id): Path<String>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let (canonical_room_id, _) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
+    reset_room_unread_for_role(&state.db, &canonical_room_id, &auth.0.role).await?;
+    Ok(api_ok(serde_json::json!({ "room_id": canonical_room_id, "read": true })))
 }
 
 async fn get_room_messages(
@@ -610,7 +710,8 @@ async fn get_room_messages(
     Path(room_id): Path<String>,
     Query(q): Query<ViewportQuery>,
 ) -> Result<Json<SuccessEnvelope<Vec<ChatMessageDto>>>, ApiError> {
-    let _ = authorize_room_access(&state.db, &auth.0, &room_id).await?;
+    let (room_id, _) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
+    reset_room_unread_for_role(&state.db, &room_id, &auth.0.role).await?;
 
     let viewer_lang = q
         .lang
@@ -674,11 +775,7 @@ async fn get_room_messages(
                     .unwrap_or_else(|| orig_text.clone())
             };
             let cat: String = r.get("created_at");
-            let hhmm = if cat.len() >= 16 && cat.contains('T') {
-                cat[11..16].to_string()
-            } else {
-                cat.clone()
-            };
+            let hhmm = format_vn_hhmm(&cat);
 
             ChatMessageDto {
                 id: mid,
@@ -717,7 +814,7 @@ async fn send_room_message(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
-    let _ = authorize_room_access(&state.db, &auth.0, &room_id).await?;
+    let (room_id, room_type) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
 
     let sender_name: String =
         crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
@@ -746,11 +843,7 @@ async fn send_room_message(
 
     let msg_id = format!("MSG-{}", Uuid::new_v4());
     let now_str = Utc::now().to_rfc3339();
-    let hhmm = if now_str.len() >= 16 && now_str.contains('T') {
-        now_str[11..16].to_string()
-    } else {
-        now_str.clone()
-    };
+    let hhmm = format_vn_hhmm(&now_str);
 
     crate::db::query(
         "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
@@ -784,11 +877,51 @@ async fn send_room_message(
         }
     }
 
-    crate::db::query("UPDATE chat_rooms SET updated_at = ? WHERE id = ?")
-        .bind(&now_str)
-        .bind(&room_id)
-        .execute(&state.db)
-        .await?;
+    match sender_role {
+        "ADMIN" => {
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_admin = 0,
+                     unread_drv = CASE WHEN room_type IN ('TRIP_GROUP', 'DRV_ADMIN') AND driver_id IS NOT NULL THEN unread_drv + 1 ELSE unread_drv END,
+                     unread_cus = CASE WHEN room_type IN ('TRIP_GROUP', 'CUS_ADMIN') THEN unread_cus + 1 ELSE unread_cus END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+        "DRV" => {
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_drv = 0,
+                     unread_admin = unread_admin + 1,
+                     unread_cus = CASE WHEN room_type = 'TRIP_GROUP' THEN unread_cus + 1 ELSE unread_cus END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+        _ => {
+            let _ = room_type;
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_cus = 0,
+                     unread_admin = unread_admin + 1,
+                     unread_drv = CASE WHEN room_type = 'TRIP_GROUP' AND driver_id IS NOT NULL THEN unread_drv + 1 ELSE unread_drv END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+    }
 
     let _ = state.ws_tx.send(WsEvent::ChatMessage {
         room_id: room_id.clone(),
