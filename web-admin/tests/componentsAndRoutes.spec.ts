@@ -318,19 +318,89 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(css).toContain('.nr-modal.nr-modal-xl')
   })
 
-  it('NoriFleetMapPanel renders 6th Dispatch Fleet Map view, keyless OSM tiles, fullscreen toggle, and EOD overdue actions', async () => {
+  it('NoriFleetMapPanel renders left OSM road map, right paginated vehicle selector, real OSRM street routes, flood/jam advisories, and EOD actions', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          code: 'Ok',
+          routes: [
+            {
+              distance: 15800,
+              duration: 1380,
+              geometry: {
+                coordinates: [
+                  [105.8126, 21.0318],
+                  [105.8058, 21.0565],
+                  [105.8115, 21.0712], // Passes through Vo Chi Cong flood zone (HZ-FLOOD-01)
+                  [105.8216, 21.0935],
+                  [105.7835, 21.1195] // Passes through Thang Long IP shift jam (HZ-CONG-04)
+                ]
+              },
+              legs: [
+                {
+                  steps: [
+                    { name: 'Phố Đào Tấn', distance: 1800 },
+                    { name: 'Đường Võ Chí Công', distance: 6400 },
+                    { name: 'Cầu Nhật Tân', distance: 3900 }
+                  ]
+                }
+              ]
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    )
+
     const summary: FleetMapSummary = {
-      total_vehicles: 2,
+      total_vehicles: 7,
       on_trip_count: 1,
       pickup_count: 0,
       waiting_count: 0,
       completed_today_count: 0,
-      idle_count: 0,
+      idle_count: 5,
       overdue_count: 1,
       need_sub_count: 0,
       monthly_off_count: 0,
       maintenance_count: 0
     }
+    const baseIdleVehicles: FleetVehicleMapItem[] = Array.from({ length: 5 }, (_, idx) => ({
+      vehicle_id: `V1${idx}`,
+      plate_no: `30H-10${idx}.88`,
+      model_name: 'Toyota Fortuner Legender',
+      seats: 7,
+      min_license: 'B2',
+      color_vi: 'Trắng',
+      color_ja: '白',
+      color_en: 'White',
+      branch: 'HN-CENTRAL',
+      branch_name_vi: 'Đội xe Trung tâm Hà Nội',
+      branch_name_ja: 'ハノイ中央拠点',
+      branch_name_en: 'Hanoi Central',
+      current_odo_km: 25000 + idx * 500,
+      idle_days: 1,
+      fleet_state: 'idle',
+      lat: 21.033 + idx * 0.004,
+      lng: 105.814 + idx * 0.004,
+      speed_kmh: 0,
+      location_vi: 'Bãi xe Trung tâm Ba Đình',
+      location_ja: 'バーディン中央車庫',
+      location_en: 'Ba Dinh Central Depot',
+      driver_id: `D1${idx}`,
+      driver_name: `Tài xế #${idx + 1}`,
+      driver_phone: `090400001${idx}`,
+      driver_license: 'B2',
+      driver_langs: ['VI'],
+      driver_on_leave: false,
+      maint_type: null,
+      maint_to_date: null,
+      maint_note: null,
+      today_gps_km: 0,
+      daily_limit_km: 100,
+      today_trip_count: 0,
+      active_booking: null
+    }))
+
     const sampleVehicles: FleetVehicleMapItem[] = [
       {
         vehicle_id: 'V25',
@@ -351,9 +421,9 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
         lat: 21.0318,
         lng: 105.8135,
         speed_kmh: 0,
-        location_vi: 'KCN Quế Võ Bắc Ninh (Chờ chốt ca quá hạn)',
-        location_ja: 'クエヴォ工業団地（未完了超過）',
-        location_en: 'Que Vo IP (Overdue Unclosed)',
+        location_vi: 'KCN Thăng Long (Chờ chốt ca quá hạn)',
+        location_ja: 'タンロン工業団地（未完了超過）',
+        location_en: 'Thang Long IP (Overdue Unclosed)',
         driver_id: 'D25',
         driver_name: 'Phạm Quốc Bảo',
         driver_phone: '0904123425',
@@ -380,16 +450,16 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
           trip_step: 'ONBOARD',
           is_overdue: true,
           overdue_kind: 'UNFINISHED_ONBOARD',
-          route_vi: 'Lotte Liễu Giai → KCN Quế Võ Bắc Ninh',
-          route_ja: 'ロッテセンター → クエヴォ工業団地',
-          route_en: 'Lotte Lieu Giai → Que Vo IP',
+          route_vi: 'Lotte Liễu Giai → KCN Thăng Long',
+          route_ja: 'ロッテセンター → タンロン工業団地',
+          route_en: 'Lotte Lieu Giai → Thang Long IP',
           maps_url: '',
           gps_service_km: 74.5,
           pickup_lat: 21.0318,
           pickup_lng: 105.8126,
-          dropoff_lat: 21.1588,
-          dropoff_lng: 106.1502,
-          route_polyline: [[21.0318, 105.8126], [21.089, 105.95], [21.1588, 106.1502]]
+          dropoff_lat: 21.1195,
+          dropoff_lng: 105.7835,
+          route_polyline: [[21.0318, 105.8126], [21.0712, 105.8115], [21.1195, 105.7835]]
         }
       },
       {
@@ -427,7 +497,8 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
         daily_limit_km: 100,
         today_trip_count: 1,
         active_booking: null
-      }
+      },
+      ...baseIdleVehicles
     ]
 
     const wrapper = mount(NoriFleetMapPanel, {
@@ -439,21 +510,40 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
         activeStateFilter: ''
       }
     })
+    await Promise.resolve()
+    await new Promise(r => setTimeout(r, 25))
 
-    // Verify pure keyless OpenStreetMap tiles (no CARTO watermarked URLs)
+    // 1. Verify Left = Map (order-1) & Right = Paginated Vehicle Selector (order-2)
+    expect(wrapper.find('[data-testid="canvas_fleet_osm_map"]').classes()).toContain('order-1')
+    expect(wrapper.find('[data-testid="panel_right_vehicle_selector"]').classes()).toContain('order-2')
+
+    // 2. Verify Right-Hand Vehicle Selector Pagination (6 per page default: 1–6 / 7 xe -> page 2: 7–7 / 7 xe)
+    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('1–6 / 7 xe')
+    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(6)
+    await wrapper.find('[data-testid="btn_fleet_next_page"]').trigger('click')
+    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('7–7 / 7 xe')
+    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(1)
+
+    // 3. Verify pure keyless OpenStreetMap tiles + OSRM real road street summary + flood/congestion route alerts
     const tileImgs = wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')
     expect(tileImgs.length).toBeGreaterThan(0)
     expect(tileImgs[0]!.attributes('src')).toContain('https://tile.openstreetmap.org/')
     expect(tileImgs[0]!.attributes('src')).not.toContain('cartocdn')
 
-    // Verify overdue vehicle telemetry card & Force Complete emit
-    expect(wrapper.text()).toContain('30K-418.25')
-    expect(wrapper.text()).toContain('NORI-20261206-491')
+    const inspectorText = wrapper.find('[data-testid="card_selected_vehicle_inspector"]').text()
+    expect(inspectorText).toContain('Đường Võ Chí Công')
+    expect(inspectorText).toContain('Ngập 20–25cm')
 
+    // Clicking a hazard badge opens the floating hazard advisory callout on the map
+    const floodPin = wrapper.find('[data-testid="pin_hazard_HZ-FLOOD-01"]')
+    expect(floodPin.exists()).toBe(true)
+    await floodPin.trigger('click')
+    expect(wrapper.find('[data-testid="popup_hazard_detail"]').exists()).toBe(true)
+
+    // 4. Verify overdue trip actions
     await wrapper.find('[data-testid="btn_open_eod_from_map"]').trigger('click')
     expect(wrapper.emitted('openOverdueModal')?.length).toBe(1)
 
-    // Click Force Complete button on selected overdue booking
     const resolveButtons = wrapper.findAll('button').filter(b => b.text().includes('Chốt hoàn thành'))
     expect(resolveButtons.length).toBe(1)
     await resolveButtons[0]!.trigger('click')

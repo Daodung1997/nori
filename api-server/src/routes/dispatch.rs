@@ -3647,30 +3647,81 @@ fn resolve_route_endpoints_and_corridor(
     };
 
     let mut poly: Vec<[f64; 2]> = vec![[pickup.0, pickup.1]];
-    if pickup.0 < 21.07 && dropoff.0 > 21.10 {
-        poly.push([21.0485, 105.8065]);
-        poly.push([21.0695, 105.8118]);
-        poly.push([21.0920, 105.8212]); // Cầu Nhật Tân
-        poly.push([21.1110, 105.8165]);
+    if (dropoff.1 - pickup.1).abs() > 0.18 && (dropoff.1 > 106.0 || pickup.1 > 106.0) {
+        // East corridor: Vành đai 2 -> Cầu Vĩnh Tuy -> Cổ Linh -> QL1A/CT.04 (Bắc Ninh / Hải Phòng)
+        let eastbound = dropoff.1 > pickup.1;
+        let mut wps = vec![
+            [21.0125, 105.8485],
+            [21.0038, 105.8752], // Cầu Vĩnh Tuy
+            [21.0245, 105.9015], // Nút giao Cổ Linh
+        ];
+        if dropoff.0 > 21.10 || pickup.0 > 21.10 {
+            wps.push([21.0690, 105.9465]); // Cao tốc Hà Nội – Bắc Ninh (CT.01)
+            wps.push([21.1320, 106.0350]); // TP. Bắc Ninh
+            wps.push([21.1558, 106.1025]); // QL18 Quế Võ
+        } else {
+            wps.push([20.9850, 105.9680]); // Cao tốc Hà Nội – Hải Phòng (CT.04)
+            wps.push([20.9210, 106.2850]);
+            wps.push([20.8580, 106.6150]);
+        }
+        if !eastbound {
+            wps.reverse();
+        }
+        poly.extend(wps);
+    } else if (pickup.1 - dropoff.1).abs() > 0.16 && (dropoff.1 < 105.68 || pickup.1 < 105.68) {
+        // West corridor: Đại lộ Thăng Long -> Hòa Lạc
+        let westbound = dropoff.1 < pickup.1;
+        let mut wps = vec![
+            [21.0072, 105.7885], // Nút giao BigC Thăng Long
+            [21.0046, 105.7248], // An Khánh Km9+600
+            [20.9992, 105.6380], // Quốc Oai
+            [20.9985, 105.5580], // Nút giao Hòa Lạc
+        ];
+        if !westbound {
+            wps.reverse();
+        }
+        poly.extend(wps);
+    } else if pickup.0 < 21.07 && dropoff.0 > 21.10 {
+        // Northbound: Đường Võ Chí Công (west of Hồ Tây) -> Cầu Nhật Tân -> Võ Nguyên Giáp / Võ Văn Kiệt
+        poly.push([21.0412, 105.8056]);
+        poly.push([21.0565, 105.8058]);
+        poly.push([21.0712, 105.8115]); // Võ Chí Công – Xuân La
+        poly.push([21.0935, 105.8216]); // Cầu Nhật Tân
+        poly.push([21.1145, 105.8148]);
+        if dropoff.0 > 21.18 {
+            poly.push([21.1685, 105.8068]); // Võ Nguyên Giáp -> Nội Bài
+        }
     } else if pickup.0 > 21.10 && dropoff.0 < 21.07 {
-        poly.push([21.1110, 105.8165]);
-        poly.push([21.0920, 105.8212]);
-        poly.push([21.0695, 105.8118]);
-        poly.push([21.0450, 105.8145]);
-    } else if (dropoff.1 - pickup.1).abs() > 0.22 && (dropoff.1 > 106.0 || pickup.1 > 106.0) {
-        poly.push([21.0035, 105.8760]); // Cầu Vĩnh Tuy / CT.04
-        poly.push([(pickup.0 + dropoff.0) / 2.0, (pickup.1 + dropoff.1) / 2.0]);
-    } else if (pickup.1 - dropoff.1).abs() > 0.18 && (dropoff.1 < 105.65 || pickup.1 < 105.65) {
-        poly.push([21.0075, 105.7640]); // Đại lộ Thăng Long
-        poly.push([20.9985, 105.6520]);
+        // Southbound from Nội Bài / Đông Anh -> Cầu Nhật Tân -> Võ Chí Công
+        if pickup.0 > 21.18 {
+            poly.push([21.1685, 105.8068]);
+        }
+        poly.push([21.1145, 105.8148]);
+        poly.push([21.0935, 105.8216]);
+        poly.push([21.0712, 105.8115]);
+        poly.push([21.0565, 105.8058]);
+        poly.push([21.0412, 105.8056]);
+    } else if pickup.0 - dropoff.0 > 0.20 || dropoff.0 - pickup.0 > 0.20 {
+        // South corridor: Pháp Vân – Cầu Giẽ (Hà Nam / Ninh Bình)
+        let southbound = dropoff.0 < pickup.0;
+        let mut wps = vec![
+            [20.9715, 105.8455], // Nút giao Pháp Vân
+            [20.8480, 105.8825], // Thường Tín
+            [20.7150, 105.9080], // Phú Xuyên
+        ];
+        if !southbound {
+            wps.reverse();
+        }
+        poly.extend(wps);
     } else {
+        // Inner-city arterial road bend (Kim Mã – Nguyễn Chí Thanh – Vành đai 2/3)
         poly.push([
-            pickup.0 + (dropoff.0 - pickup.0) * 0.36,
-            pickup.1 + (dropoff.1 - pickup.1) * 0.24,
+            pickup.0 + (dropoff.0 - pickup.0) * 0.35,
+            pickup.1 + (dropoff.1 - pickup.1) * 0.18,
         ]);
         poly.push([
-            pickup.0 + (dropoff.0 - pickup.0) * 0.72,
-            pickup.1 + (dropoff.1 - pickup.1) * 0.80,
+            pickup.0 + (dropoff.0 - pickup.0) * 0.70,
+            pickup.1 + (dropoff.1 - pickup.1) * 0.82,
         ]);
     }
     poly.push([dropoff.0, dropoff.1]);
