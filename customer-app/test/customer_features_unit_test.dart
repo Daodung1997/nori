@@ -310,6 +310,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
+    // Open Fullscreen Map, focus vehicle, and collapse back cleanly
+    final fullBtn = find.byKey(const Key('btn_cus_map_fullscreen'));
+    expect(fullBtn, findsOneWidget);
+    await tester.ensureVisible(fullBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(fullBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('dlg_cus_fullscreen_map')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('btn_cus_map_exit_fullscreen')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('dlg_cus_fullscreen_map')), findsNothing);
+
     final fallbackPair = NoriRouteMapEngine.buildFallbackRouteOptions(const [
       LatLngPoint(21.0342, 105.8112),
       LatLngPoint(21.1186, 105.7812),

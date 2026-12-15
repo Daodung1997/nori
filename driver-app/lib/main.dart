@@ -11,6 +11,7 @@ import 'screens/scr_drv_005_mileage.dart';
 import 'screens/scr_drv_006_chat.dart';
 import 'screens/scr_drv_007_settings.dart';
 import 'state/driver_store.dart';
+import 'widgets/driver_route_map_widget.dart';
 
 void main() {
   runApp(const NoriDriverApp());
@@ -138,38 +139,43 @@ class _NoriDriverAppState extends State<NoriDriverApp> {
             if (!kIsWeb || child == null) {
               return child ?? const SizedBox.shrink();
             }
-            final mq = MediaQuery.of(context);
-            if (mq.size.width <= 560) return child;
-            const phoneW = 430.0;
-            final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
-            return ColoredBox(
-              color: const Color(0xFF0F172A),
-              child: Center(
-                child: Container(
-                  width: phoneW,
-                  height: phoneH,
-                  decoration: BoxDecoration(
-                    color: NoriColors.bg,
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(
-                      color: const Color(0xFF334155),
-                      width: 3,
-                    ),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x88000000),
-                        blurRadius: 36,
-                        offset: Offset(0, 16),
+            return ValueListenableBuilder<bool>(
+              valueListenable: noriDriverMapFullscreen,
+              builder: (context, isMapFull, _) {
+                final mq = MediaQuery.of(context);
+                if (isMapFull || mq.size.width <= 560) return child;
+                const phoneW = 430.0;
+                final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+                return ColoredBox(
+                  color: const Color(0xFF0F172A),
+                  child: Center(
+                    child: Container(
+                      width: phoneW,
+                      height: phoneH,
+                      decoration: BoxDecoration(
+                        color: NoriColors.bg,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: const Color(0xFF334155),
+                          width: 3,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x88000000),
+                            blurRadius: 36,
+                            offset: Offset(0, 16),
+                          ),
+                        ],
                       ),
-                    ],
+                      clipBehavior: Clip.antiAlias,
+                      child: MediaQuery(
+                        data: mq.copyWith(size: Size(phoneW, phoneH)),
+                        child: child,
+                      ),
+                    ),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: MediaQuery(
-                    data: mq.copyWith(size: Size(phoneW, phoneH)),
-                    child: child,
-                  ),
-                ),
-              ),
+                );
+              },
             );
           },
           home: Builder(

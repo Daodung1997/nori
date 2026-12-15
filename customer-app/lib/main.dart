@@ -16,6 +16,7 @@ import 'screens/scr_cus_008_approvals.dart';
 import 'screens/scr_cus_009_chat.dart';
 import 'screens/scr_cus_010_settings.dart';
 import 'state/customer_store.dart';
+import 'widgets/live_gps_map_widget.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
 
 void main() {
@@ -139,38 +140,43 @@ class _NoriCustomerAppState extends State<NoriCustomerApp> {
         theme: NoriTheme.buildTheme(),
         builder: (context, child) {
           if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
-          final mq = MediaQuery.of(context);
-          if (mq.size.width <= 560) return child;
-          const phoneW = 430.0;
-          final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
-          return ColoredBox(
-            color: const Color(0xFF0F172A),
-            child: Center(
-              child: Container(
-                width: phoneW,
-                height: phoneH,
-                decoration: BoxDecoration(
-                  color: NoriTheme.bg,
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(
-                    color: const Color(0xFF334155),
-                    width: 3,
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x88000000),
-                      blurRadius: 36,
-                      offset: Offset(0, 16),
+          return ValueListenableBuilder<bool>(
+            valueListenable: noriCustomerMapFullscreen,
+            builder: (context, isMapFull, _) {
+              final mq = MediaQuery.of(context);
+              if (isMapFull || mq.size.width <= 560) return child;
+              const phoneW = 430.0;
+              final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+              return ColoredBox(
+                color: const Color(0xFF0F172A),
+                child: Center(
+                  child: Container(
+                    width: phoneW,
+                    height: phoneH,
+                    decoration: BoxDecoration(
+                      color: NoriTheme.bg,
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: const Color(0xFF334155),
+                        width: 3,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x88000000),
+                          blurRadius: 36,
+                          offset: Offset(0, 16),
+                        ),
+                      ],
                     ),
-                  ],
+                    clipBehavior: Clip.antiAlias,
+                    child: MediaQuery(
+                      data: mq.copyWith(size: Size(phoneW, phoneH)),
+                      child: child,
+                    ),
+                  ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: MediaQuery(
-                  data: mq.copyWith(size: Size(phoneW, phoneH)),
-                  child: child,
-                ),
-              ),
-            ),
+              );
+            },
           );
         },
         home: const _NoriCustomerShell(),

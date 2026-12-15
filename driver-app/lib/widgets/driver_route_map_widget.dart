@@ -11,6 +11,10 @@ import '../models/booking.dart';
 import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 
+/// Notifies `MaterialApp.builder` on Web to temporarily expand out of the 430px
+/// phone preview frame to 100% full browser viewport while Fullscreen Map is open.
+final ValueNotifier<bool> noriDriverMapFullscreen = ValueNotifier<bool>(false);
+
 /// Interactive Real Street Map & Turn-by-Turn OSRM Route Card for Driver App (`SCR_DRV_004` & `SCR_DRV_005`).
 /// Synchronizes vehicle GPS position along the real road geometry with `TripStep`
 /// (`waiting` -> `pickup` -> `onboard` -> `done`) and `kmToday`.
@@ -23,6 +27,9 @@ class DriverRouteMapWidget extends StatefulWidget {
     this.mapHeight = 220,
     this.showDirectionsButton = true,
     this.onToast,
+    this.isFullscreen = false,
+    this.initialRouteIndex = 0,
+    this.onRouteIndexChanged,
   });
 
   final AppLang lang;
@@ -31,6 +38,9 @@ class DriverRouteMapWidget extends StatefulWidget {
   final double mapHeight;
   final bool showDirectionsButton;
   final ValueChanged<String>? onToast;
+  final bool isFullscreen;
+  final int initialRouteIndex;
+  final ValueChanged<int>? onRouteIndexChanged;
 
   @override
   State<DriverRouteMapWidget> createState() => _DriverRouteMapWidgetState();
@@ -88,7 +98,8 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
     ]);
     _routeOptions =
         NoriRouteMapEngine.buildFallbackRouteOptions(_stops.serviceWaypoints);
-    _selectedRouteIndex = 0;
+    _selectedRouteIndex =
+        widget.initialRouteIndex.clamp(0, _routeOptions.length - 1);
 
     if (resetCamera) {
       _userCenter = null;
@@ -133,6 +144,39 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
       _userCenter = null;
       _userZoom = null;
     });
+    widget.onRouteIndexChanged?.call(index);
+  }
+
+  Future<void> _openFullscreenMap(BuildContext context) async {
+    if (widget.isFullscreen) return;
+    noriDriverMapFullscreen.value = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (routeCtx) {
+            return Scaffold(
+              key: const ValueKey('dlg_drv_fullscreen_map'),
+              backgroundColor: Colors.white,
+              body: SafeArea(
+                child: DriverRouteMapWidget(
+                  lang: widget.lang,
+                  booking: widget.booking,
+                  plate: widget.plate,
+                  showDirectionsButton: true,
+                  onToast: widget.onToast,
+                  isFullscreen: true,
+                  initialRouteIndex: _selectedRouteIndex,
+                  onRouteIndexChanged: _selectRouteOption,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      noriDriverMapFullscreen.value = false;
+    }
   }
 
   ({
@@ -345,18 +389,408 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
       _stops.dropoff,
     ];
 
+    final isFull = widget.isFullscreen;
+    final ctrlWidth = isFull ? 38.0 : 28.0;
+    final ctrlHeight = isFull ? 34.0 : 26.0;
+
+    final mapViewport = ClipRect(
+      clipBehavior: Clip.hardEdge,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final vw = constraints.maxWidth;
+          final vh = constraints.maxHeight;
+          final autoFit = MercatorProjection.fitBounds(
+            allBoundsPts,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            padding: isFull ? 64.0 : 44.0,
+            maxZoom: isFull ? 16 : 15,
+          );
+          final zoom = (_userZoom ?? autoFit.zoom).clamp(7, 17);
+          final zDouble = zoom.toDouble();
+          final center = _userCenter ?? autoFit.center;
+          final centerWx =
+              MercatorProjection.lonToWorldX(center.lng, zDouble);
+          final centerWy =
+              MercatorProjection.latToWorldY(center.lat, zDouble);
+
+          Offset project(LatLngPoint p) {
+            final wx = MercatorProjection.lonToWorldX(p.lng, zDouble);
+            final wy = MercatorProjection.latToWorldY(p.lat, zDouble);
+            return Offset(
+              vw / 2.0 + (wx - centerWx),
+              vh / 2.0 + (wy - centerWy),
+            );
+          }
+
+          final pickupPx = project(_stops.pickup);
+          final dropoffPx = project(_stops.dropoff);
+          final carPx = project(navState.carPos);
+
+          return Stack(
+            clipBehavior: Clip.hardEdge,
+            children: [
+              // Interactive pan + pinch-to-zoom map canvas (wins arena over outer vertical scroll)
+              Positioned.fill(
+                child: Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      final delta = event.scrollDelta.dy < 0 ? 1 : -1;
+                      final nextZ = (zoom + delta).clamp(7, 17);
+                      if (nextZ != zoom) {
+                        setState(() {
+                          _userCenter = center;
+                          _userZoom = nextZ;
+                        });
+                      }
+                    }
+                  },
+                  child: RawGestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    gestures: <Type, GestureRecognizerFactory>{
+                      _DriverEagerMapScaleRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                              _DriverEagerMapScaleRecognizer>(
+                        _DriverEagerMapScaleRecognizer.new,
+                        (_DriverEagerMapScaleRecognizer instance) {
+                          instance
+                            ..onStart = (_) {
+                              _pinchStartZoom = zoom;
+                            }
+                            ..onUpdate = (ScaleUpdateDetails details) {
+                              var nextZoom = zoom;
+                              if (details.pointerCount >= 2 &&
+                                  (details.scale - 1.0).abs() > 0.12) {
+                                final zDelta =
+                                    (math.log(details.scale) / math.ln2)
+                                        .round();
+                                nextZoom =
+                                    (_pinchStartZoom + zDelta).clamp(7, 17);
+                              }
+                              final nextWx =
+                                  centerWx - details.focalPointDelta.dx;
+                              final nextWy =
+                                  centerWy - details.focalPointDelta.dy;
+                              setState(() {
+                                _userZoom = nextZoom;
+                                _userCenter = LatLngPoint(
+                                  MercatorProjection.worldYToLat(
+                                          nextWy, zDouble)
+                                      .clamp(-84.0, 84.0),
+                                  MercatorProjection.worldXToLon(
+                                          nextWx, zDouble)
+                                      .clamp(-179.9, 179.9),
+                                );
+                              });
+                            };
+                        },
+                      ),
+                    },
+                    child: Stack(
+                      clipBehavior: Clip.hardEdge,
+                      children: [
+                        Positioned.fill(
+                          child: ColoredBox(
+                            color: const Color(0xFFE8EEF5),
+                            child: _DriverSlippyTileLayer(
+                              viewportWidth: vw,
+                              viewportHeight: vh,
+                              zoom: zoom,
+                              centerWorldX: centerWx,
+                              centerWorldY: centerWy,
+                            ),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              painter: _DriverRoutePolylinePainter(
+                                alternateOffsets: altRoute != null
+                                    ? altRoute.points.map(project).toList()
+                                    : const <Offset>[],
+                                traveledOffsets:
+                                    navState.traveledPoly.map(project).toList(),
+                                activeOffsets:
+                                    navState.activePoly.map(project).toList(),
+                                isCompleted:
+                                    widget.booking.tripStep == TripStep.done,
+                              ),
+                            ),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: pickupPx,
+                          vw: vw,
+                          vh: vh,
+                          child: _DriverPin(
+                            icon: '🟢',
+                            label: _bi('Đón', '迎車', 'Pickup'),
+                            bgColor: const Color(0xFF15803D),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: dropoffPx,
+                          vw: vw,
+                          vh: vh,
+                          child: _DriverPin(
+                            icon: '🏁',
+                            label: _bi('Đến', '到着', 'Drop-off'),
+                            bgColor: const Color(0xFFDC2626),
+                          ),
+                        ),
+                        _buildMarker(
+                          pos: carPx,
+                          vw: vw,
+                          vh: vh,
+                          isCar: true,
+                          child: _DriverVehiclePin(
+                            plate: widget.plate.isNotEmpty
+                                ? widget.plate
+                                : 'NORI',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (altRoute != null && altRoute.corridorAnchorPoint != null)
+                Builder(
+                  builder: (_) {
+                    final altMidPx = project(altRoute.corridorAnchorPoint!);
+                    if (altMidPx.dx < 36 ||
+                        altMidPx.dx > vw - 86 ||
+                        altMidPx.dy < 26 ||
+                        altMidPx.dy > vh - 66) {
+                      return const SizedBox.shrink();
+                    }
+                    final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
+                    return Positioned(
+                      left: altMidPx.dx - 42,
+                      top: altMidPx.dy - 12,
+                      child: InkWell(
+                        key: const ValueKey('chip_drv_alt_route_map'),
+                        onTap: () => _selectRouteOption(altIdx),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.94),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0xFF64748B),
+                              width: 1.2,
+                            ),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x260F172A),
+                                blurRadius: 5,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            '🔀 ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}${_bi('p', '分', 'm')}',
+                            style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF334155),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.95),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: NoriColors.border),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x1F0F172A),
+                        blurRadius: 6,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _DrvZoomBtn(
+                        label: '＋',
+                        tooltip: _bi('Phóng to', '拡大', 'Zoom in'),
+                        width: ctrlWidth,
+                        height: ctrlHeight,
+                        onTap: () => setState(() {
+                          _userCenter = center;
+                          _userZoom = (zoom + 1).clamp(7, 17);
+                        }),
+                      ),
+                      const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                      _DrvZoomBtn(
+                        label: '－',
+                        tooltip: _bi('Thu nhỏ', '縮小', 'Zoom out'),
+                        width: ctrlWidth,
+                        height: ctrlHeight,
+                        onTap: () => setState(() {
+                          _userCenter = center;
+                          _userZoom = (zoom - 1).clamp(7, 17);
+                        }),
+                      ),
+                      const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                      _DrvZoomBtn(
+                        btnKey: const ValueKey('btn_drv_map_focus_car'),
+                        label: '🚘',
+                        tooltip: _bi(
+                          'Theo dõi xe',
+                          '車両位置へ移動',
+                          'Focus vehicle',
+                        ),
+                        width: ctrlWidth,
+                        height: ctrlHeight,
+                        onTap: () => setState(() {
+                          _userCenter = navState.carPos;
+                          _userZoom = 15;
+                        }),
+                      ),
+                      const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                      _DrvZoomBtn(
+                        label: '🎯',
+                        tooltip: _bi('Toàn lộ trình', '全体表示', 'Fit route'),
+                        width: ctrlWidth,
+                        height: ctrlHeight,
+                        onTap: () => setState(() {
+                          _userCenter = null;
+                          _userZoom = null;
+                        }),
+                      ),
+                      const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                      _DrvZoomBtn(
+                        btnKey: ValueKey(
+                          isFull
+                              ? 'btn_drv_map_collapse_icon'
+                              : 'btn_drv_map_expand_icon',
+                        ),
+                        iconData: isFull
+                            ? Icons.close_fullscreen_rounded
+                            : Icons.open_in_full_rounded,
+                        tooltip: isFull
+                            ? _bi(
+                                'Thoát toàn màn hình',
+                                '全画面を閉じる',
+                                'Exit fullscreen',
+                              )
+                            : _bi(
+                                'Phóng to toàn màn hình',
+                                '全画面で地図を表示',
+                                'Fullscreen map',
+                              ),
+                        width: ctrlWidth,
+                        height: ctrlHeight,
+                        onTap: () {
+                          if (isFull) {
+                            Navigator.of(context).maybePop();
+                          } else {
+                            _openFullscreenMap(context);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 8,
+                bottom: 46,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.84),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      '© OpenStreetMap · Valhalla · OSRM',
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        color: Color(0xFF475569),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 8,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isFull ? 14 : 11,
+                      vertical: isFull ? 9.5 : 7.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A).withValues(alpha: 0.90),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            navState.statusLeft,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: isFull ? 12.5 : 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          navState.statusRight,
+                          style: TextStyle(
+                            color: const Color(0xFF2DD4BF),
+                            fontSize: isFull ? 13 : 12,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: NoriColors.border),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0D0F172A),
-            blurRadius: 8,
-            offset: Offset(0, 2),
-          ),
-        ],
+        borderRadius: isFull ? BorderRadius.zero : BorderRadius.circular(12),
+        border: isFull ? null : Border.all(color: NoriColors.border),
+        boxShadow: isFull
+            ? null
+            : const [
+                BoxShadow(
+                  color: Color(0x0D0F172A),
+                  blurRadius: 8,
+                  offset: Offset(0, 2),
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -367,9 +801,38 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             child: Row(
               children: [
+                if (isFull) ...[
+                  OutlinedButton.icon(
+                    key: const ValueKey('btn_drv_map_exit_fullscreen'),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.close_fullscreen_rounded, size: 15),
+                    label: Text(
+                      _bi('Thu nhỏ', '縮小', 'Collapse'),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
+                      minimumSize: const Size(0, 30),
+                      foregroundColor: NoriColors.tealDark,
+                      backgroundColor: NoriColors.tealLight,
+                      side: const BorderSide(color: NoriColors.teal),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: Text(
                     '🗺️ ${_bi('Bản đồ lộ trình & Dẫn đường GPS', '走行ルートマップ・GPSナビ', 'Route Map & GPS Navigation')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w800,
@@ -377,6 +840,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -398,7 +862,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
             ),
           ),
 
-          // 2. Origin -> Destination Strip
+          // 2. Origin -> Destination Strip + Fullscreen Button
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: const BoxDecoration(
@@ -407,15 +871,57 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                 horizontal: BorderSide(color: Color(0xFFEEF2F6)),
               ),
             ),
-            child: Text(
-              '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: NoriColors.tealDark,
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: NoriColors.tealDark,
+                    ),
+                  ),
+                ),
+                if (!isFull) ...[
+                  const SizedBox(width: 6),
+                  InkWell(
+                    key: const ValueKey('btn_drv_map_fullscreen'),
+                    onTap: () => _openFullscreenMap(context),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.open_in_full_rounded,
+                            size: 11.5,
+                            color: Color(0xFF0F172A),
+                          ),
+                          const SizedBox(width: 3.5),
+                          Text(
+                            _bi('Toàn màn', '全画面', 'Full'),
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
 
@@ -448,7 +954,11 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                         right: idx == 0 ? 4 : 0,
                       ),
                       child: InkWell(
-                        key: ValueKey('btn_drv_route_opt_$idx'),
+                        key: ValueKey(
+                          isFull
+                              ? 'btn_drv_full_route_opt_$idx'
+                              : 'btn_drv_route_opt_$idx',
+                        ),
                         onTap: () => _selectRouteOption(idx),
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
@@ -522,339 +1032,15 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
               ),
             ),
 
-          // 3. Interactive Street Map + Real Dual-Option Road Polyline (strictly clipped)
-          ClipRect(
-            clipBehavior: Clip.hardEdge,
-            child: SizedBox(
+          // 3. Map Viewport (Expanded 100% height in Fullscreen Mode, inline mapHeight otherwise)
+          if (isFull)
+            Expanded(child: mapViewport)
+          else
+            SizedBox(
               height: widget.mapHeight,
               width: double.infinity,
-              child: LayoutBuilder(
-              builder: (context, constraints) {
-                final vw = constraints.maxWidth;
-                final vh = constraints.maxHeight;
-                final autoFit = MercatorProjection.fitBounds(
-                  allBoundsPts,
-                  viewportWidth: vw,
-                  viewportHeight: vh,
-                  padding: 44.0,
-                );
-                final zoom = (_userZoom ?? autoFit.zoom).clamp(7, 17);
-                final zDouble = zoom.toDouble();
-                final center = _userCenter ?? autoFit.center;
-                final centerWx =
-                    MercatorProjection.lonToWorldX(center.lng, zDouble);
-                final centerWy =
-                    MercatorProjection.latToWorldY(center.lat, zDouble);
-
-                Offset project(LatLngPoint p) {
-                  final wx = MercatorProjection.lonToWorldX(p.lng, zDouble);
-                  final wy = MercatorProjection.latToWorldY(p.lat, zDouble);
-                  return Offset(
-                    vw / 2.0 + (wx - centerWx),
-                    vh / 2.0 + (wy - centerWy),
-                  );
-                }
-
-                final pickupPx = project(_stops.pickup);
-                final dropoffPx = project(_stops.dropoff);
-                final carPx = project(navState.carPos);
-
-                return Stack(
-                  clipBehavior: Clip.hardEdge,
-                  children: [
-                    // Interactive pan + pinch-to-zoom map canvas (wins arena over outer vertical scroll)
-                    Positioned.fill(
-                      child: Listener(
-                        onPointerSignal: (event) {
-                          if (event is PointerScrollEvent) {
-                            final delta = event.scrollDelta.dy < 0 ? 1 : -1;
-                            final nextZ = (zoom + delta).clamp(7, 17);
-                            if (nextZ != zoom) {
-                              setState(() {
-                                _userCenter = center;
-                                _userZoom = nextZ;
-                              });
-                            }
-                          }
-                        },
-                        child: RawGestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          gestures: <Type, GestureRecognizerFactory>{
-                            _DriverEagerMapScaleRecognizer:
-                                GestureRecognizerFactoryWithHandlers<
-                                    _DriverEagerMapScaleRecognizer>(
-                              _DriverEagerMapScaleRecognizer.new,
-                              (_DriverEagerMapScaleRecognizer instance) {
-                                instance
-                                  ..onStart = (_) {
-                                    _pinchStartZoom = zoom;
-                                  }
-                                  ..onUpdate = (ScaleUpdateDetails details) {
-                                    var nextZoom = zoom;
-                                    if (details.pointerCount >= 2 &&
-                                        (details.scale - 1.0).abs() > 0.12) {
-                                      final zDelta =
-                                          (math.log(details.scale) / math.ln2)
-                                              .round();
-                                      nextZoom = (_pinchStartZoom + zDelta)
-                                          .clamp(7, 17);
-                                    }
-                                    final nextWx =
-                                        centerWx - details.focalPointDelta.dx;
-                                    final nextWy =
-                                        centerWy - details.focalPointDelta.dy;
-                                    setState(() {
-                                      _userZoom = nextZoom;
-                                      _userCenter = LatLngPoint(
-                                        MercatorProjection.worldYToLat(
-                                                nextWy, zDouble)
-                                            .clamp(-84.0, 84.0),
-                                        MercatorProjection.worldXToLon(
-                                                nextWx, zDouble)
-                                            .clamp(-179.9, 179.9),
-                                      );
-                                    });
-                                  };
-                              },
-                            ),
-                          },
-                          child: Stack(
-                            clipBehavior: Clip.hardEdge,
-                            children: [
-                              Positioned.fill(
-                                child: ColoredBox(
-                                  color: const Color(0xFFE8EEF5),
-                                  child: _DriverSlippyTileLayer(
-                                    viewportWidth: vw,
-                                    viewportHeight: vh,
-                                    zoom: zoom,
-                                    centerWorldX: centerWx,
-                                    centerWorldY: centerWy,
-                                  ),
-                                ),
-                              ),
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _DriverRoutePolylinePainter(
-                                      alternateOffsets: altRoute != null
-                                          ? altRoute.points.map(project).toList()
-                                          : const <Offset>[],
-                                      traveledOffsets: navState.traveledPoly
-                                          .map(project)
-                                          .toList(),
-                                      activeOffsets: navState.activePoly
-                                          .map(project)
-                                          .toList(),
-                                      isCompleted: widget.booking.tripStep ==
-                                          TripStep.done,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              _buildMarker(
-                                pos: pickupPx,
-                                vw: vw,
-                                vh: vh,
-                                child: _DriverPin(
-                                  icon: '🟢',
-                                  label: _bi('Đón', '迎車', 'Pickup'),
-                                  bgColor: const Color(0xFF15803D),
-                                ),
-                              ),
-                              _buildMarker(
-                                pos: dropoffPx,
-                                vw: vw,
-                                vh: vh,
-                                child: _DriverPin(
-                                  icon: '🏁',
-                                  label: _bi('Đến', '到着', 'Drop-off'),
-                                  bgColor: const Color(0xFFDC2626),
-                                ),
-                              ),
-                              _buildMarker(
-                                pos: carPx,
-                                vw: vw,
-                                vh: vh,
-                                isCar: true,
-                                child: _DriverVehiclePin(
-                                  plate: widget.plate.isNotEmpty
-                                      ? widget.plate
-                                      : 'NORI',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (altRoute != null && altRoute.corridorAnchorPoint != null)
-                      Builder(
-                        builder: (_) {
-                          final altMidPx =
-                              project(altRoute.corridorAnchorPoint!);
-                          if (altMidPx.dx < 36 ||
-                              altMidPx.dx > vw - 86 ||
-                              altMidPx.dy < 26 ||
-                              altMidPx.dy > vh - 66) {
-                            return const SizedBox.shrink();
-                          }
-                          final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
-                          return Positioned(
-                            left: altMidPx.dx - 42,
-                            top: altMidPx.dy - 12,
-                            child: InkWell(
-                              key: const ValueKey('chip_drv_alt_route_map'),
-                              onTap: () => _selectRouteOption(altIdx),
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.94),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: const Color(0xFF64748B),
-                                    width: 1.2,
-                                  ),
-                                  boxShadow: const [
-                                    BoxShadow(
-                                      color: Color(0x260F172A),
-                                      blurRadius: 5,
-                                      offset: Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                                child: Text(
-                                  '🔀 ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}${_bi('p', '分', 'm')}',
-                                  style: const TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF334155),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: NoriColors.border),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x1F0F172A),
-                              blurRadius: 6,
-                              offset: Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _DrvZoomBtn(
-                              label: '＋',
-                              onTap: () => setState(() {
-                                _userCenter = center;
-                                _userZoom = (zoom + 1).clamp(7, 17);
-                              }),
-                            ),
-                            const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                            _DrvZoomBtn(
-                              label: '－',
-                              onTap: () => setState(() {
-                                _userCenter = center;
-                                _userZoom = (zoom - 1).clamp(7, 17);
-                              }),
-                            ),
-                            const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                            _DrvZoomBtn(
-                              label: '🎯',
-                              onTap: () => setState(() {
-                                _userCenter = null;
-                                _userZoom = null;
-                              }),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      right: 8,
-                      bottom: 46,
-                      child: IgnorePointer(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.82),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: const Text(
-                            '© OpenStreetMap · Valhalla · OSRM',
-                            style: TextStyle(
-                              fontSize: 8.5,
-                              color: Color(0xFF475569),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 10,
-                      right: 10,
-                      bottom: 8,
-                      child: IgnorePointer(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 11, vertical: 7.5),
-                          decoration: BoxDecoration(
-                            color:
-                                const Color(0xFF0F172A).withValues(alpha: 0.90),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  navState.statusLeft,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                navState.statusRight,
-                                style: const TextStyle(
-                                  color: Color(0xFF2DD4BF),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
+              child: mapViewport,
             ),
-          ),
-          ),
 
           if (widget.showDirectionsButton)
             Padding(
@@ -862,7 +1048,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
               child: SizedBox(
                 height: 36,
                 child: OutlinedButton(
-                  key: const ValueKey('lnk_drv_map'),
+                  key: ValueKey(isFull ? 'lnk_drv_map_full' : 'lnk_drv_map'),
                   onPressed: () => _launchGoogleMapsNavigation(context),
                   style: OutlinedButton.styleFrom(
                     backgroundColor: NoriColors.tealLight,
@@ -1303,31 +1489,49 @@ class _DriverVehiclePin extends StatelessWidget {
 
 class _DrvZoomBtn extends StatelessWidget {
   const _DrvZoomBtn({
-    required this.label,
+    this.btnKey,
+    this.label,
+    this.iconData,
+    this.tooltip,
     required this.onTap,
+    this.width = 28,
+    this.height = 26,
   });
 
-  final String label;
+  final Key? btnKey;
+  final String? label;
+  final IconData? iconData;
+  final String? tooltip;
   final VoidCallback onTap;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    final btn = InkWell(
+      key: btnKey,
       onTap: onTap,
       child: SizedBox(
-        width: 28,
-        height: 26,
+        width: width,
+        height: height,
         child: Center(
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF0F172A),
-            ),
-          ),
+          child: iconData != null
+              ? Icon(
+                  iconData,
+                  size: width >= 34 ? 16 : 13.5,
+                  color: const Color(0xFF0F172A),
+                )
+              : Text(
+                  label ?? '',
+                  style: TextStyle(
+                    fontSize: width >= 34 ? 14 : 13,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFF0F172A),
+                  ),
+                ),
         ),
       ),
     );
+    return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
   }
 }
