@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriFleetMapPanel, { type FleetMapSummary, type FleetVehicleMapItem } from '~/components/nori/NoriFleetMapPanel.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
 import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
@@ -315,5 +316,155 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(css).toContain('min-width: 196px')
     expect(css).toContain('min-width: 144px')
     expect(css).toContain('.nr-modal.nr-modal-xl')
+  })
+
+  it('NoriFleetMapPanel renders 6th Dispatch Fleet Map view, keyless OSM tiles, fullscreen toggle, and EOD overdue actions', async () => {
+    const summary: FleetMapSummary = {
+      total_vehicles: 2,
+      on_trip_count: 1,
+      pickup_count: 0,
+      waiting_count: 0,
+      completed_today_count: 0,
+      idle_count: 0,
+      overdue_count: 1,
+      need_sub_count: 0,
+      monthly_off_count: 0,
+      maintenance_count: 0
+    }
+    const sampleVehicles: FleetVehicleMapItem[] = [
+      {
+        vehicle_id: 'V25',
+        plate_no: '30K-418.25',
+        model_name: 'Toyota Alphard Executive',
+        seats: 7,
+        min_license: 'B2',
+        color_vi: 'Đen',
+        color_ja: '黒',
+        color_en: 'Black',
+        branch: 'HN-CENTRAL',
+        branch_name_vi: 'Đội xe Trung tâm Hà Nội',
+        branch_name_ja: 'ハノイ中央拠点',
+        branch_name_en: 'Hanoi Central',
+        current_odo_km: 38210,
+        idle_days: 0,
+        fleet_state: 'overdue',
+        lat: 21.0318,
+        lng: 105.8135,
+        speed_kmh: 0,
+        location_vi: 'KCN Quế Võ Bắc Ninh (Chờ chốt ca quá hạn)',
+        location_ja: 'クエヴォ工業団地（未完了超過）',
+        location_en: 'Que Vo IP (Overdue Unclosed)',
+        driver_id: 'D25',
+        driver_name: 'Phạm Quốc Bảo',
+        driver_phone: '0904123425',
+        driver_license: 'D',
+        driver_langs: ['VI', 'JA'],
+        driver_on_leave: false,
+        maint_type: null,
+        maint_to_date: null,
+        maint_note: null,
+        today_gps_km: 74.5,
+        daily_limit_km: 100,
+        today_trip_count: 1,
+        active_booking: {
+          booking_id: 'BK-491',
+          booking_no: 'NORI-20261206-491',
+          passenger: 'Mr. Kenji Sato',
+          customer_name: 'SAKURA VIETNAM',
+          rental_type: 'shared',
+          start_date: '2026-12-06',
+          end_date: '2026-12-06',
+          start_time: '08:00',
+          end_time: '18:00',
+          status: 'CONFIRMED',
+          trip_step: 'ONBOARD',
+          is_overdue: true,
+          overdue_kind: 'UNFINISHED_ONBOARD',
+          route_vi: 'Lotte Liễu Giai → KCN Quế Võ Bắc Ninh',
+          route_ja: 'ロッテセンター → クエヴォ工業団地',
+          route_en: 'Lotte Lieu Giai → Que Vo IP',
+          maps_url: '',
+          gps_service_km: 74.5,
+          pickup_lat: 21.0318,
+          pickup_lng: 105.8126,
+          dropoff_lat: 21.1588,
+          dropoff_lng: 106.1502,
+          route_polyline: [[21.0318, 105.8126], [21.089, 105.95], [21.1588, 106.1502]]
+        }
+      },
+      {
+        vehicle_id: 'V01',
+        plate_no: '30H-889.01',
+        model_name: 'Toyota Camry 2.5Q',
+        seats: 4,
+        min_license: 'B2',
+        color_vi: 'Đen',
+        color_ja: '黒',
+        color_en: 'Black',
+        branch: 'HN-CENTRAL',
+        branch_name_vi: 'Đội xe Trung tâm Hà Nội',
+        branch_name_ja: 'ハノイ中央拠点',
+        branch_name_en: 'Hanoi Central',
+        current_odo_km: 41200,
+        idle_days: 0,
+        fleet_state: 'on_trip',
+        lat: 21.068,
+        lng: 105.792,
+        speed_kmh: 56,
+        location_vi: 'Cầu Nhật Tân → KCN Thăng Long',
+        location_ja: 'ニャッタン橋 → タンロン工業団地',
+        location_en: 'Nhat Tan Bridge → Thang Long IP',
+        driver_id: 'D01',
+        driver_name: 'Nguyễn Văn Hùng',
+        driver_phone: '0904123401',
+        driver_license: 'D',
+        driver_langs: ['VI', 'JA'],
+        driver_on_leave: false,
+        maint_type: null,
+        maint_to_date: null,
+        maint_note: null,
+        today_gps_km: 42.0,
+        daily_limit_km: 100,
+        today_trip_count: 1,
+        active_booking: null
+      }
+    ]
+
+    const wrapper = mount(NoriFleetMapPanel, {
+      props: {
+        vehicles: sampleVehicles,
+        summary,
+        overdueCount: 1,
+        loading: false,
+        activeStateFilter: ''
+      }
+    })
+
+    // Verify pure keyless OpenStreetMap tiles (no CARTO watermarked URLs)
+    const tileImgs = wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')
+    expect(tileImgs.length).toBeGreaterThan(0)
+    expect(tileImgs[0]!.attributes('src')).toContain('https://tile.openstreetmap.org/')
+    expect(tileImgs[0]!.attributes('src')).not.toContain('cartocdn')
+
+    // Verify overdue vehicle telemetry card & Force Complete emit
+    expect(wrapper.text()).toContain('30K-418.25')
+    expect(wrapper.text()).toContain('NORI-20261206-491')
+
+    await wrapper.find('[data-testid="btn_open_eod_from_map"]').trigger('click')
+    expect(wrapper.emitted('openOverdueModal')?.length).toBe(1)
+
+    // Click Force Complete button on selected overdue booking
+    const resolveButtons = wrapper.findAll('button').filter(b => b.text().includes('Chốt hoàn thành'))
+    expect(resolveButtons.length).toBe(1)
+    await resolveButtons[0]!.trigger('click')
+    expect(wrapper.emitted('resolveBooking')?.[0]).toEqual([
+      { id: 'BK-491', action: 'COMPLETE', km: 74.5 }
+    ])
+
+    // Verify dispatch.vue wires 6th tab tab_fleet_map and dlg_overdue_reconcile
+    const dispatchSrc = readFileSync(resolve(__dirname, '../src/pages/dispatch.vue'), 'utf8')
+    expect(dispatchSrc).toContain('data-testid="tab_fleet_map"')
+    expect(dispatchSrc).toContain('data-testid="dlg_overdue_reconcile"')
+    expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
   })
 })

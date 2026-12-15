@@ -14,7 +14,10 @@ pub async fn ensure_extended_test_dataset(pool: &PgPool) -> Result<(), ApiError>
     let eml_cnt: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM email_outbox_logs WHERE id LIKE 'EML-SEED-%'")
         .fetch_one(pool)
         .await?;
-    if br_marker > 0 && ver_cnt >= 30 && eml_cnt >= 30 {
+    let ovd_marker: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM bookings WHERE id = 'BK-491'")
+        .fetch_one(pool)
+        .await?;
+    if br_marker > 0 && ver_cnt >= 30 && eml_cnt >= 30 && ovd_marker > 0 {
         return Ok(());
     }
 
@@ -565,6 +568,8 @@ pub async fn ensure_extended_test_dataset(pool: &PgPool) -> Result<(), ApiError>
         ("BK-420", "CT-2612-0090", "BR-03", Some("C18"), Some("CP-19"), Some("U-AP16"), "FIXED", 0_i64, "Lịch chạy định kỳ #20", "0903100006", "watanabe@canon-tl.co.jp", "ja", "2026-12-21", "2026-12-21", "07:30", "17:00", 7_i64, Some("D22"), Some("V22"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0_i64, "", "Ciputra Tây Hồ ↔ KCN Bình Xuyên II", "シプトラ ↔ ビンフック工業団地", "Ciputra ↔ Binh Xuyen II IP", "", 1_i64, 0e+00_f64),
         ("BK-421", "CT-2612-0091", "BR-03", Some("C19"), Some("CP-20"), Some("U-AP17"), "SHARED", 0_i64, "Lịch chạy định kỳ #21", "0903100006", "watanabe@canon-tl.co.jp", "ja", "2026-12-22", "2026-12-22", "07:30", "17:00", 7_i64, Some("D23"), Some("V23"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0_i64, "", "Roygent Parks ↔ KCN Thăng Long", "ロイジェント ↔ タンロン工業団地", "Roygent Parks ↔ Thang Long IP", "", 1_i64, 0e+00_f64),
         ("BK-422", "CT-2612-0092", "BR-04", Some("C20"), Some("CP-21"), Some("U-AP18"), "SPOT", 0_i64, "Lịch chạy định kỳ #22", "0903100006", "watanabe@canon-tl.co.jp", "ja", "2026-12-23", "2026-12-23", "07:30", "17:00", 10_i64, Some("D24"), Some("V24"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0_i64, "", "The Lancaster ↔ Khu CNC Hòa Lạc", "ランカスター ↔ ホアラック", "The Lancaster ↔ Hoa Lac Hi-Tech Park", "", 1_i64, 0e+00_f64),
+        ("BK-491", "BK-2612-0098", "BR-01", Some("C21"), Some("CP-22"), Some("U-AP19"), "SPOT", 0_i64, "Fujita Masato — Khảo sát nhà máy Quế Võ", "0903100019", "fujita@murata-bn.co.jp", "ja", "2026-12-06", "2026-12-06", "13:30", "21:30", 7_i64, Some("D25"), Some("V25"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0_i64, "", "Lotte Liễu Giai → KCN Quế Võ Bắc Ninh", "ロッテ・リウザイ → クエヴォ工業団地", "Lotte Lieu Giai → Que Vo IP Bac Ninh", "", 1_i64, 74.5_f64),
+        ("BK-492", "BK-2612-0099", "BR-01", None, None, None, "WALKIN", 1_i64, "Mr. Kobayashi — Đón chuyến bay muộn T2", "0988776655", "kobayashi.guest@gmail.com", "ja", "2026-12-06", "2026-12-06", "20:00", "23:00", 7_i64, Some("D26"), Some("V26"), "GREEN", "CONFIRMED", "WAITING", "CASH", 1200000_i64, "✈️ NH897 · ETA 20:15", "Sân bay Nội Bài T2 → Hotel Du Parc", "ノイバイ空港T2 → ホテル・デュ・パルク", "Noi Bai Airport T2 → Hotel Du Parc", "", 1_i64, 0.0_f64),
     ];
     let mut qb = QueryBuilder::<Postgres>::new("INSERT INTO bookings (id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang, start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id, color_state, status, trip_step, payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km) ");
     qb.push_values(extra_bookings, |mut b, r| {

@@ -28,6 +28,8 @@ pub fn router() -> Router<AppState> {
         .route("/dispatch/drafts", get(get_dispatch_drafts))
         .route("/dispatch/matrix", get(get_dispatch_matrix))
         .route("/dispatch/available-vehicles", get(find_available_vehicles))
+        .route("/dispatch/fleet-map", get(get_dispatch_fleet_map))
+        .route("/dispatch/reconcile-overdue", post(reconcile_overdue_bookings))
         .route("/dispatch/form-options", get(get_dispatch_form_options))
         .route("/bookings", post(create_booking))
         .route("/bookings/customer-request", post(customer_request_booking))
@@ -35,6 +37,7 @@ pub fn router() -> Router<AppState> {
             "/bookings/{id}",
             get(get_booking).put(update_booking).delete(cancel_booking),
         )
+        .route("/bookings/{id}/resolve-status", post(resolve_booking_status))
         .route(
             "/bookings/{id}/send-confirmation-email",
             post(send_confirmation_email),
@@ -71,6 +74,7 @@ pub struct DispatchKpiDto {
     pub pending_corp_count: i64,
     pub monthly_off_count: i64,
     pub over_km_today: i64,
+    pub overdue_count: i64,
 }
 
 #[derive(Serialize, Clone)]
@@ -159,6 +163,9 @@ pub struct BookingDto {
     #[serde(rename = "mailSent")]
     pub mail_sent_camel: bool,
     pub gps_service_km: f64,
+    pub is_overdue: bool,
+    pub overdue_kind: String,
+    pub dispatch_note: String,
 }
 
 fn norm_maint_kind(raw: &str) -> String {
@@ -282,6 +289,29 @@ async fn compute_dispatch_kpi(
     .fetch_one(&state.db)
     .await?;
 
+    let overdue_count: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*)
+         FROM bookings b
+         LEFT JOIN branches br ON br.id = b.branch_id
+         WHERE b.end_date < ?
+           AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP')
+           AND UPPER(b.trip_step) != 'DONE'
+           AND NOT (
+               b.rental_type = 'FIXED'
+               AND EXISTS (
+                   SELECT 1 FROM monthly_off_schedules mo
+                   WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.end_date
+               )
+           )
+           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
+    )
+    .bind(target_date)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(DispatchKpiDto {
         active_trips,
         confirmed_count: active_trips + monthly_off_count,
@@ -290,7 +320,40 @@ async fn compute_dispatch_kpi(
         pending_corp_count,
         monthly_off_count,
         over_km_today,
+        overdue_count,
     })
+}
+
+fn classify_overdue_booking(
+    end_date: &str,
+    status: &str,
+    trip_step: &str,
+    is_monthly_off: bool,
+    reference_date: &str,
+) -> (bool, String) {
+    if is_monthly_off {
+        return (false, String::new());
+    }
+    let st_up = status.trim().to_uppercase();
+    let step_up = trip_step.trim().to_uppercase();
+    if matches!(st_up.as_str(), "DRAFT" | "REJECTED" | "CANCELLED" | "COMPLETED")
+        || step_up == "DONE"
+    {
+        return (false, String::new());
+    }
+    if end_date < reference_date {
+        let kind = match st_up.as_str() {
+            "PENDING_CORP" => "EXPIRED_PENDING_CORP",
+            "NEED_SUB" => "OVERDUE_NEED_SUB",
+            _ => match step_up.as_str() {
+                "ONBOARD" => "UNFINISHED_ONBOARD",
+                "PICKUP" => "UNFINISHED_PICKUP",
+                _ => "UNPICKED_WAITING",
+            },
+        };
+        return (true, kind.to_string());
+    }
+    (false, String::new())
 }
 
 fn push_booking_filters<'a>(
@@ -301,8 +364,16 @@ fn push_booking_filters<'a>(
     filter_type: Option<&'a str>,
     search_kw: Option<&'a str>,
 ) {
+    let is_overdue_filter = filter_type
+        .map(|ft| ft.eq_ignore_ascii_case("overdue"))
+        .unwrap_or(false);
+
     if is_draft_tab {
         qb.push(" WHERE b.status = 'DRAFT'");
+    } else if is_overdue_filter {
+        qb.push(" WHERE b.end_date < ")
+            .push_bind(target_date)
+            .push(" AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP') AND UPPER(b.trip_step) != 'DONE' AND NOT (b.rental_type = 'FIXED' AND EXISTS (SELECT 1 FROM monthly_off_schedules mo_ov WHERE mo_ov.vehicle_id = b.vehicle_id AND mo_ov.off_date = b.end_date))");
     } else {
         qb.push(" WHERE NOT (b.end_date < ")
             .push_bind(target_date)
@@ -365,7 +436,11 @@ fn push_booking_filters<'a>(
     }
 }
 
-fn row_to_booking_dto(r: sqlx::postgres::PgRow, multi_leg: bool) -> BookingDto {
+fn row_to_booking_dto(
+    r: sqlx::postgres::PgRow,
+    multi_leg: bool,
+    reference_date: &str,
+) -> BookingDto {
     let bno: String = r.get("booking_no");
     let rtype: String = r.get("rental_type");
     let ui_type = map_ui_rental_type(&rtype);
@@ -384,6 +459,10 @@ fn row_to_booking_dto(r: sqlx::postgres::PgRow, multi_leg: bool) -> BookingDto {
     let is_moff = ui_type == "fixed" && moff_id.is_some();
     let col: String = r.get("color_state");
     let status: String = r.get("status");
+    let trip_step: String = r.get("trip_step");
+    let (is_overdue, overdue_kind) =
+        classify_overdue_booking(&edate, &status, &trip_step, is_moff, reference_date);
+    let dispatch_note: String = r.try_get("dispatch_note").unwrap_or_default();
     let pay: String = r.get("payment_type");
     let cash: i64 = r.get("cash_amount_vnd");
     let flight: String = r.get("flight_info");
@@ -450,7 +529,7 @@ fn row_to_booking_dto(r: sqlx::postgres::PgRow, multi_leg: bool) -> BookingDto {
         color_state_camel: col.to_lowercase(),
         ui_status: status.to_lowercase(),
         status,
-        trip_step: r.get("trip_step"),
+        trip_step,
         payment_type: pay.clone(),
         payment_type_camel: pay.to_lowercase(),
         cash_amount_vnd: cash,
@@ -468,6 +547,9 @@ fn row_to_booking_dto(r: sqlx::postgres::PgRow, multi_leg: bool) -> BookingDto {
         mail_sent: msent,
         mail_sent_camel: msent,
         gps_service_km: r.get("gps_service_km"),
+        is_overdue,
+        overdue_kind,
+        dispatch_note,
     }
 }
 
@@ -545,7 +627,7 @@ async fn query_bookings_for_date(
                 .copied()
                 .unwrap_or(0)
                 > 1;
-            row_to_booking_dto(r, multi_v || multi_d)
+            row_to_booking_dto(r, multi_v || multi_d, target_date)
         })
         .collect();
 
@@ -644,7 +726,7 @@ async fn query_paginated_bookings(
             let rtype: String = r.get("rental_type");
             let moff_id: Option<String> = r.get("moff_id");
             let is_moff = rtype == "FIXED" && moff_id.is_some();
-            row_to_booking_dto(r, !is_draft_tab && !is_moff && legs > 1)
+            row_to_booking_dto(r, !is_draft_tab && !is_moff && legs > 1, target_date)
         })
         .collect();
 
@@ -3352,6 +3434,1053 @@ async fn driver_simulate_km(
             "trip_gps_km": new_trip_km,
             "daily_total_gps_km": daily_total_km,
             "excess_km": excess_km
+        }),
+    ))
+}
+
+// ============================================================================
+// SCR_WEB_004 Tab 6 — Live Fleet Map & End-of-Day Unfinished Trip Reconciliation
+// ============================================================================
+
+#[derive(Deserialize)]
+pub struct FleetMapQuery {
+    pub date: Option<String>,
+    pub branch: Option<String>,
+    pub status_filter: Option<String>,
+    pub q: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct FleetMapSummaryDto {
+    pub total_vehicles: i64,
+    pub on_trip_count: i64,
+    pub pickup_count: i64,
+    pub waiting_count: i64,
+    pub completed_today_count: i64,
+    pub idle_count: i64,
+    pub overdue_count: i64,
+    pub need_sub_count: i64,
+    pub monthly_off_count: i64,
+    pub maintenance_count: i64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct FleetActiveTripDto {
+    pub booking_id: String,
+    pub booking_no: String,
+    pub passenger: String,
+    pub customer_name: String,
+    pub rental_type: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub status: String,
+    pub trip_step: String,
+    pub is_overdue: bool,
+    pub overdue_kind: String,
+    pub route_vi: String,
+    pub route_ja: String,
+    pub route_en: String,
+    pub maps_url: String,
+    pub gps_service_km: f64,
+    pub pickup_lat: f64,
+    pub pickup_lng: f64,
+    pub dropoff_lat: f64,
+    pub dropoff_lng: f64,
+    pub route_polyline: Vec<[f64; 2]>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct FleetVehicleMapDto {
+    pub vehicle_id: String,
+    pub plate_no: String,
+    pub model_name: String,
+    pub seats: i64,
+    pub min_license: String,
+    pub color_vi: String,
+    pub color_ja: String,
+    pub color_en: String,
+    pub branch: String,
+    pub branch_name_vi: String,
+    pub branch_name_ja: String,
+    pub branch_name_en: String,
+    pub current_odo_km: i64,
+    pub idle_days: i64,
+    pub fleet_state: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub speed_kmh: f64,
+    pub location_vi: String,
+    pub location_ja: String,
+    pub location_en: String,
+    pub driver_id: Option<String>,
+    pub driver_name: Option<String>,
+    pub driver_phone: Option<String>,
+    pub driver_license: Option<String>,
+    pub driver_langs: Vec<String>,
+    pub driver_on_leave: bool,
+    pub maint_type: Option<String>,
+    pub maint_to_date: Option<String>,
+    pub maint_note: Option<String>,
+    pub today_gps_km: f64,
+    pub daily_limit_km: i64,
+    pub today_trip_count: i64,
+    pub active_booking: Option<FleetActiveTripDto>,
+}
+
+fn strip_vi_lower(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    for ch in lower.chars() {
+        let mapped = match ch {
+            'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ'
+            | 'ặ' | 'ẳ' | 'ẵ' => 'a',
+            'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => 'e',
+            'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => 'i',
+            'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ' | 'ớ'
+            | 'ợ' | 'ở' | 'ỡ' => 'o',
+            'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => 'u',
+            'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
+            'đ' => 'd',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn match_landmark_coord(
+    segment: &str,
+) -> Option<((f64, f64), &'static str, &'static str, &'static str)> {
+    let norm = strip_vi_lower(segment);
+    let landmarks: &[(&[&str], (f64, f64), &str, &str, &str)] = &[
+        (&["noi bai", "san bay", "airport"], (21.2187, 105.8042), "Sân bay Nội Bài T2", "ノイバイ空港T2", "Noi Bai Airport T2"),
+        (&["thang long ii", "hung yen"], (20.9235, 106.0512), "KCN Thăng Long II (Hưng Yên)", "タンロンII工業団地", "Thang Long II IP"),
+        (&["thang long", "dong anh"], (21.1186, 105.7812), "KCN Thăng Long (Đông Anh)", "タンロン工業団地", "Thang Long IP"),
+        (&["dao tan", "myrcella", "metropolis", "lieu giai", "lotte"], (21.0332, 105.8124), "Đào Tấn · Liễu Giai", "ダオタン・リウザイ", "Dao Tan · Lieu Giai"),
+        (&["linh lang", "azumaya", "phan ke binh"], (21.0357, 105.8095), "Azumaya Linh Lang", "アズマヤ・リンラン", "Azumaya Linh Lang"),
+        (&["kim ma", "lancaster", "nui truc"], (21.0313, 105.8194), "Kim Mã · Ba Đình", "キムマー・バーディン", "Kim Ma · Ba Dinh"),
+        (&["du parc", "nikko", "tran nhan tong"], (21.0185, 105.8427), "Trần Nhân Tông · Hai Bà Trưng", "チャンニャントン", "Tran Nhan Tong"),
+        (&["hoan kiem", "pho co", "capital place"], (21.0285, 105.8542), " Trung tâm Hoàn Kiếm", "ホアンキエム中心部", "Hoan Kiem Center"),
+        (&["tay ho", "ciputra", "fraser", "xuan dieu"], (21.0662, 105.8215), "Tây Hồ · Ciputra", "タイホー・シプトラ", "Tay Ho · Ciputra"),
+        (&["my dinh", "keangnam", "pham hung", "roygent"], (21.0195, 105.7818), "Mỹ Đình · Cầu Giấy", "ミーディン・カウザイ", "My Dinh · Cau Giay"),
+        (&["truong quoc te nhat ban", "ha dong", "to huu"], (20.9845, 105.7695), "Trường QT Nhật Bản (Hà Đông)", "ハノイ日本人学校", "Japanese Int'l School"),
+        (&["hoa lac"], (21.0067, 105.5339), "KCNC Hòa Lạc", "ホアラックハイテクパーク", "Hoa Lac Hi-Tech Park"),
+        (&["que vo", "bac ninh", "vsip bac ninh", "tien son"], (21.1578, 106.1322), "KCN Quế Võ (Bắc Ninh)", "クエヴォ工業団地", "Que Vo IP (Bac Ninh)"),
+        (&["binh xuyen", "vinh phuc"], (21.2680, 105.6610), "KCN Bình Xuyên (Vĩnh Phúc)", "ビンフック工業団地", "Binh Xuyen IP"),
+        (&["dong van", "ha nam"], (20.6425, 105.9189), "KCN Đồng Văn III (Hà Nam)", "ドンバンIII工業団地", "Dong Van III IP"),
+        (&["vsip hai phong", "thuy nguyen"], (20.9125, 106.6710), "KCN VSIP Hải Phòng", "VSIPハイフォン", "VSIP Hai Phong"),
+        (&["dinh vu", "trang due", "nomura"], (20.8354, 106.7621), "KCN Đình Vũ · Hải Phòng", "ディンヴー工業団地", "Dinh Vu IP (Hai Phong)"),
+        (&["avani", "hai phong", "hong bang", "lach tray"], (20.8615, 106.6835), "Trung tâm Hải Phòng", "ハイフォン中心部", "Hai Phong Center"),
+    ];
+
+    for (keys, pt, vi, ja, en) in landmarks {
+        if keys.iter().any(|k| norm.contains(k)) {
+            return Some((*pt, vi, ja, en));
+        }
+    }
+    None
+}
+
+fn branch_depot_hub(branch_code: &str) -> (f64, f64, &'static str, &'static str, &'static str) {
+    let up = branch_code.to_uppercase();
+    if up.contains("HP") {
+        (20.8588, 106.6845, "Bãi xe Chi nhánh Hải Phòng", "ハイフォン拠点車庫", "Hai Phong Branch Depot")
+    } else if up.contains("BN") {
+        (21.1782, 106.0715, "Bãi xe Chi nhánh Bắc Ninh", "バクニン拠点車庫", "Bac Ninh Branch Depot")
+    } else if up.contains("VP") {
+        (21.3090, 105.6045, "Bãi xe Chi nhánh Vĩnh Phúc", "ヴィンフック拠点車庫", "Vinh Phuc Branch Depot")
+    } else if up.contains("HY") {
+        (20.9380, 106.0580, "Bãi xe Chi nhánh Hưng Yên", "フンイエン拠点車庫", "Hung Yen Branch Depot")
+    } else if up.contains("HNAM") || up.contains("HNA") {
+        (20.5450, 105.9140, "Bãi xe Chi nhánh Hà Nam", "ハナム拠点車庫", "Ha Nam Branch Depot")
+    } else if up.contains("CG") || up.contains("MD") {
+        (21.0265, 105.7845, "Trạm xe Cầu Giấy · Mỹ Đình", "カウザイ・ミーディン車庫", "Cau Giay · My Dinh Hub")
+    } else if up.contains("LB") || up.contains("GL") {
+        (21.0465, 105.8860, "Trạm xe Long Biên", "ロンビエン車庫", "Long Bien Hub")
+    } else if up.contains("NB") || up.contains("DA") {
+        (21.1480, 105.8090, "Trạm xe Đông Anh · Nội Bài", "ドンアン・ノイバイ車庫", "Dong Anh · Noi Bai Hub")
+    } else {
+        (21.0338, 105.8140, "Bãi xe Trung tâm Hà Nội (Ba Đình)", "ハノイ中央車庫（バーディン）", "Hanoi Central Depot (Ba Dinh)")
+    }
+}
+
+fn resolve_route_endpoints_and_corridor(
+    route_vi: &str,
+    branch_code: &str,
+) -> ((f64, f64), (f64, f64), Vec<[f64; 2]>) {
+    let parts: Vec<&str> = route_vi
+        .split(['→', '↔', '-'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ">")
+        .collect();
+
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for p in &parts {
+        if let Some((coord, _, _, _)) = match_landmark_coord(p) {
+            pts.push(coord);
+        }
+    }
+    if pts.len() < 2 {
+        if let Some((coord, _, _, _)) = match_landmark_coord(route_vi) {
+            if pts.first().copied() != Some(coord) {
+                pts.push(coord);
+            }
+        }
+    }
+
+    let hub = branch_depot_hub(branch_code);
+    let default_dest = if branch_code.to_uppercase().contains("HP") {
+        (20.8354, 106.7621)
+    } else {
+        (21.1186, 105.7812)
+    };
+
+    let pickup = pts.first().copied().unwrap_or((hub.0, hub.1));
+    let dropoff = if pts.len() >= 2 {
+        *pts.last().unwrap()
+    } else if (pickup.0 - default_dest.0).abs() + (pickup.1 - default_dest.1).abs() > 0.02 {
+        default_dest
+    } else {
+        (21.0285, 105.8542)
+    };
+
+    let mut poly: Vec<[f64; 2]> = vec![[pickup.0, pickup.1]];
+    if pickup.0 < 21.07 && dropoff.0 > 21.10 {
+        poly.push([21.0485, 105.8065]);
+        poly.push([21.0695, 105.8118]);
+        poly.push([21.0920, 105.8212]); // Cầu Nhật Tân
+        poly.push([21.1110, 105.8165]);
+    } else if pickup.0 > 21.10 && dropoff.0 < 21.07 {
+        poly.push([21.1110, 105.8165]);
+        poly.push([21.0920, 105.8212]);
+        poly.push([21.0695, 105.8118]);
+        poly.push([21.0450, 105.8145]);
+    } else if (dropoff.1 - pickup.1).abs() > 0.22 && (dropoff.1 > 106.0 || pickup.1 > 106.0) {
+        poly.push([21.0035, 105.8760]); // Cầu Vĩnh Tuy / CT.04
+        poly.push([(pickup.0 + dropoff.0) / 2.0, (pickup.1 + dropoff.1) / 2.0]);
+    } else if (pickup.1 - dropoff.1).abs() > 0.18 && (dropoff.1 < 105.65 || pickup.1 < 105.65) {
+        poly.push([21.0075, 105.7640]); // Đại lộ Thăng Long
+        poly.push([20.9985, 105.6520]);
+    } else {
+        poly.push([
+            pickup.0 + (dropoff.0 - pickup.0) * 0.36,
+            pickup.1 + (dropoff.1 - pickup.1) * 0.24,
+        ]);
+        poly.push([
+            pickup.0 + (dropoff.0 - pickup.0) * 0.72,
+            pickup.1 + (dropoff.1 - pickup.1) * 0.80,
+        ]);
+    }
+    poly.push([dropoff.0, dropoff.1]);
+
+    (pickup, dropoff, poly)
+}
+
+fn interpolate_polyline(poly: &[[f64; 2]], t: f64) -> (f64, f64) {
+    if poly.is_empty() {
+        return (21.0338, 105.8140);
+    }
+    if poly.len() == 1 {
+        return (poly[0][0], poly[0][1]);
+    }
+    let clamped = t.clamp(0.0, 1.0);
+    let scaled = clamped * ((poly.len() - 1) as f64);
+    let idx = (scaled.floor() as usize).min(poly.len() - 2);
+    let frac = scaled - (idx as f64);
+    let a = poly[idx];
+    let b = poly[idx + 1];
+    (a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac)
+}
+
+/// SCR_WEB_004 Tab 6 — Live Fleet Map, Vehicle Operational States & Overdue Trips
+async fn get_dispatch_fleet_map(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<FleetMapQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let target_date = q
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&state.demo_today)
+        .to_string();
+    let branch_filter = q
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let status_filter = q
+        .status_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let search_kw = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let kpi = compute_dispatch_kpi(&state, &target_date, branch_filter).await?;
+
+    // 1. Fetch all fleet vehicles (optionally filtered by branch)
+    let veh_rows = crate::db::query(
+        "SELECT v.*, br.code AS branch_code,
+                br.name_vi AS branch_name_vi, br.name_ja AS branch_name_ja, br.name_en AS branch_name_en,
+                dp.id AS paired_driver_id, dp.license_class AS paired_driver_license,
+                da.full_name AS paired_driver_name, da.phone AS paired_driver_phone,
+                COALESCE(dp.spoken_langs_csv, '') AS paired_driver_langs,
+                (SELECT COUNT(*) FROM driver_leave_periods lv WHERE lv.driver_id = dp.id AND NOT (lv.to_date < ? OR lv.from_date > ?)) AS drv_leave_cnt,
+                (SELECT vm.maint_type FROM vehicle_maintenance_periods vm WHERE vm.vehicle_id = v.id AND NOT (vm.to_date < ? OR vm.from_date > ?) LIMIT 1) AS active_maint_type,
+                (SELECT vm.to_date FROM vehicle_maintenance_periods vm WHERE vm.vehicle_id = v.id AND NOT (vm.to_date < ? OR vm.from_date > ?) LIMIT 1) AS active_maint_to,
+                (SELECT vm.note FROM vehicle_maintenance_periods vm WHERE vm.vehicle_id = v.id AND NOT (vm.to_date < ? OR vm.from_date > ?) LIMIT 1) AS active_maint_note,
+                (SELECT COUNT(*) FROM monthly_off_schedules mo WHERE mo.vehicle_id = v.id AND mo.off_date = ?) AS mo_cnt,
+                CAST(COALESCE((SELECT m.gps_km FROM daily_mileage_settlements m WHERE m.vehicle_id = v.id AND m.service_date = ? LIMIT 1), 0.0) AS DOUBLE PRECISION) AS settled_gps_km,
+                CAST(COALESCE((SELECT c.daily_km_limit FROM contracts c WHERE c.paired_vehicle_id = v.id LIMIT 1), 100) AS BIGINT) AS contract_limit_km
+         FROM vehicles v
+         LEFT JOIN branches br ON br.id = v.branch_id
+         LEFT JOIN driver_profiles dp ON COALESCE(NULLIF(dp.today_vehicle_id, ''), dp.default_vehicle_id) = v.id
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         WHERE (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(v.branch_id) = UPPER(?))
+         ORDER BY v.id ASC",
+    )
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(&target_date)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .fetch_all(&state.db)
+    .await?;
+
+    // 2. Fetch today's active bookings
+    let today_bookings = query_bookings_for_date(&state, &target_date, branch_filter).await?;
+
+    // 3. Fetch all overdue unfinished past bookings (end_date < target_date & trip_step != 'DONE')
+    let (overdue_trips, _) = query_paginated_bookings(
+        &state,
+        false,
+        &target_date,
+        branch_filter,
+        Some("overdue"),
+        None,
+        1,
+        200,
+    )
+    .await?;
+
+    let mut summary = FleetMapSummaryDto {
+        total_vehicles: 0,
+        on_trip_count: 0,
+        pickup_count: 0,
+        waiting_count: 0,
+        completed_today_count: 0,
+        idle_count: 0,
+        overdue_count: 0,
+        need_sub_count: 0,
+        monthly_off_count: 0,
+        maintenance_count: 0,
+    };
+
+    let mut all_vehicles: Vec<FleetVehicleMapDto> = Vec::with_capacity(veh_rows.len());
+
+    for (idx, vr) in veh_rows.into_iter().enumerate() {
+        let vid: String = vr.get("id");
+        let plate: String = vr.get("plate_no");
+        let model: String = vr.get("model_name");
+        let bcode: String = vr
+            .get::<Option<String>, _>("branch_code")
+            .unwrap_or_else(|| "HN".to_string());
+        let maint_type: Option<String> = vr.get("active_maint_type");
+        let maint_to: Option<String> = vr.get("active_maint_to");
+        let maint_note: Option<String> = vr.get("active_maint_note");
+        let has_mo = vr.get::<i64, _>("mo_cnt") > 0;
+        let raw_lat: f64 = vr.get("gps_lat");
+        let raw_lng: f64 = vr.get("gps_lng");
+        let raw_spd: f64 = vr.get("gps_speed_kmh");
+        let settled_km: f64 = vr.get("settled_gps_km");
+        let limit_km: i64 = vr.get("contract_limit_km");
+
+        let veh_today_trips: Vec<&BookingDto> = today_bookings
+            .iter()
+            .filter(|b| b.vehicle_id.as_deref() == Some(vid.as_str()) && !b.is_monthly_off)
+            .collect();
+        let veh_overdue_trip: Option<&BookingDto> = overdue_trips
+            .iter()
+            .find(|b| b.vehicle_id.as_deref() == Some(vid.as_str()));
+
+        // Pick primary active trip for this vehicle (priority: ONBOARD > PICKUP > NEED_SUB > Overdue > WAITING > DONE)
+        let chosen_booking: Option<&BookingDto> = veh_today_trips
+            .iter()
+            .copied()
+            .find(|b| b.trip_step.eq_ignore_ascii_case("ONBOARD"))
+            .or_else(|| {
+                veh_today_trips
+                    .iter()
+                    .copied()
+                    .find(|b| b.trip_step.eq_ignore_ascii_case("PICKUP"))
+            })
+            .or_else(|| {
+                veh_today_trips
+                    .iter()
+                    .copied()
+                    .find(|b| b.status.eq_ignore_ascii_case("NEED_SUB"))
+            })
+            .or(veh_overdue_trip)
+            .or_else(|| {
+                veh_today_trips
+                    .iter()
+                    .copied()
+                    .find(|b| b.trip_step.eq_ignore_ascii_case("WAITING"))
+            })
+            .or_else(|| veh_today_trips.first().copied());
+
+        let today_booking_km: f64 = veh_today_trips.iter().map(|b| b.gps_service_km).sum();
+        let effective_today_km = settled_km.max(today_booking_km);
+
+        // Deterministic circular spread offset around depots so parked fleet markers don't overlap 100%
+        let angle = (idx as f64) * 2.39996;
+        let radius = 0.0045 + ((idx % 5) as f64) * 0.0022;
+        let jitter_lat = angle.sin() * radius;
+        let jitter_lng = angle.cos() * radius;
+        let has_custom_telemetry =
+            (raw_lat - 21.0285).abs() > 0.0008 || (raw_lng - 105.8542).abs() > 0.0008;
+
+        let (fleet_state, lat, lng, speed_kmh, loc_vi, loc_ja, loc_en, active_dto) =
+            if maint_type.is_some() {
+                let hub = branch_depot_hub(&bcode);
+                (
+                    "maintenance".to_string(),
+                    hub.0 + jitter_lat * 0.6,
+                    hub.1 + jitter_lng * 0.6,
+                    0.0,
+                    format!("Xưởng kỹ thuật · {}", hub.2),
+                    format!("整備工場 · {}", hub.3),
+                    format!("Service Workshop · {}", hub.4),
+                    None,
+                )
+            } else if let Some(bk) = chosen_booking {
+                let (pickup, dropoff, poly) =
+                    resolve_route_endpoints_and_corridor(&bk.route_vi, &bk.branch);
+                let step_up = bk.trip_step.to_uppercase();
+                let st_up = bk.status.to_uppercase();
+
+                let (state_code, pos, spd, l_vi, l_ja, l_en) = if bk.is_overdue {
+                    let frac = if step_up == "ONBOARD" { 0.68 } else { 0.05 };
+                    let p = interpolate_polyline(&poly, frac);
+                    (
+                        "overdue",
+                        p,
+                        0.0,
+                        format!("⏰ Treo ca quá hạn ({}) · {}", bk.end_date, bk.route_vi),
+                        format!("⏰ 未完了超過（{}）· {}", bk.end_date, bk.route_ja),
+                        format!("⏰ Overdue Unclosed ({}) · {}", bk.end_date, bk.route_en),
+                    )
+                } else if st_up == "NEED_SUB" {
+                    (
+                        "need_sub",
+                        (pickup.0 + jitter_lat * 0.3, pickup.1 + jitter_lng * 0.3),
+                        0.0,
+                        format!("Chờ gán xe thay thế (BU) · {}", bk.route_vi),
+                        format!("代替車両手配待ち · {}", bk.route_ja),
+                        format!("Awaiting Substitute (BU) · {}", bk.route_en),
+                    )
+                } else if step_up == "ONBOARD" {
+                    let frac = 0.42 + ((idx % 4) as f64) * 0.11;
+                    let p = if has_custom_telemetry && raw_spd > 0.0 {
+                        (raw_lat, raw_lng)
+                    } else {
+                        interpolate_polyline(&poly, frac)
+                    };
+                    let s = if raw_spd > 1.0 {
+                        raw_spd
+                    } else {
+                        42.0 + ((idx % 5) as f64) * 4.5
+                    };
+                    (
+                        "on_trip",
+                        p,
+                        s,
+                        format!("Đang chở khách · {}", bk.route_vi),
+                        format!("乗客輸送中 · {}", bk.route_ja),
+                        format!("Passenger Onboard · {}", bk.route_en),
+                    )
+                } else if step_up == "PICKUP" {
+                    let p = (pickup.0 - 0.0075 + jitter_lat * 0.2, pickup.1 - 0.0068 + jitter_lng * 0.2);
+                    let s = if raw_spd > 1.0 { raw_spd } else { 28.0 + ((idx % 3) as f64) * 3.0 };
+                    (
+                        "pickup",
+                        p,
+                        s,
+                        format!("Đang tới điểm đón · {}", bk.passenger),
+                        format!("迎車地点へ移動中 · {}", bk.passenger),
+                        format!("Approaching Pickup · {}", bk.passenger),
+                    )
+                } else if step_up == "DONE" {
+                    (
+                        "completed_today",
+                        (dropoff.0 + jitter_lat * 0.25, dropoff.1 + jitter_lng * 0.25),
+                        0.0,
+                        format!("Đã hoàn thành ca · {}", bk.route_vi),
+                        format!("本日運行完了 · {}", bk.route_ja),
+                        format!("Shift Completed · {}", bk.route_en),
+                    )
+                } else {
+                    (
+                        "waiting",
+                        (pickup.0 + jitter_lat * 0.25, pickup.1 + jitter_lng * 0.25),
+                        0.0,
+                        format!("Chờ xuất phát ({}) · {}", bk.start_time, bk.route_vi),
+                        format!("出発待機（{}）· {}", bk.start_time, bk.route_ja),
+                        format!("Ready for Shift ({}) · {}", bk.start_time, bk.route_en),
+                    )
+                };
+
+                let trip_dto = FleetActiveTripDto {
+                    booking_id: bk.id.clone(),
+                    booking_no: bk.booking_no.clone(),
+                    passenger: bk.passenger.clone(),
+                    customer_name: bk.customer_name.clone().unwrap_or_default(),
+                    rental_type: bk.ui_type.clone(),
+                    start_date: bk.start_date.clone(),
+                    end_date: bk.end_date.clone(),
+                    start_time: bk.start_time.clone(),
+                    end_time: bk.end_time.clone(),
+                    status: bk.status.clone(),
+                    trip_step: bk.trip_step.clone(),
+                    is_overdue: bk.is_overdue,
+                    overdue_kind: bk.overdue_kind.clone(),
+                    route_vi: bk.route_vi.clone(),
+                    route_ja: bk.route_ja.clone(),
+                    route_en: bk.route_en.clone(),
+                    maps_url: bk.maps_url.clone(),
+                    gps_service_km: bk.gps_service_km,
+                    pickup_lat: pickup.0,
+                    pickup_lng: pickup.1,
+                    dropoff_lat: dropoff.0,
+                    dropoff_lng: dropoff.1,
+                    route_polyline: poly,
+                };
+
+                (
+                    state_code.to_string(),
+                    pos.0,
+                    pos.1,
+                    spd,
+                    l_vi,
+                    l_ja,
+                    l_en,
+                    Some(trip_dto),
+                )
+            } else if has_mo {
+                let hub = branch_depot_hub(&bcode);
+                (
+                    "monthly_off".to_string(),
+                    hub.0 + jitter_lat,
+                    hub.1 + jitter_lng,
+                    0.0,
+                    format!("Khách nghỉ tháng (Sẵn sàng điều tạm) · {}", hub.2),
+                    format!("月極運休（臨時配車可）· {}", hub.3),
+                    format!("Monthly Off Pool (Ready) · {}", hub.4),
+                    None,
+                )
+            } else {
+                let hub = branch_depot_hub(&bcode);
+                let pos = if has_custom_telemetry {
+                    (raw_lat + jitter_lat * 0.25, raw_lng + jitter_lng * 0.25)
+                } else {
+                    (hub.0 + jitter_lat, hub.1 + jitter_lng)
+                };
+                (
+                    "idle".to_string(),
+                    pos.0,
+                    pos.1,
+                    0.0,
+                    hub.2.to_string(),
+                    hub.3.to_string(),
+                    hub.4.to_string(),
+                    None,
+                )
+            };
+
+        summary.total_vehicles += 1;
+        match fleet_state.as_str() {
+            "on_trip" => summary.on_trip_count += 1,
+            "pickup" => summary.pickup_count += 1,
+            "waiting" => summary.waiting_count += 1,
+            "completed_today" => summary.completed_today_count += 1,
+            "overdue" => summary.overdue_count += 1,
+            "need_sub" => summary.need_sub_count += 1,
+            "monthly_off" => summary.monthly_off_count += 1,
+            "maintenance" => summary.maintenance_count += 1,
+            _ => summary.idle_count += 1,
+        }
+
+        let eff_drv_id = active_dto
+            .as_ref()
+            .and_then(|_| chosen_booking.and_then(|b| b.driver_id.clone()))
+            .or_else(|| vr.get::<Option<String>, _>("paired_driver_id"));
+        let eff_drv_name = chosen_booking
+            .and_then(|b| b.driver_name.clone())
+            .or_else(|| vr.get::<Option<String>, _>("paired_driver_name"));
+        let eff_drv_phone = chosen_booking
+            .and_then(|b| b.driver_phone.clone())
+            .or_else(|| vr.get::<Option<String>, _>("paired_driver_phone"));
+        let langs_raw: String = vr.get("paired_driver_langs");
+        let langs: Vec<String> = langs_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        all_vehicles.push(FleetVehicleMapDto {
+            vehicle_id: vid,
+            plate_no: plate,
+            model_name: model,
+            seats: vr.get("seats"),
+            min_license: vr.get("min_license"),
+            color_vi: vr.get("color_vi"),
+            color_ja: vr.get("color_ja"),
+            color_en: vr.get("color_en"),
+            branch: bcode,
+            branch_name_vi: vr.get::<Option<String>, _>("branch_name_vi").unwrap_or_default(),
+            branch_name_ja: vr.get::<Option<String>, _>("branch_name_ja").unwrap_or_default(),
+            branch_name_en: vr.get::<Option<String>, _>("branch_name_en").unwrap_or_default(),
+            current_odo_km: vr.get("current_odo_km"),
+            idle_days: vr.get("idle_days"),
+            fleet_state,
+            lat,
+            lng,
+            speed_kmh,
+            location_vi: loc_vi,
+            location_ja: loc_ja,
+            location_en: loc_en,
+            driver_id: eff_drv_id,
+            driver_name: eff_drv_name,
+            driver_phone: eff_drv_phone,
+            driver_license: vr.get("paired_driver_license"),
+            driver_langs: langs,
+            driver_on_leave: vr.get::<i64, _>("drv_leave_cnt") > 0,
+            maint_type: maint_type.as_deref().map(norm_maint_kind),
+            maint_to_date: maint_to,
+            maint_note,
+            today_gps_km: effective_today_km,
+            daily_limit_km: limit_km,
+            today_trip_count: veh_today_trips.len() as i64,
+            active_booking: active_dto,
+        });
+    }
+
+    // Apply optional status_filter and search_kw on vehicle list (while preserving global fleet summary counts!)
+    let filtered_vehicles: Vec<FleetVehicleMapDto> = all_vehicles
+        .into_iter()
+        .filter(|v| {
+            if let Some(sf) = status_filter {
+                let matched = match sf.to_lowercase().as_str() {
+                    "moving" => matches!(v.fleet_state.as_str(), "on_trip" | "pickup"),
+                    "on_trip" => v.fleet_state == "on_trip",
+                    "pickup" => v.fleet_state == "pickup",
+                    "waiting" => matches!(v.fleet_state.as_str(), "waiting" | "completed_today"),
+                    "idle" => matches!(v.fleet_state.as_str(), "idle" | "monthly_off"),
+                    "overdue" => matches!(v.fleet_state.as_str(), "overdue" | "need_sub"),
+                    "maintenance" => v.fleet_state == "maintenance",
+                    other => v.fleet_state == other,
+                };
+                if !matched {
+                    return false;
+                }
+            }
+            if let Some(kw) = search_kw {
+                let needle = kw.to_lowercase();
+                let hay = format!(
+                    "{} {} {} {} {} {}",
+                    v.plate_no,
+                    v.model_name,
+                    v.driver_name.as_deref().unwrap_or(""),
+                    v.location_vi,
+                    v.active_booking
+                        .as_ref()
+                        .map(|b| b.booking_no.as_str())
+                        .unwrap_or(""),
+                    v.active_booking
+                        .as_ref()
+                        .map(|b| b.passenger.as_str())
+                        .unwrap_or(""),
+                )
+                .to_lowercase();
+                if !hay.contains(&needle) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "date": target_date,
+        "kpi": kpi,
+        "summary": summary,
+        "vehicles": filtered_vehicles,
+        "overdue_trips": overdue_trips,
+    })))
+}
+
+async fn upsert_mileage_settlement_for_booking(
+    state: &AppState,
+    vehicle_id: &str,
+    driver_id: Option<&str>,
+    contract_id: Option<&str>,
+    customer_profile_id: Option<&str>,
+    service_date: &str,
+) -> Result<f64, ApiError> {
+    let sum_km: f64 = crate::db::query_scalar(
+        "SELECT CAST(COALESCE(SUM(gps_service_km), 0.0) AS DOUBLE PRECISION)
+         FROM bookings
+         WHERE vehicle_id = ? AND start_date = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED')",
+    )
+    .bind(vehicle_id)
+    .bind(service_date)
+    .fetch_one(&state.db)
+    .await?;
+
+    let (daily_limit, over_rate) = if let Some(c_id) = contract_id {
+        crate::db::query_as::<_, (i64, i64)>(
+            "SELECT daily_km_limit, excess_km_rate_vnd FROM contracts WHERE id = ?",
+        )
+        .bind(c_id)
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or((100, 12000))
+    } else {
+        (100, 12000)
+    };
+
+    let excess_km = (sum_km - daily_limit as f64).max(0.0);
+    let excess_fee = (excess_km * over_rate as f64).round() as i64;
+    let mil_id = format!("MIL-{}", Uuid::new_v4());
+
+    crate::db::query(
+        "INSERT INTO daily_mileage_settlements (
+            id, service_date, vehicle_id, driver_id, contract_id, customer_profile_id,
+            gps_km, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT(service_date, vehicle_id) DO UPDATE SET
+            gps_km = excluded.gps_km,
+            excess_km = CASE WHEN daily_mileage_settlements.is_settled = 0 THEN excluded.excess_km ELSE daily_mileage_settlements.excess_km END,
+            excess_fee_vnd = CASE WHEN daily_mileage_settlements.is_settled = 0 THEN excluded.excess_fee_vnd ELSE daily_mileage_settlements.excess_fee_vnd END",
+    )
+    .bind(&mil_id)
+    .bind(service_date)
+    .bind(vehicle_id)
+    .bind(driver_id)
+    .bind(contract_id)
+    .bind(customer_profile_id)
+    .bind(sum_km)
+    .bind(daily_limit)
+    .bind(over_rate)
+    .bind(excess_km)
+    .bind(excess_fee)
+    .execute(&state.db)
+    .await?;
+
+    Ok(sum_km)
+}
+
+#[derive(Deserialize)]
+pub struct ResolveBookingStatusReq {
+    pub action: String, // COMPLETE | NO_SHOW_CANCEL | EXTEND_DATE
+    pub gps_service_km: Option<f64>,
+    pub new_end_date: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Admin endpoint to reconcile unfinished/overdue or active bookings:
+/// - `COMPLETE`: Forces `trip_step = 'DONE'`, records GPS Km, and settles `daily_mileage_settlements`.
+/// - `NO_SHOW_CANCEL`: Marks `status = 'CANCELLED'` when passenger never boarded / trip unpicked at EOD.
+/// - `EXTEND_DATE`: Extends `end_date` for multi-day / overnight overtime trips.
+async fn resolve_booking_status(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(booking_id): Path<String>,
+    Json(req): Json<ResolveBookingStatusReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+
+    let row = crate::db::query(
+        "SELECT id, start_date, end_date, status, trip_step, vehicle_id, driver_id,
+                contract_id, customer_profile_id, gps_service_km, dispatch_note
+         FROM bookings WHERE id = ?",
+    )
+    .bind(&booking_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Booking not found"))?;
+
+    let start_date: String = row.get("start_date");
+    let orig_status: String = row.get("status");
+    let orig_step: String = row.get("trip_step");
+    let orig_note: String = row.get("dispatch_note");
+    let custom_note = req.note.as_deref().map(str::trim).unwrap_or("");
+    let action_up = req.action.trim().to_uppercase();
+    let mut new_status = orig_status.clone();
+    let mut new_trip_step = orig_step.clone();
+
+    match action_up.as_str() {
+        "COMPLETE" => {
+            new_trip_step = "DONE".to_string();
+            if matches!(orig_status.as_str(), "NEED_SUB" | "PENDING_CORP") {
+                new_status = "CONFIRMED".to_string();
+            }
+            let cur_km: f64 = row.get("gps_service_km");
+            let final_km = req.gps_service_km.unwrap_or(cur_km).max(0.0);
+            let audit = if custom_note.is_empty() {
+                "[Admin chốt hoàn thành ca]".to_string()
+            } else {
+                format!("[Admin chốt hoàn thành ca] {}", custom_note)
+            };
+            let merged_note = if orig_note.trim().is_empty() {
+                audit
+            } else {
+                format!("{} | {}", orig_note.trim(), audit)
+            };
+
+            crate::db::query(
+                "UPDATE bookings
+                 SET trip_step = 'DONE',
+                     status = CASE WHEN status IN ('NEED_SUB', 'PENDING_CORP') THEN 'CONFIRMED' ELSE status END,
+                     gps_service_km = ?,
+                     dispatch_note = ?
+                 WHERE id = ?",
+            )
+            .bind(final_km)
+            .bind(&merged_note)
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+
+            if let Some(vid) = row.get::<Option<String>, _>("vehicle_id") {
+                let did: Option<String> = row.get("driver_id");
+                let cid: Option<String> = row.get("contract_id");
+                let cprof: Option<String> = row.get("customer_profile_id");
+                upsert_mileage_settlement_for_booking(
+                    &state,
+                    &vid,
+                    did.as_deref(),
+                    cid.as_deref(),
+                    cprof.as_deref(),
+                    &start_date,
+                )
+                .await?;
+            }
+        }
+        "NO_SHOW_CANCEL" => {
+            new_status = "CANCELLED".to_string();
+            let audit = if custom_note.is_empty() {
+                "[Chốt cuối ngày: Hủy do hết ngày chưa đón khách / Khách không đi]".to_string()
+            } else {
+                format!("[Chốt cuối ngày: Hủy / No-Show] {}", custom_note)
+            };
+            let merged_note = if orig_note.trim().is_empty() {
+                audit
+            } else {
+                format!("{} | {}", orig_note.trim(), audit)
+            };
+
+            crate::db::query(
+                "UPDATE bookings SET status = 'CANCELLED', dispatch_note = ? WHERE id = ?",
+            )
+            .bind(&merged_note)
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+        }
+        "EXTEND_DATE" => {
+            let next_end = req
+                .new_end_date
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&state.demo_today);
+            let _ = parse_date(next_end)?;
+            validate_date_range(&start_date, next_end)?;
+
+            let audit = if custom_note.is_empty() {
+                format!("[Gia hạn chuyến qua ngày đến {}]", next_end)
+            } else {
+                format!("[Gia hạn đến {}] {}", next_end, custom_note)
+            };
+            let merged_note = if orig_note.trim().is_empty() {
+                audit
+            } else {
+                format!("{} | {}", orig_note.trim(), audit)
+            };
+
+            crate::db::query(
+                "UPDATE bookings SET end_date = ?, dispatch_note = ? WHERE id = ?",
+            )
+            .bind(next_end)
+            .bind(&merged_note)
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+        }
+        _ => return Err(ApiError::bad_request("MSG-COM-E01")),
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "mileageLogs".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "booking_id": booking_id,
+            "resolved_action": action_up,
+            "new_status": new_status,
+            "new_trip_step": new_trip_step,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct BatchReconcileOverdueReq {
+    pub date: Option<String>,
+    pub branch: Option<String>,
+    pub mode: Option<String>, // AUTO_SMART | COMPLETE_IN_PROGRESS | CANCEL_UNPICKED
+}
+
+/// Batch End-of-Day Reconciliation for all overdue trips (`end_date < date` and `trip_step != 'DONE'`):
+/// - `ONBOARD` / `PICKUP` trips -> auto-closed to `DONE` and settled into `daily_mileage_settlements`.
+/// - `WAITING` / `PENDING_CORP` / `NEED_SUB` unpicked trips -> auto-closed to `CANCELLED` (No-Show / Expired).
+async fn reconcile_overdue_bookings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchReconcileOverdueReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let ref_date = req
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&state.demo_today)
+        .to_string();
+    let branch_filter = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mode = req
+        .mode
+        .as_deref()
+        .unwrap_or("AUTO_SMART")
+        .trim()
+        .to_uppercase();
+
+    let rows = crate::db::query(
+        "SELECT b.id, b.start_date, b.status, b.trip_step, b.vehicle_id, b.driver_id,
+                b.contract_id, b.customer_profile_id, b.dispatch_note
+         FROM bookings b
+         LEFT JOIN branches br ON br.id = b.branch_id
+         WHERE b.end_date < ?
+           AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP')
+           AND UPPER(b.trip_step) != 'DONE'
+           AND NOT (
+               b.rental_type = 'FIXED'
+               AND EXISTS (
+                   SELECT 1 FROM monthly_off_schedules mo
+                   WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.end_date
+               )
+           )
+           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
+    )
+    .bind(&ref_date)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .bind(branch_filter)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut completed_count = 0_i64;
+    let mut cancelled_count = 0_i64;
+
+    for r in rows {
+        let bid: String = r.get("id");
+        let sdate: String = r.get("start_date");
+        let status: String = r.get("status");
+        let step: String = r.get("trip_step");
+        let orig_note: String = r.get("dispatch_note");
+
+        let is_in_progress = matches!(status.to_uppercase().as_str(), "CONFIRMED" | "SUB_ASSIGNED")
+            && matches!(step.to_uppercase().as_str(), "ONBOARD" | "PICKUP");
+
+        if is_in_progress && (mode == "AUTO_SMART" || mode == "COMPLETE_IN_PROGRESS") {
+            let note = if orig_note.trim().is_empty() {
+                "[Chốt ca cuối ngày tự động: Hoàn thành chuyến đã đón khách]".to_string()
+            } else {
+                format!("{} | [Chốt ca cuối ngày tự động: Hoàn thành]", orig_note.trim())
+            };
+            crate::db::query("UPDATE bookings SET trip_step = 'DONE', dispatch_note = ? WHERE id = ?")
+                .bind(&note)
+                .bind(&bid)
+                .execute(&state.db)
+                .await?;
+            if let Some(vid) = r.get::<Option<String>, _>("vehicle_id") {
+                let did: Option<String> = r.get("driver_id");
+                let cid: Option<String> = r.get("contract_id");
+                let cprof: Option<String> = r.get("customer_profile_id");
+                upsert_mileage_settlement_for_booking(
+                    &state,
+                    &vid,
+                    did.as_deref(),
+                    cid.as_deref(),
+                    cprof.as_deref(),
+                    &sdate,
+                )
+                .await?;
+            }
+            completed_count += 1;
+        } else if !is_in_progress && (mode == "AUTO_SMART" || mode == "CANCEL_UNPICKED") {
+            let note = if orig_note.trim().is_empty() {
+                "[Chốt ca cuối ngày tự động: Hủy chuyến hết ngày chưa đón khách / No-Show]".to_string()
+            } else {
+                format!("{} | [Chốt ca cuối ngày tự động: Hủy No-Show]", orig_note.trim())
+            };
+            crate::db::query("UPDATE bookings SET status = 'CANCELLED', dispatch_note = ? WHERE id = ?")
+                .bind(&note)
+                .bind(&bid)
+                .execute(&state.db)
+                .await?;
+            cancelled_count += 1;
+        }
+    }
+
+    if completed_count + cancelled_count > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "mileageLogs".to_string(),
+        });
+    }
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "reference_date": ref_date,
+            "completed_count": completed_count,
+            "cancelled_no_show_count": cancelled_count,
+            "total_reconciled": completed_count + cancelled_count,
         }),
     ))
 }

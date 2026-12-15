@@ -640,7 +640,7 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
     assert_eq!(boot["data"]["today"], "2026-12-07");
     assert_eq!(boot["data"]["vehicles"].as_array().unwrap().len(), 32);
     assert_eq!(boot["data"]["drivers"].as_array().unwrap().len(), 32);
-    assert_eq!(boot["data"]["bookings"].as_array().unwrap().len(), 86);
+    assert_eq!(boot["data"]["bookings"].as_array().unwrap().len(), 88);
 
     // 2. Real-time unique validator catches duplicate phone, login_id, plate, and unknown company_code
     let (st, val_res) = send_json(
@@ -842,6 +842,55 @@ async fn test_screen_sql_pagination_filtering_and_search() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(bk_detail["data"]["id"], "BK-101");
     assert_eq!(bk_detail["data"]["contract_code"], "C01");
+
+    // 7. Live Fleet Map & End-of-Day Overdue Trip Reconciliation
+    let (st, fleet_map) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dispatch/fleet-map?date=2026-12-07",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fleet_map["data"]["vehicles"].as_array().unwrap().len(), 32);
+    assert!(fleet_map["data"]["kpi"]["overdue_count"].as_i64().unwrap() >= 2);
+    assert!(fleet_map["data"]["overdue_trips"].as_array().unwrap().len() >= 2);
+
+    // Force-complete BK-491 (ONBOARD overdue from 2026-12-06) -> settles mileage & marks DONE
+    let (st, res_491) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/bookings/BK-491/resolve-status",
+        Some(&admin_jwt),
+        Some(json!({ "action": "COMPLETE", "gps_service_km": 78.0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res_491["data"]["new_trip_step"], "DONE");
+
+    // Batch Smart EOD Sweep closes remaining overdue unpicked bookings (e.g. BK-492 -> CANCELLED)
+    let (st, sweep) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/dispatch/reconcile-overdue",
+        Some(&admin_jwt),
+        Some(json!({ "date": "2026-12-07", "mode": "AUTO_SMART" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sweep["data"]["cancelled_no_show_count"].as_i64().unwrap() >= 1);
+
+    let (st, fleet_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dispatch/fleet-map?date=2026-12-07",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fleet_after["data"]["kpi"]["overdue_count"], 0);
     harness.cleanup().await;
 }
 

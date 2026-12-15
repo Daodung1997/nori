@@ -42,8 +42,54 @@
       </NuxtLink>
     </div>
 
+    <!-- End-of-Day Unfinished / Unpicked Overdue Trips Banner -->
+    <div
+      v-if="(kpi.overdue_count || 0) > 0"
+      class="mb-3.5 px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+      data-testid="banner_overdue_eod"
+    >
+      <div class="flex items-start gap-2.5 min-w-0">
+        <ClockAlert class="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+        <div class="text-[12.5px] leading-relaxed text-amber-950">
+          <div class="font-extrabold">
+            {{ bi(
+              `⏰ Phát hiện ${kpi.overdue_count} ca chạy quá ngày nhưng chưa đóng trạng thái cuối ngày`,
+              `⏰ 終了日を過ぎても未完了の運行便が ${kpi.overdue_count} 件あります`,
+              `⏰ ${kpi.overdue_count} past-day trip(s) remain unclosed after end-of-day`
+            ) }}
+          </div>
+          <div class="text-[11.5px] text-amber-800 font-medium">
+            {{ bi(
+              'Gồm xe đã đón khách nhưng tài xế quên bấm Hoàn thành (cần chốt & quyết toán Km) hoặc xe hết ngày chưa đón khách (cần xác nhận Hủy / No-Show hoặc gia hạn).',
+              '乗車中のまま未完了の便（完了確定・距離精算が必要）または未乗車のまま終了した便（No-Show取消または日付延長）が含まれます。',
+              'Includes trips with passenger onboard not marked Completed (settle Km) or unpicked WAITING trips at EOD (mark No-Show/Cancel or extend).'
+            ) }}
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="btn btn-sm !bg-white !border-amber-300 !text-amber-900 !min-w-[148px]"
+          @click="switchView('fleet_map'); fleetStateFilter = 'overdue'; loadActiveView()"
+        >
+          <MapPin class="w-3.5 h-3.5 shrink-0" />
+          <span>{{ bi('Định vị trên Map', 'マップで確認', 'Locate on Map') }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-warn !min-w-[185px]"
+          data-testid="btn_open_overdue_modal"
+          @click="openOverdueModal"
+        >
+          <CheckCheck class="w-3.5 h-3.5 shrink-0" />
+          <span>{{ bi(`Xử lý chốt ca cuối ngày (${kpi.overdue_count})`, `日次未完了を一括処理 (${kpi.overdue_count})`, `Reconcile EOD Trips (${kpi.overdue_count})`) }}</span>
+        </button>
+      </div>
+    </div>
+
     <div class="card">
-      <!-- 5 Synchronized View Tabs -->
+      <!-- 6 Synchronized View Tabs -->
       <div class="tabs bg-[#F8FAFC] px-3" data-testid="tab_board_view">
         <button type="button" :class="{ active: curView === 'day' }" @click="switchView('day')">
           {{ bi('📋 Lịch trong ngày', '📋 日次スケジュール', '📋 Daily Schedule') }}
@@ -59,6 +105,17 @@
         </button>
         <button type="button" :class="{ active: curView === 'avail' }" @click="switchView('avail')">
           {{ bi('🟢 Xe trống theo thời gian', '🟢 空き車両検索', '🟢 Available Vehicles') }}
+        </button>
+        <button
+          type="button"
+          data-testid="tab_fleet_map"
+          :class="{ active: curView === 'fleet_map' }"
+          @click="switchView('fleet_map')"
+        >
+          🗺️ {{ bi('Bản đồ Đội xe', '車両マップ・動態', 'Live Fleet Map') }}
+          <span v-if="(kpi.overdue_count || 0) > 0" class="ml-1 px-1.5 py-0.2 rounded-full text-[10.5px] bg-amber-500 text-white font-extrabold">
+            {{ kpi.overdue_count }}
+          </span>
         </button>
       </div>
 
@@ -89,6 +146,9 @@
             <option value="c_green">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</option>
             <option value="c_yellow">{{ bi('🟡 Chờ bổ sung', '🟡 情報未確定', '🟡 Pending Info') }}</option>
             <option value="c_keep">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative Hold') }}</option>
+            <option v-if="curView === 'day'" value="overdue">
+              ⏰ {{ bi('Ca quá hạn chưa chốt cuối ngày', '期限超過・未完了便', 'Overdue Unfinished Trips') }} ({{ kpi.overdue_count || 0 }})
+            </option>
           </select>
         </div>
 
@@ -215,21 +275,37 @@
                 <span v-if="b.vehicle_on_maint" class="badge danger ml-1">🔴</span>
               </td>
               <td>
-                <span v-if="b.is_monthly_off" class="badge teal">
-                  🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}
-                </span>
-                <span v-else-if="b.ui_status === 'need_sub'" class="badge warn">
-                  🟡 {{ bi('Cần xe thay thế', '代替手配要', 'Needs Replacement') }}
-                </span>
-                <span v-else-if="b.colorState === 'keep'" class="badge">
-                  ⚪ {{ bi('Giữ chỗ tạm', '仮予約', 'Tentative Hold') }}
-                </span>
-                <span v-else-if="b.colorState === 'yellow' || b.ui_status === 'pending_corp'" class="badge warn">
-                  🟡 {{ bi('Chờ bổ sung', '要確認', 'Pending') }}
-                </span>
-                <span v-else class="badge ok">
-                  🟢 {{ bi('Đủ thông tin', '手配完了', 'Confirmed') }}
-                </span>
+                <div class="flex flex-col gap-1 items-start">
+                  <span v-if="b.is_overdue && (b.overdue_kind === 'UNFINISHED_ONBOARD' || b.overdue_kind === 'UNFINISHED_PICKUP')" class="badge warn">
+                    ⏰ {{ bi('Quá hạn chưa chốt ca', '超過・未完了', 'Overdue Unfinished') }}
+                  </span>
+                  <span v-else-if="b.is_overdue" class="badge danger">
+                    ⚠️ {{ bi('Hết ngày chưa đón', '未乗車のまま超過', 'Overdue Unpicked') }}
+                  </span>
+                  <span v-else-if="b.is_monthly_off" class="badge teal">
+                    🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}
+                  </span>
+                  <span v-else-if="b.ui_status === 'need_sub'" class="badge warn">
+                    🟡 {{ bi('Cần xe thay thế', '代替手配要', 'Needs Replacement') }}
+                  </span>
+                  <span v-else-if="b.colorState === 'keep'" class="badge">
+                    ⚪ {{ bi('Giữ chỗ tạm', '仮予約', 'Tentative Hold') }}
+                  </span>
+                  <span v-else-if="b.colorState === 'yellow' || b.ui_status === 'pending_corp'" class="badge warn">
+                    🟡 {{ bi('Chờ bổ sung', '要確認', 'Pending') }}
+                  </span>
+                  <span v-else class="badge ok">
+                    🟢 {{ bi('Đủ thông tin', '手配完了', 'Confirmed') }}
+                  </span>
+
+                  <span
+                    v-if="!b.is_monthly_off && b.trip_step"
+                    class="text-[10.5px] font-bold px-1.5 py-0.2 rounded border"
+                    :class="tripStepChipClass(b.trip_step)"
+                  >
+                    {{ tripStepDisplay(b.trip_step) }}
+                  </span>
+                </div>
               </td>
               <td class="whitespace-nowrap">
                 <template v-if="b.type === 'fixed'">
@@ -274,7 +350,7 @@
                     {{ b.ui_status === 'need_sub' && !b.is_monthly_off ? bi('🔄 Đổi xe', '🔄 車両変更', '🔄 Reassign') : bi('✏️ Sửa', '✏️ 編集', '✏️ Edit') }}
                   </button>
                   <button
-                    v-if="b.type === 'fixed' && b.vehicleId"
+                    v-if="b.type === 'fixed' && b.vehicleId && !b.is_overdue"
                     type="button"
                     class="btn btn-sm"
                     :class="b.is_monthly_off ? 'btn-teal' : ''"
@@ -282,6 +358,22 @@
                   >
                     {{ b.is_monthly_off ? bi('↩️ Hủy nghỉ', '運休解除', 'Undo Off') : bi('🏖️ Báo nghỉ', '運休登録', 'Report Off') }}
                   </button>
+                  <template v-if="b.is_overdue">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      @click="quickResolveBooking({ id: b.id, action: 'COMPLETE', km: b.gps_service_km })"
+                    >
+                      ✅ {{ bi('Chốt xong', '完了確定', 'Complete') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      @click="quickResolveBooking({ id: b.id, action: 'NO_SHOW_CANCEL' })"
+                    >
+                      🚫 {{ bi('Hủy No-Show', '未乗車取消', 'No-Show') }}
+                    </button>
+                  </template>
                 </div>
               </td>
             </tr>
@@ -455,7 +547,7 @@
       </div>
 
       <!-- VIEW 5: AVAILABLE VEHICLES FINDER -->
-      <div v-else class="table-wrap">
+      <div v-else-if="curView === 'avail'" class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
@@ -528,11 +620,181 @@
         </table>
       </div>
 
+      <!-- VIEW 6: LIVE FLEET MAP & VEHICLE TELEMETRY COMMAND CENTER -->
+      <NoriFleetMapPanel
+        v-else
+        :vehicles="fleetMapVehicles"
+        :summary="fleetMapSummary"
+        :overdue-count="kpi.overdue_count || 0"
+        :loading="fleetMapLoading"
+        :active-state-filter="fleetStateFilter"
+        @update-state-filter="onFleetStateFilterChange"
+        @refresh="loadActiveView"
+        @open-overdue-modal="openOverdueModal"
+        @edit-booking="openModal"
+        @dispatch-vehicle="({ vehicleId, driverId }) => dispatchFromAvail(vehicleId, driverId)"
+        @resolve-booking="quickResolveBooking"
+      />
+
       <NoriPagination
+        v-if="curView !== 'fleet_map'"
         v-model:page="page"
         v-model:page-size="pageSize"
         :total="totalCount"
       />
+    </div>
+
+    <!-- Modal End-of-Day Overdue Unfinished Trip Reconciliation -->
+    <div
+      v-if="overdueModalOpen"
+      class="nr-modal-backdrop"
+      data-testid="dlg_overdue_reconcile"
+      @click.self="!reconcilingOverdue && (overdueModalOpen = false)"
+    >
+      <div class="nr-modal nr-modal-xl">
+        <div class="nr-modal-head">
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon !bg-amber-100 !text-amber-700">
+              <ClockAlert class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Xử lý Trạng thái Ca chạy Quá hạn Cuối ngày', '終了日超過・未完了運行便のステータス精算', 'End-of-Day Overdue & Unpicked Trip Reconciliation') }}</div>
+              <div class="nr-modal-sub">
+                {{ bi(
+                  'Quy chuẩn xử lý các xe hết ngày nhưng chưa bấm Hoàn thành hoặc chưa đón khách để đóng ca và quyết toán Km chính xác',
+                  '未完了便の完了確定（距離精算）・未乗車便のNo-Show取消・翌日への延長を処理します',
+                  'Close uncompleted onboard trips (with Km settlement), cancel unpicked No-Show bookings, or extend overnight trips'
+                ) }}
+              </div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="reconcilingOverdue" @click="overdueModalOpen = false">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="nr-modal-body space-y-3.5">
+          <!-- Policy Explanation Grid -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
+            <div class="p-3 rounded-xl bg-blue-50/80 border border-blue-200 text-slate-800">
+              <div class="font-extrabold text-blue-900 mb-1">
+                🔵 {{ bi('Trường hợp 1: Đã đón khách / Đang chạy nhưng hết ngày chưa bấm Hoàn thành', 'ケース1：乗車中・迎車中のまま日次未完了', 'Case 1: Boarded / In-Progress but Unclosed at EOD') }}
+              </div>
+              <div class="text-slate-600 leading-relaxed">
+                {{ bi(
+                  '• Bấm «Chốt hoàn thành & Quyết toán Km» nếu tài xế đã trả khách nhưng quên thao tác trên App (hệ thống tự cộng Km vào Đối soát Km).\n• Bấm «Gia hạn sang ngày xem» nếu đoàn đi công tác kéo dài qua đêm.',
+                  '・運転手がアプリ完了押し忘れの場合は「完了確定・距離精算」を実行（走行距離精算へ自動反映）。\n・宿泊出張等で翌日継続の場合は「日付延長」を選択。',
+                  '• Choose "Force Complete & Settle Km" if driver finished but forgot to close in app.\n• Choose "Extend Date" if an overnight business trip continues today.'
+                ) }}
+              </div>
+            </div>
+            <div class="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-slate-800">
+              <div class="font-extrabold text-amber-900 mb-1">
+                ⚠️ {{ bi('Trường hợp 2: Hết ngày nhưng xe CHƯA đón khách (Trạng thái Chờ đón)', 'ケース2：未乗車（待機中）のまま終了日超過', 'Case 2: Day Ended Without Passenger Pickup (Waiting)') }}
+              </div>
+              <div class="text-slate-600 leading-relaxed">
+                {{ bi(
+                  '• Bấm «Hủy (Chưa đón / No-Show)» nếu khách báo hủy phút chót hoặc không xuất hiện (giải phóng xe, không ghi Km ảo).\n• Hoặc nhập số Km thực tế và bấm «Chốt hoàn thành» nếu xe có chạy nhưng tài xế quên bấm cả 3 bước.',
+                  '・直前キャンセルや不現（No-Show）の場合は「未乗車取消」でクローズ（架空距離を防止）。\n・実運行済で全ステップ押し忘れの場合は実距離を入力して「完了確定」。',
+                  '• Choose "Cancel (No-Show)" if passenger never boarded (prevents phantom Km).\n• Or enter actual Km and "Force Complete" if trip ran offline.'
+                ) }}
+              </div>
+            </div>
+          </div>
+
+          <NoriFormLoading :loading="overdueLoading" :submitting="reconcilingOverdue" :rows="4">
+            <div v-if="!overdueModalRows.length" class="p-8 text-center rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+              ✅ {{ bi('Tất cả các chuyến xe từ ngày trước đã được đóng ca và đối soát đầy đủ!', '前日までの全運行便が完了・精算済みです！', 'All past-day trips have been cleanly closed and reconciled!') }}
+            </div>
+
+            <div v-else class="space-y-2.5">
+              <div
+                v-for="item in overdueModalRows"
+                :key="item.id"
+                class="p-3.5 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                :class="item.overdue_kind === 'UNFINISHED_ONBOARD' || item.overdue_kind === 'UNFINISHED_PICKUP' ? 'bg-blue-50/40 border-blue-200' : 'bg-amber-50/40 border-amber-200'"
+              >
+                <div class="min-w-0 space-y-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="badge info">{{ item.bookingNo }}</span>
+                    <span class="font-extrabold text-[13.5px] text-slate-900">{{ item.passenger }}</span>
+                    <span class="badge" :class="item.overdue_kind === 'UNFINISHED_ONBOARD' || item.overdue_kind === 'UNFINISHED_PICKUP' ? 'warn' : 'danger'">
+                      {{ item.overdue_kind === 'UNFINISHED_ONBOARD' ? bi('🔵 Đang chở khách chưa chốt', '🔵 乗車中・未完了', '🔵 Onboard Unclosed')
+                        : item.overdue_kind === 'UNFINISHED_PICKUP' ? bi('🟣 Đang đón chưa chốt', '🟣 迎車中・未完了', '🟣 Pickup Unclosed')
+                          : bi('⚠️ Hết ngày chưa đón khách', '⚠️ 未乗車のまま終了', '⚠️ Unpicked at EOD') }}
+                    </span>
+                  </div>
+                  <div class="text-[12px] text-slate-700 font-medium">
+                    📅 <b>{{ item.date }}</b> ({{ item.start }}–{{ item.end }}) · 🚘 <b>{{ item.plate_no || '—' }}</b> · 👤 {{ item.driver_name || '—' }}
+                  </div>
+                  <div class="text-[12px] text-slate-600">
+                    📍 {{ tri(item, 'route') }}
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <div class="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-slate-200">
+                    <span class="text-[11px] font-bold text-slate-500">Km:</span>
+                    <input
+                      v-model.number="overdueKmInputs[item.id]"
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      class="w-[68px] text-[12px] font-bold text-slate-900 focus:outline-none"
+                    >
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary !min-w-[138px]"
+                    :disabled="reconcilingOverdue"
+                    @click="quickResolveBooking({ id: item.id, action: 'COMPLETE', km: overdueKmInputs[item.id] ?? item.gps_service_km })"
+                  >
+                    <CheckCircle2 class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ bi('Chốt hoàn thành', '完了確定', 'Complete') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger !min-w-[132px]"
+                    :disabled="reconcilingOverdue"
+                    @click="quickResolveBooking({ id: item.id, action: 'NO_SHOW_CANCEL' })"
+                  >
+                    <XCircle class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ bi('Hủy (Chưa đón)', '未乗車取消', 'No-Show Cancel') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm !min-w-[125px]"
+                    :disabled="reconcilingOverdue"
+                    @click="quickResolveBooking({ id: item.id, action: 'EXTEND_DATE' })"
+                  >
+                    <CalendarClock class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ bi(`Gia hạn → ${filterDate || TODAY}`, `${filterDate || TODAY}へ延長`, `Extend → ${filterDate || TODAY}`) }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </NoriFormLoading>
+        </div>
+
+        <div class="nr-modal-foot">
+          <button type="button" class="btn nr-btn-cancel" :disabled="reconcilingOverdue" @click="overdueModalOpen = false">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Close') }}</span>
+          </button>
+          <button
+            v-if="overdueModalRows.length > 0"
+            type="button"
+            class="btn btn-primary nr-btn-submit"
+            data-testid="btn_batch_reconcile_eod"
+            :disabled="reconcilingOverdue"
+            @click="runBatchSmartReconcile"
+          >
+            <Loader2 v-if="reconcilingOverdue" class="w-4 h-4 animate-spin shrink-0" />
+            <CheckCheck v-else class="w-4 h-4 shrink-0" />
+            <span>{{ bi('⚡ Chốt ca cuối ngày thông minh tất cả', '⚡ 未完了便をスマート一括精算', '⚡ Smart Batch Reconcile All') }}</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Modal Create / Edit Dispatch -->
@@ -861,15 +1123,17 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { CalendarPlus, FileEdit, Loader2, Plus, Save, X } from 'lucide-vue-next'
+import { CalendarClock, CalendarPlus, CheckCheck, CheckCircle2, ClockAlert, FileEdit, Loader2, MapPin, Plus, Save, X, XCircle } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { synthesizeFleetMapFallback } from '~/lib/fleetMapFallback'
+import NoriFleetMapPanel, { type FleetMapSummary, type FleetVehicleMapItem } from '~/components/nori/NoriFleetMapPanel.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
-type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'avail'
+type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'avail' | 'fleet_map'
 
 interface BranchRow {
   id: string
@@ -888,6 +1152,7 @@ interface DispatchKpi {
   pending_corp_count: number
   monthly_off_count: number
   over_km_today: number
+  overdue_count?: number
 }
 
 interface BookingRowDto {
@@ -919,6 +1184,11 @@ interface BookingRowDto {
   colorState: DispatchColorState
   status: string
   ui_status: string
+  trip_step?: string
+  gps_service_km?: number
+  is_overdue?: boolean
+  overdue_kind?: string
+  dispatch_note?: string
   paymentType: 'invoice' | 'cash'
   cashAmount: number
   flightInfo: string
@@ -1080,7 +1350,8 @@ const kpi = ref<DispatchKpi>({
   need_sub_count: 0,
   pending_corp_count: 0,
   monthly_off_count: 0,
-  over_km_today: 0
+  over_km_today: 0,
+  overdue_count: 0
 })
 
 const dayRows = ref<BookingRowDto[]>([])
@@ -1088,6 +1359,26 @@ const draftRows = ref<BookingRowDto[]>([])
 const matrixRows = ref<MatrixRowDto[]>([])
 const matrixDates = ref<string[]>([])
 const availRows = ref<AvailRowDto[]>([])
+const fleetMapVehicles = ref<FleetVehicleMapItem[]>([])
+const fleetMapSummary = ref<FleetMapSummary>({
+  total_vehicles: 0,
+  on_trip_count: 0,
+  pickup_count: 0,
+  waiting_count: 0,
+  completed_today_count: 0,
+  idle_count: 0,
+  overdue_count: 0,
+  need_sub_count: 0,
+  monthly_off_count: 0,
+  maintenance_count: 0
+})
+const fleetMapLoading = ref(false)
+const fleetStateFilter = ref('')
+const overdueModalOpen = ref(false)
+const overdueLoading = ref(false)
+const reconcilingOverdue = ref(false)
+const overdueModalRows = ref<BookingRowDto[]>([])
+const overdueKmInputs = reactive<Record<string, number>>({})
 const totalCount = ref(0)
 
 const curView = ref<BoardView>('day')
@@ -1203,6 +1494,41 @@ async function loadActiveView(): Promise<void> {
         matrixRows.value = envelope.data.rows
         totalCount.value = envelope.data.total
       }
+    } else if (curView.value === 'fleet_map') {
+      fleetMapLoading.value = true
+      try {
+        const qs = buildQuery({
+          date: filterDate.value || TODAY,
+          branch: filterBranch.value,
+          status_filter: fleetStateFilter.value,
+          q: searchKw.value.trim()
+        })
+        const { status, envelope } = await apiRequest<{
+          kpi: DispatchKpi
+          summary: FleetMapSummary
+          vehicles: FleetVehicleMapItem[]
+          overdue_trips: BookingRowDto[]
+        }>(`/dispatch/fleet-map${qs}`)
+        if (status === 200 && envelope.ok && envelope.data) {
+          kpi.value = envelope.data.kpi
+          fleetMapSummary.value = envelope.data.summary
+          fleetMapVehicles.value = envelope.data.vehicles
+          overdueModalRows.value = envelope.data.overdue_trips || []
+          totalCount.value = envelope.data.vehicles.length
+        } else if (status === 404) {
+          const fb = await synthesizeFleetMapFallback({
+            date: filterDate.value || TODAY,
+            branch: filterBranch.value,
+            statusFilter: fleetStateFilter.value,
+            q: searchKw.value.trim()
+          })
+          fleetMapSummary.value = fb.summary
+          fleetMapVehicles.value = fb.vehicles
+          totalCount.value = fb.vehicles.length
+        }
+      } finally {
+        fleetMapLoading.value = false
+      }
     } else {
       if (availRangeInvalid.value) {
         availRows.value = []
@@ -1260,7 +1586,7 @@ watch([page, pageSize], () => {
 
 onMounted(() => {
   const v = String(route.query.view || '')
-  if (['day', 'draft', 'mat_veh', 'mat_drv', 'avail'].includes(v)) {
+  if (['day', 'draft', 'mat_veh', 'mat_drv', 'avail', 'fleet_map'].includes(v)) {
     curView.value = v as BoardView
   }
   const qd = String(route.query.date || '')
@@ -1276,6 +1602,132 @@ onMounted(() => {
 onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers'], () => {
   void loadActiveView()
 })
+
+function onFleetStateFilterChange(nextFilter: string): void {
+  fleetStateFilter.value = nextFilter
+  void loadActiveView()
+}
+
+function tripStepDisplay(step?: string): string {
+  switch ((step || '').toUpperCase()) {
+    case 'PICKUP':
+      return bi('🟣 1. Đang đón', '🟣 1. 迎車中', '🟣 1. En Route')
+    case 'ONBOARD':
+      return bi('🔵 2. Khách trên xe', '🔵 2. 乗車中', '🔵 2. On Board')
+    case 'DONE':
+      return bi('✅ 3. Đã hoàn thành', '✅ 3. 運行完了', '✅ 3. Completed')
+    default:
+      return bi('⏳ Chờ xuất phát', '⏳ 出発待機', '⏳ Waiting')
+  }
+}
+
+function tripStepChipClass(step?: string): string {
+  switch ((step || '').toUpperCase()) {
+    case 'PICKUP':
+      return 'bg-violet-50 text-violet-800 border-violet-200'
+    case 'ONBOARD':
+      return 'bg-blue-50 text-blue-800 border-blue-200'
+    case 'DONE':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200'
+    default:
+      return 'bg-slate-50 text-slate-600 border-slate-200'
+  }
+}
+
+async function openOverdueModal(): Promise<void> {
+  overdueModalOpen.value = true
+  overdueLoading.value = true
+  try {
+    const qs = buildQuery({
+      date: filterDate.value || TODAY,
+      branch: filterBranch.value,
+      filter_type: 'overdue',
+      page: 1,
+      per_page: 100
+    })
+    const { status, envelope } = await apiRequest<{
+      kpi: DispatchKpi
+      items: BookingRowDto[]
+    }>(`/dispatch/board${qs}`)
+    if (status === 200 && envelope.ok && envelope.data) {
+      kpi.value = envelope.data.kpi
+      overdueModalRows.value = envelope.data.items
+      for (const row of envelope.data.items) {
+        overdueKmInputs[row.id] = row.gps_service_km && row.gps_service_km > 0 ? row.gps_service_km : 0
+      }
+    }
+  } finally {
+    overdueLoading.value = false
+  }
+}
+
+async function quickResolveBooking(payload: {
+  id: string
+  action: 'COMPLETE' | 'NO_SHOW_CANCEL' | 'EXTEND_DATE'
+  km?: number
+}): Promise<void> {
+  if (reconcilingOverdue.value) return
+  reconcilingOverdue.value = true
+  savingDispatch.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(payload.id)}/resolve-status`, {
+      method: 'POST',
+      body: {
+        action: payload.action,
+        gps_service_km: payload.km,
+        new_end_date: payload.action === 'EXTEND_DATE' ? (filterDate.value || TODAY) : undefined
+      }
+    })
+    if (status === 200 && envelope.ok) {
+      toast('MSG-COM-S01', 'Success')
+      await loadActiveView()
+      if (overdueModalOpen.value) {
+        await openOverdueModal()
+      }
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    reconcilingOverdue.value = false
+    savingDispatch.value = false
+  }
+}
+
+async function runBatchSmartReconcile(): Promise<void> {
+  if (reconcilingOverdue.value) return
+  reconcilingOverdue.value = true
+  savingDispatch.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest<{
+      completed_count: number
+      cancelled_no_show_count: number
+      total_reconciled: number
+    }>('/dispatch/reconcile-overdue', {
+      method: 'POST',
+      body: {
+        date: filterDate.value || TODAY,
+        branch: filterBranch.value || undefined,
+        mode: 'AUTO_SMART'
+      }
+    })
+    if (status === 200 && envelope.ok) {
+      toast('MSG-COM-S01', 'Success')
+      overdueModalOpen.value = false
+      await loadActiveView()
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    reconcilingOverdue.value = false
+    savingDispatch.value = false
+  }
+}
 
 function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
   if (curView.value === 'mat_veh') {
