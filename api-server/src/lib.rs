@@ -30,6 +30,7 @@ pub mod error;
 pub mod messages;
 pub mod routes;
 pub mod seed;
+pub mod seed_extended;
 pub mod state;
 
 fn build_cors_layer() -> CorsLayer {
@@ -165,6 +166,7 @@ pub async fn init_state_with_schema(
     seed_demo_data_if_empty(&pool).await?;
     domain::email_templates::ensure_default_smtp_settings(&pool, isolated_schema.is_none()).await?;
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
+    seed_extended::ensure_extended_test_dataset(&pool).await?;
 
     let jwt_access_expires_minutes: i64 = env::var("JWT_ACCESS_EXPIRES_MINUTES")
         .ok()

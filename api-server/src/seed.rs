@@ -33,7 +33,8 @@ pub async fn reset_and_reseed(pool: &PgPool) -> Result<(), ApiError> {
         let sql = format!("DELETE FROM {}", tbl);
         crate::db::query(&sql).execute(pool).await?;
     }
-    seed_demo_data_if_empty(pool).await
+    seed_demo_data_if_empty(pool).await?;
+    crate::seed_extended::ensure_extended_test_dataset(pool).await
 }
 
 pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {

@@ -638,9 +638,9 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
         send_json(&app, Method::GET, "/api/v1/bootstrap", Some(&admin_jwt), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(boot["data"]["today"], "2026-12-07");
-    assert_eq!(boot["data"]["vehicles"].as_array().unwrap().len(), 8);
-    assert_eq!(boot["data"]["drivers"].as_array().unwrap().len(), 8);
-    assert_eq!(boot["data"]["bookings"].as_array().unwrap().len(), 10);
+    assert_eq!(boot["data"]["vehicles"].as_array().unwrap().len(), 32);
+    assert_eq!(boot["data"]["drivers"].as_array().unwrap().len(), 32);
+    assert_eq!(boot["data"]["bookings"].as_array().unwrap().len(), 86);
 
     // 2. Real-time unique validator catches duplicate phone, login_id, plate, and unknown company_code
     let (st, val_res) = send_json(
@@ -669,7 +669,7 @@ async fn test_bootstrap_realtime_unique_validator_and_demo_reset() {
     let (st, reset_res) =
         send_json(app, Method::POST, "/api/v1/demo/reset", Some(&admin_jwt), None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(reset_res["data"]["vehicles"].as_array().unwrap().len(), 8);
+    assert_eq!(reset_res["data"]["vehicles"].as_array().unwrap().len(), 32);
     harness.cleanup().await;
 }
 
@@ -688,7 +688,7 @@ async fn test_screen_sql_pagination_filtering_and_search() {
     .await;
     let admin_jwt = admin_login["data"]["token"].as_str().unwrap().to_string();
 
-    // 1. Vehicles SQL pagination (page=1&per_page=3 -> 3 items, total=8) + branch filter
+    // 1. Vehicles SQL pagination (page=1&per_page=3 -> 3 items, total=32) + branch filter
     let (st, veh_p1) = send_json(
         &app,
         Method::GET,
@@ -698,7 +698,7 @@ async fn test_screen_sql_pagination_filtering_and_search() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(veh_p1["data"]["total"], 8);
+    assert_eq!(veh_p1["data"]["total"], 32);
     assert_eq!(veh_p1["data"]["page"], 1);
     assert_eq!(veh_p1["data"]["per_page"], 3);
     assert_eq!(veh_p1["data"]["items"].as_array().unwrap().len(), 3);
@@ -776,7 +776,7 @@ async fn test_screen_sql_pagination_filtering_and_search() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(mat["data"]["total"], 8);
+    assert_eq!(mat["data"]["total"], 32);
     assert_eq!(mat["data"]["rows"].as_array().unwrap().len(), 3);
 
     // 5. Contracts, Accounts, Mileage, Chat Rooms, and Notifications SQL pagination
