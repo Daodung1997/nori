@@ -1,47 +1,221 @@
 <!DOCTYPE html>
-<html>
+<html lang="vi">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="NORI (ノリ) — Driver Mobile App">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="NORI Partner — Ứng dụng lịch trình ca chạy & dẫn đường GPS dành cho Tài xế (iOS & Android)">
+  <meta name="theme-color" content="#0F766E">
+  <meta name="format-detection" content="telephone=no">
 
-  <!-- iOS meta tags & icons -->
+  <!-- Apple iOS Standalone PWA meta tags & Home Screen icons -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="NORI Partner">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
-
-  <title>NORI Partner — Tài xế & Dẫn đường</title>
+  <!-- Favicon & Web App Manifest -->
+  <link rel="icon" type="image/png" href="favicon.png">
   <link rel="manifest" href="manifest.json">
-  <style>html, body { background-color: #0F172A; margin: 0; padding: 0; }</style>
+
+  <title>NORI Partner — App Tài xế</title>
+
+  <style>
+    html, body {
+      background-color: #042F2E;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-text-size-adjust: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    #nori-boot-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 99998;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 32%, #0F766E 0%, #042F2E 72%);
+      color: #F0FDFA;
+      transition: opacity 0.32s ease, visibility 0.32s ease;
+    }
+    #nori-boot-splash.nori-hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .nori-splash-icon {
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      box-shadow: 0 16px 36px rgba(2, 24, 23, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.14);
+      margin-bottom: 16px;
+    }
+    .nori-splash-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 4px;
+    }
+    .nori-splash-sub {
+      font-size: 13px;
+      color: #99F6E4;
+      margin-bottom: 22px;
+    }
+    .nori-splash-bar {
+      width: 148px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+    .nori-splash-bar-fill {
+      width: 45%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2DD4BF, #CCFBF1);
+      animation: noriSlide 1.15s ease-in-out infinite;
+    }
+    @keyframes noriSlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(240%); }
+    }
+
+    #nori-ios-a2hs {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 99999;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      max-width: 440px;
+      margin: 0 auto;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: rgba(4, 47, 46, 0.94);
+      border: 1px solid rgba(45, 212, 191, 0.45);
+      box-shadow: 0 12px 28px rgba(2, 20, 19, 0.55);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: #F0FDFA;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    #nori-ios-a2hs.nori-show {
+      display: flex;
+    }
+    #nori-ios-a2hs img {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      flex-shrink: 0;
+    }
+    #nori-ios-a2hs .nori-a2hs-text {
+      flex: 1;
+    }
+    #nori-ios-a2hs .nori-a2hs-text strong {
+      color: #5EEAD4;
+    }
+    #nori-ios-a2hs button {
+      border: none;
+      background: rgba(255, 255, 255, 0.14);
+      color: #CCFBF1;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
+  <div id="nori-boot-splash">
+    <img class="nori-splash-icon" src="icons/apple-touch-icon.png" alt="NORI Partner">
+    <div class="nori-splash-title">NORI Partner</div>
+    <div class="nori-splash-sub">Ứng dụng Tài xế &amp; Dẫn đường GPS</div>
+    <div class="nori-splash-bar"><div class="nori-splash-bar-fill"></div></div>
+  </div>
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <div id="nori-ios-a2hs" role="region" aria-label="Hướng dẫn cài đặt iOS">
+    <img src="icons/apple-touch-icon.png" alt="NORI Partner">
+    <div class="nori-a2hs-text">
+      <strong>Cài App lên iPhone:</strong> nhấn nút <strong>Chia sẻ [↑]</strong> trên Safari → chọn <strong>Thêm vào MH chính</strong> để mở full màn hình.
+    </div>
+    <button type="button" id="nori-ios-a2hs-close">Đóng ✕</button>
+  </div>
+
+  <script>
+    (function () {
+      if (!window.AudioContext && window.webkitAudioContext) {
+        window.AudioContext = window.webkitAudioContext;
+      }
+
+      var splash = document.getElementById('nori-boot-splash');
+      var dismissedSplash = false;
+      function hideSplash() {
+        if (dismissedSplash || !splash) return;
+        dismissedSplash = true;
+        splash.classList.add('nori-hidden');
+        setTimeout(function () {
+          if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
+        }, 400);
+        maybeShowIosPrompt();
+      }
+
+      window.addEventListener('flutter-first-frame', hideSplash, { once: true });
+      var pollCount = 0;
+      var pollTimer = setInterval(function () {
+        pollCount++;
+        if (
+          document.querySelector('flutter-view') ||
+          document.querySelector('flt-glass-pane') ||
+          pollCount > 45
+        ) {
+          clearInterval(pollTimer);
+          setTimeout(hideSplash, 180);
+        }
+      }, 200);
+
+      function maybeShowIosPrompt() {
+        try {
+          var ua = window.navigator.userAgent || '';
+          var isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          var isStandalone = window.navigator.standalone === true ||
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+          if (!isIOS || isStandalone) return;
+          if (sessionStorage.getItem('nori_driver_ios_a2hs_closed') === '1') return;
+
+          var bar = document.getElementById('nori-ios-a2hs');
+          var btn = document.getElementById('nori-ios-a2hs-close');
+          if (!bar) return;
+          bar.classList.add('nori-show');
+          function closeBar() {
+            bar.classList.remove('nori-show');
+            try { sessionStorage.setItem('nori_driver_ios_a2hs_closed', '1'); } catch (_) {}
+          }
+          if (btn) btn.addEventListener('click', closeBar);
+          setTimeout(function () {
+            if (bar.classList.contains('nori-show')) bar.classList.remove('nori-show');
+          }, 16000);
+        } catch (_) {}
+      }
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
