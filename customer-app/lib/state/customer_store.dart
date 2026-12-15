@@ -210,8 +210,16 @@ class CustomerStore extends ChangeNotifier {
     }
     if (_bookings.any((b) => b.id == prevBookingId)) {
       _activeHomeBookingId = prevBookingId;
+    } else if (_bookings.any((b) => b.id == 'BK-101')) {
+      _activeHomeBookingId = 'BK-101';
     } else if (_bookings.isNotEmpty) {
-      _activeHomeBookingId = _bookings.first.id;
+      final todayActive = _bookings
+          .where((b) => b.date == _today && !b.monthlyOff && b.status != 'cancelled')
+          .toList();
+      _activeHomeBookingId =
+          todayActive.isNotEmpty ? todayActive.first.id : _bookings.first.id;
+    } else {
+      _activeHomeBookingId = 'BK-STANDBY';
     }
     if (!preserveSession) {
       _gpsPosStep = 0;
@@ -848,7 +856,81 @@ class CustomerStore extends ChangeNotifier {
     for (final b in _bookings) {
       if (b.id == _activeHomeBookingId) return b;
     }
-    return _bookings.first;
+    if (_bookings.isNotEmpty) {
+      return _bookings.first;
+    }
+    final branch =
+        _currentUser.branch.isNotEmpty ? _currentUser.branch : 'HN';
+    String cusId = '';
+    for (final c in _contracts) {
+      if (c.code == _currentUser.companyCode && c.code.isNotEmpty) {
+        cusId = c.id;
+        break;
+      }
+    }
+    final isHp = branch.toUpperCase().contains('HP');
+    return Booking(
+      id: 'BK-STANDBY',
+      bookingNo: 'NORI-STANDBY',
+      date: _today,
+      endDate: _today,
+      start: '08:00',
+      end: '17:30',
+      cusId: cusId,
+      passenger: _currentUser.name.isNotEmpty ? _currentUser.name : 'NORI Guest',
+      branch: branch,
+      type: 'spot',
+      routeVi: isHp
+          ? 'AVANI Hải Phòng → KCN Đình Vũ Hải Phòng'
+          : 'Myrcella Đào Tấn → KCN Thăng Long',
+      routeJa: isHp
+          ? 'AVANIハイフォン → ディンヴー工業団地'
+          : 'ダオタン Myrcella → タンロン工業団地',
+      routeEn: isHp
+          ? 'AVANI Hai Phong → Dinh Vu Industrial Park'
+          : 'Myrcella Dao Tan → Thang Long Industrial Park',
+      status: 'confirmed',
+      tripStep: 'waiting',
+    );
+  }
+
+  List<Booking> get homeScenarioBookings {
+    final active = activeHomeBooking;
+    if (_bookings.isEmpty) {
+      return <Booking>[active];
+    }
+    final result = <Booking>[];
+    final seen = <String>{};
+    void addUnique(Booking? item) {
+      if (item != null && item.id.isNotEmpty && seen.add(item.id)) {
+        result.add(item);
+      }
+    }
+
+    for (final b in _bookings) {
+      if (b.id == 'BK-101') addUnique(b);
+    }
+    for (final b in _bookings) {
+      if (b.id == 'BK-103') addUnique(b);
+    }
+    addUnique(active);
+
+    for (final b in _bookings) {
+      if (result.length >= 12) break;
+      if (!b.monthlyOff && b.status != 'cancelled' && b.date == _today) {
+        addUnique(b);
+      }
+    }
+    for (final b in _bookings) {
+      if (result.length >= 12) break;
+      if (!b.monthlyOff && b.status != 'cancelled') {
+        addUnique(b);
+      }
+    }
+    if (result.isEmpty) {
+      addUnique(active);
+    }
+    return result;
   }
 
   void sendDispatchSubReminder(Booking booking) {

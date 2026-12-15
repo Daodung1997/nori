@@ -5,6 +5,7 @@ import 'package:nori_driver/core/i18n/nori_i18n.dart';
 import 'package:nori_driver/main.dart';
 import 'package:nori_driver/models/nori_models.dart';
 import 'package:nori_driver/services/nori_route_map_engine.dart';
+import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
 
 void main() {
@@ -198,6 +199,46 @@ void main() {
 
     expect(find.byKey(const ValueKey('lbl_drv_version_status')), findsOneWidget);
     expect(find.textContaining('v1.0.0'), findsWidgets);
+    store.dispose();
+  });
+
+  testWidgets('SCR_DRV_004 & SCR_DRV_005 Map render cleanly even for standby driver and dart:io tile headers carry compliant User-Agent', (tester) async {
+    expect(mapTileHttpHeaders, isNotNull);
+    expect(mapTileHttpHeaders!['User-Agent'], contains('NoriMobility/'));
+
+    final store = DriverStore();
+    store.signInWithFaceId();
+    // Switch to a driver with no assigned bookings today (e.g. D04)
+    store.switchDemoDriver('D04');
+
+    await tester.pumpWidget(NoriDriverApp(store: store));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('lnk_drv_map')), findsOneWidget);
+
+    // Verify 2 route options render on Driver Map and switching Option 2 works cleanly
+    final opt0 = find.byKey(const ValueKey('btn_drv_route_opt_0'));
+    final opt1 = find.byKey(const ValueKey('btn_drv_route_opt_1'));
+    expect(opt0, findsOneWidget);
+    expect(opt1, findsOneWidget);
+
+    await tester.ensureVisible(opt1);
+    await tester.pumpAndSettle();
+    await tester.tap(opt1);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final fallbackPair = NoriRouteMapEngine.buildFallbackRouteOptions(const [
+      LatLngPoint(21.0342, 105.8112),
+      LatLngPoint(21.1186, 105.7812),
+    ]);
+    expect(fallbackPair.length, 2);
+    expect(fallbackPair[0].isOptimal, isTrue);
+    expect(fallbackPair[1].isOptimal, isFalse);
+
+    store.navigateTo('SCR_DRV_005');
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     store.dispose();
   });
 }

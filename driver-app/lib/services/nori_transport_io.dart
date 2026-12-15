@@ -2,6 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
+const String _kNoriUserAgent =
+    'NoriMobility/1.0.1 (vn.nori.partner.driver; +https://nori-web-admin.vercel.app; support@nori-car.vn)';
+
+const MethodChannel _kLauncherChannel = MethodChannel('vn.nori.app/launcher');
+
 abstract interface class NoriWsSubscription {
   void close();
 }
@@ -9,7 +16,23 @@ abstract interface class NoriWsSubscription {
 bool get isFlutterTestEnv => Platform.environment.containsKey('FLUTTER_TEST');
 bool get isAndroidPlatform => Platform.isAndroid;
 
-bool openExternalUrl(String url) => false;
+Map<String, String>? get mapTileHttpHeaders => const {
+      'User-Agent': _kNoriUserAgent,
+      'Accept': 'image/png,image/jpeg,image/*;q=0.9',
+    };
+
+bool openExternalUrl(String url) {
+  if (isFlutterTestEnv || url.trim().isEmpty) return false;
+  if (Platform.isAndroid || Platform.isIOS) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>('openUrl', <String, dynamic>{'url': url})
+          .catchError((_) => false),
+    );
+    return true;
+  }
+  return false;
+}
 
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
@@ -21,7 +44,9 @@ Future<({int statusCode, String body})> transportHttpRequest({
   String? body,
   required Duration timeout,
 }) async {
-  final client = HttpClient()..connectionTimeout = timeout;
+  final client = HttpClient()
+    ..connectionTimeout = timeout
+    ..userAgent = _kNoriUserAgent;
   try {
     final req = await client.openUrl(method, uri).timeout(timeout);
     headers.forEach((key, value) {

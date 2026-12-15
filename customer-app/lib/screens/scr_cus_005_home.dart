@@ -26,11 +26,41 @@ class ScrCus005Home extends StatelessWidget {
     }
   }
 
+  static String _scenarioBookingLabel(AppLang lang, Booking b) {
+    if (b.id == 'BK-101') {
+      return bi(
+        lang,
+        'Tanaka Kenji — Xe đang tới đón',
+        '田中健二様 — 車両が迎車中',
+        'Tanaka Kenji — Car en route',
+      );
+    }
+    if (b.id == 'BK-103') {
+      return bi(
+        lang,
+        'Sato Hiroshi — Đang sắp xếp xe thay thế',
+        '佐藤浩様 — 代替車両を手配中',
+        'Sato Hiroshi — Arranging replacement car',
+      );
+    }
+    if (b.id == 'BK-STANDBY') {
+      return bi(
+        lang,
+        '${b.passenger} — Lộ trình mẫu (chưa có chuyến gán)',
+        '${b.passenger} — 標準ルート（本日の配車なし）',
+        '${b.passenger} — Default route (no trip assigned)',
+      );
+    }
+    final code = b.bookingNo.isNotEmpty ? b.bookingNo : b.id;
+    return '$code · ${b.passenger} (${b.start}–${b.end})';
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
     final booking = store.activeHomeBooking;
+    final scenarioBookings = store.homeScenarioBookings;
     final contract = store.contractById(booking.cusId);
     final driver = store.driverById(booking.driverId);
     final vehicle = store.vehicleById(booking.vehicleId);
@@ -122,7 +152,7 @@ class ScrCus005Home extends StatelessWidget {
                         child: DropdownButtonHideUnderline(
                           child: DropdownButton<String>(
                             key: const Key('sel_demo_cus_case'),
-                            value: store.activeHomeBookingId,
+                            value: booking.id,
                             isDense: true,
                             isExpanded: true,
                             style: const TextStyle(
@@ -130,32 +160,17 @@ class ScrCus005Home extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                               color: NoriTheme.text,
                             ),
-                            items: [
-                              DropdownMenuItem(
-                                value: 'BK-101',
-                                child: Text(
-                                  bi(
-                                    lang,
-                                    'Tanaka Kenji — Xe đang tới đón',
-                                    '田中健二様 — 車両が迎車中',
-                                    'Tanaka Kenji — Car en route',
+                            items: scenarioBookings
+                                .map(
+                                  (item) => DropdownMenuItem<String>(
+                                    value: item.id,
+                                    child: Text(
+                                      _scenarioBookingLabel(lang, item),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              DropdownMenuItem(
-                                value: 'BK-103',
-                                child: Text(
-                                  bi(
-                                    lang,
-                                    'Sato Hiroshi — Đang sắp xếp xe thay thế',
-                                    '佐藤浩様 — 代替車両を手配中',
-                                    'Sato Hiroshi — Arranging replacement car',
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
+                                )
+                                .toList(),
                             onChanged: (val) {
                               if (val != null) store.setHomeScenario(val);
                             },

@@ -7,6 +7,8 @@ abstract interface class NoriWsSubscription {
 bool get isFlutterTestEnv => false;
 bool get isAndroidPlatform => false;
 
+Map<String, String>? get mapTileHttpHeaders => null;
+
 bool openExternalUrl(String url) => false;
 
 String resolveWebAwareBaseUrl(String configured) =>

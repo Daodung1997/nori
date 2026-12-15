@@ -49,11 +49,20 @@ class LiveGpsMapWidget extends StatefulWidget {
 class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   late ResolvedTripStops _stops;
   late DrivingRouteGeometry _approachRoute;
-  late DrivingRouteGeometry _serviceRoute;
+  List<DrivingRouteGeometry> _routeOptions = const [];
+  int _selectedRouteIndex = 0;
 
   LatLngPoint? _userCenter;
   int? _userZoom;
+  int _pinchStartZoom = 13;
   String _routeKey = '';
+
+  DrivingRouteGeometry get _serviceRoute =>
+      _routeOptions[_selectedRouteIndex.clamp(0, _routeOptions.length - 1)];
+
+  DrivingRouteGeometry? get _alternateRoute => _routeOptions.length > 1
+      ? _routeOptions[_selectedRouteIndex == 0 ? 1 : 0]
+      : null;
 
   @override
   void initState() {
@@ -84,8 +93,9 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
       _stops.approachStart,
       _stops.pickup,
     ]);
-    _serviceRoute =
-        NoriRouteMapEngine.buildFallbackGeometry(_stops.serviceWaypoints);
+    _routeOptions =
+        NoriRouteMapEngine.buildFallbackRouteOptions(_stops.serviceWaypoints);
+    _selectedRouteIndex = 0;
 
     if (resetCamera) {
       _userCenter = null;
@@ -99,17 +109,36 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   }
 
   Future<void> _loadOsrmGeometry(String expectedKey) async {
-    final results = await Future.wait([
-      NoriRouteMapEngine.fetchDrivingRoute([
-        _stops.approachStart,
-        _stops.pickup,
-      ]),
-      NoriRouteMapEngine.fetchDrivingRoute(_stops.serviceWaypoints),
+    final approachFuture = NoriRouteMapEngine.fetchDrivingRoute([
+      _stops.approachStart,
+      _stops.pickup,
     ]);
+    final optionsFuture =
+        NoriRouteMapEngine.fetchDrivingRouteOptions(_stops.serviceWaypoints);
+    final approachRes = await approachFuture;
+    final optionsRes = await optionsFuture;
     if (!mounted || _routeKey != expectedKey) return;
     setState(() {
-      _approachRoute = results[0];
-      _serviceRoute = results[1];
+      _approachRoute = approachRes;
+      if (optionsRes.isNotEmpty) {
+        _routeOptions = optionsRes;
+        if (_selectedRouteIndex >= _routeOptions.length) {
+          _selectedRouteIndex = 0;
+        }
+      }
+    });
+  }
+
+  void _selectRouteOption(int index) {
+    if (index < 0 ||
+        index >= _routeOptions.length ||
+        index == _selectedRouteIndex) {
+      return;
+    }
+    setState(() {
+      _selectedRouteIndex = index;
+      _userCenter = null;
+      _userZoom = null;
     });
   }
 
@@ -231,7 +260,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   }
 
   Future<void> _handleOpenGoogleMaps() async {
-    final url = _stops.googleMapsDirectionsUrl;
+    final url = _stops.googleMapsDirectionsUrlFor(_serviceRoute);
     final opened = openExternalUrl(url);
     if (!opened) {
       await Clipboard.setData(ClipboardData(text: url));
@@ -250,9 +279,11 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   Widget build(BuildContext context) {
     final lang = widget.lang;
     final vehState = _computeVehicleState();
+    final altRoute = _alternateRoute;
 
     final allBoundsPts = <LatLngPoint>[
       ..._serviceRoute.points,
+      if (altRoute != null) ...altRoute.points,
       vehState.carPos,
       _stops.pickup,
       _stops.dropoff,
@@ -293,7 +324,9 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${_serviceRoute.distanceKm.toStringAsFixed(1)} km · ~${_serviceRoute.durationMinutes} ${bi(lang, 'phút chạy xe', '分（標準ルート）', 'min drive')}',
+                        '${_serviceRoute.distanceKm.toStringAsFixed(1)} km · ~${_serviceRoute.durationMinutes} ${bi(lang, 'phút chạy xe', '分（推奨ルート）', 'min drive')}${_serviceRoute.viaSummary.isNotEmpty ? ' · ${_serviceRoute.viaSummary}' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -382,6 +415,109 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
             ),
           ),
 
+          // 2b. Multi-Engine 2-Option Route Selector Strip (Optimal vs Alternative)
+          if (_routeOptions.length >= 2)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(
+                  bottom: BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+              ),
+              child: Row(
+                children: List.generate(2, (idx) {
+                  final opt = _routeOptions[idx];
+                  final selected = idx == _selectedRouteIndex;
+                  final badgeTitle = idx == 0
+                      ? bi(lang, '⚡ Tối ưu', '⚡ 最適ルート', '⚡ Optimal')
+                      : bi(lang, '🔀 Tuyến 2', '🔀 ルート2', '🔀 Option 2');
+                  final viaLabel = opt.viaSummary.isNotEmpty
+                      ? opt.viaSummary
+                      : (idx == 0
+                          ? bi(lang, 'Nhanh nhất', '最速経路', 'Fastest route')
+                          : bi(lang, 'Lộ trình thay thế', '代替経路', 'Alt route'));
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: idx == 0 ? 0 : 4,
+                        right: idx == 0 ? 4 : 0,
+                      ),
+                      child: InkWell(
+                        key: Key('btn_route_opt_$idx'),
+                        onTap: () => _selectRouteOption(idx),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? const Color(0xFFEFF6FF)
+                                : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: selected
+                                  ? const Color(0xFF2563EB)
+                                  : const Color(0xFFCBD5E1),
+                              width: selected ? 1.5 : 1.0,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '$badgeTitle · ${opt.distanceKm.toStringAsFixed(1)} km (~${opt.durationMinutes}${bi(lang, 'p', '分', 'm')})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                        color: selected
+                                            ? const Color(0xFF1D4ED8)
+                                            : const Color(0xFF334155),
+                                      ),
+                                    ),
+                                  ),
+                                  if (selected)
+                                    const Text(
+                                      '✓',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF1D4ED8),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 1.5),
+                              Text(
+                                viaLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: selected
+                                      ? const Color(0xFF1E40AF)
+                                      : const Color(0xFF64748B),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+
           // 3. Interactive Slippy Street Map + OSRM Polyline Canvas
           SizedBox(
             height: 232,
@@ -417,227 +553,324 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                 final dropoffPx = project(_stops.dropoff);
                 final carPx = project(vehState.carPos);
 
-                return Listener(
-                  onPointerSignal: (event) {
-                    if (event is PointerScrollEvent) {
-                      final delta = event.scrollDelta.dy < 0 ? 1 : -1;
-                      final nextZ = (zoom + delta).clamp(7, 17);
-                      if (nextZ != zoom) {
-                        setState(() {
-                          _userCenter = center;
-                          _userZoom = nextZ;
-                        });
-                      }
-                    }
-                  },
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanUpdate: (details) {
-                      final nextWx = centerWx - details.delta.dx;
-                      final nextWy = centerWy - details.delta.dy;
-                      setState(() {
-                        _userZoom = zoom;
-                        _userCenter = LatLngPoint(
-                          MercatorProjection.worldYToLat(nextWy, zDouble)
-                              .clamp(-84.0, 84.0),
-                          MercatorProjection.worldXToLon(nextWx, zDouble)
-                              .clamp(-179.9, 179.9),
-                        );
-                      });
-                    },
-                    child: Stack(
-                      clipBehavior: Clip.hardEdge,
-                      children: [
-                        // Base background & Real Carto Voyager HD Street Map Tiles
-                        Positioned.fill(
-                          child: ColoredBox(
-                            color: const Color(0xFFE8EEF5),
-                            child: _SlippyTileLayer(
-                              viewportWidth: vw,
-                              viewportHeight: vh,
-                              zoom: zoom,
-                              centerWorldX: centerWx,
-                              centerWorldY: centerWy,
-                            ),
-                          ),
-                        ),
-
-                        // Real Road Route Polyline Overlay (Traveled + Active + Direction Chevrons)
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: _RealRoutePolylinePainter(
-                              traveledOffsets:
-                                  vehState.traveledPoly.map(project).toList(),
-                              activeOffsets:
-                                  vehState.activePoly.map(project).toList(),
-                              primaryColor: const Color(0xFF2563EB),
-                              casingColor: const Color(0xFF1E3A8A),
-                            ),
-                          ),
-                        ),
-
-                        // Pickup Marker (Green A)
-                        _buildClampedMarker(
-                          pos: pickupPx,
-                          vw: vw,
-                          vh: vh,
-                          child: _RouteEndpointPin(
-                            icon: '🟢',
-                            label: bi(lang, 'Đón', '迎車', 'Pickup'),
-                            bgColor: const Color(0xFF15803D),
-                          ),
-                        ),
-
-                        // Dropoff Marker (Red Flag B)
-                        _buildClampedMarker(
-                          pos: dropoffPx,
-                          vw: vw,
-                          vh: vh,
-                          child: _RouteEndpointPin(
-                            icon: '🏁',
-                            label: bi(lang, 'Đến', '到着', 'Drop-off'),
-                            bgColor: const Color(0xFFDC2626),
-                          ),
-                        ),
-
-                        // Live Vehicle Marker riding directly on the OSRM road
-                        if (!widget.needSubstitute)
-                          _buildClampedMarker(
-                            pos: carPx,
-                            vw: vw,
-                            vh: vh,
-                            isCar: true,
-                            child: _VehicleLivePin(
-                              plate: widget.plate.isNotEmpty
-                                  ? widget.plate
-                                  : 'NORI',
-                            ),
-                          ),
-
-                        // Top-right Zoom & Fit Controls (+ / - / 🎯)
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.94),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: NoriTheme.border),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x1F0F172A),
-                                  blurRadius: 6,
-                                  offset: Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _MapCtrlIconBtn(
-                                  label: '＋',
-                                  tooltip: 'Zoom in',
-                                  onTap: () {
+                return Stack(
+                  clipBehavior: Clip.hardEdge,
+                  children: [
+                    // Interactive pan + pinch-to-zoom map canvas (wins arena over outer vertical scroll)
+                    Positioned.fill(
+                      child: Listener(
+                        onPointerSignal: (event) {
+                          if (event is PointerScrollEvent) {
+                            final delta = event.scrollDelta.dy < 0 ? 1 : -1;
+                            final nextZ = (zoom + delta).clamp(7, 17);
+                            if (nextZ != zoom) {
+                              setState(() {
+                                _userCenter = center;
+                                _userZoom = nextZ;
+                              });
+                            }
+                          }
+                        },
+                        child: RawGestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          gestures: <Type, GestureRecognizerFactory>{
+                            _EagerMapScaleGestureRecognizer:
+                                GestureRecognizerFactoryWithHandlers<
+                                    _EagerMapScaleGestureRecognizer>(
+                              _EagerMapScaleGestureRecognizer.new,
+                              (_EagerMapScaleGestureRecognizer instance) {
+                                instance
+                                  ..onStart = (_) {
+                                    _pinchStartZoom = zoom;
+                                  }
+                                  ..onUpdate = (ScaleUpdateDetails details) {
+                                    var nextZoom = zoom;
+                                    if (details.pointerCount >= 2 &&
+                                        (details.scale - 1.0).abs() > 0.12) {
+                                      final zDelta =
+                                          (math.log(details.scale) / math.ln2)
+                                              .round();
+                                      nextZoom = (_pinchStartZoom + zDelta)
+                                          .clamp(7, 17);
+                                    }
+                                    final nextWx =
+                                        centerWx - details.focalPointDelta.dx;
+                                    final nextWy =
+                                        centerWy - details.focalPointDelta.dy;
                                     setState(() {
-                                      _userCenter = center;
-                                      _userZoom = (zoom + 1).clamp(7, 17);
+                                      _userZoom = nextZoom;
+                                      _userCenter = LatLngPoint(
+                                        MercatorProjection.worldYToLat(
+                                                nextWy, zDouble)
+                                            .clamp(-84.0, 84.0),
+                                        MercatorProjection.worldXToLon(
+                                                nextWx, zDouble)
+                                            .clamp(-179.9, 179.9),
+                                      );
                                     });
-                                  },
-                                ),
-                                const Divider(
-                                    height: 1, color: Color(0xFFE2E8F0)),
-                                _MapCtrlIconBtn(
-                                  label: '－',
-                                  tooltip: 'Zoom out',
-                                  onTap: () {
-                                    setState(() {
-                                      _userCenter = center;
-                                      _userZoom = (zoom - 1).clamp(7, 17);
-                                    });
-                                  },
-                                ),
-                                const Divider(
-                                    height: 1, color: Color(0xFFE2E8F0)),
-                                _MapCtrlIconBtn(
-                                  label: '🎯',
-                                  tooltip: 'Fit route',
-                                  onTap: () {
-                                    setState(() {
-                                      _userCenter = null;
-                                      _userZoom = null;
-                                    });
-                                  },
-                                ),
-                              ],
+                                  };
+                              },
                             ),
-                          ),
-                        ),
-
-                        // Map attribution subtle badge
-                        Positioned(
-                          right: 8,
-                          bottom: 48,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 5, vertical: 1.5),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.82),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: const Text(
-                              '© OpenStreetMap · OSRM Free',
-                              style: TextStyle(
-                                fontSize: 8.5,
-                                color: Color(0xFF475569),
-                                fontWeight: FontWeight.w600,
+                          },
+                          child: Stack(
+                            clipBehavior: Clip.hardEdge,
+                            children: [
+                              // Base background & Real CARTO Voyager HD / OSM Street Map Tiles
+                              Positioned.fill(
+                                child: ColoredBox(
+                                  color: const Color(0xFFE8EEF5),
+                                  child: _SlippyTileLayer(
+                                    viewportWidth: vw,
+                                    viewportHeight: vh,
+                                    zoom: zoom,
+                                    centerWorldX: centerWx,
+                                    centerWorldY: centerWy,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                        ),
 
-                        // Bottom Dark ETA Overlay Bar
-                        Positioned(
-                          left: 10,
-                          right: 10,
-                          bottom: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 11, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A)
-                                  .withValues(alpha: 0.90),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    vehState.statusLeft,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
+                              // Real Road Route Polyline Overlay (Alternative Option + Traveled + Active + Chevrons)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: _RealRoutePolylinePainter(
+                                      alternateOffsets: altRoute != null
+                                          ? altRoute.points.map(project).toList()
+                                          : const <Offset>[],
+                                      traveledOffsets: vehState.traveledPoly
+                                          .map(project)
+                                          .toList(),
+                                      activeOffsets: vehState.activePoly
+                                          .map(project)
+                                          .toList(),
+                                      primaryColor: const Color(0xFF2563EB),
+                                      casingColor: const Color(0xFF1E3A8A),
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  vehState.statusRight,
-                                  style: const TextStyle(
-                                    color: Color(0xFF38BDF8),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
+                              ),
+
+                              // Pickup Marker (Green A)
+                              _buildClampedMarker(
+                                pos: pickupPx,
+                                vw: vw,
+                                vh: vh,
+                                child: _RouteEndpointPin(
+                                  icon: '🟢',
+                                  label: bi(lang, 'Đón', '迎車', 'Pickup'),
+                                  bgColor: const Color(0xFF15803D),
+                                ),
+                              ),
+
+                              // Dropoff Marker (Red Flag B)
+                              _buildClampedMarker(
+                                pos: dropoffPx,
+                                vw: vw,
+                                vh: vh,
+                                child: _RouteEndpointPin(
+                                  icon: '🏁',
+                                  label: bi(lang, 'Đến', '到着', 'Drop-off'),
+                                  bgColor: const Color(0xFFDC2626),
+                                ),
+                              ),
+
+                              // Live Vehicle Marker riding directly on the OSRM road
+                              if (!widget.needSubstitute)
+                                _buildClampedMarker(
+                                  pos: carPx,
+                                  vw: vw,
+                                  vh: vh,
+                                  isCar: true,
+                                  child: _VehicleLivePin(
+                                    plate: widget.plate.isNotEmpty
+                                        ? widget.plate
+                                        : 'NORI',
                                   ),
                                 ),
-                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // Interactive Floating Chip on Map for Alternative Route Option (1-tap switch)
+                    if (altRoute != null && altRoute.corridorAnchorPoint != null)
+                      Builder(
+                        builder: (_) {
+                          final altMidPx =
+                              project(altRoute.corridorAnchorPoint!);
+                          if (altMidPx.dx < 36 ||
+                              altMidPx.dx > vw - 86 ||
+                              altMidPx.dy < 26 ||
+                              altMidPx.dy > vh - 66) {
+                            return const SizedBox.shrink();
+                          }
+                          final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
+                          return Positioned(
+                            left: altMidPx.dx - 42,
+                            top: altMidPx.dy - 12,
+                            child: InkWell(
+                              key: const Key('chip_alt_route_map'),
+                              onTap: () => _selectRouteOption(altIdx),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.94),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFF64748B),
+                                    width: 1.2,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x260F172A),
+                                      blurRadius: 5,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  '🔀 ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}${bi(lang, 'p', '分', 'm')}',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF334155),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+
+                    // Top-right Zoom & Fit Controls (+ / - / 🎯) placed above map gesture layer
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: NoriTheme.border),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x1F0F172A),
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _MapCtrlIconBtn(
+                              label: '＋',
+                              tooltip: 'Zoom in',
+                              onTap: () {
+                                setState(() {
+                                  _userCenter = center;
+                                  _userZoom = (zoom + 1).clamp(7, 17);
+                                });
+                              },
+                            ),
+                            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                            _MapCtrlIconBtn(
+                              label: '－',
+                              tooltip: 'Zoom out',
+                              onTap: () {
+                                setState(() {
+                                  _userCenter = center;
+                                  _userZoom = (zoom - 1).clamp(7, 17);
+                                });
+                              },
+                            ),
+                            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                            _MapCtrlIconBtn(
+                              label: '🎯',
+                              tooltip: 'Fit route',
+                              onTap: () {
+                                setState(() {
+                                  _userCenter = null;
+                                  _userZoom = null;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Map attribution subtle badge
+                    Positioned(
+                      right: 8,
+                      bottom: 48,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.82),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Text(
+                            '© OpenStreetMap · CARTO · OSRM',
+                            style: TextStyle(
+                              fontSize: 8.5,
+                              color: Color(0xFF475569),
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+
+                    // Bottom Dark ETA Overlay Bar
+                    Positioned(
+                      left: 10,
+                      right: 10,
+                      bottom: 8,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 11, vertical: 8),
+                          decoration: BoxDecoration(
+                            color:
+                                const Color(0xFF0F172A).withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  vehState.statusLeft,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                vehState.statusRight,
+                                style: const TextStyle(
+                                  color: Color(0xFF38BDF8),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 );
               },
             ),
@@ -667,6 +900,14 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   }
 }
 
+class _EagerMapScaleGestureRecognizer extends ScaleGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+}
+
 class _SlippyTileLayer extends StatelessWidget {
   const _SlippyTileLayer({
     required this.viewportWidth,
@@ -682,7 +923,7 @@ class _SlippyTileLayer extends StatelessWidget {
   final double centerWorldX;
   final double centerWorldY;
 
-  static const _hotSubdomains = ['a', 'b', 'c'];
+  static const _cartoSubdomains = ['a', 'b', 'c', 'd'];
 
   @override
   Widget build(BuildContext context) {
@@ -700,18 +941,19 @@ class _SlippyTileLayer extends StatelessWidget {
     final maxTy =
         ((topLeftWy + viewportHeight) / 256.0).floor().clamp(0, maxTile);
 
+    final tileHeaders = mapTileHttpHeaders;
     final tiles = <Widget>[];
     for (var tx = minTx; tx <= maxTx; tx++) {
       final wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
       for (var ty = minTy; ty <= maxTy; ty++) {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
-        final sub =
-            _hotSubdomains[(wrappedTx + ty).abs() % _hotSubdomains.length];
-        final primaryOsmUrl =
+        final sub = _cartoSubdomains[
+            (wrappedTx + ty).abs() % _cartoSubdomains.length];
+        final primaryCartoUrl =
+            'https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$wrappedTx/$ty.png';
+        final fallbackOsmUrl =
             'https://tile.openstreetmap.org/$zoom/$wrappedTx/$ty.png';
-        final fallbackHotUrl =
-            'https://$sub.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 
@@ -723,17 +965,20 @@ class _SlippyTileLayer extends StatelessWidget {
             width: 256.5,
             height: 256.5,
             child: Image.network(
-              primaryOsmUrl,
+              primaryCartoUrl,
+              headers: tileHeaders,
               fit: BoxFit.fill,
               filterQuality: FilterQuality.medium,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => Image.network(
-                fallbackHotUrl,
+                fallbackOsmUrl,
+                headers: tileHeaders,
                 fit: BoxFit.fill,
                 filterQuality: FilterQuality.medium,
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => Image.network(
                   fallbackEsriUrl,
+                  headers: tileHeaders,
                   fit: BoxFit.fill,
                   filterQuality: FilterQuality.medium,
                   gaplessPlayback: true,
@@ -777,12 +1022,14 @@ class _OfflineGridBackdropPainter extends CustomPainter {
 
 class _RealRoutePolylinePainter extends CustomPainter {
   const _RealRoutePolylinePainter({
+    this.alternateOffsets = const [],
     required this.traveledOffsets,
     required this.activeOffsets,
     required this.primaryColor,
     required this.casingColor,
   });
 
+  final List<Offset> alternateOffsets;
   final List<Offset> traveledOffsets;
   final List<Offset> activeOffsets;
   final Color primaryColor;
@@ -790,6 +1037,29 @@ class _RealRoutePolylinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 0. Alternative selectable route option (white halo + dashed slate-indigo corridor)
+    if (alternateOffsets.length >= 2) {
+      final altPath = _buildPath(alternateOffsets);
+      canvas.drawPath(
+        altPath,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.88)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      _drawDashedPath(
+        canvas,
+        alternateOffsets,
+        Paint()
+          ..color = const Color(0xFF64748B).withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.8
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
     // 1. Traveled path (muted slate)
     if (traveledOffsets.length >= 2) {
       final tPath = _buildPath(traveledOffsets);
@@ -835,6 +1105,36 @@ class _RealRoutePolylinePainter extends CustomPainter {
       path.lineTo(pts[i].dx, pts[i].dy);
     }
     return path;
+  }
+
+  void _drawDashedPath(Canvas canvas, List<Offset> pts, Paint paint) {
+    const dashLen = 8.5;
+    const gapLen = 6.0;
+    var drawing = true;
+    var remainingInPhase = dashLen;
+
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = pts[i];
+      final b = pts[i + 1];
+      var seg = (b - a).distance;
+      if (seg < 0.5) continue;
+      final dir = (b - a) / seg;
+
+      while (seg > 0) {
+        final step = math.min(seg, remainingInPhase);
+        final next = a + dir * step;
+        if (drawing) {
+          canvas.drawLine(a, next, paint);
+        }
+        a = next;
+        seg -= step;
+        remainingInPhase -= step;
+        if (remainingInPhase <= 0.01) {
+          drawing = !drawing;
+          remainingInPhase = drawing ? dashLen : gapLen;
+        }
+      }
+    }
   }
 
   void _drawDirectionChevrons(Canvas canvas, List<Offset> pts) {

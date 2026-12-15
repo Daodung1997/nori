@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nori_customer/core/i18n/nori_i18n.dart';
 import 'package:nori_customer/main.dart';
 import 'package:nori_customer/services/nori_route_map_engine.dart';
+import 'package:nori_customer/services/nori_transport.dart';
 import 'package:nori_customer/state/customer_store.dart';
 
 void main() {
@@ -277,5 +278,45 @@ void main() {
 
     expect(find.byKey(const Key('lbl_cus_version_status')), findsOneWidget);
     expect(find.textContaining('v1.0.0'), findsWidgets);
+  });
+
+  testWidgets('SCR_CUS_005 Home & Map render cleanly for non-BK-101/103 scenarios and dart:io tile headers carry compliant User-Agent', (tester) async {
+    expect(mapTileHttpHeaders, isNotNull);
+    expect(mapTileHttpHeaders!['User-Agent'], contains('NoriMobility/'));
+
+    await tester.pumpWidget(const NoriCustomerApp());
+    await tester.pumpAndSettle();
+
+    final innerCtx = tester.element(find.byType(Scaffold));
+    final store = CustomerStoreScope.of(innerCtx);
+    store.loginWithFaceId();
+    // Switch active home booking to a non-BK-101/BK-103 trip (e.g. BK-106 Hai Phong)
+    store.setHomeScenario('BK-106');
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('sel_demo_cus_case')), findsOneWidget);
+    expect(find.text('🔄 Cập nhật GPS'), findsOneWidget);
+
+    // Verify 2 route options are displayed on map and user can toggle Option 1 <-> Option 2
+    final opt0 = find.byKey(const Key('btn_route_opt_0'));
+    final opt1 = find.byKey(const Key('btn_route_opt_1'));
+    expect(opt0, findsOneWidget);
+    expect(opt1, findsOneWidget);
+
+    await tester.ensureVisible(opt1);
+    await tester.pumpAndSettle();
+    await tester.tap(opt1);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final fallbackPair = NoriRouteMapEngine.buildFallbackRouteOptions(const [
+      LatLngPoint(21.0342, 105.8112),
+      LatLngPoint(21.1186, 105.7812),
+    ]);
+    expect(fallbackPair.length, 2);
+    expect(fallbackPair[0].isOptimal, isTrue);
+    expect(fallbackPair[1].isOptimal, isFalse);
+    expect(fallbackPair[0].viaSummary, isNot(equals(fallbackPair[1].viaSummary)));
   });
 }

@@ -11,6 +11,8 @@ external JSObject? _jsWindowOpen(String url, String target);
 bool get isFlutterTestEnv => false;
 bool get isAndroidPlatform => false;
 
+Map<String, String>? get mapTileHttpHeaders => null;
+
 bool openExternalUrl(String url) {
   try {
     _jsWindowOpen(url, '_blank');

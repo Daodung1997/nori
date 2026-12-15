@@ -124,7 +124,16 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
     final rooms = _store.chatRooms;
     final activeRoom = rooms.firstWhere(
       (r) => r.id == activeRoomId,
-      orElse: () => rooms.first,
+      orElse: () => rooms.isNotEmpty
+          ? rooms.first
+          : ChatRoom(
+              id: adminRoomId,
+              type: 'drv_admin',
+              bookingNo: 'ADMIN',
+              titleVi: 'Điều hành NORI',
+              titleJa: 'NORI配車デスク',
+              titleEn: 'NORI Dispatch Desk',
+            ),
     );
     final chatTrips = _store.todayTripsForCurrentDriver
         .where((b) => !b.isWalkIn)

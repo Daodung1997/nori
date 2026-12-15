@@ -236,9 +236,18 @@ class DriverStore extends ChangeNotifier {
   }
 
   Driver get currentDriver {
-    return _drivers.firstWhere(
-      (d) => d.id == _loggedDriverId,
-      orElse: () => _drivers.first,
+    for (final d in _drivers) {
+      if (d.id == _loggedDriverId) return d;
+    }
+    if (_drivers.isNotEmpty) return _drivers.first;
+    return Driver(
+      id: _loggedDriverId.isNotEmpty ? _loggedDriverId : 'D01',
+      name: 'NORI Driver',
+      license: 'D',
+      langs: const ['VI'],
+      branch: 'HN',
+      phone: '',
+      email: '',
     );
   }
 
@@ -350,9 +359,44 @@ class DriverStore extends ChangeNotifier {
 
   Booking get activeBooking {
     final trips = todayTripsForCurrentDriver;
-    return trips.firstWhere(
-      (b) => b.id == _selectedBookingId,
-      orElse: () => trips.isNotEmpty ? trips.first : _bookings.first,
+    for (final b in trips) {
+      if (b.id == _selectedBookingId) return b;
+    }
+    if (trips.isNotEmpty) return trips.first;
+    for (final b in _bookings) {
+      if (b.id == _selectedBookingId) return b;
+    }
+    if (_bookings.isNotEmpty) return _bookings.first;
+
+    final drv = currentDriver;
+    final isHp = drv.branch.toUpperCase().contains('HP');
+    return Booking(
+      id: 'BK-STANDBY',
+      bookingNo: 'NORI-STANDBY',
+      date: NoriI18n.todayIso,
+      endDate: NoriI18n.todayIso,
+      start: '08:00',
+      end: '17:30',
+      cusId: '',
+      passenger: bi(
+        'Chưa có ca chạy gán hôm nay',
+        '本日の割当便はありません',
+        'No assigned trip today',
+      ),
+      branch: drv.branch,
+      vehicleId: drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh,
+      driverId: drv.id,
+      routeVi: isHp
+          ? 'AVANI Hải Phòng → KCN Đình Vũ Hải Phòng'
+          : 'Myrcella Đào Tấn → KCN Thăng Long',
+      routeJa: isHp
+          ? 'AVANIハイフォン → ディンヴー工業団地'
+          : 'ダオタン Myrcella → タンロン工業団地',
+      routeEn: isHp
+          ? 'AVANI Hai Phong → Dinh Vu Industrial Park'
+          : 'Myrcella Dao Tan → Thang Long Industrial Park',
+      status: 'confirmed',
+      tripStep: TripStep.waiting,
     );
   }
 
