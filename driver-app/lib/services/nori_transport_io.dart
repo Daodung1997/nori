@@ -35,6 +35,26 @@ bool openExternalUrl(String url) {
   return false;
 }
 
+void playAlertSound({bool isChat = false}) {
+  if (isFlutterTestEnv) return;
+  try {
+    SystemSound.play(SystemSoundType.alert);
+    HapticFeedback.mediumImpact();
+  } catch (_) {}
+  if (Platform.isAndroid || Platform.isIOS) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>(
+            'playAlertSound',
+            <String, dynamic>{'isChat': isChat},
+          )
+          .catchError((_) => false),
+    );
+  }
+}
+
+Future<({double lat, double lng})?> requestBrowserGps() async => null;
+
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
 

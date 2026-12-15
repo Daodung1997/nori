@@ -23,6 +23,13 @@ pub enum WsEvent {
         translations: serde_json::Value,
         created_at: String,
     },
+    ChatRoomRead {
+        room_id: String,
+        reader_role: String,
+        reader_name: String,
+        read_at: String,
+        read_time_vn: String,
+    },
     GpsUpdated {
         vehicle_id: String,
         plate_no: String,

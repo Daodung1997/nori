@@ -12,6 +12,7 @@ class AppNotificationItem {
     required this.bodyJa,
     required this.bodyEn,
     this.isRead = false,
+    this.readTimeVn,
     required this.createdAt,
   });
 
@@ -27,9 +28,10 @@ class AppNotificationItem {
   final String bodyJa;
   final String bodyEn;
   final bool isRead;
+  final String? readTimeVn;
   final String createdAt;
 
-  AppNotificationItem copyWith({bool? isRead}) {
+  AppNotificationItem copyWith({bool? isRead, String? readTimeVn}) {
     return AppNotificationItem(
       id: id,
       kind: kind,
@@ -43,6 +45,7 @@ class AppNotificationItem {
       bodyJa: bodyJa,
       bodyEn: bodyEn,
       isRead: isRead ?? this.isRead,
+      readTimeVn: readTimeVn ?? this.readTimeVn,
       createdAt: createdAt,
     );
   }
@@ -51,6 +54,7 @@ class AppNotificationItem {
     final tVi = (json['title_vi'] ?? json['titleVi'] ?? '').toString();
     final bVi = (json['body_vi'] ?? json['bodyVi'] ?? '').toString();
     final readVal = json['isRead'] ?? json['is_read'];
+    final rawReadTime = (json['readTimeVn'] ?? json['read_time_vn'] ?? '').toString().trim();
     return AppNotificationItem(
       id: (json['id'] ?? '').toString(),
       kind: (json['kind'] ?? json['notif_kind'] ?? 'INFO')
@@ -66,6 +70,7 @@ class AppNotificationItem {
       bodyJa: (json['body_ja'] ?? json['bodyJa'] ?? bVi).toString(),
       bodyEn: (json['body_en'] ?? json['bodyEn'] ?? bVi).toString(),
       isRead: readVal == true || readVal == 1 || readVal == '1',
+      readTimeVn: rawReadTime.isEmpty ? null : rawReadTime,
       createdAt: (json['createdAt'] ??
               json['created_at'] ??
               DateTime.now().toUtc().toIso8601String())

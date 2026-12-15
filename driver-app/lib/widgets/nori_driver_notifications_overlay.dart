@@ -278,6 +278,23 @@ void showDriverNotificationsSheet(
                           ),
                         ),
                       IconButton(
+                        tooltip: store.bi(
+                          'Bật/Tắt âm báo',
+                          '通知音 オン/オフ',
+                          'Toggle alert sound',
+                        ),
+                        icon: Icon(
+                          store.soundEnabled
+                              ? Icons.volume_up_rounded
+                              : Icons.volume_off_rounded,
+                          size: 19,
+                          color: store.soundEnabled
+                              ? NoriColors.teal
+                              : const Color(0xFF94A3B8),
+                        ),
+                        onPressed: store.toggleAlertSound,
+                      ),
+                      IconButton(
                         tooltip: store.bi('Làm mới', '更新', 'Refresh'),
                         icon: const Icon(Icons.sync_rounded, size: 19),
                         onPressed: () => store.refreshFromRemote(),
@@ -408,13 +425,59 @@ void showDriverNotificationsSheet(
                                         ),
                                       ),
                                       const SizedBox(height: 4),
-                                      Text(
-                                        n.shortTimeLabel,
-                                        style: const TextStyle(
-                                          fontSize: 10.5,
-                                          color: Color(0xFF94A3B8),
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                      Row(
+                                        children: [
+                                          Text(
+                                            n.shortTimeLabel,
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              color: Color(0xFF94A3B8),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Icon(
+                                            n.isRead
+                                                ? Icons.done_all_rounded
+                                                : Icons.mark_email_unread_rounded,
+                                            size: 13,
+                                            color: n.isRead
+                                                ? const Color(0xFF059669)
+                                                : NoriColors.teal,
+                                          ),
+                                          const SizedBox(width: 3),
+                                          Flexible(
+                                            child: Text(
+                                              n.isRead
+                                                  ? (n.readTimeVn != null &&
+                                                          n.readTimeVn!
+                                                              .isNotEmpty
+                                                      ? store.bi(
+                                                          'Đã đọc lúc ${n.readTimeVn}',
+                                                          '${n.readTimeVn} 既読',
+                                                          'Read at ${n.readTimeVn}',
+                                                        )
+                                                      : store.bi(
+                                                          'Đã đọc',
+                                                          '既読',
+                                                          'Read',
+                                                        ))
+                                                  : store.bi(
+                                                      'Chưa đọc',
+                                                      '未読',
+                                                      'Unread',
+                                                    ),
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: n.isRead
+                                                    ? const Color(0xFF059669)
+                                                    : NoriColors.teal,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),

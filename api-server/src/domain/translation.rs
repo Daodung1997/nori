@@ -55,6 +55,71 @@ impl NoriDictionaryTranslator {
                 "こんにちは、お迎え場所に到着しました。",
                 "Hello, I have arrived at the pickup point.",
             ),
+            (
+                "Tôi đã đến điểm đón trước sảnh ạ.",
+                "正面ロビーの迎車場所に到着しました。",
+                "I have arrived at the main lobby pickup point.",
+            ),
+            (
+                "Đường đang kẹt xe nhẹ, em đến trễ khoảng 5 phút ạ.",
+                "少し渋滞しているため、到着が5分ほど遅れます。",
+                "There is light traffic, so I will be about 5 minutes late.",
+            ),
+            (
+                "Anh/chị vui lòng đợi ở cổng chính giúp em nhé.",
+                "正門の前でお待ちいただけますでしょうか。",
+                "Could you please wait in front of the main gate?",
+            ),
+            (
+                "Quý khách vui lòng kiểm tra lại hành lý cá nhân trước khi xuống xe nhé.",
+                "お降りの際はお忘れ物がないかご確認ください。",
+                "Please check your personal belongings before exiting the vehicle.",
+            ),
+            (
+                "Hôm nay nhờ anh đi đường cao tốc nhé.",
+                "本日は高速道路ルートでお願いします。",
+                "Please take the expressway route today.",
+            ),
+            (
+                "Khoảng 10 phút nữa tôi xong việc, nhờ anh chuẩn bị xe nhé.",
+                "あと10分ほどで終わりますので、お車の準備をお願いします。",
+                "I will be done in about 10 minutes, please have the car ready.",
+            ),
+            (
+                "Vui lòng đón tôi tại cổng chính tòa nhà.",
+                "ビルの正面玄関までお迎えをお願いします。",
+                "Please pick me up at the building's main entrance.",
+            ),
+            (
+                "Tôi có thêm 1 kiện hành lý lớn, nhờ tài xế hỗ trợ cốp xe.",
+                "大型スーツケースが1つあります。トランクをお願いします。",
+                "I have 1 large suitcase, please help with the trunk.",
+            ),
+            (
+                "Nhờ Admin hỗ trợ điều chỉnh lịch chạy giúp tôi nhé.",
+                "管理者様、配車スケジュールの調整をお願いできますでしょうか。",
+                "Hi Admin, could you help adjust my trip schedule?",
+            ),
+            (
+                "Admin đã tiếp nhận yêu cầu và đang xử lý ngay ạ.",
+                "管理者にて承りました。直ちに対応いたします。",
+                "Admin has received your request and is handling it right away.",
+            ),
+            (
+                "Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.",
+                "管理者よりスケジュール・代替車両をシステムへ更新いたしました。",
+                "Admin has updated the schedule and substitute vehicle on the system.",
+            ),
+            (
+                "Tài xế vui lòng kiểm tra vị trí GPS khách vừa chia sẻ nhé.",
+                "運転手さんは共有されたGPS位置情報を確認してください。",
+                "Driver, please check the shared GPS location from the passenger.",
+            ),
+            (
+                "Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!",
+                "ありがとうございます。本日もよろしくお願いいたします！",
+                "Thank you, have a great day!",
+            ),
         ]
     }
 }
@@ -79,6 +144,24 @@ impl TranslationAdapter for NoriDictionaryTranslator {
                     _ => (*vi).to_string(),
                 };
             }
+        }
+
+        // Smart GPS location message translation preserving URL & custom note
+        if let Some(url_idx) = trimmed.find("https://maps.google.com/?q=").or_else(|| trimmed.find("https://www.google.com/maps")) {
+            let after = &trimmed[url_idx..];
+            let url_end = after.find(char::is_whitespace).unwrap_or(after.len());
+            let gps_url = &after[..url_end];
+            let trailing_note = after[url_end..].trim();
+            let note_suffix = if trailing_note.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", trailing_note)
+            };
+            return match to.as_str() {
+                "ja" => format!("📍 共有されたGPS現在地: {}{}", gps_url, note_suffix),
+                "en" => format!("📍 Shared GPS Location: {}{}", gps_url, note_suffix),
+                _ => format!("📍 Vị trí GPS chia sẻ: {}{}", gps_url, note_suffix),
+            };
         }
 
         // Heuristic keyword-assisted fallback so dynamic chat messages always get clean target-language output

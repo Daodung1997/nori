@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../models/models.dart';
+import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 
@@ -14,39 +15,56 @@ class ScrCus009Chat extends StatefulWidget {
 
 class _ScrCus009ChatState extends State<ScrCus009Chat> {
   final TextEditingController _msgCtrl = TextEditingController();
+  final FocusNode _msgFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   int _lastMsgCount = -1;
   String _lastRoomId = '';
+  bool _sharingGps = false;
 
   static const Map<String, Map<AppLang, List<String>>> _quickReplies = {
     'ROOM-TRIP-101': {
       AppLang.vi: [
         'Tôi đang xuống sảnh ngay bây giờ.',
+        'Vâng, khoảng 5 phút nữa tôi xuống tới sảnh.',
+        'Vui lòng đón tôi tại cổng chính tòa nhà.',
+        'Tôi có thêm 1 kiện hành lý lớn, nhờ tài xế hỗ trợ cốp xe.',
         'Hôm nay nhờ anh đi đường cao tốc nhé.',
-        'Khoảng 10 phút nữa tôi xong việc, nhờ anh chuẩn bị xe nhé.',
+        'Cảm ơn tài xế rất nhiều!',
       ],
       AppLang.ja: [
         '今からロビーへ降ります。',
+        'はい、あと5分ほどでロビーに降ります。',
+        'ビルの正面玄関までお迎えをお願いします。',
+        '大型スーツケースが1つあります。トランクをお願いします。',
         '本日は高速道路ルートでお願いします。',
-        'あと10分ほどで終わりますので、お車の準備をお願いします。',
+        '運転手さん、どうもありがとうございます！',
       ],
       AppLang.en: [
         'I am coming down to the lobby right now.',
+        'Okay, I will come down to the lobby in about 5 minutes.',
+        "Please pick me up at the building's main entrance.",
+        'I have 1 large suitcase, please help with the trunk.',
         'Please take the expressway route today.',
-        'I will be done in about 10 minutes, please have the car ready.',
+        'Thank you very much, driver!',
       ],
     },
     'ROOM-CUS-ADMIN': {
       AppLang.vi: [
         'Nhờ Admin hỗ trợ điều chỉnh lịch chạy giúp tôi nhé.',
+        'Nhờ Admin báo tài xế đón sớm hơn 10 phút giúp tôi.',
+        'Chuyến bay JL751 hạ cánh muộn 15 phút, tài xế vui lòng chờ tại Cột 09.',
         'Cảm ơn Admin đã hỗ trợ nhanh nhé!',
       ],
       AppLang.ja: [
         '管理者様、配車スケジュールの調整をお願いできますでしょうか。',
+        'お迎え時間を10分早めていただけますでしょうか。',
+        'JL751便は15分遅れで到着予定です。運転手さんは9番柱でお待ちください。',
         'ありがとうございます。',
       ],
       AppLang.en: [
         'Hi Admin, could you help adjust my trip schedule?',
+        'Could you ask the driver to pick me up 10 minutes earlier?',
+        'Flight JL751 is landing 15 minutes late, please wait at Pillar 09.',
         'Thank you for the quick support, Admin!',
       ],
     },
@@ -78,8 +96,62 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   @override
   void dispose() {
     _msgCtrl.dispose();
+    _msgFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _insertQuickPromptForEdit(String phrase) {
+    _msgCtrl.value = TextEditingValue(
+      text: phrase,
+      selection: TextSelection.collapsed(offset: phrase.length),
+    );
+    _msgFocus.requestFocus();
+  }
+
+  ({double lat, double lng}) _fallbackTripCoords(Booking? bk) {
+    final r = (bk?.routeVi ?? '').toLowerCase();
+    if (r.contains('nội bài') || r.contains('t2')) {
+      return (lat: 21.21872, lng: 105.80415);
+    }
+    if (r.contains('vsip') || r.contains('hải phòng')) {
+      return (lat: 20.91025, lng: 106.67140);
+    }
+    if (r.contains('thăng long')) {
+      return (lat: 21.12438, lng: 105.77452);
+    }
+    if (r.contains('đào tấn') || r.contains('lotte')) {
+      return (lat: 21.03192, lng: 105.81244);
+    }
+    return (lat: 21.02850, lng: 105.85420);
+  }
+
+  Future<void> _insertGpsIntoInput(CustomerStore store, Booking? bk) async {
+    if (_sharingGps) return;
+    setState(() => _sharingGps = true);
+    try {
+      final live = await requestBrowserGps();
+      final coords = live ?? _fallbackTripCoords(bk);
+      final latStr = coords.lat.toStringAsFixed(5);
+      final lngStr = coords.lng.toStringAsFixed(5);
+      final url = 'https://maps.google.com/?q=$latStr,$lngStr';
+      final prefix = bi(
+        store.lang,
+        '📍 Vị trí GPS chia sẻ ($latStr, $lngStr):',
+        '📍 共有されたGPS現在地 ($latStr, $lngStr):',
+        '📍 Shared GPS Location ($latStr, $lngStr):',
+      );
+      final current = _msgCtrl.text.trim();
+      final nextText = current.isEmpty ? '$prefix $url ' : '$current $url ';
+      if (!mounted) return;
+      _msgCtrl.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextText.length),
+      );
+      _msgFocus.requestFocus();
+    } finally {
+      if (mounted) setState(() => _sharingGps = false);
+    }
   }
 
   void _send(CustomerStore store, String text) {
@@ -157,9 +229,20 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
             'NORI · Customer App (Auto-Translated Chat)',
           ),
           title: headerTitle,
-          trailing: NoriHeaderActionBtn(
-            label: '⚙️',
-            onTap: () => store.navigate(CustomerScreenId.scrCus010),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              NoriHeaderActionBtn(
+                key: const Key('btn_cus_chat_sound'),
+                label: store.soundEnabled ? '🔊' : '🔇',
+                onTap: store.toggleAlertSound,
+              ),
+              const SizedBox(width: 6),
+              NoriHeaderActionBtn(
+                label: '⚙️',
+                onTap: () => store.navigate(CustomerScreenId.scrCus010),
+              ),
+            ],
           ),
         ),
 
@@ -288,6 +371,7 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                     return _ChatBubbleItem(
                       message: messages[index],
                       appLang: lang,
+                      isPrivateAdminRoom: isPrivate,
                       customerName: store.currentUser.name,
                       driverName: drvName,
                     );
@@ -295,84 +379,155 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                 ),
         ),
 
-        // Quick Reply Chips
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            itemCount: quickList.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 6),
-            itemBuilder: (context, i) {
-              final q = quickList[i];
-              return ActionChip(
-                onPressed: () => _send(store, q),
-                backgroundColor: NoriTheme.surface,
-                side: const BorderSide(color: NoriTheme.border),
-                visualDensity: VisualDensity.compact,
-                label: Text(
-                  '⚡ $q',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: NoriTheme.text,
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-
-        // Input Composer
+        // Minimalist Unified Input Composer (Fixed right-side inline dropdown & GPS icons)
         Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           decoration: const BoxDecoration(
             color: NoriTheme.surface,
             border: Border(top: BorderSide(color: NoriTheme.border)),
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('inp_cus_chat_text'),
-                  controller: _msgCtrl,
-                  onSubmitted: (v) => _send(store, v),
-                  decoration: InputDecoration(
-                    hintText: bi(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('inp_cus_chat_text'),
+                    controller: _msgCtrl,
+                    focusNode: _msgFocus,
+                    onSubmitted: (v) => _send(store, v),
+                    style: const TextStyle(fontSize: 13.5),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 9),
+                      hintText: bi(
+                        lang,
+                        'Nhập tin nhắn...',
+                        'メッセージを入力...',
+                        'Type a message...',
+                      ),
+                      hintStyle: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  key: const Key('sel_cus_quick_prompt'),
+                  tooltip: bi(
+                    lang,
+                    'Câu nhắc thường dùng (chọn để sửa)',
+                    '定型文を選択して編集',
+                    'Quick prompts (tap to edit)',
+                  ),
+                  offset: const Offset(0, -180),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  onSelected: _insertQuickPromptForEdit,
+                  itemBuilder: (ctx) => quickList
+                      .map(
+                        (q) => PopupMenuItem<String>(
+                          value: q,
+                          height: 40,
+                          child: Row(
+                            children: [
+                              const Text(
+                                '› ',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: NoriTheme.primary,
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  q,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Icon(
+                      Icons.quickreply_outlined,
+                      size: 18,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: IconButton(
+                    key: const Key('btn_cus_share_gps'),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: bi(
                       lang,
-                      'Nhập tin nhắn (tự dịch VI ⇄ JA ⇄ EN)...',
-                      'メッセージを入力（自動翻訳）...',
-                      'Type a message (auto-translated)...',
+                      'Chia sẻ vị trí GPS',
+                      'GPS現在地を共有',
+                      'Share GPS Location',
+                    ),
+                    onPressed: _sharingGps
+                        ? null
+                        : () => _insertGpsIntoInput(store, activeBk),
+                    icon: _sharingGps
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.my_location_rounded,
+                            size: 18,
+                            color: Color(0xFF64748B),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: Material(
+                    color: NoriTheme.primary,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      key: const Key('btn_cus_send_chat'),
+                      customBorder: const CircleBorder(),
+                      onTap: () => _send(store, _msgCtrl.text),
+                      child: const Icon(
+                        Icons.send_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 40,
-                child: ElevatedButton(
-                  key: const Key('btn_cus_send_chat'),
-                  onPressed: () => _send(store, _msgCtrl.text),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: NoriTheme.primary,
-                    foregroundColor: Colors.white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  child: Text(
-                    bi(lang, 'Gửi', '送信', 'Send'),
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -422,14 +577,98 @@ class _ChatBubbleItem extends StatelessWidget {
   const _ChatBubbleItem({
     required this.message,
     required this.appLang,
+    required this.isPrivateAdminRoom,
     required this.customerName,
     required this.driverName,
   });
 
   final ChatMessage message;
   final AppLang appLang;
+  final bool isPrivateAdminRoom;
   final String customerName;
   final String driverName;
+
+  static final RegExp _gpsUrlRe = RegExp(
+    r'https?://(?:www\.)?(?:maps\.google\.com/\?q=[-0-9.,]+|google\.com/maps\S*)',
+    caseSensitive: false,
+  );
+
+  ({bool isRead, String label}) _buildReadReceipt() {
+    final isMe = message.sender == 'cus';
+    if (isMe) {
+      if (isPrivateAdminRoom) {
+        final admTime = message.readByAdminTime;
+        if (admTime != null && admTime.isNotEmpty) {
+          return (
+            isRead: true,
+            label: bi(
+              appLang,
+              'Admin đã đọc lúc $admTime',
+              '管理者既読 $admTime',
+              'Admin read $admTime',
+            ),
+          );
+        }
+        return (
+          isRead: false,
+          label: bi(appLang, 'Chưa đọc', '未読', 'Unread'),
+        );
+      }
+      final drvTime = message.readByDrvTime;
+      final admTime = message.readByAdminTime;
+      if (drvTime != null &&
+          drvTime.isNotEmpty &&
+          admTime != null &&
+          admTime.isNotEmpty) {
+        return (
+          isRead: true,
+          label: bi(
+            appLang,
+            'Đã đọc · TX $drvTime · ĐP $admTime',
+            '既読 · 運転手 $drvTime · 管理 $admTime',
+            'Read · Drv $drvTime · Adm $admTime',
+          ),
+        );
+      }
+      if (drvTime != null && drvTime.isNotEmpty) {
+        return (
+          isRead: true,
+          label: bi(
+            appLang,
+            'Tài xế đã đọc lúc $drvTime',
+            '運転手既読 $drvTime',
+            'Driver read at $drvTime',
+          ),
+        );
+      }
+      if (admTime != null && admTime.isNotEmpty) {
+        return (
+          isRead: true,
+          label: bi(
+            appLang,
+            'Admin đọc $admTime · TX chưa đọc',
+            '管理既読 $admTime · 運転手未読',
+            'Admin read $admTime · Drv unread',
+          ),
+        );
+      }
+      return (
+        isRead: false,
+        label: bi(appLang, 'Chưa đọc', '未読', 'Unread'),
+      );
+    }
+
+    final seenTime = message.readByCusTime ?? message.time;
+    return (
+      isRead: true,
+      label: bi(
+        appLang,
+        'Đã đọc $seenTime',
+        '既読 $seenTime',
+        'Read $seenTime',
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -517,6 +756,62 @@ class _ChatBubbleItem extends StatelessWidget {
                       height: 1.42,
                     ),
                   ),
+                  if (_gpsUrlRe.firstMatch(primaryText) != null) ...[
+                    const SizedBox(height: 7),
+                    InkWell(
+                      onTap: () {
+                        final match = _gpsUrlRe.firstMatch(primaryText);
+                        if (match != null) {
+                          openExternalUrl(match.group(0)!);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isMe
+                              ? Colors.white.withValues(alpha: 0.20)
+                              : const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isMe
+                                ? Colors.white.withValues(alpha: 0.35)
+                                : const Color(0xFFBFDBFE),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.location_on_rounded,
+                              size: 14,
+                              color: isMe ? Colors.white : NoriTheme.primary,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                bi(
+                                  appLang,
+                                  'Mở vị trí GPS trên Bản đồ ↗',
+                                  'マップでGPS位置を開く ↗',
+                                  'Open GPS Location on Map ↗',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color:
+                                      isMe ? Colors.white : NoriTheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   if (showOriginalBelow && origText.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     CustomPaint(
@@ -543,12 +838,49 @@ class _ChatBubbleItem extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 3),
-            Text(
-              '$senderLabel · ${message.time}$trTag',
-              style: const TextStyle(
-                fontSize: 10.5,
-                color: NoriTheme.textSub,
-              ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 2,
+              alignment: isMe ? WrapAlignment.end : WrapAlignment.start,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '$senderLabel · ${message.time}$trTag',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    color: NoriTheme.textSub,
+                  ),
+                ),
+                Builder(
+                  builder: (_) {
+                    final receipt = _buildReadReceipt();
+                    final color = receipt.isRead
+                        ? const Color(0xFF059669)
+                        : const Color(0xFF64748B);
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          receipt.isRead
+                              ? Icons.done_all_rounded
+                              : Icons.done_rounded,
+                          size: 13.5,
+                          color: color,
+                        ),
+                        const SizedBox(width: 2.5),
+                        Text(
+                          receipt.label,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: color,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
             ),
           ],
         ),

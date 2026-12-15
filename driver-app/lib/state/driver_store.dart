@@ -7,6 +7,7 @@ import '../core/i18n/nori_i18n.dart';
 import '../models/nori_models.dart';
 import '../repositories/driver_repository.dart';
 import '../services/nori_driver_api_client.dart';
+import '../services/nori_transport.dart';
 
 class DriverToastEvent {
   const DriverToastEvent({
@@ -93,6 +94,21 @@ class DriverStore extends ChangeNotifier {
   AppNotificationItem? get activePushBanner => _activePushBanner;
   int get unreadChatMessagesCount =>
       _localUnreadChatByRoom.values.fold<int>(0, (sum, c) => sum + c);
+  bool _soundEnabled = true;
+  bool get soundEnabled => _soundEnabled;
+
+  void toggleAlertSound() {
+    _soundEnabled = !_soundEnabled;
+    if (_soundEnabled && !NoriDriverApiClient.isTestEnv) {
+      playAlertSound(isChat: true);
+    }
+    notifyListeners();
+  }
+
+  String _currentVnHhMm() {
+    final vn = DateTime.now().toUtc().add(const Duration(hours: 7));
+    return '${vn.hour.toString().padLeft(2, '0')}:${vn.minute.toString().padLeft(2, '0')}';
+  }
   bool get apiOnline => _api.isOnline;
   NoriDriverApiClient get apiClient => _api;
 
@@ -115,11 +131,15 @@ class DriverStore extends ChangeNotifier {
 
   void markNotificationRead(String id) {
     _locallyReadNotifIds.add(id);
+    final nowHhMm = _currentVnHhMm();
     var changed = false;
     _appNotifications = _appNotifications.map((n) {
       if (n.id == id && !n.isRead) {
         changed = true;
-        return n.copyWith(isRead: true);
+        return n.copyWith(
+          isRead: true,
+          readTimeVn: n.readTimeVn ?? nowHhMm,
+        );
       }
       return n;
     }).toList();
@@ -130,12 +150,16 @@ class DriverStore extends ChangeNotifier {
   }
 
   void markAllNotificationsRead() {
+    final nowHhMm = _currentVnHhMm();
     var changed = false;
     _appNotifications = _appNotifications.map((n) {
       _locallyReadNotifIds.add(n.id);
       if (!n.isRead) {
         changed = true;
-        return n.copyWith(isRead: true);
+        return n.copyWith(
+          isRead: true,
+          readTimeVn: n.readTimeVn ?? nowHhMm,
+        );
       }
       return n;
     }).toList();
@@ -201,6 +225,9 @@ class DriverStore extends ChangeNotifier {
     _activePushBanner = item;
     _pushBannerTimer?.cancel();
     if (!NoriDriverApiClient.isTestEnv) {
+      if (_soundEnabled) {
+        playAlertSound(isChat: item.kind == 'CHAT_MESSAGE');
+      }
       try {
         HapticFeedback.mediumImpact();
       } catch (_) {}
@@ -227,6 +254,7 @@ class DriverStore extends ChangeNotifier {
         _triggerLiveBanner(item, autoSelectBooking: true);
       },
       onChatMessage: _handleIncomingWsChatMessage,
+      onChatRoomRead: _handleIncomingWsChatRoomRead,
     );
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
@@ -267,6 +295,9 @@ class DriverStore extends ChangeNotifier {
       final viewingRoom =
           _currentScreenId == 'SCR_DRV_006' ? _activeChatRoomId : '';
       if (viewingRoom == msg.roomId) {
+        if (_soundEnabled && !NoriDriverApiClient.isTestEnv) {
+          playAlertSound(isChat: true);
+        }
         markChatRoomRead(msg.roomId, notify: false);
       } else {
         _localUnreadChatByRoom[msg.roomId] =
@@ -307,6 +338,45 @@ class DriverStore extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  void _handleIncomingWsChatRoomRead(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final roomId = (payload['room_id'] ?? '').toString();
+    final readerRole = (payload['reader_role'] ?? '').toString().toUpperCase();
+    var readTime = (payload['read_time_vn'] ?? '').toString().trim();
+    if (readTime.isEmpty) {
+      readTime = _currentVnHhMm();
+    }
+    if (roomId.isEmpty || readerRole.isEmpty) return;
+
+    var changed = false;
+    _chatMessages = _chatMessages.map((m) {
+      if (m.roomId != roomId) return m;
+      if (readerRole == 'CUS' &&
+          m.sender != 'cus' &&
+          (m.readByCusTime == null || m.readByCusTime!.isEmpty)) {
+        changed = true;
+        return m.copyWith(readByCusTime: readTime);
+      }
+      if (readerRole == 'ADMIN' &&
+          m.sender != 'admin' &&
+          (m.readByAdminTime == null || m.readByAdminTime!.isEmpty)) {
+        changed = true;
+        return m.copyWith(readByAdminTime: readTime);
+      }
+      if (readerRole == 'DRV' &&
+          m.sender != 'drv' &&
+          (m.readByDrvTime == null || m.readByDrvTime!.isEmpty)) {
+        changed = true;
+        return m.copyWith(readByDrvTime: readTime);
+      }
+      return m;
+    }).toList();
+
+    if (changed) {
+      notifyListeners();
+    }
   }
 
   void _seedPrevBookingsBaseline() {
@@ -1422,6 +1492,9 @@ class DriverStore extends ChangeNotifier {
       if (m.id.isEmpty || !_seenChatMsgIds.add(m.id)) continue;
       if (m.sender == 'drv') continue;
       if (viewingRoom == m.roomId) {
+        if (_soundEnabled && !NoriDriverApiClient.isTestEnv) {
+          playAlertSound(isChat: true);
+        }
         markChatRoomRead(m.roomId, notify: false);
       } else {
         _localUnreadChatByRoom[m.roomId] =
@@ -1540,6 +1613,7 @@ class DriverStore extends ChangeNotifier {
         vi: translated.vi,
         ja: translated.ja,
         en: translated.en,
+        readByDrvTime: hhmm,
       ),
     );
     markChatRoomRead(roomId, notify: false);
@@ -1561,6 +1635,7 @@ class DriverStore extends ChangeNotifier {
           if (serverId.isNotEmpty) {
             _seenChatMsgIds.add(serverId);
             final idx = _chatMessages.indexWhere((m) => m.id == tempId);
+            final prevOpt = idx >= 0 ? _chatMessages[idx] : null;
             final canonicalMsg = ChatMessage(
               id: serverId,
               roomId: serverRoomId,
@@ -1571,6 +1646,11 @@ class DriverStore extends ChangeNotifier {
               vi: (tr['vi'] ?? translated.vi).toString(),
               ja: (tr['ja'] ?? translated.ja).toString(),
               en: (tr['en'] ?? translated.en).toString(),
+              readByDrvTime: (dto['read_by_drv_time'] ?? hhmm).toString(),
+              readByCusTime: dto['read_by_cus_time']?.toString() ??
+                  prevOpt?.readByCusTime,
+              readByAdminTime: dto['read_by_admin_time']?.toString() ??
+                  prevOpt?.readByAdminTime,
             );
             if (_chatMessages.any((m) => m.id == serverId)) {
               if (idx >= 0) _chatMessages.removeAt(idx);

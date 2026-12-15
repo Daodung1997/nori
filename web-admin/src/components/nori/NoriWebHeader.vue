@@ -127,6 +127,15 @@
             <div class="nr-notif-head">
               <span>{{ bi('Thông báo', 'お知らせ', 'Notifications') }}</span>
               <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="btn_toggle_alert_sound"
+                  class="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-white text-[#334155] text-[11px] font-bold cursor-pointer hover:bg-[#F8FAFC]"
+                  :title="bi('Bật / Tắt âm thanh thông báo', '通知音のオン/オフ', 'Toggle alert sound')"
+                  @click="toggleNoriAlertSound()"
+                >
+                  {{ soundEnabledRef ? '🔊' : '🔇' }}
+                </button>
                 <span class="badge" :class="unreadCount > 0 ? 'danger' : 'info'">
                   {{ unreadCount > 0 ? bi(`${unreadCount} chưa đọc`, `未読 ${unreadCount}件`, `${unreadCount} unread`) : bi('Đã đọc hết', 'すべて既読', 'All read') }}
                 </span>
@@ -173,6 +182,16 @@
                     <span class="badge" :class="notifBadgeClass(item.notif_type)">{{ notifBadgeLabel(item.notif_type) }}</span>
                   </div>
                   <div class="dsc">{{ tri(item, 'desc') }}</div>
+                  <div class="mt-1 flex items-center gap-1.5 text-[10.5px] font-bold">
+                    <span v-if="!item.is_read" class="text-[#1D4ED8]">
+                      ● {{ bi('Chưa đọc', '未読', 'Unread') }}
+                    </span>
+                    <span v-else class="text-[#059669]">
+                      ✓✓ {{ item.read_time_vn
+                        ? bi(`Đã đọc lúc ${item.read_time_vn}`, `${item.read_time_vn} に既読`, `Read at ${item.read_time_vn}`)
+                        : bi('Đã đọc', '既読', 'Read') }}
+                    </span>
+                  </div>
                 </div>
                 <span v-if="!item.is_read" class="nr-notif-dot" />
               </NuxtLink>
@@ -346,6 +365,13 @@ import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import {
+  initNoriAlertSound,
+  playChatChime,
+  playSystemAlertChime,
+  soundEnabledRef,
+  toggleNoriAlertSound
+} from '~/lib/noriSound'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 
 interface WebNotifDto {
@@ -359,6 +385,8 @@ interface WebNotifDto {
   desc_en: string
   target_route: string
   is_read: boolean
+  read_at?: string | null
+  read_time_vn?: string | null
 }
 
 const route = useRoute()
@@ -376,6 +404,7 @@ const notifItems = ref<WebNotifDto[]>([])
 const unreadCount = ref(0)
 const totalAllCount = ref(0)
 const readCount = ref(0)
+let hasLoadedInitialNotifs = false
 
 const activeSection = computed(() => {
   const seg = route.path.split('/').filter(Boolean)[0] || 'dispatch'
@@ -506,10 +535,15 @@ async function loadNotifications(): Promise<void> {
       items: WebNotifDto[]
     }>(`/notifications${qs}`)
     if (status === 200 && envelope.ok && envelope.data) {
+      const prevUnread = unreadCount.value
       unreadCount.value = envelope.data.unread_count
       totalAllCount.value = envelope.data.total_all
       readCount.value = envelope.data.read_count
       notifItems.value = envelope.data.items
+      if (hasLoadedInitialNotifs && envelope.data.unread_count > prevUnread) {
+        playSystemAlertChime()
+      }
+      hasLoadedInitialNotifs = true
     }
   } catch {
     // handled by apiRequest
@@ -614,6 +648,7 @@ watch(
 )
 
 onMounted(() => {
+  initNoriAlertSound()
   document.addEventListener('click', handleDocClick)
   document.addEventListener('keydown', handleEsc)
   void loadNotifications()
@@ -628,7 +663,10 @@ onBeforeUnmount(() => {
 
 onNoriRealtime(
   ['notifications', 'notifReadIds', 'bookings', 'drivers', 'vehicles', 'monthlyOffPool', 'subReminders'],
-  () => {
+  (evt) => {
+    if (evt.event === 'NotificationCreated') {
+      playSystemAlertChime()
+    }
     void loadNotifications()
   }
 )
@@ -639,12 +677,14 @@ onNoriRealtime(['chat'], (evt) => {
     evt.event === 'ChatMessage'
     && evt.sender_role
     && evt.sender_role !== 'ADMIN'
-    && !route.path.startsWith('/chat')
   ) {
-    const sender = evt.sender_name || (evt.sender_role === 'DRV' ? 'Tài xế' : 'Khách hàng')
-    const preview = evt.translations?.[lang.value] || evt.orig_text || ''
-    const shortPreview = preview.length > 72 ? `${preview.slice(0, 72)}...` : preview
-    toast(`💬 ${sender}: ${shortPreview}`, 'Info')
+    playChatChime()
+    if (!route.path.startsWith('/chat')) {
+      const sender = evt.sender_name || (evt.sender_role === 'DRV' ? 'Tài xế' : 'Khách hàng')
+      const preview = evt.translations?.[lang.value] || evt.orig_text || ''
+      const shortPreview = preview.length > 72 ? `${preview.slice(0, 72)}...` : preview
+      toast(`💬 ${sender}: ${shortPreview}`, 'Info')
+    }
   }
 })
 </script>

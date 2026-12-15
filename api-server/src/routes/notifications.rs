@@ -62,7 +62,22 @@ pub struct WebNotificationDto {
     pub desc_en: String,
     pub target_route: String,
     pub is_read: bool,
+    pub read_at: Option<String>,
+    pub read_time_vn: Option<String>,
     pub created_at: String,
+}
+
+fn format_notif_vn_time(iso_ts: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso_ts) {
+        return (dt.with_timezone(&chrono::Utc) + Duration::hours(7))
+            .format("%H:%M")
+            .to_string();
+    }
+    if iso_ts.len() >= 16 && (iso_ts.contains('T') || iso_ts.contains(' ')) {
+        iso_ts[11..16].to_string()
+    } else {
+        iso_ts.to_string()
+    }
 }
 
 async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
@@ -93,7 +108,8 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
          FROM driver_leave_periods l
          JOIN driver_profiles d ON d.id = l.driver_id
          JOIN accounts a ON a.id = d.account_id
-         WHERE NOT (l.to_date < ? OR l.from_date > ?)",
+         WHERE NOT (l.to_date < ? OR l.from_date > ?)
+           AND NOT EXISTS (SELECT 1 FROM web_notifications wn WHERE wn.ref_key = 'LEAVE:' || l.id)",
     )
     .bind(&today_str)
     .bind(&horizon)
@@ -131,7 +147,8 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
         "SELECT m.id, m.maint_type, m.from_date, m.to_date, v.plate_no
          FROM vehicle_maintenance_periods m
          JOIN vehicles v ON v.id = m.vehicle_id
-         WHERE NOT (m.to_date < ? OR m.from_date > ?)",
+         WHERE NOT (m.to_date < ? OR m.from_date > ?)
+           AND NOT EXISTS (SELECT 1 FROM web_notifications wn WHERE wn.ref_key = 'MAINT:' || m.id)",
     )
     .bind(&today_str)
     .bind(&horizon)
@@ -171,7 +188,8 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
          JOIN vehicles v ON v.id = m.vehicle_id
          LEFT JOIN contracts ct ON ct.id = m.contract_id
          LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
-         WHERE m.off_date >= ?",
+         WHERE m.off_date >= ?
+           AND NOT EXISTS (SELECT 1 FROM web_notifications wn WHERE wn.ref_key = 'MOFF:' || m.vehicle_id || ':' || m.off_date)",
     )
     .bind(&today_str)
     .fetch_all(&state.db)
@@ -206,8 +224,10 @@ async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
 
     // 4. Customer booking requests awaiting dispatch
     let reqs = crate::db::query(
-        "SELECT id, booking_no, passenger_name, start_date, start_time, end_time, route_vi
-         FROM bookings WHERE from_customer_request = 1 AND status = 'DRAFT'",
+        "SELECT b.id, b.booking_no, b.passenger_name, b.start_date, b.start_time, b.end_time, b.route_vi
+         FROM bookings b
+         WHERE b.from_customer_request = 1 AND b.status = 'DRAFT'
+           AND NOT EXISTS (SELECT 1 FROM web_notifications wn WHERE wn.ref_key = 'CUS_REQ:' || b.id)",
     )
     .fetch_all(&state.db)
     .await?;
@@ -274,7 +294,9 @@ async fn list_notifications(
     let offset = (page - 1) * per_page;
 
     let rows = crate::db::query(
-        "SELECT * FROM web_notifications
+        "SELECT id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en,
+                target_route, is_read, read_at, created_at
+         FROM web_notifications
          WHERE target_route != ''
            AND (? = -1 OR is_read = ?)
          ORDER BY is_read ASC, created_at DESC, id DESC
@@ -289,18 +311,23 @@ async fn list_notifications(
 
     let items: Vec<WebNotificationDto> = rows
         .into_iter()
-        .map(|r| WebNotificationDto {
-            id: r.get("id"),
-            notif_type: r.get("notif_type"),
-            title_vi: r.get("title_vi"),
-            title_ja: r.get("title_ja"),
-            title_en: r.get("title_en"),
-            desc_vi: r.get("desc_vi"),
-            desc_ja: r.get("desc_ja"),
-            desc_en: r.get("desc_en"),
-            target_route: r.get("target_route"),
-            is_read: r.get::<i64, _>("is_read") != 0,
-            created_at: r.get("created_at"),
+        .map(|r| {
+            let rat: Option<String> = r.try_get("read_at").ok().flatten();
+            WebNotificationDto {
+                id: r.get("id"),
+                notif_type: r.get("notif_type"),
+                title_vi: r.get("title_vi"),
+                title_ja: r.get("title_ja"),
+                title_en: r.get("title_en"),
+                desc_vi: r.get("desc_vi"),
+                desc_ja: r.get("desc_ja"),
+                desc_en: r.get("desc_en"),
+                target_route: r.get("target_route"),
+                is_read: r.get::<i64, _>("is_read") != 0,
+                read_time_vn: rat.as_deref().map(format_notif_vn_time),
+                read_at: rat,
+                created_at: r.get("created_at"),
+            }
         })
         .collect();
 
@@ -320,17 +347,27 @@ async fn mark_notification_read(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE id = ? OR ref_key = ?")
-        .bind(&id)
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let read_time_vn = format_notif_vn_time(&now_str);
+    crate::db::query(
+        "UPDATE web_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ? OR ref_key = ?",
+    )
+    .bind(&now_str)
+    .bind(&id)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "notifReadIds".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-NOTIF-S01",
-        serde_json::json!({ "id": id, "is_read": true }),
+        serde_json::json!({
+            "id": id,
+            "is_read": true,
+            "read_at": now_str,
+            "read_time_vn": read_time_vn
+        }),
     ))
 }
 
@@ -339,17 +376,21 @@ async fn mark_all_notifications_read(
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let updated = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE is_read = 0")
-        .execute(&state.db)
-        .await?
-        .rows_affected();
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let updated = crate::db::query(
+        "UPDATE web_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE is_read = 0",
+    )
+    .bind(&now_str)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "notifReadIds".to_string(),
     });
     let marked_read_count = updated;
     Ok(api_ok_msg(
         "MSG-NOTIF-S01",
-        serde_json::json!({ "marked_read_count": marked_read_count }),
+        serde_json::json!({ "marked_read_count": marked_read_count, "read_at": now_str }),
     ))
 }
 
@@ -371,6 +412,8 @@ pub struct AppNotificationDto {
     pub body_ja: String,
     pub body_en: String,
     pub is_read: bool,
+    pub read_at: Option<String>,
+    pub read_time_vn: Option<String>,
     pub created_at: String,
 }
 
@@ -460,7 +503,10 @@ async fn list_app_notifications(
         "R02" => {
             let did = auth.0.driver_id.clone().unwrap_or_default();
             crate::db::query(
-                "SELECT * FROM app_notifications
+                "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+                        notif_kind, severity, booking_id, booking_no,
+                        title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
+                 FROM app_notifications
                  WHERE target_role = 'DRIVER' AND target_driver_id = ?
                  ORDER BY created_at DESC LIMIT 40",
             )
@@ -473,7 +519,10 @@ async fn list_app_notifications(
             let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
             let is_mgr = auth.0.role == "R03";
             crate::db::query(
-                "SELECT * FROM app_notifications
+                "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+                        notif_kind, severity, booking_id, booking_no,
+                        title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
+                 FROM app_notifications
                  WHERE target_role = 'CUSTOMER'
                    AND (
                        target_account_id = ?
@@ -489,32 +538,42 @@ async fn list_app_notifications(
             .await?
         }
         _ => {
-            crate::db::query("SELECT * FROM app_notifications ORDER BY created_at DESC LIMIT 50")
-                .fetch_all(&state.db)
-                .await?
+            crate::db::query(
+                "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+                        notif_kind, severity, booking_id, booking_no,
+                        title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
+                 FROM app_notifications ORDER BY created_at DESC LIMIT 50",
+            )
+            .fetch_all(&state.db)
+            .await?
         }
     };
 
     let items: Vec<AppNotificationDto> = rows
         .into_iter()
-        .map(|r| AppNotificationDto {
-            id: r.get("id"),
-            target_role: r.get("target_role"),
-            target_account_id: r.get("target_account_id"),
-            target_customer_profile_id: r.get("target_customer_profile_id"),
-            target_driver_id: r.get("target_driver_id"),
-            notif_kind: r.get("notif_kind"),
-            severity: r.get("severity"),
-            booking_id: r.get("booking_id"),
-            booking_no: r.get("booking_no"),
-            title_vi: r.get("title_vi"),
-            title_ja: r.get("title_ja"),
-            title_en: r.get("title_en"),
-            body_vi: r.get("body_vi"),
-            body_ja: r.get("body_ja"),
-            body_en: r.get("body_en"),
-            is_read: r.get::<i64, _>("is_read") != 0,
-            created_at: r.get("created_at"),
+        .map(|r| {
+            let rat: Option<String> = r.try_get("read_at").ok().flatten();
+            AppNotificationDto {
+                id: r.get("id"),
+                target_role: r.get("target_role"),
+                target_account_id: r.get("target_account_id"),
+                target_customer_profile_id: r.get("target_customer_profile_id"),
+                target_driver_id: r.get("target_driver_id"),
+                notif_kind: r.get("notif_kind"),
+                severity: r.get("severity"),
+                booking_id: r.get("booking_id"),
+                booking_no: r.get("booking_no"),
+                title_vi: r.get("title_vi"),
+                title_ja: r.get("title_ja"),
+                title_en: r.get("title_en"),
+                body_vi: r.get("body_vi"),
+                body_ja: r.get("body_ja"),
+                body_en: r.get("body_en"),
+                is_read: r.get::<i64, _>("is_read") != 0,
+                read_time_vn: rat.as_deref().map(format_notif_vn_time),
+                read_at: rat,
+                created_at: r.get("created_at"),
+            }
         })
         .collect();
     let unread_count = items.iter().filter(|i| !i.is_read).count();
@@ -530,23 +589,35 @@ async fn mark_app_notification_read(
     _auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    crate::db::query("UPDATE app_notifications SET is_read = 1 WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    Ok(api_ok(serde_json::json!({ "id": id, "is_read": true })))
+    let now_str = chrono::Utc::now().to_rfc3339();
+    let read_time_vn = format_notif_vn_time(&now_str);
+    crate::db::query(
+        "UPDATE app_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ?",
+    )
+    .bind(&now_str)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+    Ok(api_ok(serde_json::json!({
+        "id": id,
+        "is_read": true,
+        "read_at": now_str,
+        "read_time_vn": read_time_vn
+    })))
 }
 
 async fn mark_all_app_notifications_read(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let now_str = chrono::Utc::now().to_rfc3339();
     let affected = match auth.0.role.as_str() {
         "R02" => {
             let did = auth.0.driver_id.unwrap_or_default();
             crate::db::query(
-                "UPDATE app_notifications SET is_read = 1 WHERE target_role = 'DRIVER' AND target_driver_id = ? AND is_read = 0",
+                "UPDATE app_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE target_role = 'DRIVER' AND target_driver_id = ? AND is_read = 0",
             )
+            .bind(&now_str)
             .bind(&did)
             .execute(&state.db)
             .await?
@@ -556,11 +627,12 @@ async fn mark_all_app_notifications_read(
             let acc_id = auth.0.sub;
             let cprof = auth.0.customer_profile_id.unwrap_or_default();
             crate::db::query(
-                "UPDATE app_notifications SET is_read = 1
+                "UPDATE app_notifications SET is_read = 1, read_at = COALESCE(read_at, ?)
                  WHERE target_role = 'CUSTOMER'
                    AND (target_account_id = ? OR (? != '' AND target_customer_profile_id = ?))
                    AND is_read = 0",
             )
+            .bind(&now_str)
             .bind(&acc_id)
             .bind(&cprof)
             .bind(&cprof)
@@ -570,7 +642,7 @@ async fn mark_all_app_notifications_read(
         }
         _ => 0,
     };
-    Ok(api_ok(serde_json::json!({ "marked_read_count": affected })))
+    Ok(api_ok(serde_json::json!({ "marked_read_count": affected, "read_at": now_str })))
 }
 
 fn map_email_outbox_row(r: &sqlx::postgres::PgRow) -> serde_json::Value {

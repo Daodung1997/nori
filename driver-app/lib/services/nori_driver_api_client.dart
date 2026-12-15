@@ -554,6 +554,7 @@ class NoriDriverApiClient {
     bool forceReconnect = false,
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
+    void Function(Map<String, dynamic> payload)? onChatRoomRead,
   }) {
     if (isTestEnv || _disposed) return;
     if (forceReconnect) {
@@ -592,9 +593,18 @@ class NoriDriverApiClient {
               );
               return;
             }
+            if (evtName == 'ChatRoomRead' &&
+                parsed['payload'] is Map &&
+                onChatRoomRead != null) {
+              onChatRoomRead(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              return;
+            }
             if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
                 evtName != 'DatabaseReset' &&
-                evtName != 'ChatMessage') {
+                evtName != 'ChatMessage' &&
+                evtName != 'ChatRoomRead') {
               return;
             }
             onExternalChange();
@@ -607,6 +617,7 @@ class NoriDriverApiClient {
           onExternalChange,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
+          onChatRoomRead: onChatRoomRead,
         );
       },
     ).then((sub) {
@@ -622,6 +633,7 @@ class NoriDriverApiClient {
         onExternalChange,
         onAppNotification: onAppNotification,
         onChatMessage: onChatMessage,
+        onChatRoomRead: onChatRoomRead,
       );
     });
   }
@@ -630,6 +642,7 @@ class NoriDriverApiClient {
     void Function() onExternalChange, {
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
+    void Function(Map<String, dynamic> payload)? onChatRoomRead,
   }) {
     if (isTestEnv || _disposed) return;
     _reconnectTimer?.cancel();
@@ -639,6 +652,7 @@ class NoriDriverApiClient {
           onExternalChange,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
+          onChatRoomRead: onChatRoomRead,
         );
       }
     });

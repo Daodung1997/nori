@@ -556,6 +556,12 @@ pub struct ChatMessageDto {
     pub translations: std::collections::HashMap<String, String>,
     pub time: String,
     pub created_at: String,
+    pub read_by_admin_at: Option<String>,
+    pub read_by_admin_time: Option<String>,
+    pub read_by_cus_at: Option<String>,
+    pub read_by_cus_time: Option<String>,
+    pub read_by_drv_at: Option<String>,
+    pub read_by_drv_time: Option<String>,
 }
 
 /// Verifies room existence (auto-creating deterministic `ROOM-TRIP-*` rooms for valid bookings if needed),
@@ -684,14 +690,56 @@ async fn authorize_room_access(
     }
 }
 
-async fn reset_room_unread_for_role(pool: &PgPool, room_id: &str, role: &str) -> Result<(), ApiError> {
-    let sql = match role {
-        "R01" => "UPDATE chat_rooms SET unread_admin = 0 WHERE id = ? AND unread_admin > 0",
-        "R02" => "UPDATE chat_rooms SET unread_drv = 0 WHERE id = ? AND unread_drv > 0",
-        _ => "UPDATE chat_rooms SET unread_cus = 0 WHERE id = ? AND unread_cus > 0",
+async fn mark_room_messages_read(
+    state: &AppState,
+    room_id: &str,
+    claims: &Claims,
+) -> Result<(String, String), ApiError> {
+    let now_str = Utc::now().to_rfc3339();
+    let read_time_vn = format_vn_hhmm(&now_str);
+    let (room_sql, msg_sql, reader_role) = match claims.role.as_str() {
+        "R01" => (
+            "UPDATE chat_rooms SET unread_admin = 0 WHERE id = ? AND unread_admin > 0",
+            "UPDATE chat_messages SET read_by_admin_at = ? WHERE room_id = ? AND read_by_admin_at IS NULL AND sender_role != 'ADMIN'",
+            "ADMIN",
+        ),
+        "R02" => (
+            "UPDATE chat_rooms SET unread_drv = 0 WHERE id = ? AND unread_drv > 0",
+            "UPDATE chat_messages SET read_by_drv_at = ? WHERE room_id = ? AND read_by_drv_at IS NULL AND sender_role != 'DRV'",
+            "DRV",
+        ),
+        _ => (
+            "UPDATE chat_rooms SET unread_cus = 0 WHERE id = ? AND unread_cus > 0",
+            "UPDATE chat_messages SET read_by_cus_at = ? WHERE room_id = ? AND read_by_cus_at IS NULL AND sender_role != 'CUS'",
+            "CUS",
+        ),
     };
-    crate::db::query(sql).bind(room_id).execute(pool).await?;
-    Ok(())
+    crate::db::query(room_sql)
+        .bind(room_id)
+        .execute(&state.db)
+        .await?;
+    let updated_msgs = crate::db::query(msg_sql)
+        .bind(&now_str)
+        .bind(room_id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+
+    if updated_msgs > 0 {
+        let reader_name: String = crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
+            .bind(&claims.sub)
+            .fetch_optional(&state.db)
+            .await?
+            .unwrap_or_else(|| reader_role.to_string());
+        let _ = state.ws_tx.send(WsEvent::ChatRoomRead {
+            room_id: room_id.to_string(),
+            reader_role: reader_role.to_string(),
+            reader_name,
+            read_at: now_str.clone(),
+            read_time_vn: read_time_vn.clone(),
+        });
+    }
+    Ok((now_str, read_time_vn))
 }
 
 async fn mark_chat_room_read(
@@ -700,8 +748,14 @@ async fn mark_chat_room_read(
     Path(room_id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let (canonical_room_id, _) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
-    reset_room_unread_for_role(&state.db, &canonical_room_id, &auth.0.role).await?;
-    Ok(api_ok(serde_json::json!({ "room_id": canonical_room_id, "read": true })))
+    let (read_at, read_time_vn) =
+        mark_room_messages_read(&state, &canonical_room_id, &auth.0).await?;
+    Ok(api_ok(serde_json::json!({
+        "room_id": canonical_room_id,
+        "read": true,
+        "read_at": read_at,
+        "read_time_vn": read_time_vn
+    })))
 }
 
 async fn get_room_messages(
@@ -711,7 +765,7 @@ async fn get_room_messages(
     Query(q): Query<ViewportQuery>,
 ) -> Result<Json<SuccessEnvelope<Vec<ChatMessageDto>>>, ApiError> {
     let (room_id, _) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
-    reset_room_unread_for_role(&state.db, &room_id, &auth.0.role).await?;
+    let _ = mark_room_messages_read(&state, &room_id, &auth.0).await?;
 
     let viewer_lang = q
         .lang
@@ -720,9 +774,12 @@ async fn get_room_messages(
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
 
     let rows = crate::db::query(
-        "SELECT id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at
+        "SELECT id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at,
+                read_by_admin_at, read_by_cus_at, read_by_drv_at
          FROM (
-            SELECT * FROM chat_messages WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+            SELECT id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at,
+                   read_by_admin_at, read_by_cus_at, read_by_drv_at
+            FROM chat_messages WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
          ) sub
          ORDER BY created_at ASC, id ASC",
     )
@@ -776,6 +833,9 @@ async fn get_room_messages(
             };
             let cat: String = r.get("created_at");
             let hhmm = format_vn_hhmm(&cat);
+            let r_adm: Option<String> = r.get("read_by_admin_at");
+            let r_cus: Option<String> = r.get("read_by_cus_at");
+            let r_drv: Option<String> = r.get("read_by_drv_at");
 
             ChatMessageDto {
                 id: mid,
@@ -790,6 +850,12 @@ async fn get_room_messages(
                 translations: tmap,
                 time: hhmm,
                 created_at: cat,
+                read_by_admin_time: r_adm.as_deref().map(format_vn_hhmm),
+                read_by_admin_at: r_adm,
+                read_by_cus_time: r_cus.as_deref().map(format_vn_hhmm),
+                read_by_cus_at: r_cus,
+                read_by_drv_time: r_drv.as_deref().map(format_vn_hhmm),
+                read_by_drv_at: r_drv,
             }
         })
         .collect();
@@ -845,9 +911,16 @@ async fn send_room_message(
     let now_str = Utc::now().to_rfc3339();
     let hhmm = format_vn_hhmm(&now_str);
 
+    let init_adm_read = if sender_role == "ADMIN" { Some(now_str.clone()) } else { None };
+    let init_cus_read = if sender_role == "CUS" { Some(now_str.clone()) } else { None };
+    let init_drv_read = if sender_role == "DRV" { Some(now_str.clone()) } else { None };
+
     crate::db::query(
-        "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO chat_messages (
+            id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at,
+            read_by_admin_at, read_by_cus_at, read_by_drv_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&msg_id)
     .bind(&room_id)
@@ -857,6 +930,9 @@ async fn send_room_message(
     .bind(orig_lang)
     .bind(trimmed)
     .bind(&now_str)
+    .bind(&init_adm_read)
+    .bind(&init_cus_read)
+    .bind(&init_drv_read)
     .execute(&state.db)
     .await?;
 
@@ -949,6 +1025,12 @@ async fn send_room_message(
             translations,
             time: hhmm,
             created_at: now_str,
+            read_by_admin_time: init_adm_read.as_deref().map(format_vn_hhmm),
+            read_by_admin_at: init_adm_read,
+            read_by_cus_time: init_cus_read.as_deref().map(format_vn_hhmm),
+            read_by_cus_at: init_cus_read,
+            read_by_drv_time: init_drv_read.as_deref().map(format_vn_hhmm),
+            read_by_drv_at: init_drv_read,
         },
     ))
 }
@@ -982,7 +1064,7 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims
     let mut rx = state.ws_tx.subscribe();
     while let Ok(evt) = rx.recv().await {
         let allowed = match &evt {
-            WsEvent::ChatMessage { room_id, .. } => {
+            WsEvent::ChatMessage { room_id, .. } | WsEvent::ChatRoomRead { room_id, .. } => {
                 authorize_room_access(&state.db, &claims, room_id)
                     .await
                     .is_ok()

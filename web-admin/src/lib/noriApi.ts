@@ -44,6 +44,10 @@ export interface NoriWsEvent {
   orig_text?: string
   translations?: Record<string, string>
   created_at?: string
+  reader_role?: string
+  reader_name?: string
+  read_at?: string
+  read_time_vn?: string
   message?: Record<string, unknown>
   notif_type?: string
   title_vi?: string
@@ -495,7 +499,7 @@ export function connectNoriRealtimeWs(): void {
           ...inner,
           ...raw
         }
-        if (parsed.event !== 'ChatMessage' && Date.now() < wsSuppressUntil) {
+        if (parsed.event !== 'ChatMessage' && parsed.event !== 'ChatRoomRead' && Date.now() < wsSuppressUntil) {
           return
         }
         for (const fn of wsListeners) {

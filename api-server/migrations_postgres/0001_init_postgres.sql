@@ -493,3 +493,10 @@ CREATE TABLE IF NOT EXISTS app_notifications (
 
 CREATE INDEX IF NOT EXISTS idx_app_notifs_driver ON app_notifications(target_driver_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_app_notifs_customer ON app_notifications(target_customer_profile_id, target_account_id, created_at DESC);
+
+-- 26. Read-Receipt & Read-At Timestamps for 3-Party Chat Messages and Notifications
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS read_by_admin_at TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS read_by_cus_at TEXT;
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS read_by_drv_at TEXT;
+ALTER TABLE web_notifications ADD COLUMN IF NOT EXISTS read_at TEXT;
+ALTER TABLE app_notifications ADD COLUMN IF NOT EXISTS read_at TEXT;

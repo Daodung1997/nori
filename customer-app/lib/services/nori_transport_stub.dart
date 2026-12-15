@@ -11,6 +11,10 @@ Map<String, String>? get mapTileHttpHeaders => null;
 
 bool openExternalUrl(String url) => false;
 
+void playAlertSound({bool isChat = false}) {}
+
+Future<({double lat, double lng})?> requestBrowserGps() async => null;
+
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
 

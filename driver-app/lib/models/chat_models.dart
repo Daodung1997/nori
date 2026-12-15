@@ -75,6 +75,9 @@ class ChatMessage {
     required this.ja,
     required this.en,
     this.senderName = '',
+    this.readByAdminTime,
+    this.readByCusTime,
+    this.readByDrvTime,
   });
 
   final String id;
@@ -86,6 +89,30 @@ class ChatMessage {
   final String ja;
   final String en;
   final String senderName;
+  final String? readByAdminTime;
+  final String? readByCusTime;
+  final String? readByDrvTime;
+
+  ChatMessage copyWith({
+    String? readByAdminTime,
+    String? readByCusTime,
+    String? readByDrvTime,
+  }) {
+    return ChatMessage(
+      id: id,
+      roomId: roomId,
+      sender: sender,
+      origLang: origLang,
+      time: time,
+      vi: vi,
+      ja: ja,
+      en: en,
+      senderName: senderName,
+      readByAdminTime: readByAdminTime ?? this.readByAdminTime,
+      readByCusTime: readByCusTime ?? this.readByCusTime,
+      readByDrvTime: readByDrvTime ?? this.readByDrvTime,
+    );
+  }
 
   bool get isDriver => sender == 'drv';
   bool get isAdmin => sender == 'admin';
@@ -104,6 +131,12 @@ class ChatMessage {
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    String? nonEmptyStr(dynamic v) {
+      if (v == null) return null;
+      final s = v.toString().trim();
+      return s.isEmpty ? null : s;
+    }
+
     return ChatMessage(
       id: (json['id'] ?? '').toString(),
       roomId: (json['roomId'] ?? json['room_id'] ?? '').toString(),
@@ -116,6 +149,15 @@ class ChatMessage {
       vi: (json['vi'] ?? '').toString(),
       ja: (json['ja'] ?? '').toString(),
       en: (json['en'] ?? '').toString(),
+      readByAdminTime: nonEmptyStr(
+        json['readByAdminTime'] ?? json['read_by_admin_time'],
+      ),
+      readByCusTime: nonEmptyStr(
+        json['readByCusTime'] ?? json['read_by_cus_time'],
+      ),
+      readByDrvTime: nonEmptyStr(
+        json['readByDrvTime'] ?? json['read_by_drv_time'],
+      ),
     );
   }
 
@@ -137,16 +179,20 @@ class ChatMessage {
         hhmm = rawCreated.substring(11, 16);
       }
     }
+    final sRole = (payload['sender_role'] ?? 'drv').toString().toLowerCase();
     return ChatMessage(
       id: (payload['message_id'] ?? payload['id'] ?? '').toString(),
       roomId: (payload['room_id'] ?? '').toString(),
-      sender: (payload['sender_role'] ?? 'drv').toString().toLowerCase(),
+      sender: sRole,
       senderName: (payload['sender_name'] ?? '').toString(),
       origLang: origLang,
       time: hhmm,
       vi: (tr['vi'] ?? origText).toString(),
       ja: (tr['ja'] ?? origText).toString(),
       en: (tr['en'] ?? origText).toString(),
+      readByAdminTime: sRole == 'admin' && hhmm.isNotEmpty ? hhmm : null,
+      readByCusTime: sRole == 'cus' && hhmm.isNotEmpty ? hhmm : null,
+      readByDrvTime: sRole == 'drv' && hhmm.isNotEmpty ? hhmm : null,
     );
   }
 

@@ -580,7 +580,8 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     let cm_rows = crate::db::query(
-        "SELECT m.*,
+        "SELECT m.id, m.room_id, m.sender_role, m.sender_name, m.orig_lang, m.orig_text, m.created_at,
+                m.read_by_admin_at, m.read_by_cus_at, m.read_by_drv_at,
                 t_vi.translated_text AS tr_vi,
                 t_ja.translated_text AS tr_ja,
                 t_en.translated_text AS tr_en
@@ -628,6 +629,23 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             tr_en.unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"))
         };
 
+        let fmt_opt_vn = |opt: Option<String>| -> Option<String> {
+            opt.map(|ts| {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&ts) {
+                    (dt.with_timezone(&chrono::Utc) + chrono::Duration::hours(7))
+                        .format("%H:%M")
+                        .to_string()
+                } else if ts.len() >= 16 && ts.contains('T') {
+                    ts[11..16].to_string()
+                } else {
+                    ts
+                }
+            })
+        };
+        let r_adm = fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_admin_at").ok().flatten());
+        let r_cus = fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_cus_at").ok().flatten());
+        let r_drv = fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_drv_at").ok().flatten());
+
         chat_messages.push(json!({
             "id": mid,
             "roomId": r.get::<String, _>("room_id"),
@@ -638,6 +656,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "vi": vi,
             "ja": ja,
             "en": en,
+            "readByAdminTime": r_adm,
+            "readByCusTime": r_cus,
+            "readByDrvTime": r_drv,
         }));
     }
 
@@ -669,7 +690,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let app_notifications: Vec<Value> = crate::db::query(
         "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
                 notif_kind, severity, booking_id, booking_no,
-                title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, created_at
+                title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
          FROM app_notifications
          ORDER BY created_at DESC LIMIT 120",
     )
@@ -677,6 +698,18 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     .await?
     .into_iter()
     .map(|r| {
+        let rat: Option<String> = r.try_get("read_at").ok().flatten();
+        let rtime_vn = rat.as_deref().map(|ts| {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+                (dt.with_timezone(&chrono::Utc) + chrono::Duration::hours(7))
+                    .format("%H:%M")
+                    .to_string()
+            } else if ts.len() >= 16 && ts.contains('T') {
+                ts[11..16].to_string()
+            } else {
+                ts.to_string()
+            }
+        });
         json!({
             "id": r.get::<String, _>("id"),
             "targetRole": r.get::<String, _>("target_role"),
@@ -694,6 +727,8 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "body_ja": r.get::<String, _>("body_ja"),
             "body_en": r.get::<String, _>("body_en"),
             "isRead": r.get::<i64, _>("is_read") != 0,
+            "readAt": rat,
+            "readTimeVn": rtime_vn,
             "createdAt": r.get::<String, _>("created_at"),
         })
     })

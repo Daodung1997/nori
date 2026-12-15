@@ -282,6 +282,23 @@ void showCustomerNotificationsSheet(
                           ),
                         ),
                       IconButton(
+                        tooltip: store.tr(
+                          'Bật/Tắt âm báo',
+                          '通知音 オン/オフ',
+                          'Toggle alert sound',
+                        ),
+                        icon: Icon(
+                          store.soundEnabled
+                              ? Icons.volume_up_rounded
+                              : Icons.volume_off_rounded,
+                          size: 19,
+                          color: store.soundEnabled
+                              ? NoriTheme.primary
+                              : const Color(0xFF94A3B8),
+                        ),
+                        onPressed: store.toggleAlertSound,
+                      ),
+                      IconButton(
                         tooltip: store.tr('Làm mới', '更新', 'Refresh'),
                         icon: const Icon(Icons.sync_rounded, size: 19),
                         onPressed: () => store.refreshFromRemote(),
@@ -404,13 +421,59 @@ void showCustomerNotificationsSheet(
                                         ),
                                       ),
                                       const SizedBox(height: 4),
-                                      Text(
-                                        n.shortTimeLabel,
-                                        style: const TextStyle(
-                                          fontSize: 10.5,
-                                          color: Color(0xFF94A3B8),
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                      Row(
+                                        children: [
+                                          Text(
+                                            n.shortTimeLabel,
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              color: Color(0xFF94A3B8),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Icon(
+                                            n.isRead
+                                                ? Icons.done_all_rounded
+                                                : Icons.mark_email_unread_rounded,
+                                            size: 13,
+                                            color: n.isRead
+                                                ? const Color(0xFF059669)
+                                                : NoriTheme.primary,
+                                          ),
+                                          const SizedBox(width: 3),
+                                          Flexible(
+                                            child: Text(
+                                              n.isRead
+                                                  ? (n.readTimeVn != null &&
+                                                          n.readTimeVn!
+                                                              .isNotEmpty
+                                                      ? store.tr(
+                                                          'Đã đọc lúc ${n.readTimeVn}',
+                                                          '${n.readTimeVn} 既読',
+                                                          'Read at ${n.readTimeVn}',
+                                                        )
+                                                      : store.tr(
+                                                          'Đã đọc',
+                                                          '既読',
+                                                          'Read',
+                                                        ))
+                                                  : store.tr(
+                                                      'Chưa đọc',
+                                                      '未読',
+                                                      'Unread',
+                                                    ),
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: n.isRead
+                                                    ? const Color(0xFF059669)
+                                                    : NoriTheme.primary,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),

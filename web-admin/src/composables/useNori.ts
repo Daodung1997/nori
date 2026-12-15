@@ -102,7 +102,7 @@ export function onNoriRealtime(
         onRefresh(evt)
         return
       }
-      if (evt.event === 'ChatMessage' && collections.includes('chat')) {
+      if ((evt.event === 'ChatMessage' || evt.event === 'ChatRoomRead') && collections.includes('chat')) {
         onRefresh(evt)
         return
       }

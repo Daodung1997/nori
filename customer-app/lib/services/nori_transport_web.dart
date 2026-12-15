@@ -8,6 +8,129 @@ abstract interface class NoriWsSubscription {
 @JS('window.open')
 external JSObject? _jsWindowOpen(String url, String target);
 
+@JS('AudioContext')
+extension type _JSAudioContext._(JSObject _) implements JSObject {
+  external factory _JSAudioContext();
+  external double get currentTime;
+  external String get state;
+  external JSPromise<JSAny?> resume();
+  external JSObject get destination;
+  external _JSOscillatorNode createOscillator();
+  external _JSGainNode createGain();
+}
+
+extension type _JSOscillatorNode._(JSObject _) implements JSObject {
+  external set type(String value);
+  external _JSAudioParam get frequency;
+  external void connect(JSObject target);
+  external void start([double when]);
+  external void stop([double when]);
+}
+
+extension type _JSGainNode._(JSObject _) implements JSObject {
+  external _JSAudioParam get gain;
+  external void connect(JSObject target);
+}
+
+extension type _JSAudioParam._(JSObject _) implements JSObject {
+  external void setValueAtTime(double value, double startTime);
+  external void exponentialRampToValueAtTime(double value, double endTime);
+}
+
+@JS('navigator.geolocation')
+external _JSGeolocation? get _jsGeolocation;
+
+extension type _JSGeolocation._(JSObject _) implements JSObject {
+  external void getCurrentPosition(
+    JSFunction success, [
+    JSFunction? error,
+  ]);
+}
+
+extension type _JSGeoPosition._(JSObject _) implements JSObject {
+  external _JSGeoCoords get coords;
+}
+
+extension type _JSGeoCoords._(JSObject _) implements JSObject {
+  external double get latitude;
+  external double get longitude;
+}
+
+_JSAudioContext? _sharedWebAudioCtx;
+int _lastWebSoundMs = 0;
+
+void _playWebTone(
+  _JSAudioContext ctx,
+  double freq,
+  double offsetSec,
+  double durSec,
+  double peakGain,
+  String wave,
+) {
+  final t0 = ctx.currentTime + offsetSec;
+  final osc = ctx.createOscillator();
+  final gain = ctx.createGain();
+  osc.type = wave;
+  osc.frequency.setValueAtTime(freq, t0);
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(peakGain, t0 + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(t0);
+  osc.stop(t0 + durSec + 0.02);
+}
+
+void playAlertSound({bool isChat = false}) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (now - _lastWebSoundMs < 320) return;
+  _lastWebSoundMs = now;
+  try {
+    final ctx = _sharedWebAudioCtx ??= _JSAudioContext();
+    if (ctx.state == 'suspended') {
+      ctx.resume();
+    }
+    if (isChat) {
+      _playWebTone(ctx, 587.33, 0, 0.14, 0.14, 'triangle');
+      _playWebTone(ctx, 880.0, 0.09, 0.22, 0.16, 'sine');
+    } else {
+      _playWebTone(ctx, 523.25, 0, 0.12, 0.14, 'triangle');
+      _playWebTone(ctx, 659.25, 0.09, 0.13, 0.15, 'triangle');
+      _playWebTone(ctx, 1046.5, 0.18, 0.26, 0.17, 'sine');
+    }
+  } catch (_) {}
+}
+
+Future<({double lat, double lng})?> requestBrowserGps() {
+  final geo = _jsGeolocation;
+  if (geo == null) return Future.value(null);
+  final completer = Completer<({double lat, double lng})?>();
+  final timer = Timer(const Duration(milliseconds: 3200), () {
+    if (!completer.isCompleted) completer.complete(null);
+  });
+  try {
+    geo.getCurrentPosition(
+      ((JSObject posObj) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          final pos = _JSGeoPosition._(posObj);
+          completer.complete(
+            (lat: pos.coords.latitude, lng: pos.coords.longitude),
+          );
+        }
+      }).toJS,
+      ((JSObject _) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete(null);
+      }).toJS,
+    );
+  } catch (_) {
+    timer.cancel();
+    if (!completer.isCompleted) completer.complete(null);
+  }
+  return completer.future;
+}
+
 bool get isFlutterTestEnv => false;
 bool get isAndroidPlatform => false;
 

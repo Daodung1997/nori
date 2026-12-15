@@ -61,7 +61,14 @@
                   v-if="(r.unread_count || 0) > 0 && r.id !== activeRoom?.id"
                   class="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10.5px] font-extrabold leading-tight"
                 >
-                  {{ r.unread_count }}
+                  ● {{ r.unread_count }} {{ bi('chưa đọc', '未読', 'unread') }}
+                </span>
+                <span
+                  v-else-if="lastMessageText(r) !== '—'"
+                  class="text-[10.5px] font-bold text-[#059669]"
+                  :title="bi('Đã xem', '既読', 'Read')"
+                >
+                  ✓✓
                 </span>
               </div>
             </div>
@@ -96,10 +103,22 @@
               <div class="muted text-xs mt-0.5 truncate">{{ tri(activeRoom, 'sub') }}</div>
             </div>
           </div>
-          <NuxtLink class="btn btn-sm shrink-0" to="/dispatch" :title="bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board')">
-            <span>📅</span>
-            <span class="hidden sm:inline">{{ bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board') }}</span>
-          </NuxtLink>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-testid="btn_chat_toggle_sound"
+              :title="bi('Bật / Tắt âm thanh tin nhắn & thông báo', '通知音のオン/オフ', 'Toggle chat & alert sound')"
+              @click="toggleNoriAlertSound()"
+            >
+              <span>{{ soundEnabledRef ? '🔊' : '🔇' }}</span>
+              <span class="hidden sm:inline">{{ soundEnabledRef ? bi('Âm báo: Bật', '通知音: ON', 'Sound: ON') : bi('Âm báo: Tắt', '通知音: OFF', 'Sound: OFF') }}</span>
+            </button>
+            <NuxtLink class="btn btn-sm shrink-0" to="/dispatch" :title="bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board')">
+              <span>📅</span>
+              <span class="hidden sm:inline">{{ bi('Mở Lịch điều phối', '配車表を開く', 'Dispatch Board') }}</span>
+            </NuxtLink>
+          </div>
         </div>
 
         <div ref="msgListRef" class="chat-list flex-1 overflow-y-auto !p-3 sm:!p-4 min-h-[300px] max-h-[52dvh] lg:max-h-[460px]" data-testid="lst_admin_chat_msgs">
@@ -113,45 +132,128 @@
               class="chat-bubble"
               :class="isAdminMsg(m) ? '!bg-[#3730A3] !text-white' : (m.sender_role === 'DRV' ? '!bg-[#F0FDFA] !border !border-[#99F6E4] !text-[#134E4A]' : '!bg-[#F1F5F9] !text-[#0F172A]')"
             >
-              <div>{{ displayBubbleText(m) }}</div>
+              <div class="whitespace-pre-wrap break-words">{{ displayBubbleText(m) }}</div>
+              <a
+                v-if="extractGpsInfo(displayBubbleText(m))"
+                :href="extractGpsInfo(displayBubbleText(m))!.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-bold !no-underline transition-opacity hover:opacity-90"
+                :class="isAdminMsg(m) ? 'bg-white/20 !text-white border border-white/35' : 'bg-[#EFF6FF] !text-[#1D4ED8] border border-[#BFDBFE]'"
+              >
+                <MapPin class="w-3.5 h-3.5 shrink-0" />
+                <span>{{ bi('Mở vị trí GPS trên Bản đồ', 'マップでGPS位置を開く', 'Open GPS Location on Map') }}</span>
+                <span v-if="extractGpsInfo(displayBubbleText(m))!.coords" class="opacity-85">
+                  ({{ extractGpsInfo(displayBubbleText(m))!.coords }})
+                </span>
+                <span>↗</span>
+              </a>
               <div v-if="!isAdminMsg(m) && m.orig_lang !== lang" class="chat-orig">
                 🌐 ({{ m.orig_lang.toUpperCase() }}) {{ m.orig_text }}
               </div>
             </div>
-            <div class="chat-meta">
-              {{ senderLabel(m) }} · {{ m.time }}<template v-if="!isAdminMsg(m) && m.orig_lang !== lang">{{ bi(' · Tự động dịch', ' · 自動翻訳', ' · Auto-translated') }}</template>
+            <div class="chat-meta flex flex-wrap items-center gap-x-2 gap-y-0.5" :class="isAdminMsg(m) ? 'justify-end' : 'justify-start'">
+              <span>
+                {{ senderLabel(m) }} · {{ m.time }}<template v-if="!isAdminMsg(m) && m.orig_lang !== lang">{{ bi(' · Tự động dịch', ' · 自動翻訳', ' · Auto-translated') }}</template>
+              </span>
+              <span
+                class="inline-flex items-center gap-0.5 font-bold"
+                :class="readReceiptInfo(m).isRead ? 'text-[#059669]' : 'text-[#64748B]'"
+                data-testid="lbl_msg_read_receipt"
+              >
+                <CheckCheck v-if="readReceiptInfo(m).isRead" class="w-3.5 h-3.5 shrink-0" />
+                <Check v-else class="w-3.5 h-3.5 shrink-0" />
+                <span>{{ readReceiptInfo(m).label }}</span>
+              </span>
             </div>
           </div>
         </div>
 
-        <!-- Quick Replies -->
-        <div class="px-3 sm:px-4 pt-2 pb-1 border-t border-[var(--nr-border)] flex gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-testid="bar_admin_quick">
-          <button
-            v-for="q in quickReplies"
-            :key="q"
-            type="button"
-            class="btn btn-sm !text-[11.5px]"
-            @click="sendMsg(q)"
-          >
-            ⚡ {{ q }}
-          </button>
-        </div>
+        <!-- Minimalist Unified Composer (Slack / Intercom / Messenger style) -->
+        <form
+          ref="composerWrapRef"
+          class="px-3 sm:px-4 py-2.5 border-t border-[var(--nr-border)] bg-white"
+          @submit.prevent="sendMsg(draftText)"
+        >
+          <div class="relative flex items-center rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] focus-within:bg-white focus-within:border-[#2563EB] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.12)] transition-all">
+            <input
+              ref="chatInputRef"
+              v-model="draftText"
+              class="flex-1 min-w-0 h-10 pl-3.5 pr-2 bg-transparent border-0 outline-none text-[13.5px] text-[#0F172A] placeholder:text-[#94A3B8]"
+              data-testid="inp_admin_chat_text"
+              :placeholder="bi('Nhập tin nhắn...', 'メッセージを入力...', 'Type a message...')"
+              maxlength="500"
+            >
 
-        <form class="px-4 pt-2.5 pb-3.5 flex gap-2" @submit.prevent="sendMsg(draftText)">
-          <input
-            v-model="draftText"
-            class="input flex-1 !h-10"
-            data-testid="inp_admin_chat_text"
-            :placeholder="bi('Nhập tin nhắn...', 'メッセージを入力...', 'Type a message...')"
-            maxlength="500"
-          >
-          <button
-            type="submit"
-            class="btn btn-primary !h-10 !px-[18px]"
-            data-testid="btn_admin_send_chat"
-          >
-            {{ bi('Gửi', '送信', 'Send') }}
-          </button>
+            <!-- Fixed Minimalist Right-Side Action Icons -->
+            <div class="flex items-center gap-0.5 pr-1.5 shrink-0">
+              <!-- Compact Quick-Prompt Dropdown Trigger -->
+              <div class="relative">
+                <button
+                  type="button"
+                  data-testid="sel_admin_quick_prompt"
+                  class="w-8 h-8 rounded-lg inline-flex items-center justify-center gap-0.5 border-0 cursor-pointer transition-colors"
+                  :class="promptMenuOpen ? 'bg-[#EFF6FF] text-[#1D4ED8]' : 'bg-transparent text-[#64748B] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A]'"
+                  :title="bi('Câu nhắc thường dùng (chọn để sửa trực tiếp)', '定型文を選択して編集', 'Quick prompts (click to insert & edit)')"
+                  :aria-expanded="promptMenuOpen"
+                  @click.stop="promptMenuOpen = !promptMenuOpen"
+                >
+                  <MessageSquarePlus class="w-4 h-4 shrink-0" />
+                  <ChevronDown class="w-3 h-3 shrink-0 opacity-75" />
+                </button>
+
+                <!-- Floating Select Dropdown Popover -->
+                <div
+                  v-if="promptMenuOpen"
+                  data-testid="menu_admin_quick_prompt"
+                  class="absolute bottom-full right-0 mb-2 w-[285px] sm:w-[345px] max-h-[260px] overflow-y-auto rounded-xl bg-white border border-[#E2E8F0] shadow-[0_12px_32px_-4px_rgba(15,23,42,0.16)] py-1.5 z-30"
+                  @click.stop
+                >
+                  <div class="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-[#64748B] border-b border-[#F1F5F9] flex items-center justify-between">
+                    <span>⚡ {{ bi('Câu nhắc thường dùng', 'よく使う定型文', 'Quick Prompts') }}</span>
+                    <span class="font-medium normal-case text-[10.5px] text-[#94A3B8]">{{ bi('Chọn để sửa', '選択して編集', 'Click to edit') }}</span>
+                  </div>
+                  <button
+                    v-for="(q, idx) in quickReplies"
+                    :key="idx"
+                    type="button"
+                    class="w-full text-left px-3 py-2 text-[12.5px] leading-snug text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border-0 bg-transparent cursor-pointer transition-colors flex items-start gap-2"
+                    @click="pickQuickPrompt(q)"
+                  >
+                    <span class="text-[#2563EB] font-bold shrink-0 mt-0.5">›</span>
+                    <span>{{ q }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Compact GPS Location Share Icon -->
+              <button
+                type="button"
+                data-testid="btn_admin_share_gps"
+                class="w-8 h-8 rounded-lg inline-flex items-center justify-center border-0 bg-transparent text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] cursor-pointer transition-colors disabled:opacity-50"
+                :disabled="sharingGps"
+                :title="bi('Chia sẻ vị trí GPS', '現在地GPSを共有', 'Share GPS Location')"
+                @click="insertGpsLocation"
+              >
+                <Loader2 v-if="sharingGps" class="w-4 h-4 animate-spin shrink-0 text-[#2563EB]" />
+                <MapPin v-else class="w-4 h-4 shrink-0" />
+              </button>
+
+              <span class="w-px h-5 bg-[#E2E8F0] mx-0.5" />
+
+              <!-- Compact Send Button -->
+              <button
+                type="submit"
+                data-testid="btn_admin_send_chat"
+                class="h-8 px-3 rounded-lg border-0 inline-flex items-center justify-center gap-1.5 text-[12.5px] font-bold cursor-pointer transition-colors"
+                :class="draftText.trim() ? 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]' : 'bg-[#E2E8F0] text-[#64748B] hover:bg-[#CBD5E1]'"
+                :title="bi('Gửi tin nhắn', '送信', 'Send message')"
+              >
+                <SendHorizontal class="w-3.5 h-3.5 shrink-0" />
+                <span class="hidden sm:inline">{{ bi('Gửi', '送信', 'Send') }}</span>
+              </button>
+            </div>
+          </div>
         </form>
       </div>
     </div>
@@ -161,9 +263,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { Check, CheckCheck, ChevronDown, Loader2, MapPin, MessageSquarePlus, SendHorizontal } from 'lucide-vue-next'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { soundEnabledRef, toggleNoriAlertSound } from '~/lib/noriSound'
 
 interface ChatRoomDto {
   id: string
@@ -197,6 +301,12 @@ interface ChatMessageDto {
   display_text: string
   translations: Record<string, string>
   time: string
+  read_by_admin_at?: string | null
+  read_by_admin_time?: string | null
+  read_by_cus_at?: string | null
+  read_by_cus_time?: string | null
+  read_by_drv_at?: string | null
+  read_by_drv_time?: string | null
 }
 
 const route = useRoute()
@@ -210,8 +320,12 @@ const curFilter = ref<'all' | ChatRoomType>('all')
 const searchKw = ref('')
 const curRoomId = ref('')
 const draftText = ref('')
+const promptMenuOpen = ref(false)
+const sharingGps = ref(false)
 const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
+const chatInputRef = ref<HTMLInputElement | null>(null)
+const composerWrapRef = ref<HTMLElement | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let chatPollTimer: ReturnType<typeof setInterval> | null = null
@@ -234,21 +348,199 @@ const QUICK_ADMIN = {
   vi: [
     'Admin đã tiếp nhận yêu cầu và đang xử lý ngay ạ.',
     'Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.',
+    'Tài xế vui lòng kiểm tra vị trí GPS khách vừa chia sẻ nhé.',
+    'Xe đang di chuyển tới điểm đón, dự kiến khoảng 5 phút nữa sẽ tới.',
+    'Nhờ quý khách xác nhận lại giờ đón hoặc số hiệu chuyến bay giúp Điều phối ạ.',
     'Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!'
   ],
   ja: [
     '管理者にて承りました。直ちに対応いたします。',
     '管理者よりスケジュール・代替車両をシステムへ更新いたしました。',
+    '運転手さんは共有されたGPS位置情報を確認してください。',
+    '現在車両が迎車場所へ向かっており、約5分で到着予定です。',
+    'お迎え時刻または便名のご確認をお願いできますでしょうか。',
     'ありがとうございます。本日もよろしくお願いいたします！'
   ],
   en: [
     'Admin has received your request and is handling it right away.',
     'Admin has updated the schedule and substitute vehicle on the system.',
+    'Driver, please check the shared GPS location from the passenger.',
+    'The vehicle is heading to the pickup point and will arrive in about 5 minutes.',
+    'Could you please confirm your pickup time or flight number for Dispatch?',
     'Thank you, have a great day!'
   ]
 } as const
 
 const quickReplies = computed(() => QUICK_ADMIN[lang.value] || QUICK_ADMIN.vi)
+
+async function focusChatInputAtEnd(): Promise<void> {
+  await nextTick()
+  const el = chatInputRef.value
+  if (el) {
+    el.focus()
+    const len = el.value.length
+    try {
+      el.setSelectionRange(len, len)
+    } catch {
+      // ignore if unsupported
+    }
+  }
+}
+
+function pickQuickPrompt(phrase: string): void {
+  draftText.value = phrase
+  promptMenuOpen.value = false
+  void focusChatInputAtEnd()
+}
+
+function handleOutsidePromptClick(e: MouseEvent): void {
+  if (!promptMenuOpen.value) return
+  if (composerWrapRef.value && !composerWrapRef.value.contains(e.target as Node)) {
+    promptMenuOpen.value = false
+  }
+}
+
+function handlePromptEsc(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && promptMenuOpen.value) {
+    promptMenuOpen.value = false
+  }
+}
+
+function resolveBrowserGps(): Promise<{ lat: number, lng: number }> {
+  return new Promise((resolve) => {
+    if (!import.meta.client || typeof navigator === 'undefined' || !navigator.geolocation) {
+      resolve({ lat: 21.0285, lng: 105.8542 })
+      return
+    }
+    let settled = false
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        resolve({ lat: 21.0285, lng: 105.8542 })
+      }
+    }, 3500)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude
+          })
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve({ lat: 21.0285, lng: 105.8542 })
+        }
+      },
+      { enableHighAccuracy: true, timeout: 3200, maximumAge: 30000 }
+    )
+  })
+}
+
+async function insertGpsLocation(): Promise<void> {
+  if (sharingGps.value) return
+  sharingGps.value = true
+  try {
+    const { lat, lng } = await resolveBrowserGps()
+    const latStr = lat.toFixed(5)
+    const lngStr = lng.toFixed(5)
+    const url = `https://maps.google.com/?q=${latStr},${lngStr}`
+    const prefix = bi(
+      `📍 Vị trí GPS chia sẻ (${latStr}, ${lngStr}):`,
+      `📍 共有されたGPS現在地 (${latStr}, ${lngStr}):`,
+      `📍 Shared GPS Location (${latStr}, ${lngStr}):`
+    )
+    const snippet = `${prefix} ${url} `
+    draftText.value = draftText.value.trim()
+      ? `${draftText.value.trim()} ${url} `
+      : snippet
+    await focusChatInputAtEnd()
+  } finally {
+    sharingGps.value = false
+  }
+}
+
+function extractGpsInfo(text: string): { url: string, coords: string } | null {
+  const m = String(text || '').match(/https?:\/\/(?:www\.)?maps\.google\.com\/\?q=([-0-9.]+),([-0-9.]+)\S*|https?:\/\/(?:www\.)?google\.com\/maps\S*/i)
+  if (!m) return null
+  const coords = m[1] && m[2] ? `${m[1]}, ${m[2]}` : ''
+  return { url: m[0], coords }
+}
+
+function readReceiptInfo(m: ChatMessageDto): { isRead: boolean, label: string } {
+  const rtype = normRoomType(activeRoom.value?.room_type || 'trip_group')
+  if (isAdminMsg(m)) {
+    if (rtype === 'cus_admin') {
+      return m.read_by_cus_time
+        ? {
+            isRead: true,
+            label: bi(`Khách đã đọc lúc ${m.read_by_cus_time}`, `顧客既読 ${m.read_by_cus_time}`, `Customer read ${m.read_by_cus_time}`)
+          }
+        : { isRead: false, label: bi('Chưa đọc', '未読', 'Unread') }
+    }
+    if (rtype === 'drv_admin') {
+      return m.read_by_drv_time
+        ? {
+            isRead: true,
+            label: bi(`Tài xế đã đọc lúc ${m.read_by_drv_time}`, `運転手既読 ${m.read_by_drv_time}`, `Driver read ${m.read_by_drv_time}`)
+          }
+        : { isRead: false, label: bi('Chưa đọc', '未読', 'Unread') }
+    }
+    const cusRead = m.read_by_cus_time
+    const drvRead = m.read_by_drv_time
+    if (cusRead && drvRead) {
+      return {
+        isRead: true,
+        label: bi(`Đã đọc · KH ${cusRead} · TX ${drvRead}`, `既読 · 顧客 ${cusRead} · 運転手 ${drvRead}`, `Read · Cus ${cusRead} · Drv ${drvRead}`)
+      }
+    }
+    if (cusRead) {
+      return {
+        isRead: true,
+        label: bi(`KH đã đọc ${cusRead} · TX chưa đọc`, `顧客既読 ${cusRead} · 運転手未読`, `Cus read ${cusRead} · Drv unread`)
+      }
+    }
+    if (drvRead) {
+      return {
+        isRead: true,
+        label: bi(`TX đã đọc ${drvRead} · KH chưa đọc`, `運転手既読 ${drvRead} · 顧客未読`, `Drv read ${drvRead} · Cus unread`)
+      }
+    }
+    return { isRead: false, label: bi('Chưa đọc', '未読', 'Unread') }
+  }
+
+  // Incoming message from CUS or DRV viewed by Admin
+  const admTime = m.read_by_admin_time || m.time
+  if (rtype === 'trip_group') {
+    if (m.sender_role === 'CUS') {
+      const drvTag = m.read_by_drv_time
+        ? bi(`TX đã đọc ${m.read_by_drv_time}`, `運転手既読 ${m.read_by_drv_time}`, `Drv read ${m.read_by_drv_time}`)
+        : bi('TX chưa đọc', '運転手未読', 'Drv unread')
+      return {
+        isRead: Boolean(m.read_by_drv_time),
+        label: `${bi(`Đã xem ${admTime}`, `確認済 ${admTime}`, `Seen ${admTime}`)} · ${drvTag}`
+      }
+    }
+    if (m.sender_role === 'DRV') {
+      const cusTag = m.read_by_cus_time
+        ? bi(`KH đã đọc ${m.read_by_cus_time}`, `顧客既読 ${m.read_by_cus_time}`, `Cus read ${m.read_by_cus_time}`)
+        : bi('KH chưa đọc', '顧客未読', 'Cus unread')
+      return {
+        isRead: Boolean(m.read_by_cus_time),
+        label: `${bi(`Đã xem ${admTime}`, `確認済 ${admTime}`, `Seen ${admTime}`)} · ${cusTag}`
+      }
+    }
+  }
+  return {
+    isRead: true,
+    label: bi(`Đã đọc lúc ${admTime}`, `${admTime} に既読`, `Read at ${admTime}`)
+  }
+}
 
 const activeRoom = computed<ChatRoomDto | null>(() =>
   rooms.value.find(r => r.id === curRoomId.value) || rooms.value[0] || null
@@ -382,6 +674,8 @@ watch(lang, () => {
 })
 
 onMounted(() => {
+  document.addEventListener('click', handleOutsidePromptClick)
+  document.addEventListener('keydown', handlePromptEsc)
   void loadRooms(true)
   chatPollTimer = setInterval(() => {
     void loadRooms(false)
@@ -392,29 +686,55 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('click', handleOutsidePromptClick)
+  document.removeEventListener('keydown', handlePromptEsc)
   if (searchTimer) clearTimeout(searchTimer)
   if (chatPollTimer) clearInterval(chatPollTimer)
 })
 
 onNoriRealtime(['chat', 'bookings'], (evt) => {
+  if (evt.event === 'ChatRoomRead' && evt.room_id) {
+    if (activeRoom.value && evt.room_id === activeRoom.value.id) {
+      const rTime = evt.read_time_vn || formatNowVnHhMm(evt.read_at)
+      const rRole = (evt.reader_role || '').toUpperCase()
+      activeMessages.value = activeMessages.value.map((m) => {
+        if (rRole === 'CUS' && m.sender_role !== 'CUS' && !m.read_by_cus_time) {
+          return { ...m, read_by_cus_at: evt.read_at || null, read_by_cus_time: rTime }
+        }
+        if (rRole === 'DRV' && m.sender_role !== 'DRV' && !m.read_by_drv_time) {
+          return { ...m, read_by_drv_at: evt.read_at || null, read_by_drv_time: rTime }
+        }
+        if (rRole === 'ADMIN' && m.sender_role !== 'ADMIN' && !m.read_by_admin_time) {
+          return { ...m, read_by_admin_at: evt.read_at || null, read_by_admin_time: rTime }
+        }
+        return m
+      })
+    }
+    return
+  }
   if (evt.event === 'ChatMessage' && evt.message_id && evt.room_id) {
     if (activeRoom.value && evt.room_id === activeRoom.value.id) {
+      const nowTime = formatNowVnHhMm(evt.created_at)
       if (!activeMessages.value.some(m => m.id === evt.message_id)) {
         const trMap = evt.translations || {}
         const origText = String(evt.orig_text || '')
         const origLang = String(evt.orig_lang || 'vi')
-        const isOwn = evt.sender_role === 'ADMIN'
+        const sRole = String(evt.sender_role || 'CUS')
+        const isOwn = sRole === 'ADMIN'
         activeMessages.value.push({
           id: evt.message_id,
           room_id: evt.room_id,
-          sender_role: String(evt.sender_role || 'CUS'),
+          sender_role: sRole,
           sender_name: String(evt.sender_name || ''),
           is_own_message: isOwn,
           orig_lang: origLang,
           orig_text: origText,
           display_text: isOwn ? origText : (trMap[lang.value] || origText),
           translations: trMap,
-          time: formatNowVnHhMm(evt.created_at)
+          time: nowTime,
+          read_by_admin_time: nowTime,
+          read_by_cus_time: sRole === 'CUS' ? nowTime : null,
+          read_by_drv_time: sRole === 'DRV' ? nowTime : null
         })
         void scrollToBottom()
       }
