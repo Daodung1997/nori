@@ -160,6 +160,18 @@
             >
             <div v-if="err('fixedEnd')" class="field-error">{{ err('fixedEnd') }}</div>
           </div>
+
+          <div
+            v-if="!editId && form.model === 'fixed'"
+            class="field full rounded-lg border border-[#99F6E4] bg-[#F0FDFA] px-3 py-2 text-xs text-[#0F766E] font-medium"
+            data-testid="msg_auto_gen_monthly"
+          >
+            📅 {{ bi(
+              'Khi tạo mới hợp đồng cố định, hệ thống sẽ tự động sinh lịch chạy tháng theo các ngày và khung giờ đã chọn.',
+              '新規固定契約を作成すると、選択した運行曜日・時間帯に基づいて月間配車スケジュールが自動生成されます。',
+              'When creating a new dedicated contract, the monthly trip schedule is automatically generated for the selected weekdays and time slot.'
+            ) }}
+          </div>
         </template>
 
         <div v-if="isShared" class="field full">
@@ -260,7 +272,13 @@
         <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_save_contract" :disabled="loadingContract || savingContract" @click="saveContract">
           <Loader2 v-if="savingContract" class="w-4 h-4 animate-spin shrink-0" />
           <Save v-else class="w-4 h-4 shrink-0" />
-          <span>{{ savingContract ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Hợp đồng', '契約を保存', 'Save Contract') }}</span>
+          <span>{{
+            savingContract
+              ? bi('Đang lưu...', '保存中...', 'Saving...')
+              : (!editId && form.model === 'fixed'
+                  ? bi('Lưu & Sinh lịch tháng', '保存して月間配車生成', 'Save & Gen Monthly')
+                  : bi('Lưu Hợp đồng', '契約を保存', 'Save Contract'))
+          }}</span>
         </button>
       </div>
     </div>
@@ -560,9 +578,14 @@ async function saveContract(): Promise<void> {
   savingContract.value = true
   try {
     markLocalSyncActivity()
+    const isCreatingNew = !editId.value
     const path = editId.value ? `/contracts/${encodeURIComponent(editId.value)}` : '/contracts'
     const method = editId.value ? 'PUT' : 'POST'
-    const { status, envelope } = await apiRequest(path, {
+    const { status, envelope } = await apiRequest<{
+      contract_id?: string
+      generated_count?: number
+      generated_month?: string
+    }>(path, {
       method,
       body: {
         customer_profile_id: p.id,
@@ -587,10 +610,41 @@ async function saveContract(): Promise<void> {
       toast(envelope.code || 'MSG-COM-E01', 'Error')
       return
     }
+
+    let generatedCount = typeof envelope.data?.generated_count === 'number'
+      ? envelope.data.generated_count
+      : undefined
+    const targetYm = (form.contractStart && form.contractStart > TODAY ? form.contractStart : TODAY).slice(0, 7)
+    let generatedYm = envelope.data?.generated_month || targetYm
+
+    if (isCreatingNew && form.model === 'fixed' && generatedCount === undefined && envelope.data?.contract_id) {
+      try {
+        const genRes = await apiRequest<{ generated_count: number }>(
+          `/contracts/${encodeURIComponent(envelope.data.contract_id)}/generate-monthly-bookings`,
+          {
+            method: 'POST',
+            body: { year_month: targetYm }
+          }
+        )
+        if (genRes.status === 200 && genRes.envelope.ok && genRes.envelope.data) {
+          generatedCount = genRes.envelope.data.generated_count
+          generatedYm = targetYm
+        }
+      } catch {
+        // Ignore fallback generation errors if contract date range is outside target month
+      }
+    }
+
+    const extraQuery: Record<string, string> = { saved_contract: '1' }
+    if (isCreatingNew && typeof generatedCount === 'number' && generatedCount > 0) {
+      extraQuery.generated = String(generatedCount)
+      extraQuery.ym = generatedYm
+    }
+
     if (backMode.value === 'detail') {
-      await router.push({ path: '/customers/detail', query: { code: p.code, saved_contract: '1' } })
+      await router.push({ path: '/customers/detail', query: { code: p.code, ...extraQuery } })
     } else {
-      await router.push({ path: '/contracts', query: { saved_contract: '1' } })
+      await router.push({ path: '/contracts', query: extraQuery })
     }
   } catch {
     toast('MSG-COM-E01', 'Error')

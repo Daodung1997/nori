@@ -142,21 +142,6 @@
                   <NuxtLink :to="`/contracts/form?clone=${c.id}`" class="btn btn-sm">
                     📋 {{ bi('Nhân bản', '複製', 'Clone') }}
                   </NuxtLink>
-                  <button
-                    v-if="c.model === 'fixed'"
-                    type="button"
-                    class="btn btn-sm btn-teal"
-                    @click="generateMonthly(c.id)"
-                  >
-                    📅 {{ bi('Sinh lịch tháng', '月間配車生成', 'Gen Monthly') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-danger"
-                    @click="deleteCon(c.id)"
-                  >
-                    🗑️
-                  </button>
                 </div>
               </td>
             </tr>
@@ -177,7 +162,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { apiRequest, buildQuery } from '~/lib/noriApi'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface ContractRowDto {
@@ -205,7 +190,6 @@ interface ContractRowDto {
 
 const route = useRoute()
 const {
-  TODAY,
   bi,
   vnd,
   msgText,
@@ -272,7 +256,18 @@ watch([page, pageSize], () => {
 })
 
 onMounted(() => {
-  if (route.query.saved === '1' || route.query.saved_contract === '1') {
+  const genCnt = Number(route.query.generated || 0)
+  const genYm = String(route.query.ym || '')
+  if ((route.query.saved === '1' || route.query.saved_contract === '1') && genCnt > 0) {
+    toast(
+      bi(
+        `Đã tạo hợp đồng mới và tự động sinh ${genCnt} chuyến cố định trong tháng ${genYm}.`,
+        `新規契約を作成し、${genYm}の固定配車を${genCnt}件自動生成しました。`,
+        `Created contract and auto-generated ${genCnt} fixed trips for ${genYm}.`
+      ),
+      'Success'
+    )
+  } else if (route.query.saved === '1' || route.query.saved_contract === '1') {
     toast('MSG-WEB-S12', 'Success')
   }
   const initCode = String(route.query.code || '').trim()
@@ -283,53 +278,4 @@ onMounted(() => {
 onNoriRealtime(['customers', 'customerProfiles', 'drivers', 'vehicles'], () => {
   void loadContracts()
 })
-
-async function generateMonthly(contractId: string): Promise<void> {
-  const ym = TODAY.slice(0, 7)
-  try {
-    markLocalSyncActivity()
-    const { status, envelope } = await apiRequest<{ generated_count: number }>(
-      `/contracts/${encodeURIComponent(contractId)}/generate-monthly-bookings`,
-      {
-        method: 'POST',
-        body: { year_month: ym }
-      }
-    )
-    if (status === 200 && envelope.ok && envelope.data) {
-      toast(
-        bi(
-          `Đã sinh ${envelope.data.generated_count} chuyến cố định trong tháng ${ym}.`,
-          `${ym}の固定配車を${envelope.data.generated_count}件自動生成しました。`,
-          `Generated ${envelope.data.generated_count} fixed trips for ${ym}.`
-        ),
-        'Success'
-      )
-    } else {
-      toast(
-        envelope.message
-          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
-          : (envelope.code || 'MSG-CUS-E02'),
-        'Error'
-      )
-    }
-  } catch {
-    toast('MSG-COM-E01', 'Error')
-  }
-}
-
-async function deleteCon(contractId: string): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
-  try {
-    markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(`/contracts/${encodeURIComponent(contractId)}`, {
-      method: 'DELETE'
-    })
-    if (status === 200 && envelope.ok) {
-      await loadContracts()
-      toast('MSG-COM-S01', 'Success')
-    }
-  } catch {
-    toast('MSG-COM-E01', 'Error')
-  }
-}
 </script>

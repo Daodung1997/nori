@@ -976,7 +976,7 @@ async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // 4. Contract Clone (1 Contract = 1 Vehicle)
+    // 4. Contract Clone & New Fixed Contract Auto-Generate Monthly Bookings
     let (st, cloned_ct) = send_json(
         app,
         Method::POST,
@@ -991,6 +991,33 @@ async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(cloned_ct["data"]["contract_id"].as_str().is_some());
+    assert!(cloned_ct["data"]["generated_count"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(cloned_ct["data"]["generated_month"], "2027-01");
+
+    let (st, created_ct) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/contracts",
+        Some(&admin_jwt),
+        Some(json!({
+            "customer_profile_id": "CP-01",
+            "name": "Hợp đồng cố định tự sinh lịch tháng",
+            "rental_model": "FIXED",
+            "start_date": "2027-02-01",
+            "end_date": "2027-12-31",
+            "operating_weekdays": ["mon", "wed", "fri"],
+            "fixed_start_time": "08:00",
+            "fixed_end_time": "17:00",
+            "paired_driver_id": "D01",
+            "paired_vehicle_id": veh_id,
+            "daily_km_limit": 100,
+            "excess_km_rate_vnd": 15000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(created_ct["data"]["generated_count"].as_i64().unwrap_or(0) >= 12);
+    assert_eq!(created_ct["data"]["generated_month"], "2027-02");
 
     // 5. Mileage GPS Adjustment, Post-Settlement Lock & CSV Export
     let (st, adj_ok) = send_json(

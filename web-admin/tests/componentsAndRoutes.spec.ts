@@ -601,4 +601,15 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
     wrapper.unmount()
   })
+
+  it('removes delete and standalone monthly generation buttons from contracts list and merges generation into contract creation', () => {
+    const contractsListSrc = readFileSync(resolve(__dirname, '../src/pages/contracts/index.vue'), 'utf8')
+    expect(contractsListSrc).not.toContain('deleteCon')
+    expect(contractsListSrc).not.toContain('generateMonthly')
+    expect(contractsListSrc).not.toContain('btn-danger')
+
+    const contractsFormSrc = readFileSync(resolve(__dirname, '../src/pages/contracts/form.vue'), 'utf8')
+    expect(contractsFormSrc).toContain('data-testid="msg_auto_gen_monthly"')
+    expect(contractsFormSrc).toContain('Lưu & Sinh lịch tháng')
+  })
 })

@@ -392,9 +392,24 @@ watch([compCode, conPage, conPageSize, accPage, accPageSize], () => {
 })
 
 onMounted(() => {
-  if (route.query.saved_contract === '1') toast('MSG-WEB-S12', 'Success')
-  else if (route.query.saved_acc === '1') toast('MSG-WEB-S08', 'Success')
-  else if (route.query.saved === '1') toast('MSG-WEB-S02', 'Success')
+  const genCnt = Number(route.query.generated || 0)
+  const genYm = String(route.query.ym || '')
+  if (route.query.saved_contract === '1' && genCnt > 0) {
+    toast(
+      bi(
+        `Đã tạo hợp đồng mới và tự động sinh ${genCnt} chuyến cố định trong tháng ${genYm}.`,
+        `新規契約を作成し、${genYm}の固定配車を${genCnt}件自動生成しました。`,
+        `Created contract and auto-generated ${genCnt} fixed trips for ${genYm}.`
+      ),
+      'Success'
+    )
+  } else if (route.query.saved_contract === '1') {
+    toast('MSG-WEB-S12', 'Success')
+  } else if (route.query.saved_acc === '1') {
+    toast('MSG-WEB-S08', 'Success')
+  } else if (route.query.saved === '1') {
+    toast('MSG-WEB-S02', 'Success')
+  }
   void loadCustomerDetail()
 })
 

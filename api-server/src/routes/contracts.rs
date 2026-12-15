@@ -567,13 +567,38 @@ async fn create_contract(
         }
     }
 
+    let mut generated_nos: Vec<String> = Vec::new();
+    let mut target_ym = String::new();
+    if model == "FIXED" {
+        let today_iso = state.active_today_iso().await;
+        let today = parse_date(&today_iso).unwrap_or_else(|_| {
+            NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
+        });
+        let ct_start = parse_date(&req.start_date)?;
+        let anchor = if ct_start > today { ct_start } else { today };
+        target_ym = anchor.format("%Y-%m").to_string();
+        generated_nos = generate_monthly_bookings_internal(
+            &state,
+            &id,
+            &target_ym,
+            None,
+            true,
+        )
+        .await?;
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "customers".to_string(),
     });
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "contract_id": id }),
+        serde_json::json!({
+            "contract_id": id,
+            "generated_count": generated_nos.len(),
+            "generated_month": target_ym,
+            "booking_nos": generated_nos
+        }),
     ))
 }
 
@@ -727,13 +752,40 @@ async fn clone_contract(
     .execute(&state.db)
     .await?;
 
+    let src_model: String = src.get("rental_model");
+    let mut generated_nos: Vec<String> = Vec::new();
+    let mut target_ym = String::new();
+    if src_model.eq_ignore_ascii_case("FIXED") {
+        let today_iso = state.active_today_iso().await;
+        let today = parse_date(&today_iso).unwrap_or_else(|_| {
+            NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
+        });
+        let ct_start = parse_date(&sd)?;
+        let anchor = if ct_start > today { ct_start } else { today };
+        target_ym = anchor.format("%Y-%m").to_string();
+        generated_nos = generate_monthly_bookings_internal(
+            &state,
+            &new_id,
+            &target_ym,
+            None,
+            true,
+        )
+        .await?;
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "customers".to_string(),
     });
 
     Ok(api_ok_msg(
         "MSG-WEB-S08",
-        serde_json::json!({ "cloned_from": id, "contract_id": new_id }),
+        serde_json::json!({
+            "cloned_from": id,
+            "contract_id": new_id,
+            "generated_count": generated_nos.len(),
+            "generated_month": target_ym,
+            "booking_nos": generated_nos
+        }),
     ))
 }
 
@@ -743,13 +795,13 @@ pub struct GenerateMonthlyReq {
     pub route_vi: Option<String>,
 }
 
-async fn generate_monthly_bookings(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(contract_id): Path<String>,
-    Json(req): Json<GenerateMonthlyReq>,
-) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    auth.require_admin()?;
+async fn generate_monthly_bookings_internal(
+    state: &AppState,
+    contract_id: &str,
+    year_month: &str,
+    route_vi: Option<String>,
+    allow_empty_if_out_of_range: bool,
+) -> Result<Vec<String>, ApiError> {
     let ct = crate::db::query(
         "SELECT ct.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
                 COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id,
@@ -760,12 +812,12 @@ async fn generate_monthly_bookings(
          LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
          WHERE ct.id = ?",
     )
-    .bind(&contract_id)
+    .bind(contract_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("Contract not found"))?;
 
-    let parts: Vec<&str> = req.year_month.trim().split('-').collect();
+    let parts: Vec<&str> = year_month.trim().split('-').collect();
     if parts.len() != 2 {
         return Err(ApiError::bad_request_detail("MSG-COM-E01", "Expected YYYY-MM"));
     }
@@ -787,6 +839,9 @@ async fn generate_monthly_bookings(
     let eff_start = month_start.max(ct_start);
     let eff_end = month_end.min(ct_end);
     if eff_end < eff_start {
+        if allow_empty_if_out_of_range {
+            return Ok(Vec::new());
+        }
         return Err(ApiError::bad_request("MSG-CUS-E02"));
     }
 
@@ -811,9 +866,7 @@ async fn generate_monthly_bookings(
     let cphone: String = ct.get("customer_phone");
     let cemail: String = ct.get("customer_email");
     let rmodel: String = ct.get("rental_model");
-    let route = req
-        .route_vi
-        .unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
+    let route = route_vi.unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
 
     let mut generated_nos = Vec::new();
     for day in dates_between(eff_start, eff_end) {
@@ -825,7 +878,7 @@ async fn generate_monthly_bookings(
         let exists: Option<String> = crate::db::query_scalar(
             "SELECT id FROM bookings WHERE contract_id = ? AND start_date = ? AND status != 'CANCELLED' LIMIT 1",
         )
-        .bind(&contract_id)
+        .bind(contract_id)
         .bind(&day_str)
         .fetch_optional(&state.db)
         .await?;
@@ -853,7 +906,7 @@ async fn generate_monthly_bookings(
         .bind(&bid)
         .bind(&bno)
         .bind(&branch_id)
-        .bind(&contract_id)
+        .bind(contract_id)
         .bind(&cprof_id)
         .bind(&rmodel)
         .bind(&cname)
@@ -876,9 +929,30 @@ async fn generate_monthly_bookings(
         generated_nos.push(bno);
     }
 
-    let _ = state.ws_tx.send(WsEvent::StateSynced {
-        collection: "bookings".to_string(),
-    });
+    if !generated_nos.is_empty() {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+    }
+
+    Ok(generated_nos)
+}
+
+async fn generate_monthly_bookings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(contract_id): Path<String>,
+    Json(req): Json<GenerateMonthlyReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let generated_nos = generate_monthly_bookings_internal(
+        &state,
+        &contract_id,
+        &req.year_month,
+        req.route_vi,
+        false,
+    )
+    .await?;
 
     Ok(api_ok_msg(
         "MSG-WEB-S07",
