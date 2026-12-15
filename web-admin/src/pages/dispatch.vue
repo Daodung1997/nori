@@ -194,8 +194,8 @@
           </div>
         </div>
 
-        <!-- Status Legend -->
-        <div v-if="curView !== 'avail'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
+        <!-- Status Legend (Daily / Draft / Matrix views) -->
+        <div v-if="curView !== 'avail' && curView !== 'fleet_map'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
           <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
           <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
           <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>

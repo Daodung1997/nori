@@ -353,18 +353,18 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     )
 
     const summary: FleetMapSummary = {
-      total_vehicles: 7,
+      total_vehicles: 12,
       on_trip_count: 1,
       pickup_count: 0,
       waiting_count: 0,
       completed_today_count: 0,
-      idle_count: 5,
+      idle_count: 10,
       overdue_count: 1,
       need_sub_count: 0,
       monthly_off_count: 0,
       maintenance_count: 0
     }
-    const baseIdleVehicles: FleetVehicleMapItem[] = Array.from({ length: 5 }, (_, idx) => ({
+    const baseIdleVehicles: FleetVehicleMapItem[] = Array.from({ length: 10 }, (_, idx) => ({
       vehicle_id: `V1${idx}`,
       plate_no: `30H-10${idx}.88`,
       model_name: 'Toyota Fortuner Legender',
@@ -513,18 +513,30 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     await Promise.resolve()
     await new Promise(r => setTimeout(r, 25))
 
-    // 1. Verify Left = Map (order-1) & Right = Paginated Vehicle Selector (order-2)
-    expect(wrapper.find('[data-testid="canvas_fleet_osm_map"]').classes()).toContain('order-1')
-    expect(wrapper.find('[data-testid="panel_right_vehicle_selector"]').classes()).toContain('order-2')
+    // 1. Verify Left = Tall Paginated Vehicle Selector (order-1) & Right = Map + Route Inspector Below Map (order-2)
+    expect(wrapper.find('[data-testid="panel_left_vehicle_selector"]').classes()).toContain('order-1')
+    expect(wrapper.find('[data-testid="panel_right_map_and_route"]').classes()).toContain('order-2')
+    expect(wrapper.find('[data-testid="panel_right_map_and_route"] [data-testid="canvas_fleet_osm_map"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="panel_right_map_and_route"] [data-testid="card_selected_vehicle_inspector"]').exists()).toBe(true)
 
-    // 2. Verify Right-Hand Vehicle Selector Pagination (6 per page default: 1–6 / 7 xe -> page 2: 7–7 / 7 xe)
-    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('1–6 / 7 xe')
-    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(6)
+    // 2. Verify Left-Hand Vehicle Selector Pagination (10 per page default: 1–10 / 12 xe -> page 2: 11–12 / 12 xe)
+    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('1–10 / 12 xe')
+    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(10)
     await wrapper.find('[data-testid="btn_fleet_next_page"]').trigger('click')
-    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('7–7 / 7 xe')
-    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(1)
+    expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('11–12 / 12 xe')
+    expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(2)
 
-    // 3. Verify pure keyless OpenStreetMap tiles + OSRM real road street summary + flood/congestion route alerts
+    // 3. Verify Minimalist Car Icons: NO license plate tooltip shown by default, shown on hover or click!
+    expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="marker_veh_V25"]').trigger('mouseenter')
+    expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tooltip_plate_V25"]').text()).toContain('30K-418.25')
+    await wrapper.find('[data-testid="marker_veh_V25"]').trigger('mouseleave')
+    expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="marker_veh_V25"]').trigger('click')
+    expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(true)
+
+    // 4. Verify pure keyless OpenStreetMap tiles + OSRM real road street summary + flood/congestion route alerts
     const tileImgs = wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')
     expect(tileImgs.length).toBeGreaterThan(0)
     expect(tileImgs[0]!.attributes('src')).toContain('https://tile.openstreetmap.org/')
@@ -534,13 +546,17 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(inspectorText).toContain('Đường Võ Chí Công')
     expect(inspectorText).toContain('Ngập 20–25cm')
 
-    // Clicking a hazard badge opens the floating hazard advisory callout on the map
+    // Clicking a minimalist hazard micro-icon opens the compact advisory popover, and unchecking hazards hides all pins
     const floodPin = wrapper.find('[data-testid="pin_hazard_HZ-FLOOD-01"]')
     expect(floodPin.exists()).toBe(true)
     await floodPin.trigger('click')
     expect(wrapper.find('[data-testid="popup_hazard_detail"]').exists()).toBe(true)
 
-    // 4. Verify overdue trip actions
+    await wrapper.find('[data-testid="chk_toggle_hazards"]').setValue(false)
+    expect(wrapper.find('[data-testid="pin_hazard_HZ-FLOOD-01"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="popup_hazard_detail"]').exists()).toBe(false)
+
+    // 5. Verify overdue trip actions
     await wrapper.find('[data-testid="btn_open_eod_from_map"]').trigger('click')
     expect(wrapper.emitted('openOverdueModal')?.length).toBe(1)
 

@@ -3585,22 +3585,46 @@ fn match_landmark_coord(
 
 fn branch_depot_hub(branch_code: &str) -> (f64, f64, &'static str, &'static str, &'static str) {
     let up = branch_code.to_uppercase();
-    if up.contains("HP") {
+    if up.starts_with("HCM") || up == "SG" {
+        (10.7885, 106.7025, "Bãi xe Chi nhánh TP. Hồ Chí Minh", "ホーチミン拠点車庫", "Ho Chi Minh City Depot")
+    } else if up == "DN" || up.contains("QN-MT") {
+        (16.0595, 108.1715, "Bãi xe Chi nhánh Đà Nẵng · Miền Trung", "ダナン中部車庫", "Da Nang Central Depot")
+    } else if up == "NA" {
+        (18.6795, 105.6425, "Bãi xe Chi nhánh Nghệ An (VSIP)", "ゲアンVSIP車庫", "Nghe An VSIP Depot")
+    } else if up == "TH" {
+        (19.8065, 105.7765, "Bãi xe Chi nhánh Thanh Hóa", "タインホア車庫", "Thanh Hoa Depot")
+    } else if up.starts_with("HP") {
         (20.8588, 106.6845, "Bãi xe Chi nhánh Hải Phòng", "ハイフォン拠点車庫", "Hai Phong Branch Depot")
+    } else if up == "QN" {
+        (20.9599, 107.0425, "Bãi xe Chi nhánh Quảng Ninh", "クアンニン車庫", "Quang Ninh Depot")
+    } else if up == "HD" {
+        (20.9385, 106.3145, "Bãi xe Chi nhánh Hải Dương", "ハイズオン車庫", "Hai Duong Depot")
+    } else if up == "TB" {
+        (20.4465, 106.3365, "Bãi xe Chi nhánh Thái Bình", "タイビン車庫", "Thai Binh Depot")
+    } else if up == "NB" {
+        (20.2506, 105.9745, "Bãi xe Chi nhánh Ninh Bình", "ニンビン車庫", "Ninh Binh Depot")
+    } else if up == "BG" {
+        (21.2585, 106.1625, "Bãi xe Chi nhánh Bắc Giang", "バクザン車庫", "Bac Giang Depot")
+    } else if up == "TN" {
+        (21.4955, 105.8655, "Bãi xe Chi nhánh Thái Nguyên", "タイグエン車庫", "Thai Nguyen Depot")
     } else if up.contains("BN") {
         (21.1782, 106.0715, "Bãi xe Chi nhánh Bắc Ninh", "バクニン拠点車庫", "Bac Ninh Branch Depot")
-    } else if up.contains("VP") {
-        (21.3090, 105.6045, "Bãi xe Chi nhánh Vĩnh Phúc", "ヴィンフック拠点車庫", "Vinh Phuc Branch Depot")
-    } else if up.contains("HY") {
-        (20.9380, 106.0580, "Bãi xe Chi nhánh Hưng Yên", "フンイエン拠点車庫", "Hung Yen Branch Depot")
-    } else if up.contains("HNAM") || up.contains("HNA") {
-        (20.5450, 105.9140, "Bãi xe Chi nhánh Hà Nam", "ハナム拠点車庫", "Ha Nam Branch Depot")
+    } else if up == "VP" {
+        (21.2890, 105.6345, "Bãi xe Chi nhánh Vĩnh Phúc", "ヴィンフック拠点車庫", "Vinh Phuc Branch Depot")
+    } else if up == "HY" {
+        (20.9280, 106.0540, "Bãi xe Chi nhánh Hưng Yên", "フンイエン拠点車庫", "Hung Yen Branch Depot")
+    } else if up == "HNM" || up.contains("HNAM") || up.contains("HNA") {
+        (20.6350, 105.9160, "Bãi xe Chi nhánh Hà Nam", "ハナム拠点車庫", "Ha Nam Branch Depot")
+    } else if up.contains("HL") {
+        (21.0065, 105.5365, "Trạm xe Khu CNC Hòa Lạc", "ホアラック車庫", "Hoa Lac Hi-Tech Hub")
     } else if up.contains("CG") || up.contains("MD") {
-        (21.0265, 105.7845, "Trạm xe Cầu Giấy · Mỹ Đình", "カウザイ・ミーディン車庫", "Cau Giay · My Dinh Hub")
+        (21.0215, 105.7845, "Trạm xe Cầu Giấy · Mỹ Đình", "カウザイ・ミーディン車庫", "Cau Giay · My Dinh Hub")
     } else if up.contains("LB") || up.contains("GL") {
         (21.0465, 105.8860, "Trạm xe Long Biên", "ロンビエン車庫", "Long Bien Hub")
-    } else if up.contains("NB") || up.contains("DA") {
-        (21.1480, 105.8090, "Trạm xe Đông Anh · Nội Bài", "ドンアン・ノイバイ車庫", "Dong Anh · Noi Bai Hub")
+    } else if up.contains("HN-NB") {
+        (21.2145, 105.8035, "Trạm xe Sân bay Nội Bài", "ノイバイ空港待機所", "Noi Bai Airport Station")
+    } else if up.contains("TL") || up.contains("DA") {
+        (21.1195, 105.7825, "Trạm xe KCN Thăng Long · Đông Anh", "タンロン工業団地車庫", "Thang Long IP Hub")
     } else {
         (21.0338, 105.8140, "Bãi xe Trung tâm Hà Nội (Ba Đình)", "ハノイ中央車庫（バーディン）", "Hanoi Central Depot (Ba Dinh)")
     }
@@ -3789,7 +3813,13 @@ async fn get_dispatch_fleet_map(
                 CAST(COALESCE((SELECT c.daily_km_limit FROM contracts c WHERE c.paired_vehicle_id = v.id LIMIT 1), 100) AS BIGINT) AS contract_limit_km
          FROM vehicles v
          LEFT JOIN branches br ON br.id = v.branch_id
-         LEFT JOIN driver_profiles dp ON COALESCE(NULLIF(dp.today_vehicle_id, ''), dp.default_vehicle_id) = v.id
+         LEFT JOIN LATERAL (
+             SELECT dp2.id, dp2.account_id, dp2.license_class, dp2.spoken_langs_csv
+             FROM driver_profiles dp2
+             WHERE COALESCE(NULLIF(dp2.today_vehicle_id, ''), dp2.default_vehicle_id) = v.id
+             ORDER BY CASE WHEN dp2.today_vehicle_id = v.id THEN 0 ELSE 1 END, dp2.id ASC
+             LIMIT 1
+         ) dp ON TRUE
          LEFT JOIN accounts da ON da.id = dp.account_id
          WHERE (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(v.branch_id) = UPPER(?))
          ORDER BY v.id ASC",
@@ -4060,19 +4090,6 @@ async fn get_dispatch_fleet_map(
                 )
             };
 
-        summary.total_vehicles += 1;
-        match fleet_state.as_str() {
-            "on_trip" => summary.on_trip_count += 1,
-            "pickup" => summary.pickup_count += 1,
-            "waiting" => summary.waiting_count += 1,
-            "completed_today" => summary.completed_today_count += 1,
-            "overdue" => summary.overdue_count += 1,
-            "need_sub" => summary.need_sub_count += 1,
-            "monthly_off" => summary.monthly_off_count += 1,
-            "maintenance" => summary.maintenance_count += 1,
-            _ => summary.idle_count += 1,
-        }
-
         let eff_drv_id = active_dto
             .as_ref()
             .and_then(|_| chosen_booking.and_then(|b| b.driver_id.clone()))
@@ -4129,8 +4146,54 @@ async fn get_dispatch_fleet_map(
         });
     }
 
-    // Apply optional status_filter and search_kw on vehicle list (while preserving global fleet summary counts!)
-    let filtered_vehicles: Vec<FleetVehicleMapDto> = all_vehicles
+    // 1. Apply search_kw first so chip summary counts always match the searched/branch-filtered dataset!
+    let search_matched_vehicles: Vec<FleetVehicleMapDto> = all_vehicles
+        .into_iter()
+        .filter(|v| {
+            if let Some(kw) = search_kw {
+                let needle = kw.to_lowercase();
+                let hay = format!(
+                    "{} {} {} {} {} {} {}",
+                    v.plate_no,
+                    v.model_name,
+                    v.branch,
+                    v.driver_name.as_deref().unwrap_or(""),
+                    v.location_vi,
+                    v.active_booking
+                        .as_ref()
+                        .map(|b| b.booking_no.as_str())
+                        .unwrap_or(""),
+                    v.active_booking
+                        .as_ref()
+                        .map(|b| b.passenger.as_str())
+                        .unwrap_or(""),
+                )
+                .to_lowercase();
+                if !hay.contains(&needle) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    for v in &search_matched_vehicles {
+        summary.total_vehicles += 1;
+        match v.fleet_state.as_str() {
+            "on_trip" => summary.on_trip_count += 1,
+            "pickup" => summary.pickup_count += 1,
+            "waiting" => summary.waiting_count += 1,
+            "completed_today" => summary.completed_today_count += 1,
+            "overdue" => summary.overdue_count += 1,
+            "need_sub" => summary.need_sub_count += 1,
+            "monthly_off" => summary.monthly_off_count += 1,
+            "maintenance" => summary.maintenance_count += 1,
+            _ => summary.idle_count += 1,
+        }
+    }
+
+    // 2. Apply status_filter chip selection
+    let filtered_vehicles: Vec<FleetVehicleMapDto> = search_matched_vehicles
         .into_iter()
         .filter(|v| {
             if let Some(sf) = status_filter {
@@ -4145,28 +4208,6 @@ async fn get_dispatch_fleet_map(
                     other => v.fleet_state == other,
                 };
                 if !matched {
-                    return false;
-                }
-            }
-            if let Some(kw) = search_kw {
-                let needle = kw.to_lowercase();
-                let hay = format!(
-                    "{} {} {} {} {} {}",
-                    v.plate_no,
-                    v.model_name,
-                    v.driver_name.as_deref().unwrap_or(""),
-                    v.location_vi,
-                    v.active_booking
-                        .as_ref()
-                        .map(|b| b.booking_no.as_str())
-                        .unwrap_or(""),
-                    v.active_booking
-                        .as_ref()
-                        .map(|b| b.passenger.as_str())
-                        .unwrap_or(""),
-                )
-                .to_lowercase();
-                if !hay.contains(&needle) {
                     return false;
                 }
             }
