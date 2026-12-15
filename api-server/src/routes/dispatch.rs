@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/dispatch/available-vehicles", get(find_available_vehicles))
         .route("/dispatch/fleet-map", get(get_dispatch_fleet_map))
         .route("/dispatch/reconcile-overdue", post(reconcile_overdue_bookings))
+        .route("/vehicles/{id}/gps", post(report_vehicle_gps))
         .route("/dispatch/form-options", get(get_dispatch_form_options))
         .route("/bookings", post(create_booking))
         .route("/bookings/customer-request", post(customer_request_booking))
@@ -3508,6 +3509,7 @@ pub struct FleetVehicleMapDto {
     pub current_odo_km: i64,
     pub idle_days: i64,
     pub fleet_state: String,
+    pub gps_source: String,
     pub lat: f64,
     pub lng: f64,
     pub speed_kmh: f64,
@@ -4108,6 +4110,12 @@ async fn get_dispatch_fleet_map(
             .map(ToString::to_string)
             .collect();
 
+        let gps_source = if has_custom_telemetry {
+            "DEVICE_GPS".to_string()
+        } else {
+            "ROUTE_SCHEDULE_SYNC".to_string()
+        };
+
         all_vehicles.push(FleetVehicleMapDto {
             vehicle_id: vid,
             plate_no: plate,
@@ -4124,6 +4132,7 @@ async fn get_dispatch_fleet_map(
             current_odo_km: vr.get("current_odo_km"),
             idle_days: vr.get("idle_days"),
             fleet_state,
+            gps_source,
             lat,
             lng,
             speed_kmh,
@@ -4575,4 +4584,54 @@ async fn reconcile_overdue_bookings(
             "total_reconciled": completed_count + cancelled_count,
         }),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct ReportVehicleGpsReq {
+    pub lat: f64,
+    pub lng: f64,
+    pub speed_kmh: Option<f64>,
+}
+
+/// Live GPS Telemetry push endpoint (`POST /api/v1/vehicles/{id}/gps`) for Driver App (R02) or Admin/Tracker (R01).
+async fn report_vehicle_gps(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(vehicle_id): Path<String>,
+    Json(req): Json<ReportVehicleGpsReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    if auth.0.role != "R01" && auth.0.role != "R02" {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
+    if !(-90.0..=90.0).contains(&req.lat) || !(-180.0..=180.0).contains(&req.lng) {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    let spd = req.speed_kmh.unwrap_or(0.0).clamp(0.0, 180.0);
+    let updated = crate::db::query(
+        "UPDATE vehicles
+         SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ?, updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         WHERE id = ?",
+    )
+    .bind(req.lat)
+    .bind(req.lng)
+    .bind(spd)
+    .bind(&vehicle_id)
+    .execute(&state.db)
+    .await?;
+
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found("Vehicle not found"));
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok(serde_json::json!({
+        "vehicle_id": vehicle_id,
+        "lat": req.lat,
+        "lng": req.lng,
+        "speed_kmh": spd,
+        "gps_source": "DEVICE_GPS"
+    })))
 }

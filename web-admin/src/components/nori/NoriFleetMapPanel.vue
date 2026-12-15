@@ -388,27 +388,42 @@
               </g>
             </template>
 
-            <!-- Alternative Bypass Street Route -->
-            <template v-if="showSelectedRoute && inactiveAltRouteSvg">
+            <!-- Secondary / Inactive Road Direction (Always Drawn Simultaneously for 2-Direction Comparison!) -->
+            <template v-if="showSelectedRoute && inactiveDirectionSvg">
               <polyline
-                :points="inactiveAltRouteSvg.pointsAttr"
+                :points="inactiveDirectionSvg.pointsAttr"
                 fill="none"
                 stroke="#FFFFFF"
-                stroke-width="6.5"
+                stroke-width="8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                opacity="0.8"
+                opacity="0.9"
               />
               <polyline
-                :points="inactiveAltRouteSvg.pointsAttr"
+                :points="inactiveDirectionSvg.pointsAttr"
                 fill="none"
                 stroke="#64748B"
-                stroke-width="3.6"
-                stroke-dasharray="7 5"
+                stroke-width="4.4"
+                stroke-dasharray="8 6"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                opacity="0.72"
+                opacity="0.85"
               />
+              <!-- Subtle Directional Chevrons Along Secondary Direction -->
+              <g
+                v-for="(ch, cIdx) in inactiveDirectionChevrons"
+                :key="`alt_chev_${cIdx}`"
+                :transform="`translate(${ch.x.toFixed(1)}, ${ch.y.toFixed(1)}) rotate(${ch.angleDeg.toFixed(1)})`"
+              >
+                <path
+                  d="M -2.5 -2.2 L 2.2 0 L -2.5 2.2"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </g>
             </template>
 
             <!-- Selected Vehicle Real Street Route (Traveled + Ahead + Directional Arrows!) -->
@@ -504,6 +519,58 @@
             </div>
           </template>
 
+          <!-- Interactive On-Map Dual-Direction Badges: ⭐ Priority Direction vs 🔀 Direction 2 -->
+          <div
+            v-if="showSelectedRoute && onMapDirectionTags"
+            class="absolute inset-0 overflow-hidden pointer-events-none"
+          >
+            <!-- Badge 1: ⭐ Priority Recommended Direction -->
+            <button
+              v-if="inViewport(onMapDirectionTags.priority.x, onMapDirectionTags.priority.y, 90)"
+              type="button"
+              class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer transition-transform hover:scale-105"
+              :class="selectedDirectionMode === 'priority' ? 'z-28' : 'z-22'"
+              :style="{ left: `${onMapDirectionTags.priority.x}px`, top: `${onMapDirectionTags.priority.y}px` }"
+              data-testid="tag_route_priority"
+              @pointerdown.stop
+              @click.stop="selectedDirectionMode = 'priority'"
+            >
+              <div
+                class="px-2.5 py-1 rounded-full text-[11px] font-extrabold shadow-lg whitespace-nowrap flex items-center gap-1 border-2 transition"
+                :class="selectedDirectionMode === 'priority'
+                  ? 'bg-[#1D4ED8] text-white border-amber-300 ring-2 ring-blue-900/25'
+                  : 'bg-white/96 text-blue-900 border-blue-500 hover:bg-blue-50'"
+              >
+                <span>⭐ {{ bi('Hướng ưu tiên', '優先ルート', 'Priority') }}</span>
+                <span class="opacity-75">·</span>
+                <span>{{ onMapDirectionTags.priority.km }}km (~{{ onMapDirectionTags.priority.eta }}p)</span>
+              </div>
+            </button>
+
+            <!-- Badge 2: 🔀 Alternative Direction 2 -->
+            <button
+              v-if="inViewport(onMapDirectionTags.secondary.x, onMapDirectionTags.secondary.y, 90)"
+              type="button"
+              class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer transition-transform hover:scale-105"
+              :class="selectedDirectionMode === 'secondary' ? 'z-28' : 'z-21'"
+              :style="{ left: `${onMapDirectionTags.secondary.x}px`, top: `${onMapDirectionTags.secondary.y}px` }"
+              data-testid="tag_route_secondary"
+              @pointerdown.stop
+              @click.stop="selectedDirectionMode = 'secondary'"
+            >
+              <div
+                class="px-2.5 py-1 rounded-full text-[10.5px] font-extrabold shadow-md whitespace-nowrap flex items-center gap-1 border-2 transition"
+                :class="selectedDirectionMode === 'secondary'
+                  ? 'bg-[#0F766E] text-white border-white ring-2 ring-teal-900/25'
+                  : 'bg-white/95 text-slate-700 border-slate-400 hover:bg-slate-50'"
+              >
+                <span>🔀 {{ bi('Hướng 2', 'ルート2', 'Option 2') }}</span>
+                <span class="opacity-75">·</span>
+                <span>{{ onMapDirectionTags.secondary.km }}km (~{{ onMapDirectionTags.secondary.eta }}p)</span>
+              </div>
+            </button>
+          </div>
+
           <!-- Minimalist Translucent Hazard Hit-Targets (Hover or Click for Advisory) -->
           <div v-if="showTrafficHazards" class="absolute inset-0 overflow-hidden pointer-events-none">
             <button
@@ -547,7 +614,7 @@
               class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer group focus:outline-none"
               :class="[
                 isPlateTooltipVisible(m.veh.vehicle_id) || selectedVehicleId === m.veh.vehicle_id ? 'z-35' : 'z-20 hover:z-35',
-                !cameraMoving && liveMotionEnabled && m.isMoving ? 'transition-[left,top] duration-350 ease-linear' : ''
+                !cameraMoving && liveMotionEnabled && m.isMoving ? 'transition-[left,top] duration-1000 ease-linear' : ''
               ]"
               :style="{ left: `${m.x}px`, top: `${m.y}px` }"
               :data-testid="`marker_veh_${m.veh.vehicle_id}`"
@@ -899,7 +966,7 @@
                 </div>
                 <div class="text-right shrink-0">
                   <div class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[11px] font-extrabold whitespace-nowrap">
-                    {{ selectedVehicle.speed_kmh > 0 ? `${Math.round(selectedVehicle.speed_kmh)} km/h` : bi('Đang đỗ', '停車中', 'Parked') }}
+                    {{ selectedEffectiveSpeed > 0 ? `${Math.round(selectedEffectiveSpeed)} km/h` : bi('Đang đỗ', '停車中', 'Parked') }}
                   </div>
                   <div class="text-[10px] text-blue-700 font-bold mt-0.5 whitespace-nowrap">
                     {{ selectedCompassText }}
@@ -915,6 +982,16 @@
                 <div class="flex items-center justify-between text-[11px] text-slate-500">
                   <span>🧭 GPS: {{ selectedSnappedPose.lat.toFixed(4) }}, {{ selectedSnappedPose.lng.toFixed(4) }}</span>
                   <span>ODO: {{ selectedVehicle.current_odo_km.toLocaleString('en-US') }} km</span>
+                </div>
+                <div class="text-[10.5px] text-slate-500 flex items-center justify-between pt-0.5">
+                  <span>
+                    📡 {{ selectedVehicle.gps_source === 'DEVICE_GPS'
+                      ? bi('GPS trực tiếp từ App Tài xế / Thiết bị', '運転手アプリ実機GPS', 'Live Device / Driver App GPS')
+                      : bi('GPS đồng bộ theo lộ trình & tốc độ thực', '運行スケジュール・実速度同期GPS', 'Schedule & Real-Speed Synced GPS') }}
+                  </span>
+                  <span v-if="selectedVehicle.active_booking" class="font-bold text-blue-700">
+                    {{ Math.round(selectedSnappedPose.progressRatio * 100) }}%
+                  </span>
                 </div>
               </div>
 
@@ -1022,32 +1099,59 @@
                   📍 {{ tri(selectedVehicle.active_booking, 'route') }}
                 </div>
 
-                <div v-if="selectedResolvedRoute" class="p-2 rounded-lg bg-blue-50/60 border border-blue-200/80 text-[11.5px] space-y-1">
-                  <div class="font-extrabold text-blue-950">
-                    {{ bi('Quãng đường đường bộ:', '実道路距離・所要時間:', 'Road distance & ETA:') }}
-                    {{ activeRouteDistanceKm }} km · ~{{ activeRouteTotalEtaMin }} {{ bi('phút', '分', 'min') }}
-                  </div>
-                  <div v-if="activeRouteViaSummary" class="text-[11px] text-slate-600">
-                    {{ bi('Trục đường đi qua:', '経由道路:', 'Via streets:') }} <b>{{ activeRouteViaSummary }}</b>
+                <div v-if="selectedDualComparison" class="p-2.5 rounded-lg bg-blue-50/60 border border-blue-200/80 text-[11.5px] space-y-1.5">
+                  <div class="flex items-center justify-between gap-1 font-extrabold text-blue-950">
+                    <span>
+                      {{ selectedDirectionMode === 'priority' ? '⭐' : '🔀' }}
+                      {{ bi('Đang xem:', '表示中:', 'Active:') }}
+                      {{ activeRouteDistanceKm }} km · ~{{ activeRouteTotalEtaMin }} {{ bi('phút', '分', 'min') }}
+                    </span>
+                    <span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                      {{ bi('2 hướng đi khả dụng', '2ルート比較中', '2 routes compared') }}
+                    </span>
                   </div>
 
-                  <!-- Dual Street Route Option Switcher -->
-                  <div v-if="selectedResolvedRoute.altPoints.length >= 3" class="grid grid-cols-2 gap-1.5 pt-1">
+                  <div class="text-[11px] text-emerald-800 font-semibold bg-emerald-50/90 border border-emerald-200 rounded px-2 py-1">
+                    ⭐ {{ bi('Lý do ưu tiên:', '優先理由:', 'Priority reason:') }}
+                    {{ tri(selectedDualComparison.priorityDir, 'priorityReason') }}
+                  </div>
+
+                  <!-- Always-Visible 2-Direction Selector (⭐ Priority Optimal vs 🔀 Direction 2) -->
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5" data-testid="box_dual_route_selector">
                     <button
                       type="button"
-                      class="px-2 py-1 rounded border text-left text-[10.5px] font-bold cursor-pointer"
-                      :class="!useAltRoadOption ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-slate-700 border-slate-200'"
-                      @click="useAltRoadOption = false"
+                      class="p-2 rounded-lg border text-left text-[10.5px] transition cursor-pointer space-y-0.5"
+                      :class="selectedDirectionMode === 'priority'
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-xs'
+                        : 'bg-white text-slate-800 border-blue-200 hover:bg-blue-50/50'"
+                      data-testid="btn_select_priority_dir"
+                      @click="selectedDirectionMode = 'priority'"
                     >
-                      ⚡ {{ bi('Tuyến 1', 'ルート1', 'Route 1') }} · {{ selectedResolvedRoute.distanceKm }}km (~{{ selectedResolvedRoute.durationMin }}p)
+                      <div class="font-extrabold flex items-center justify-between gap-1">
+                        <span>⭐ {{ bi('Hướng đi ưu tiên', '優先ルート (推奨)', 'Priority Route') }}</span>
+                        <span>{{ selectedDualComparison.priorityDir.distanceKm }}km · ~{{ selectedDualComparison.priorityDir.totalEtaMin }}p</span>
+                      </div>
+                      <div class="truncate opacity-90">
+                        {{ selectedDualComparison.priorityDir.viaSummary }}
+                      </div>
                     </button>
+
                     <button
                       type="button"
-                      class="px-2 py-1 rounded border text-left text-[10.5px] font-bold cursor-pointer"
-                      :class="useAltRoadOption ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-700 border-slate-200'"
-                      @click="useAltRoadOption = true"
+                      class="p-2 rounded-lg border text-left text-[10.5px] transition cursor-pointer space-y-0.5"
+                      :class="selectedDirectionMode === 'secondary'
+                        ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'"
+                      data-testid="btn_select_secondary_dir"
+                      @click="selectedDirectionMode = 'secondary'"
                     >
-                      🔀 {{ bi('Tuyến 2 (Tránh tắc)', '迂回ルート2', 'Bypass 2') }} · {{ selectedResolvedRoute.altDistanceKm }}km (~{{ selectedResolvedRoute.altDurationMin }}p)
+                      <div class="font-extrabold flex items-center justify-between gap-1">
+                        <span>🔀 {{ bi('Hướng đi 2 (Thay thế)', '代替ルート 2', 'Direction 2 (Alt)') }}</span>
+                        <span>{{ selectedDualComparison.secondaryDir.distanceKm }}km · ~{{ selectedDualComparison.secondaryDir.totalEtaMin }}p</span>
+                      </div>
+                      <div class="truncate opacity-90">
+                        {{ selectedDualComparison.secondaryDir.viaSummary }}
+                      </div>
                     </button>
                   </div>
                 </div>
@@ -1138,13 +1242,17 @@ import {
   analyzeRouteHazards,
   compassHeadingLabel,
   computeVehicleRoadProgress,
+  evaluateDualRouteOptions,
   fetchRealRoadRoute,
+  haversineKm,
   interpolateAlongRoadPolyline,
   loadCustomRoadHazards,
   parkedVehicleHeadingDeg,
   routeCacheKey,
   saveCustomRoadHazards,
   shortestRotationTarget,
+  snapRawGpsToRoad,
+  type DualRouteComparison,
   type HazardKind,
   type RealRoadRouteResult,
   type RoadHazardZone
@@ -1192,6 +1300,7 @@ export interface FleetVehicleMapItem {
   current_odo_km: number
   idle_days: number
   fleet_state: string
+  gps_source?: string
   lat: number
   lng: number
   speed_kmh: number
@@ -1266,11 +1375,11 @@ const showSelectedRoute = ref(true)
 const showAllMovingRoutes = ref(false)
 const showTrafficHazards = ref(true)
 const isFullscreen = ref(false)
-const useAltRoadOption = ref(false)
+const selectedDirectionMode = ref<'priority' | 'secondary'>('priority')
 const cameraMoving = ref(false)
 
-// Live road motion progress offsets & unwrapped CSS heading angles
-const liveMotionOffsets = reactive<Record<string, number>>({})
+// Monotonic physical distance traveled (km) per active trip key (`vehicleId:bookingId`) — NEVER modulo-wraps!
+const traveledKmByTrip = reactive<Record<string, number>>({})
 const continuousHeadings: Record<string, number> = {}
 let motionTimer: ReturnType<typeof setInterval> | null = null
 let cameraSettleTimer: ReturnType<typeof setTimeout> | null = null
@@ -1476,68 +1585,46 @@ const selectedVehicle = computed<FleetVehicleMapItem | null>(() => {
   return props.vehicles.find(v => v.vehicle_id === selectedVehicleId.value) || null
 })
 
-function getRoadPointsForBooking(bk: FleetActiveTripDto, allowAlt = false): Array<[number, number]> {
+function buildProvisionalRouteFromBooking(bk: FleetActiveTripDto): RealRoadRouteResult {
   const key = routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)
   const resolved = resolvedRoadRoutes[key]
-  if (resolved) {
-    if (allowAlt && useAltRoadOption.value && resolved.altPoints.length >= 3) {
-      return resolved.altPoints
-    }
-    if (resolved.points.length >= 2) return resolved.points
-  }
-  return bk.route_polyline
-}
+  if (resolved) return resolved
 
-function getEffectiveRoadProgress(v: FleetVehicleMapItem, bk: FleetActiveTripDto): number {
-  const base = computeVehicleRoadProgress(v.vehicle_id, v.fleet_state, bk.trip_step)
-  const isMoving = v.speed_kmh > 0 && (v.fleet_state === 'on_trip' || v.fleet_state === 'pickup')
-  if (!isMoving) return base
-  const delta = liveMotionOffsets[v.vehicle_id] || 0
-  // Smooth continuous cruise within [0.06 .. 0.93] along the real street route
-  const span = 0.87
-  const raw = ((base - 0.06 + delta) % span + span) % span
-  return 0.06 + raw
-}
-
-function getSnappedVehiclePose(v: FleetVehicleMapItem): {
-  lat: number
-  lng: number
-  splitIndex: number
-  bearingDeg: number
-} {
-  const bk = v.active_booking
-  if (!bk) {
-    return {
-      lat: v.lat,
-      lng: v.lng,
-      splitIndex: 0,
-      bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id)
-    }
+  const pts = bk.route_polyline.length >= 2
+    ? bk.route_polyline
+    : [[bk.pickup_lat, bk.pickup_lng], [bk.dropoff_lat, bk.dropoff_lng]] as Array<[number, number]>
+  let dist = 0
+  for (let i = 1; i < pts.length; i++) {
+    dist += haversineKm(pts[i - 1]![0], pts[i - 1]![1], pts[i]![0], pts[i]![1])
   }
-  const isSelected = selectedVehicle.value?.vehicle_id === v.vehicle_id
-  const pts = getRoadPointsForBooking(bk, isSelected)
-  if (pts.length >= 2) {
-    const ratio = getEffectiveRoadProgress(v, bk)
-    return interpolateAlongRoadPolyline(pts, ratio)
-  }
+  const km = Math.max(1.5, Number((dist * 1.18).toFixed(1)))
+  const start = pts[0]!
+  const end = pts[pts.length - 1]!
+  const dLat = end[0] - start[0]
+  const dLng = end[1] - start[1]
+  const chord = Math.max(0.015, Math.hypot(dLat, dLng))
+  const pLat = (-dLng / chord) * Math.min(0.03, chord * 0.22)
+  const pLng = (dLat / chord) * Math.min(0.03, chord * 0.22)
+  const altPts: Array<[number, number]> = [
+    start,
+    [start[0] + dLat * 0.32 + pLat, start[1] + dLng * 0.32 + pLng],
+    [start[0] + dLat * 0.68 + pLat * 0.85, start[1] + dLng * 0.68 + pLng * 0.85],
+    end
+  ]
   return {
-    lat: v.lat,
-    lng: v.lng,
-    splitIndex: 0,
-    bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id)
+    key,
+    points: pts,
+    distanceKm: km,
+    durationMin: Math.max(5, Math.round(km / 0.62)),
+    roadNames: [],
+    viaSummary: 'Trục đường chính',
+    altPoints: altPts,
+    altDistanceKm: Number((km * 1.14).toFixed(1)),
+    altDurationMin: Math.max(6, Math.round((km * 1.14) / 0.58)),
+    altViaSummary: 'Tuyến đường nhánh thay thế',
+    engine: 'Fallback'
   }
 }
-
-const selectedSnappedPose = computed(() => {
-  if (!selectedVehicle.value) return { lat: 21.0338, lng: 105.814, splitIndex: 0, bearingDeg: 0 }
-  return getSnappedVehiclePose(selectedVehicle.value)
-})
-
-const selectedCompassText = computed(() => {
-  const c = compassHeadingLabel(selectedSnappedPose.value.bearingDeg)
-  const deg = ((Math.round(selectedSnappedPose.value.bearingDeg) % 360) + 360) % 360
-  return `${c.arrow} ${bi(c.vi, c.ja, c.en)} (${deg}°)`
-})
 
 const selectedResolvedRoute = computed<RealRoadRouteResult | null>(() => {
   const bk = selectedVehicle.value?.active_booking
@@ -1546,34 +1633,144 @@ const selectedResolvedRoute = computed<RealRoadRouteResult | null>(() => {
   return resolvedRoadRoutes[key] || null
 })
 
-const activeSelectedRoadPoints = computed<Array<[number, number]>>(() => {
+const selectedDualComparison = computed<DualRouteComparison | null>(() => {
   const bk = selectedVehicle.value?.active_booking
-  if (!bk) return []
-  return getRoadPointsForBooking(bk, true)
+  if (!bk) return null
+  const baseRoute = selectedResolvedRoute.value || buildProvisionalRouteFromBooking(bk)
+  return evaluateDualRouteOptions(baseRoute, allHazards.value, showTrafficHazards.value)
+})
+
+const activeEvaluatedDirection = computed(() => {
+  const dual = selectedDualComparison.value
+  if (!dual) return null
+  return selectedDirectionMode.value === 'secondary' ? dual.secondaryDir : dual.priorityDir
+})
+
+const inactiveEvaluatedDirection = computed(() => {
+  const dual = selectedDualComparison.value
+  if (!dual) return null
+  return selectedDirectionMode.value === 'secondary' ? dual.priorityDir : dual.secondaryDir
+})
+
+function getPrimaryPhysicalRoadPoints(bk: FleetActiveTripDto): { pts: Array<[number, number]>, distanceKm: number } {
+  const baseRoute = resolvedRoadRoutes[routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)]
+  if (baseRoute) {
+    const dual = evaluateDualRouteOptions(baseRoute, allHazards.value, showTrafficHazards.value)
+    return { pts: dual.priorityDir.points, distanceKm: dual.priorityDir.distanceKm }
+  }
+  return {
+    pts: bk.route_polyline,
+    distanceKm: Math.max(4, bk.gps_service_km || 16)
+  }
+}
+
+/**
+ * Monotonic, physically accurate progress ratio [0 .. 1] along the road:
+ * - Advances strictly forward at real physical speed `km/h` (`speed / 3600` km per second).
+ * - Clamps at `1.0` when arriving at destination B — NEVER wraps or jumps backwards!
+ */
+function getMonotonicRoadProgress(v: FleetVehicleMapItem, bk: FleetActiveTripDto, totalKm: number): number {
+  const base = computeVehicleRoadProgress(v.vehicle_id, v.fleet_state, bk.trip_step)
+  const isMoving = v.speed_kmh > 0 && (v.fleet_state === 'on_trip' || v.fleet_state === 'pickup')
+  if (!isMoving) return base
+  const tripKey = `${v.vehicle_id}:${bk.booking_id}`
+  const addedKm = traveledKmByTrip[tripKey] || 0
+  const addedRatio = addedKm / Math.max(1.5, totalKm)
+  return Math.min(1.0, base + addedRatio)
+}
+
+function getSnappedVehiclePose(v: FleetVehicleMapItem): {
+  lat: number
+  lng: number
+  splitIndex: number
+  bearingDeg: number
+  progressRatio: number
+  arrivedAtDest: boolean
+} {
+  const bk = v.active_booking
+  if (!bk) {
+    return {
+      lat: v.lat,
+      lng: v.lng,
+      splitIndex: 0,
+      bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id),
+      progressRatio: 0,
+      arrivedAtDest: false
+    }
+  }
+
+  // Always anchor the car's physical GPS position to its primary road corridor (never teleport sideways when previewing Option 2!)
+  const phys = getPrimaryPhysicalRoadPoints(bk)
+  const pts = phys.pts
+  const distKm = phys.distanceKm
+
+  if (pts.length >= 2) {
+    // 1. If real hardware/mobile GPS was reported by Driver App (`DEVICE_GPS`), snap real (lat, lng) onto road!
+    if (v.gps_source === 'DEVICE_GPS') {
+      const snapped = snapRawGpsToRoad(v.lat, v.lng, pts)
+      return {
+        ...snapped,
+        arrivedAtDest: snapped.progressRatio >= 0.995
+      }
+    }
+
+    // 2. Otherwise compute monotonic schedule + real physical speed progress [0..1] (no backwards jump!)
+    const ratio = getMonotonicRoadProgress(v, bk, distKm)
+    const interp = interpolateAlongRoadPolyline(pts, ratio)
+    return {
+      ...interp,
+      progressRatio: ratio,
+      arrivedAtDest: ratio >= 0.999
+    }
+  }
+
+  return {
+    lat: v.lat,
+    lng: v.lng,
+    splitIndex: 0,
+    bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id),
+    progressRatio: 0,
+    arrivedAtDest: false
+  }
+}
+
+const selectedSnappedPose = computed(() => {
+  if (!selectedVehicle.value) {
+    return { lat: 21.0338, lng: 105.814, splitIndex: 0, bearingDeg: 0, progressRatio: 0, arrivedAtDest: false }
+  }
+  return getSnappedVehiclePose(selectedVehicle.value)
+})
+
+const selectedEffectiveSpeed = computed(() => {
+  const v = selectedVehicle.value
+  if (!v) return 0
+  if (selectedSnappedPose.value.arrivedAtDest && v.gps_source !== 'DEVICE_GPS') return 0
+  return v.speed_kmh
+})
+
+const selectedCompassText = computed(() => {
+  const c = compassHeadingLabel(selectedSnappedPose.value.bearingDeg)
+  const deg = ((Math.round(selectedSnappedPose.value.bearingDeg) % 360) + 360) % 360
+  return `${c.arrow} ${bi(c.vi, c.ja, c.en)} (${deg}°)`
+})
+
+const activeSelectedRoadPoints = computed<Array<[number, number]>>(() => {
+  return activeEvaluatedDirection.value?.points || []
 })
 
 const selectedRouteHazardAnalysis = computed(() => {
-  return analyzeRouteHazards(activeSelectedRoadPoints.value, allHazards.value)
+  if (activeEvaluatedDirection.value) {
+    return activeEvaluatedDirection.value.hazardAnalysis
+  }
+  return analyzeRouteHazards([], allHazards.value)
 })
 
 const activeRouteDistanceKm = computed(() => {
-  const r = selectedResolvedRoute.value
-  if (!r) return selectedVehicle.value?.active_booking?.gps_service_km || 0
-  return useAltRoadOption.value && r.altDistanceKm > 0 ? r.altDistanceKm : r.distanceKm
+  return activeEvaluatedDirection.value?.distanceKm || selectedVehicle.value?.active_booking?.gps_service_km || 0
 })
 
 const activeRouteTotalEtaMin = computed(() => {
-  const r = selectedResolvedRoute.value
-  const base = r
-    ? (useAltRoadOption.value && r.altDurationMin > 0 ? r.altDurationMin : r.durationMin)
-    : 20
-  return base + (showTrafficHazards.value ? selectedRouteHazardAnalysis.value.totalExtraDelayMin : 0)
-})
-
-const activeRouteViaSummary = computed(() => {
-  const r = selectedResolvedRoute.value
-  if (!r) return ''
-  return useAltRoadOption.value && r.altViaSummary ? r.altViaSummary : r.viaSummary
+  return activeEvaluatedDirection.value?.totalEtaMin || 20
 })
 
 const projectedMarkers = computed(() => {
@@ -1584,7 +1781,7 @@ const projectedMarkers = computed(() => {
       const prevAngle = continuousHeadings[veh.vehicle_id] ?? pose.bearingDeg
       const smoothAngle = shortestRotationTarget(prevAngle, pose.bearingDeg)
       continuousHeadings[veh.vehicle_id] = smoothAngle
-      const isMoving = veh.speed_kmh > 0 && (veh.fleet_state === 'on_trip' || veh.fleet_state === 'pickup')
+      const isMoving = !pose.arrivedAtDest && veh.speed_kmh > 0 && (veh.fleet_state === 'on_trip' || veh.fleet_state === 'pickup')
       return {
         veh,
         x: p.x,
@@ -1625,73 +1822,20 @@ const backgroundRoadPolylines = computed(() => {
         v.active_booking.dropoff_lat,
         v.active_booking.dropoff_lng
       )
-      return Boolean(resolvedRoadRoutes[key]) && getRoadPointsForBooking(v.active_booking, false).length >= 2
+      return Boolean(resolvedRoadRoutes[key]) && getPrimaryPhysicalRoadPoints(v.active_booking).pts.length >= 2
     })
     .map((v) => {
-      const pts = getRoadPointsForBooking(v.active_booking!, false)
+      const pts = getPrimaryPhysicalRoadPoints(v.active_booking!).pts
       const color = v.fleet_state === 'overdue' ? '#D97706' : v.fleet_state === 'pickup' ? '#7C3AED' : '#3B82F6'
       return { id: v.vehicle_id, pointsAttr: pointsToSvgAttr(pts), color }
     })
 })
 
-const inactiveAltRouteSvg = computed(() => {
-  const r = selectedResolvedRoute.value
-  if (!r || r.altPoints.length < 3) return null
-  const inactivePts = useAltRoadOption.value ? r.points : r.altPoints
-  return {
-    pointsAttr: pointsToSvgAttr(inactivePts)
-  }
-})
-
-const selectedRoadAheadPts = computed<Array<[number, number]>>(() => {
-  const veh = selectedVehicle.value
-  const bk = veh?.active_booking
-  if (!veh || !bk) return []
-  const pts = activeSelectedRoadPoints.value
-  if (pts.length < 2) return []
-  const pose = getSnappedVehiclePose(veh)
-  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
-  return split < pts.length - 1
-    ? [[pose.lat, pose.lng], ...pts.slice(split + 1)]
-    : pts
-})
-
-const selectedRoadSvg = computed(() => {
-  const veh = selectedVehicle.value
-  const bk = veh?.active_booking
-  if (!veh || !bk) return null
-  const pts = activeSelectedRoadPoints.value
-  if (pts.length < 2) return null
-
-  const pose = getSnappedVehiclePose(veh)
-  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
-  const traveledPts: Array<[number, number]> = split >= 1
-    ? [...pts.slice(0, split + 1), [pose.lat, pose.lng]]
-    : []
-  const aheadPts = selectedRoadAheadPts.value
-
-  const st = veh.fleet_state || 'on_trip'
-  const color = st === 'overdue' ? '#D97706' : st === 'pickup' ? '#7C3AED' : st === 'completed_today' ? '#0D9488' : '#2563EB'
-  return {
-    fullPointsAttr: pointsToSvgAttr(pts),
-    traveledPointsAttr: traveledPts.length >= 2 ? pointsToSvgAttr(traveledPts) : '',
-    aheadPointsAttr: pointsToSvgAttr(aheadPts.length >= 2 ? aheadPts : pts),
-    color,
-    dashed: st === 'waiting' || st === 'overdue'
-  }
-})
-
-/**
- * Computes evenly spaced directional chevrons (❯) along the active road route in screen space,
- * illustrating the exact travel direction along highways and streets!
- */
-const selectedRoadChevrons = computed(() => {
-  const pts = selectedRoadAheadPts.value
+function computeScreenChevrons(pts: Array<[number, number]>, spacingPx = 75, maxCount = 24): Array<{ x: number, y: number, angleDeg: number }> {
   if (pts.length < 2) return []
   const screenPts = pts.map(([lat, lng]) => projectLatLng(lat, lng))
   const chevrons: Array<{ x: number, y: number, angleDeg: number }> = []
-  const spacingPx = 70
-  let nextTargetPx = 42
+  let nextTargetPx = 45
   let accumPx = 0
 
   for (let i = 1; i < screenPts.length; i++) {
@@ -1711,12 +1855,109 @@ const selectedRoadChevrons = computed(() => {
         chevrons.push({ x: cx, y: cy, angleDeg })
       }
       nextTargetPx += spacingPx
-      if (chevrons.length >= 28) break
+      if (chevrons.length >= maxCount) break
     }
     accumPx += segPx
-    if (chevrons.length >= 28) break
+    if (chevrons.length >= maxCount) break
   }
   return chevrons
+}
+
+const inactiveDirectionSvg = computed(() => {
+  const inactive = inactiveEvaluatedDirection.value
+  if (!inactive || inactive.points.length < 2) return null
+  return {
+    pointsAttr: pointsToSvgAttr(inactive.points)
+  }
+})
+
+const inactiveDirectionChevrons = computed(() => {
+  const inactive = inactiveEvaluatedDirection.value
+  if (!inactive) return []
+  return computeScreenChevrons(inactive.points, 95, 16)
+})
+
+const onMapDirectionTags = computed(() => {
+  const dual = selectedDualComparison.value
+  if (!dual) return null
+  const p1 = projectLatLng(dual.priorityDir.labelAnchor[0], dual.priorityDir.labelAnchor[1])
+  const p2 = projectLatLng(dual.secondaryDir.labelAnchor[0], dual.secondaryDir.labelAnchor[1])
+
+  // Prevent screen-space badge collision at low zoom levels
+  let y1 = p1.y
+  let y2 = p2.y
+  if (Math.abs(p1.x - p2.x) < 135 && Math.abs(y1 - y2) < 34) {
+    if (y1 <= y2) {
+      y1 -= 18
+      y2 += 18
+    } else {
+      y1 += 18
+      y2 -= 18
+    }
+  }
+
+  return {
+    priority: {
+      x: p1.x,
+      y: y1,
+      km: dual.priorityDir.distanceKm,
+      eta: dual.priorityDir.totalEtaMin
+    },
+    secondary: {
+      x: p2.x,
+      y: y2,
+      km: dual.secondaryDir.distanceKm,
+      eta: dual.secondaryDir.totalEtaMin
+    }
+  }
+})
+
+const selectedRoadAheadPts = computed<Array<[number, number]>>(() => {
+  const veh = selectedVehicle.value
+  const bk = veh?.active_booking
+  if (!veh || !bk) return []
+  const pts = activeSelectedRoadPoints.value
+  if (pts.length < 2) return []
+  if (selectedDirectionMode.value === 'secondary') {
+    return pts
+  }
+  const pose = getSnappedVehiclePose(veh)
+  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
+  return split < pts.length - 1
+    ? [[pose.lat, pose.lng], ...pts.slice(split + 1)]
+    : pts
+})
+
+const selectedRoadSvg = computed(() => {
+  const veh = selectedVehicle.value
+  const bk = veh?.active_booking
+  if (!veh || !bk) return null
+  const pts = activeSelectedRoadPoints.value
+  if (pts.length < 2) return null
+
+  const isPreviewingAlt = selectedDirectionMode.value === 'secondary'
+  const pose = getSnappedVehiclePose(veh)
+  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
+  const traveledPts: Array<[number, number]> = !isPreviewingAlt && split >= 1
+    ? [...pts.slice(0, split + 1), [pose.lat, pose.lng]]
+    : []
+  const aheadPts = selectedRoadAheadPts.value
+
+  const st = veh.fleet_state || 'on_trip'
+  const color = isPreviewingAlt
+    ? '#0F766E'
+    : st === 'overdue' ? '#D97706' : st === 'pickup' ? '#7C3AED' : st === 'completed_today' ? '#0D9488' : '#2563EB'
+  return {
+    fullPointsAttr: pointsToSvgAttr(pts),
+    traveledPointsAttr: traveledPts.length >= 2 ? pointsToSvgAttr(traveledPts) : '',
+    aheadPointsAttr: pointsToSvgAttr(aheadPts.length >= 2 ? aheadPts : pts),
+    color,
+    dashed: !isPreviewingAlt && (st === 'waiting' || st === 'overdue')
+  }
+})
+
+const selectedRoadChevrons = computed(() => {
+  return computeScreenChevrons(selectedRoadAheadPts.value, 70, 28)
 })
 
 const selectedHazardSegmentsSvg = computed(() => {
@@ -1738,7 +1979,7 @@ const selectedEndpointsPx = computed(() => {
 function vehicleHazardBadgeCount(v: FleetVehicleMapItem): number {
   const bk = v.active_booking
   if (!bk) return 0
-  const pts = getRoadPointsForBooking(bk, false)
+  const pts = getPrimaryPhysicalRoadPoints(bk).pts
   if (pts.length < 3) return 0
   return analyzeRouteHazards(pts, allHazards.value).matchedHazards.length
 }
@@ -1791,14 +2032,18 @@ async function hydrateAllActiveFleetRoadRoutes(list: FleetVehicleMapItem[]): Pro
 function tickLiveRoadMotion(): void {
   if (!liveMotionEnabled.value || dragging.value) return
   for (const v of props.vehicles) {
+    if (v.gps_source === 'DEVICE_GPS') continue
     const bk = v.active_booking
     if (!bk || v.speed_kmh <= 0) continue
     if (v.fleet_state !== 'on_trip' && v.fleet_state !== 'pickup') continue
-    const key = routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)
-    const distKm = resolvedRoadRoutes[key]?.distanceKm || 18
-    // Realistic visual cruising speed along road polyline (~350ms tick)
-    const stepRatio = Math.max(0.0014, Math.min(0.0045, (v.speed_kmh / 3600) * 1.45 / Math.max(4, distKm) * 18))
-    liveMotionOffsets[v.vehicle_id] = (liveMotionOffsets[v.vehicle_id] || 0) + stepRatio
+
+    // Advance strictly forward at REAL physical vehicle speed (km traveled in 1.0 real second = speed_kmh / 3600)
+    const tripKey = `${v.vehicle_id}:${bk.booking_id}`
+    const phys = getPrimaryPhysicalRoadPoints(bk)
+    const curRatio = getMonotonicRoadProgress(v, bk, phys.distanceKm)
+    if (curRatio >= 1.0) continue
+    const deltaKmPerSec = v.speed_kmh / 3600
+    traveledKmByTrip[tripKey] = (traveledKmByTrip[tripKey] || 0) + deltaKmPerSec
   }
 }
 
@@ -1917,10 +2162,11 @@ function fitAllVehicles(): void {
 function fitSelectedVehicleRoute(): void {
   const v = selectedVehicle.value
   if (!v) return
-  if (v.active_booking) {
-    const pts = activeSelectedRoadPoints.value
-    if (pts.length >= 2) {
-      fitBoundsPoints(pts, 14)
+  if (v.active_booking && selectedDualComparison.value) {
+    const dual = selectedDualComparison.value
+    const combined = [...dual.priorityDir.points, ...dual.secondaryDir.points]
+    if (combined.length >= 2) {
+      fitBoundsPoints(combined, 14)
       return
     }
   }
@@ -1929,18 +2175,23 @@ function fitSelectedVehicleRoute(): void {
 }
 
 function onCarMarkerClick(v: FleetVehicleMapItem): void {
-  if (selectedVehicleId.value === v.vehicle_id && pinnedPlateVehicleId.value === v.vehicle_id) {
+  const alreadySelected = selectedVehicleId.value === v.vehicle_id
+  if (alreadySelected && pinnedPlateVehicleId.value === v.vehicle_id) {
     pinnedPlateVehicleId.value = ''
-  } else {
-    pinnedPlateVehicleId.value = v.vehicle_id
+    return
   }
-  focusVehicle(v, false, true)
+  pinnedPlateVehicleId.value = v.vehicle_id
+  // Frame both route directions automatically when clicking a new vehicle on the map!
+  focusVehicle(v, !alreadySelected && Boolean(v.active_booking), true)
 }
 
 function focusVehicle(v: FleetVehicleMapItem, zoomToRoute: boolean, syncPaginationPage: boolean): void {
+  const changedVehicle = selectedVehicleId.value !== v.vehicle_id
   selectedVehicleId.value = v.vehicle_id
   pinnedPlateVehicleId.value = v.vehicle_id
-  useAltRoadOption.value = false
+  if (changedVehicle) {
+    selectedDirectionMode.value = 'priority'
+  }
   if (syncPaginationPage) {
     const idx = props.vehicles.findIndex(x => x.vehicle_id === v.vehicle_id)
     if (idx >= 0) {
@@ -2147,7 +2398,7 @@ onMounted(() => {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeyDown)
-    motionTimer = setInterval(tickLiveRoadMotion, 350)
+    motionTimer = setInterval(tickLiveRoadMotion, 1000)
   }
   fitAllVehicles()
   void hydrateAllActiveFleetRoadRoutes(props.vehicles)

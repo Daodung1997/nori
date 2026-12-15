@@ -45,6 +45,26 @@ export interface RouteHazardAnalysis {
   totalExtraDelayMin: number
 }
 
+export interface EvaluatedRoadDirection {
+  slot: 'primary' | 'alt'
+  isPriority: boolean
+  points: Array<[number, number]>
+  distanceKm: number
+  baseDurationMin: number
+  totalEtaMin: number
+  viaSummary: string
+  hazardAnalysis: RouteHazardAnalysis
+  labelAnchor: [number, number]
+  priorityReason_vi: string
+  priorityReason_ja: string
+  priorityReason_en: string
+}
+
+export interface DualRouteComparison {
+  priorityDir: EvaluatedRoadDirection
+  secondaryDir: EvaluatedRoadDirection
+}
+
 export const DEFAULT_ROAD_HAZARDS: RoadHazardZone[] = [
   {
     id: 'HZ-FLOOD-01',
@@ -202,7 +222,7 @@ export const DEFAULT_ROAD_HAZARDS: RoadHazardZone[] = [
 ]
 
 const CUSTOM_HAZARDS_STORAGE_KEY = 'nori_custom_road_hazards_v1'
-const ROUTE_SESSION_PREFIX = 'nori_road_geom_v2_'
+const ROUTE_SESSION_PREFIX = 'nori_road_geom_v3_'
 
 const memoryRouteCache = new Map<string, RealRoadRouteResult>()
 const inflightRoutePromises = new Map<string, Promise<RealRoadRouteResult>>()
@@ -310,67 +330,111 @@ function extractTopRoadNames(steps: OsrmStepItem[]): string[] {
     .map(([name]) => name)
 }
 
-async function tryFetchOsrmEndpoint(
+interface CandidateStreetRoute {
+  points: Array<[number, number]>
+  distanceKm: number
+  durationMin: number
+  roadNames: string[]
+  viaSummary: string
+  engine: 'OSRM' | 'FOSSGIS' | 'Valhalla'
+}
+
+function pointToPolylineMinKm(lat: number, lng: number, poly: Array<[number, number]>): number {
+  let best = Infinity
+  const step = Math.max(1, Math.floor(poly.length / 45))
+  for (let i = 0; i < poly.length; i += step) {
+    const d = haversineKm(lat, lng, poly[i]![0], poly[i]![1])
+    if (d < best) best = d
+  }
+  return best
+}
+
+function isDistinctRoadCorridor(a: Array<[number, number]>, b: Array<[number, number]>): boolean {
+  if (a.length < 3 || b.length < 3) return false
+  const samples = 9
+  let maxSepKm = 0
+  let sumSepKm = 0
+  let count = 0
+  for (let s = 1; s <= samples; s++) {
+    const idx = Math.min(b.length - 1, Math.max(0, Math.round((s / (samples + 1)) * (b.length - 1))))
+    const pt = b[idx]!
+    const d = pointToPolylineMinKm(pt[0], pt[1], a)
+    if (d > maxSepKm) maxSepKm = d
+    sumSepKm += d
+    count++
+  }
+  const avgSep = count > 0 ? sumSepKm / count : 0
+  return maxSepKm >= 0.35 || avgSep >= 0.18
+}
+
+function buildFallbackSecondaryCorridor(primary: Array<[number, number]>): {
+  points: Array<[number, number]>
+  distanceKm: number
+  durationMin: number
+  viaSummary: string
+} {
+  const start = primary[0]!
+  const end = primary[primary.length - 1]!
+  const dLat = end[0] - start[0]
+  const dLng = end[1] - start[1]
+  const chordLen = Math.max(0.015, Math.hypot(dLat, dLng))
+  const perpLat = (-dLng / chordLen) * Math.min(0.032, chordLen * 0.22)
+  const perpLng = (dLat / chordLen) * Math.min(0.032, chordLen * 0.22)
+
+  const q1: [number, number] = [start[0] + dLat * 0.28 + perpLat * 0.85, start[1] + dLng * 0.28 + perpLng * 0.85]
+  const mid: [number, number] = [start[0] + dLat * 0.54 + perpLat, start[1] + dLng * 0.54 + perpLng]
+  const q3: [number, number] = [start[0] + dLat * 0.8 + perpLat * 0.65, start[1] + dLng * 0.8 + perpLng * 0.65]
+  const pts: Array<[number, number]> = [start, q1, mid, q3, end]
+  let dist = 0
+  for (let i = 1; i < pts.length; i++) {
+    dist += haversineKm(pts[i - 1]![0], pts[i - 1]![1], pts[i]![0], pts[i]![1])
+  }
+  const km = Math.max(1.2, Number((dist * 1.15).toFixed(1)))
+  return {
+    points: pts,
+    distanceKm: km,
+    durationMin: Math.max(4, Math.round(km / 0.58)),
+    viaSummary: 'Tuyến vành đai / đường nhánh thay thế'
+  }
+}
+
+async function tryFetchOsrmCandidates(
   baseUrl: string,
   engineLabel: 'OSRM' | 'FOSSGIS',
-  key: string,
-  pLat: number,
-  pLng: number,
-  dLat: number,
-  dLng: number
-): Promise<RealRoadRouteResult | null> {
-  if (typeof fetch === 'undefined') return null
+  coordsPath: string
+): Promise<CandidateStreetRoute[]> {
+  if (typeof fetch === 'undefined') return []
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 5500)
+  const timer = setTimeout(() => ctrl.abort(), 5000)
   try {
-    const url = `${baseUrl}/route/v1/driving/${pLng.toFixed(5)},${pLat.toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}?overview=full&geometries=geojson&alternatives=true&steps=true`
+    const url = `${baseUrl}/route/v1/driving/${coordsPath}?overview=full&geometries=geojson&alternatives=3&steps=true`
     const resp = await fetch(url, { signal: ctrl.signal })
-    if (!resp.ok) return null
+    if (!resp.ok) return []
     const json = (await resp.json()) as OsrmResponsePayload
-    if (json.code !== 'Ok' || !json.routes?.length) return null
+    if (json.code !== 'Ok' || !json.routes?.length) return []
 
-    const primary = json.routes[0]!
-    const coords = primary.geometry?.coordinates || []
-    if (coords.length < 3) return null
-
-    const points: Array<[number, number]> = coords.map(([lng, lat]) => [lat, lng])
-    const steps = primary.legs?.[0]?.steps || []
-    const roadNames = extractTopRoadNames(steps)
-    const distanceKm = Math.max(0.5, Number(((primary.distance || 1000) / 1000).toFixed(1)))
-    const durationMin = Math.max(3, Math.round((primary.duration || 300) / 60))
-
-    let altPoints: Array<[number, number]> = []
-    let altDistanceKm = 0
-    let altDurationMin = 0
-    let altViaSummary = ''
-
-    if (json.routes.length > 1) {
-      const alt = json.routes[1]!
-      const altCoords = alt.geometry?.coordinates || []
-      if (altCoords.length >= 3) {
-        altPoints = altCoords.map(([lng, lat]) => [lat, lng])
-        altDistanceKm = Math.max(0.5, Number(((alt.distance || 1000) / 1000).toFixed(1)))
-        altDurationMin = Math.max(3, Math.round((alt.duration || 300) / 60))
-        const altNames = extractTopRoadNames(alt.legs?.[0]?.steps || [])
-        altViaSummary = altNames.slice(0, 3).join(' → ')
+    const out: CandidateStreetRoute[] = []
+    for (const r of json.routes) {
+      const coords = r.geometry?.coordinates || []
+      if (coords.length < 3) continue
+      const points: Array<[number, number]> = coords.map(([lng, lat]) => [lat, lng])
+      const allSteps: OsrmStepItem[] = []
+      for (const leg of r.legs || []) {
+        if (leg.steps) allSteps.push(...leg.steps)
       }
+      const roadNames = extractTopRoadNames(allSteps)
+      out.push({
+        points,
+        distanceKm: Math.max(0.5, Number(((r.distance || 1000) / 1000).toFixed(1))),
+        durationMin: Math.max(3, Math.round((r.duration || 300) / 60)),
+        roadNames,
+        viaSummary: roadNames.slice(0, 3).join(' → '),
+        engine: engineLabel
+      })
     }
-
-    return {
-      key,
-      points,
-      distanceKm,
-      durationMin,
-      roadNames,
-      viaSummary: roadNames.slice(0, 3).join(' → '),
-      altPoints,
-      altDistanceKm,
-      altDurationMin,
-      altViaSummary,
-      engine: engineLabel
-    }
+    return out
   } catch {
-    return null
+    return []
   } finally {
     clearTimeout(timer)
   }
@@ -399,16 +463,15 @@ interface ValhallaPayload {
   alternates?: Array<{ trip?: ValhallaTrip }>
 }
 
-async function tryFetchValhalla(
-  key: string,
+async function tryFetchValhallaCandidates(
   pLat: number,
   pLng: number,
   dLat: number,
   dLng: number
-): Promise<RealRoadRouteResult | null> {
-  if (typeof fetch === 'undefined') return null
+): Promise<CandidateStreetRoute[]> {
+  if (typeof fetch === 'undefined') return []
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 5500)
+  const timer = setTimeout(() => ctrl.abort(), 5000)
   try {
     const body = {
       locations: [
@@ -425,57 +488,43 @@ async function tryFetchValhalla(
       body: JSON.stringify(body),
       signal: ctrl.signal
     })
-    if (!resp.ok) return null
+    if (!resp.ok) return []
     const json = (await resp.json()) as ValhallaPayload
-    const leg = json.trip?.legs?.[0]
-    if (!leg?.shape) return null
-    const points = decodePolyline6(leg.shape)
-    if (points.length < 3) return null
-
-    const weights = new Map<string, number>()
-    for (const m of leg.maneuvers || []) {
-      const nm = m.street_names?.[0]?.trim()
-      if (nm && nm.length >= 3) {
-        weights.set(nm, (weights.get(nm) || 0) + (m.length || 0.2))
-      }
+    const trips: ValhallaTrip[] = []
+    if (json.trip) trips.push(json.trip)
+    for (const alt of json.alternates || []) {
+      if (alt.trip) trips.push(alt.trip)
     }
-    const roadNames = [...weights.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 4)
-      .map(([n]) => n)
 
-    let altPoints: Array<[number, number]> = []
-    let altDistanceKm = 0
-    let altDurationMin = 0
-    let altViaSummary = ''
-    const altTrip = json.alternates?.[0]?.trip
-    if (altTrip?.legs?.[0]?.shape) {
-      altPoints = decodePolyline6(altTrip.legs[0].shape)
-      altDistanceKm = Math.max(0.5, Number((altTrip.summary?.length || 1).toFixed(1)))
-      altDurationMin = Math.max(3, Math.round((altTrip.summary?.time || 300) / 60))
-      const aw = new Map<string, number>()
-      for (const m of altTrip.legs[0].maneuvers || []) {
+    const out: CandidateStreetRoute[] = []
+    for (const t of trips) {
+      const leg = t.legs?.[0]
+      if (!leg?.shape) continue
+      const points = decodePolyline6(leg.shape)
+      if (points.length < 3) continue
+      const weights = new Map<string, number>()
+      for (const m of leg.maneuvers || []) {
         const nm = m.street_names?.[0]?.trim()
-        if (nm) aw.set(nm, (aw.get(nm) || 0) + (m.length || 0.2))
+        if (nm && nm.length >= 3) {
+          weights.set(nm, (weights.get(nm) || 0) + (m.length || 0.2))
+        }
       }
-      altViaSummary = [...aw.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n).join(' → ')
+      const roadNames = [...weights.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([n]) => n)
+      out.push({
+        points,
+        distanceKm: Math.max(0.5, Number((t.summary?.length || 1).toFixed(1))),
+        durationMin: Math.max(3, Math.round((t.summary?.time || 300) / 60)),
+        roadNames,
+        viaSummary: roadNames.slice(0, 3).join(' → '),
+        engine: 'Valhalla'
+      })
     }
-
-    return {
-      key,
-      points,
-      distanceKm: Math.max(0.5, Number((json.trip?.summary?.length || 1).toFixed(1))),
-      durationMin: Math.max(3, Math.round((json.trip?.summary?.time || 300) / 60)),
-      roadNames,
-      viaSummary: roadNames.slice(0, 3).join(' → '),
-      altPoints,
-      altDistanceKm,
-      altDurationMin,
-      altViaSummary,
-      engine: 'Valhalla'
-    }
+    return out
   } catch {
-    return null
+    return []
   } finally {
     clearTimeout(timer)
   }
@@ -484,13 +533,13 @@ async function tryFetchValhalla(
 export function getCachedRoadRoute(pLat: number, pLng: number, dLat: number, dLng: number): RealRoadRouteResult | null {
   const key = routeCacheKey(pLat, pLng, dLat, dLng)
   const mem = memoryRouteCache.get(key)
-  if (mem) return mem
+  if (mem && mem.altPoints.length >= 3) return mem
   if (typeof window !== 'undefined') {
     try {
       const raw = window.sessionStorage.getItem(ROUTE_SESSION_PREFIX + key)
       if (raw) {
         const parsed = JSON.parse(raw) as RealRoadRouteResult
-        if (parsed && Array.isArray(parsed.points) && parsed.points.length >= 3) {
+        if (parsed && Array.isArray(parsed.points) && parsed.points.length >= 3 && Array.isArray(parsed.altPoints) && parsed.altPoints.length >= 3) {
           memoryRouteCache.set(key, parsed)
           return parsed
         }
@@ -517,21 +566,71 @@ export async function fetchRealRoadRoute(
   if (existing) return existing
 
   const promise = (async (): Promise<RealRoadRouteResult> => {
-    const res
-      = (await tryFetchOsrmEndpoint('https://router.project-osrm.org', 'OSRM', key, pLat, pLng, dLat, dLng))
-        || (await tryFetchOsrmEndpoint('https://routing.openstreetmap.de/routed-car', 'FOSSGIS', key, pLat, pLng, dLat, dLng))
-        || (await tryFetchValhalla(key, pLat, pLng, dLat, dLng))
+    const directPath = `${pLng.toFixed(5)},${pLat.toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
 
-    if (res) {
-      memoryRouteCache.set(key, res)
+    // Query OSRM + Valhalla in parallel so we gather rich primary + distinct alternate street corridors!
+    const [osrmList, valhallaList] = await Promise.all([
+      tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', directPath),
+      tryFetchValhallaCandidates(pLat, pLng, dLat, dLng)
+    ])
+
+    let candidates: CandidateStreetRoute[] = [...osrmList, ...valhallaList]
+    if (!candidates.length) {
+      candidates = await tryFetchOsrmCandidates('https://routing.openstreetmap.de/routed-car', 'FOSSGIS', directPath)
+    }
+
+    if (candidates.length > 0) {
+      const primary = candidates[0]!
+      let distinctAlt = candidates.slice(1).find(c => isDistinctRoadCorridor(primary.points, c.points)) || null
+
+      // If direct engines only yielded 1 corridor, probe 2 perpendicular road-corridor waypoints via OSRM
+      if (!distinctAlt) {
+        const dLatSpan = dLat - pLat
+        const dLngSpan = dLng - pLng
+        const chord = Math.max(0.015, Math.hypot(dLatSpan, dLngSpan))
+        const offsetDeg = Math.min(0.036, Math.max(0.011, chord * 0.21))
+        const midPt = primary.points[Math.floor(primary.points.length / 2)] || [(pLat + dLat) / 2, (pLng + dLng) / 2]
+        const perpLat = (-dLngSpan / chord) * offsetDeg
+        const perpLng = (dLatSpan / chord) * offsetDeg
+
+        const wpA = `${pLng.toFixed(5)},${pLat.toFixed(5)};${(midPt[1] + perpLng).toFixed(5)},${(midPt[0] + perpLat).toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
+        const wpB = `${pLng.toFixed(5)},${pLat.toFixed(5)};${(midPt[1] - perpLng).toFixed(5)},${(midPt[0] - perpLat).toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
+        const [detourA, detourB] = await Promise.all([
+          tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', wpA),
+          tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', wpB)
+        ])
+        const detourPool = [...detourA, ...detourB]
+          .filter(c => isDistinctRoadCorridor(primary.points, c.points) && c.distanceKm <= primary.distanceKm * 1.9)
+          .sort((a, b) => a.durationMin - b.durationMin)
+        if (detourPool.length > 0) {
+          distinctAlt = detourPool[0]!
+        }
+      }
+
+      const synthAlt = distinctAlt || buildFallbackSecondaryCorridor(primary.points)
+      const built: RealRoadRouteResult = {
+        key,
+        points: primary.points,
+        distanceKm: primary.distanceKm,
+        durationMin: primary.durationMin,
+        roadNames: primary.roadNames,
+        viaSummary: primary.viaSummary,
+        altPoints: synthAlt.points,
+        altDistanceKm: synthAlt.distanceKm,
+        altDurationMin: synthAlt.durationMin,
+        altViaSummary: synthAlt.viaSummary,
+        engine: primary.engine
+      }
+
+      memoryRouteCache.set(key, built)
       if (typeof window !== 'undefined') {
         try {
-          window.sessionStorage.setItem(ROUTE_SESSION_PREFIX + key, JSON.stringify(res))
+          window.sessionStorage.setItem(ROUTE_SESSION_PREFIX + key, JSON.stringify(built))
         } catch {
           // ignore quota error
         }
       }
-      return res
+      return built
     }
 
     const pts: Array<[number, number]> = fallbackCorridor && fallbackCorridor.length >= 2
@@ -541,17 +640,19 @@ export async function fetchRealRoadRoute(
     for (let i = 1; i < pts.length; i++) {
       dist += haversineKm(pts[i - 1]![0], pts[i - 1]![1], pts[i]![0], pts[i]![1])
     }
+    const baseKm = Math.max(1, Number((dist * 1.22).toFixed(1)))
+    const synthAlt = buildFallbackSecondaryCorridor(pts)
     return {
       key,
       points: pts,
-      distanceKm: Math.max(1, Number((dist * 1.22).toFixed(1))),
-      durationMin: Math.max(5, Math.round((dist * 1.22) / 0.65)),
+      distanceKm: baseKm,
+      durationMin: Math.max(5, Math.round(baseKm / 0.65)),
       roadNames: [],
       viaSummary: '',
-      altPoints: [],
-      altDistanceKm: 0,
-      altDurationMin: 0,
-      altViaSummary: '',
+      altPoints: synthAlt.points,
+      altDistanceKm: synthAlt.distanceKm,
+      altDurationMin: synthAlt.durationMin,
+      altViaSummary: synthAlt.viaSummary,
       engine: 'Fallback'
     }
   })()
@@ -770,4 +871,180 @@ export function analyzeRouteHazards(
   const matchedHazards = [...matchedMap.values()]
   const totalExtraDelayMin = matchedHazards.reduce((acc, h) => acc + h.delayMin, 0)
   return { matchedHazards, segments, totalExtraDelayMin }
+}
+
+function findWellSeparatedRouteAnchors(
+  ptsA: Array<[number, number]>,
+  ptsB: Array<[number, number]>
+): { anchorA: [number, number], anchorB: [number, number] } {
+  const fallbackA = interpolateAlongRoadPolyline(ptsA, 0.44)
+  const fallbackB = interpolateAlongRoadPolyline(ptsB, 0.56)
+  if (ptsA.length < 3 || ptsB.length < 3) {
+    return {
+      anchorA: [fallbackA.lat, fallbackA.lng],
+      anchorB: [fallbackB.lat, fallbackB.lng]
+    }
+  }
+
+  let bestSep = -1
+  let bestB: [number, number] = [fallbackB.lat, fallbackB.lng]
+  for (const frac of [0.28, 0.36, 0.45, 0.54, 0.63, 0.72]) {
+    const posB = interpolateAlongRoadPolyline(ptsB, frac)
+    const sep = pointToPolylineMinKm(posB.lat, posB.lng, ptsA)
+    if (sep > bestSep) {
+      bestSep = sep
+      bestB = [posB.lat, posB.lng]
+    }
+  }
+
+  let bestASep = -1
+  let bestA: [number, number] = [fallbackA.lat, fallbackA.lng]
+  for (const frac of [0.3, 0.4, 0.5, 0.6, 0.7]) {
+    const posA = interpolateAlongRoadPolyline(ptsA, frac)
+    const dToBAnchor = haversineKm(posA.lat, posA.lng, bestB[0], bestB[1])
+    if (dToBAnchor > bestASep) {
+      bestASep = dToBAnchor
+      bestA = [posA.lat, posA.lng]
+    }
+  }
+
+  return { anchorA: bestA, anchorB: bestB }
+}
+
+/**
+ * Evaluates BOTH street corridors against live Traffic Congestion & Flooding zones
+ * to designate the optimal recommended direction (`⭐ Hướng đi ưu tiên`) vs alternative (`🔀 Hướng đi 2`).
+ */
+export function evaluateDualRouteOptions(
+  route: RealRoadRouteResult,
+  hazards: RoadHazardZone[],
+  considerHazards = true
+): DualRouteComparison {
+  const activeHazards = considerHazards ? hazards : []
+  const altPts = route.altPoints.length >= 3 ? route.altPoints : buildFallbackSecondaryCorridor(route.points).points
+  const altKm = route.altDistanceKm > 0 ? route.altDistanceKm : Number((route.distanceKm * 1.14).toFixed(1))
+  const altMin = route.altDurationMin > 0 ? route.altDurationMin : Math.round(route.durationMin * 1.15)
+
+  const hz1 = analyzeRouteHazards(route.points, activeHazards)
+  const hz2 = analyzeRouteHazards(altPts, activeHazards)
+
+  const eta1 = route.durationMin + hz1.totalExtraDelayMin
+  const eta2 = altMin + hz2.totalExtraDelayMin
+
+  const floods1 = hz1.matchedHazards.filter(h => h.kind === 'flood').length
+  const floods2 = hz2.matchedHazards.filter(h => h.kind === 'flood').length
+
+  const score1 = eta1 + floods1 * 9 + route.distanceKm * 0.15
+  const score2 = eta2 + floods2 * 9 + altKm * 0.15
+  const primaryWins = score1 <= score2
+
+  const { anchorA, anchorB } = findWellSeparatedRouteAnchors(route.points, altPts)
+
+  let reasonVi = 'Thời gian di chuyển nhanh & quãng đường tối ưu nhất'
+  let reasonJa = '所要時間・走行距離ともに最適ルート'
+  let reasonEn = 'Fastest travel time & most direct road corridor'
+
+  if (primaryWins) {
+    if (floods2 > floods1) {
+      reasonVi = `Tối ưu hơn ~${Math.max(2, eta2 - eta1)} phút & tránh điểm ngập trên tuyến phụ`
+      reasonJa = `冠水区間を回避し約${Math.max(2, eta2 - eta1)}分短縮`
+      reasonEn = `Saves ~${Math.max(2, eta2 - eta1)} min & avoids flood zone`
+    } else if (eta2 - eta1 >= 3) {
+      reasonVi = `Nhanh hơn ${eta2 - eta1} phút so với hướng dự phòng`
+      reasonJa = `代替ルートより${eta2 - eta1}分早い最適経路`
+      reasonEn = `${eta2 - eta1} min faster than alternative corridor`
+    }
+  } else {
+    if (floods1 > floods2) {
+      reasonVi = `Khuyến nghị đi hướng này để tránh ${floods1} điểm ngập nước trên tuyến chính`
+      reasonJa = `本線上の冠水ポイント（${floods1}箇所）を安全に迂回`
+      reasonEn = `Recommended to bypass ${floods1} flood zone(s) on primary road`
+    } else {
+      reasonVi = `Tránh ùn tắc tuyến chính · Tiết kiệm ~${Math.max(2, eta1 - eta2)} phút`
+      reasonJa = `本線の渋滞を回避し約${Math.max(2, eta1 - eta2)}分短縮`
+      reasonEn = `Bypasses traffic jam · Saves ~${Math.max(2, eta1 - eta2)} min`
+    }
+  }
+
+  const dir1: EvaluatedRoadDirection = {
+    slot: 'primary',
+    isPriority: primaryWins,
+    points: route.points,
+    distanceKm: route.distanceKm,
+    baseDurationMin: route.durationMin,
+    totalEtaMin: eta1,
+    viaSummary: route.viaSummary || 'Trục chính đô thị / cao tốc',
+    hazardAnalysis: hz1,
+    labelAnchor: anchorA,
+    priorityReason_vi: primaryWins ? reasonVi : '',
+    priorityReason_ja: primaryWins ? reasonJa : '',
+    priorityReason_en: primaryWins ? reasonEn : ''
+  }
+
+  const dir2: EvaluatedRoadDirection = {
+    slot: 'alt',
+    isPriority: !primaryWins,
+    points: altPts,
+    distanceKm: altKm,
+    baseDurationMin: altMin,
+    totalEtaMin: eta2,
+    viaSummary: route.altViaSummary || 'Tuyến thay thế / đường tránh',
+    hazardAnalysis: hz2,
+    labelAnchor: anchorB,
+    priorityReason_vi: !primaryWins ? reasonVi : '',
+    priorityReason_ja: !primaryWins ? reasonJa : '',
+    priorityReason_en: !primaryWins ? reasonEn : ''
+  }
+
+  return primaryWins
+    ? { priorityDir: dir1, secondaryDir: dir2 }
+    : { priorityDir: dir2, secondaryDir: dir1 }
+}
+
+/**
+ * Snaps a raw hardware/mobile GPS coordinate onto the nearest road polyline vertex
+ * and computes its forward road bearing & trip progress ratio [0..1].
+ */
+export function snapRawGpsToRoad(
+  rawLat: number,
+  rawLng: number,
+  roadPoints: Array<[number, number]>
+): { lat: number, lng: number, splitIndex: number, bearingDeg: number, progressRatio: number } {
+  if (roadPoints.length < 2) {
+    return { lat: rawLat, lng: rawLng, splitIndex: 0, bearingDeg: 0, progressRatio: 0 }
+  }
+  let bestIdx = 0
+  let bestDist = Infinity
+  const cumDist: number[] = [0]
+  let total = 0
+  for (let i = 0; i < roadPoints.length; i++) {
+    if (i > 0) {
+      total += haversineKm(roadPoints[i - 1]![0], roadPoints[i - 1]![1], roadPoints[i]![0], roadPoints[i]![1])
+      cumDist.push(total)
+    }
+    const d = haversineKm(rawLat, rawLng, roadPoints[i]![0], roadPoints[i]![1])
+    if (d < bestDist) {
+      bestDist = d
+      bestIdx = i
+    }
+  }
+  const ratio = total > 0.001 ? (cumDist[bestIdx] || 0) / total : 0
+  const snapped = interpolateAlongRoadPolyline(roadPoints, ratio)
+  // If reported hardware GPS is > 0.6 km away from route (e.g. driver took an unmapped detour), keep true raw lat/lng
+  if (bestDist > 0.6) {
+    return {
+      lat: rawLat,
+      lng: rawLng,
+      splitIndex: bestIdx,
+      bearingDeg: snapped.bearingDeg,
+      progressRatio: ratio
+    }
+  }
+  return {
+    lat: snapped.lat,
+    lng: snapped.lng,
+    splitIndex: snapped.splitIndex,
+    bearingDeg: snapped.bearingDeg,
+    progressRatio: ratio
+  }
 }

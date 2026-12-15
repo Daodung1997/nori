@@ -554,8 +554,17 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')[0]!.attributes('src')).toContain('World_Imagery')
 
     const inspectorText = wrapper.find('[data-testid="card_selected_vehicle_inspector"]').text()
-    expect(inspectorText).toContain('Đường Võ Chí Công')
-    expect(inspectorText).toContain('Ngập 20–25cm')
+    expect(inspectorText).toContain('2 hướng đi khả dụng')
+    expect(inspectorText).toContain('Hướng đi ưu tiên')
+    expect(inspectorText).toContain('Hướng đi 2')
+
+    // Verify both on-map route direction badges (⭐ Priority & 🔀 Option 2) render & switch cleanly
+    expect(wrapper.find('[data-testid="tag_route_priority"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tag_route_secondary"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_select_priority_dir"]').trigger('click')
+    await wrapper.find('[data-testid="btn_select_secondary_dir"]').trigger('click')
+    expect(wrapper.find('[data-testid="card_selected_vehicle_inspector"]').text()).toContain('Đường Võ Chí Công')
+    expect(wrapper.find('[data-testid="card_selected_vehicle_inspector"]').text()).toContain('Ngập 20–25cm')
 
     // Clicking a minimalist hazard micro-icon opens the compact advisory popover, and unchecking hazards hides all pins
     const floodPin = wrapper.find('[data-testid="pin_hazard_HZ-FLOOD-01"]')
