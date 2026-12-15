@@ -518,11 +518,13 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
               ),
             ),
 
-          // 3. Interactive Slippy Street Map + OSRM Polyline Canvas
-          SizedBox(
-            height: 232,
-            width: double.infinity,
-            child: LayoutBuilder(
+          // 3. Interactive Slippy Street Map + OSRM/Valhalla Dual-Polyline Canvas (strictly clipped)
+          ClipRect(
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              height: 232,
+              width: double.infinity,
+              child: LayoutBuilder(
               builder: (context, constraints) {
                 final vw = constraints.maxWidth;
                 final vh = constraints.maxHeight;
@@ -875,10 +877,11 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
               },
             ),
           ),
-        ],
-      ),
-    );
-  }
+        ),
+      ],
+    ),
+  );
+}
 
   Widget _buildClampedMarker({
     required Offset pos,
@@ -1033,6 +1036,9 @@ class _RealRoutePolylinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
     // 0. Alternative selectable route option (white halo + dashed slate-indigo corridor)
     if (alternateOffsets.length >= 2) {
       final altPath = _buildPath(alternateOffsets);
@@ -1093,6 +1099,8 @@ class _RealRoutePolylinePainter extends CustomPainter {
       );
       _drawDirectionChevrons(canvas, activeOffsets);
     }
+
+    canvas.restore();
   }
 
   Path _buildPath(List<Offset> pts) {

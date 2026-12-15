@@ -522,11 +522,13 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
               ),
             ),
 
-          // 3. Interactive Street Map + Real OSRM Road Polyline
-          SizedBox(
-            height: widget.mapHeight,
-            width: double.infinity,
-            child: LayoutBuilder(
+          // 3. Interactive Street Map + Real Dual-Option Road Polyline (strictly clipped)
+          ClipRect(
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              height: widget.mapHeight,
+              width: double.infinity,
+              child: LayoutBuilder(
               builder: (context, constraints) {
                 final vw = constraints.maxWidth;
                 final vh = constraints.maxHeight;
@@ -852,6 +854,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
               },
             ),
           ),
+          ),
 
           if (widget.showDirectionsButton)
             Padding(
@@ -1037,6 +1040,9 @@ class _DriverRoutePolylinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
     if (alternateOffsets.length >= 2) {
       final altPath = _buildPath(alternateOffsets);
       canvas.drawPath(
@@ -1106,6 +1112,8 @@ class _DriverRoutePolylinePainter extends CustomPainter {
       );
       _drawChevrons(canvas, activeOffsets);
     }
+
+    canvas.restore();
   }
 
   Path _buildPath(List<Offset> pts) {

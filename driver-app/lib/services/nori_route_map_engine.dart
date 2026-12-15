@@ -624,19 +624,38 @@ class NoriRouteMapEngine {
     return points;
   }
 
+  static double _pointToSegmentKm(
+    LatLngPoint p,
+    LatLngPoint a,
+    LatLngPoint b,
+  ) {
+    final cosLat = math.cos(p.lat * math.pi / 180.0);
+    const ky = 110.574;
+    final kx = 111.320 * cosLat;
+
+    final px = (p.lng - a.lng) * kx;
+    final py = (p.lat - a.lat) * ky;
+    final vx = (b.lng - a.lng) * kx;
+    final vy = (b.lat - a.lat) * ky;
+
+    final lenSq = vx * vx + vy * vy;
+    final t = lenSq > 1e-10 ? ((px * vx + py * vy) / lenSq).clamp(0.0, 1.0) : 0.0;
+    final dx = px - t * vx;
+    final dy = py - t * vy;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
   static double _minDistanceToPolylineKm(
     LatLngPoint target,
     List<LatLngPoint> poly,
   ) {
     if (poly.isEmpty) return 999.0;
+    if (poly.length == 1) return target.distanceKmTo(poly.first);
     var best = double.infinity;
-    final step = math.max(1, poly.length ~/ 40);
-    for (var i = 0; i < poly.length; i += step) {
-      final d = target.distanceKmTo(poly[i]);
+    for (var i = 0; i < poly.length - 1; i++) {
+      final d = _pointToSegmentKm(target, poly[i], poly[i + 1]);
       if (d < best) best = d;
     }
-    final dLast = target.distanceKmTo(poly.last);
-    if (dLast < best) best = dLast;
     return best;
   }
 
@@ -647,13 +666,18 @@ class NoriRouteMapEngine {
     if (candidate.points.length < 2 || reference.points.length < 2) {
       return false;
     }
+    if (candidate.viaSummary.isNotEmpty &&
+        candidate.viaSummary == reference.viaSummary &&
+        (candidate.distanceKm - reference.distanceKm).abs() < 0.35) {
+      return false;
+    }
     var maxSepKm = 0.0;
-    for (final frac in const [0.25, 0.45, 0.65, 0.80]) {
+    for (final frac in const [0.20, 0.35, 0.50, 0.65, 0.80]) {
       final pt = sampleAlongPolyline(candidate.points, frac).position;
       final sep = _minDistanceToPolylineKm(pt, reference.points);
       if (sep > maxSepKm) maxSepKm = sep;
     }
-    return maxSepKm >= 0.35;
+    return maxSepKm >= 0.45;
   }
 
   static String _extractOsrmRoadSummary(Map<String, dynamic> routeJson) {

@@ -513,8 +513,20 @@ class _TodayDriverCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isStandby =
+        booking.id == 'BK-STANDBY' || (driver == null && vehicle == null);
     Widget statusBadge;
-    if (needSub) {
+    if (isStandby) {
+      statusBadge = NoriBadge(
+        label: bi(
+          lang,
+          'Chưa có chuyến gán hôm nay',
+          '本日の配車予定なし',
+          'No Assigned Trip Today',
+        ),
+        tone: NoriBadgeTone.neutral,
+      );
+    } else if (needSub) {
       final lbl = activeLeave != null
           ? '${bi(lang, 'Đang nghỉ phép', '休暇中', 'On Leave')} (${NoriTheme.shortDate(activeLeave!.from)}→${NoriTheme.shortDate(activeLeave!.to)})'
           : bi(lang, 'Xe đang bảo dưỡng', '整備中', 'Under Maint.');
@@ -541,6 +553,23 @@ class _TodayDriverCard extends StatelessWidget {
       );
     }
 
+    final driverTitle = driver?.name ??
+        bi(
+          lang,
+          'Tổng đài Điều phối NORI',
+          'NORI配車デスク',
+          'NORI Dispatch Desk',
+        );
+    final vehicleLine = vehicle != null
+        ? '${vehicle!.plate} · ${vehicle!.model} (${vehicle!.colorFor(lang)})'
+        : bi(
+            lang,
+            'Xe & tài xế sẽ hiển thị sau khi đặt lịch chuyến',
+            '配車予約後に担当車両・運転手が表示されます',
+            'Vehicle & driver appear once a trip is booked',
+          );
+    final phoneText = driver?.phone ?? '1900-6868';
+
     return NoriCard(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -566,20 +595,21 @@ class _TodayDriverCard extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      driver?.name ?? '—',
+                      driverTitle,
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    Text(
-                      '★${driver?.rating ?? '4.9'}',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: NoriTheme.warning,
+                    if (!isStandby)
+                      Text(
+                        '★${driver?.rating ?? '4.9'}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: NoriTheme.warning,
+                        ),
                       ),
-                    ),
                     if (driver != null)
                       NoriBadge(
                         label:
@@ -606,7 +636,7 @@ class _TodayDriverCard extends StatelessWidget {
                 ],
                 const SizedBox(height: 5),
                 Text(
-                  '${vehicle?.plate ?? '—'} · ${vehicle?.model ?? ''} (${vehicle?.colorFor(lang) ?? ''})',
+                  vehicleLine,
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -626,7 +656,7 @@ class _TodayDriverCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        '📞 ${driver?.phone ?? '—'}',
+                        '📞 $phoneText',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
