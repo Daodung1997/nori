@@ -565,15 +565,64 @@ export async function fetchRealRoadRoute(
 }
 
 /**
- * Interpolates a vehicle's exact position ON the real road polyline by cumulative road distance,
- * so moving vehicles sit strictly on streets/highways rather than off-road straight lines.
+ * Computes exact forward compass azimuth in degrees [0, 360), where 0° = North (up), 90° = East (right), 180° = South (down), 270° = West (left).
+ */
+export function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = Math.PI / 180
+  const phi1 = lat1 * toRad
+  const phi2 = lat2 * toRad
+  const dLambda = (lng2 - lng1) * toRad
+  const y = Math.sin(dLambda) * Math.cos(phi2)
+  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda)
+  if (Math.abs(x) < 1e-11 && Math.abs(y) < 1e-11) return 0
+  const theta = Math.atan2(y, x)
+  return ((theta * 180) / Math.PI + 360) % 360
+}
+
+/**
+ * Unwraps target bearing relative to previous continuous CSS rotation angle so cars turn via the shortest arc.
+ */
+export function shortestRotationTarget(prevContinuousDeg: number, nextBearingDeg: number): number {
+  const curMod = ((prevContinuousDeg % 360) + 360) % 360
+  let delta = ((nextBearingDeg - curMod + 540) % 360) - 180
+  if (Math.abs(delta) < 0.2) delta = 0
+  return prevContinuousDeg + delta
+}
+
+/**
+ * Natural deterministic parking angle for depot/idle cars without an active route.
+ */
+export function parkedVehicleHeadingDeg(vehicleId: string): number {
+  let h = 17
+  for (let i = 0; i < vehicleId.length; i++) {
+    h = (h * 37 + vehicleId.charCodeAt(i)) % 360
+  }
+  const slots = [-35, -15, 0, 18, 42, 88, 125, 165, -145, -90]
+  return slots[h % slots.length] || 0
+}
+
+export function compassHeadingLabel(deg: number): { arrow: string, vi: string, ja: string, en: string } {
+  const norm = ((Math.round(deg) % 360) + 360) % 360
+  if (norm >= 337.5 || norm < 22.5) return { arrow: '↑', vi: 'Hướng Bắc', ja: '北向き', en: 'North' }
+  if (norm < 67.5) return { arrow: '↗', vi: 'Đông Bắc', ja: '北東向き', en: 'NE' }
+  if (norm < 112.5) return { arrow: '→', vi: 'Hướng Đông', ja: '東向き', en: 'East' }
+  if (norm < 157.5) return { arrow: '↘', vi: 'Đông Nam', ja: '南東向き', en: 'SE' }
+  if (norm < 202.5) return { arrow: '↓', vi: 'Hướng Nam', ja: '南向き', en: 'South' }
+  if (norm < 247.5) return { arrow: '↙', vi: 'Tây Nam', ja: '南西向き', en: 'SW' }
+  if (norm < 292.5) return { arrow: '←', vi: 'Hướng Tây', ja: '西向き', en: 'West' }
+  return { arrow: '↖', vi: 'Tây Bắc', ja: '北西向き', en: 'NW' }
+}
+
+/**
+ * Interpolates a vehicle's exact position AND forward road bearing ON the real road polyline
+ * by cumulative road distance, with smooth ~50m forward lookahead along street curves.
  */
 export function interpolateAlongRoadPolyline(
   points: Array<[number, number]>,
   ratio: number
-): { lat: number, lng: number, splitIndex: number } {
-  if (!points.length) return { lat: 21.0338, lng: 105.814, splitIndex: 0 }
-  if (points.length === 1) return { lat: points[0]![0], lng: points[0]![1], splitIndex: 0 }
+): { lat: number, lng: number, splitIndex: number, bearingDeg: number } {
+  if (!points.length) return { lat: 21.0338, lng: 105.814, splitIndex: 0, bearingDeg: 0 }
+  if (points.length === 1) return { lat: points[0]![0], lng: points[0]![1], splitIndex: 0, bearingDeg: 0 }
 
   const clamped = Math.max(0, Math.min(1, ratio))
   const cumDist: number[] = [0]
@@ -583,10 +632,14 @@ export function interpolateAlongRoadPolyline(
     cumDist.push(total)
   }
   if (total <= 0.0001) {
-    return { lat: points[0]![0], lng: points[0]![1], splitIndex: 0 }
+    return { lat: points[0]![0], lng: points[0]![1], splitIndex: 0, bearingDeg: 0 }
   }
 
   const target = total * clamped
+  let lat = points[points.length - 1]![0]
+  let lng = points[points.length - 1]![1]
+  let splitIndex = points.length - 2
+
   for (let i = 1; i < cumDist.length; i++) {
     const d0 = cumDist[i - 1]!
     const d1 = cumDist[i]!
@@ -595,15 +648,39 @@ export function interpolateAlongRoadPolyline(
       const frac = Math.max(0, Math.min(1, (target - d0) / segLen))
       const a = points[i - 1]!
       const b = points[i]!
-      return {
-        lat: a[0] + (b[0] - a[0]) * frac,
-        lng: a[1] + (b[1] - a[1]) * frac,
-        splitIndex: i - 1
-      }
+      lat = a[0] + (b[0] - a[0]) * frac
+      lng = a[1] + (b[1] - a[1]) * frac
+      splitIndex = i - 1
+      break
     }
   }
-  const last = points[points.length - 1]!
-  return { lat: last[0], lng: last[1], splitIndex: points.length - 1 }
+
+  // Smooth ~55m road lookahead (or lookbehind at very end of trip) for rock-steady car heading
+  const lookAheadDist = Math.min(total, target + 0.055)
+  let aheadLat = points[points.length - 1]![0]
+  let aheadLng = points[points.length - 1]![1]
+  if (total - target > 0.008) {
+    for (let i = 1; i < cumDist.length; i++) {
+      const d0 = cumDist[i - 1]!
+      const d1 = cumDist[i]!
+      if (lookAheadDist <= d1 || i === cumDist.length - 1) {
+        const segLen = Math.max(0.00001, d1 - d0)
+        const frac = Math.max(0, Math.min(1, (lookAheadDist - d0) / segLen))
+        const a = points[i - 1]!
+        const b = points[i]!
+        aheadLat = a[0] + (b[0] - a[0]) * frac
+        aheadLng = a[1] + (b[1] - a[1]) * frac
+        break
+      }
+    }
+    const bearingDeg = computeBearingDeg(lat, lng, aheadLat, aheadLng)
+    return { lat, lng, splitIndex, bearingDeg }
+  } else {
+    const prevPt = points[Math.max(0, points.length - 2)]!
+    const lastPt = points[points.length - 1]!
+    const bearingDeg = computeBearingDeg(prevPt[0], prevPt[1], lastPt[0], lastPt[1])
+    return { lat, lng, splitIndex, bearingDeg }
+  }
 }
 
 /**

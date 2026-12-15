@@ -17,7 +17,7 @@
       />
     </Teleport>
 
-    <!-- 1. Top Filter Chips + Clean Show/Hide Toggles -->
+    <!-- 1. Top Filter Chips + Clean Show/Hide & Live Motion Toggles -->
     <div :class="['flex flex-wrap items-center gap-1.5 pb-3 border-b border-[var(--nr-border)]', isFullscreen ? 'px-4 pt-3 bg-slate-50 shrink-0' : '']">
       <button
         v-for="chip in filterChips"
@@ -34,6 +34,20 @@
       </button>
 
       <div class="ml-auto flex flex-wrap items-center gap-1.5">
+        <!-- Live Vehicle Movement Toggle (Ride-Hailing Smooth Motion) -->
+        <label
+          class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold cursor-pointer select-none px-2.5 py-1 rounded-lg border transition"
+          :class="liveMotionEnabled ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-50 text-slate-600 border-slate-200'"
+        >
+          <input
+            v-model="liveMotionEnabled"
+            type="checkbox"
+            class="accent-emerald-600"
+            data-testid="chk_toggle_live_motion"
+          >
+          <span>{{ bi('Xe di chuyển', 'リアルタイム移動', 'Live motion') }}</span>
+        </label>
+
         <!-- Toggle 1: Show/Hide Selected Vehicle Route -->
         <label
           class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold cursor-pointer select-none px-2.5 py-1 rounded-lg border transition"
@@ -61,10 +75,10 @@
             data-testid="chk_toggle_all_routes"
             @change="onToggleAllMovingRoutes"
           >
-          <span>{{ bi('Mọi xe đang chạy', '全運行中ルート', 'All moving') }}</span>
+          <span>{{ bi('Mọi tuyến chạy', '全運行ルート', 'All moving') }}</span>
         </label>
 
-        <!-- Toggle 3: Show/Hide Minimalist Traffic & Flood Pins -->
+        <!-- Toggle 3: Show/Hide Minimalist Traffic & Flood Circles -->
         <label
           class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold cursor-pointer select-none px-2.5 py-1 rounded-lg border transition"
           :class="showTrafficHazards ? 'bg-red-50 text-red-800 border-red-200' : 'bg-slate-50 text-slate-600 border-slate-200'"
@@ -81,7 +95,7 @@
 
         <button
           type="button"
-          class="btn btn-sm !min-w-[138px]"
+          class="btn btn-sm !min-w-[132px]"
           :class="addingHazardPinMode ? 'btn-warn' : ''"
           data-testid="btn_add_hazard_mode"
           @click="toggleAddHazardMode"
@@ -89,15 +103,15 @@
           <AlertTriangle class="w-3.5 h-3.5 shrink-0" />
           <span>
             {{ addingHazardPinMode
-              ? bi('Chạm Map để ghim...', 'マップをクリック...', 'Click map...')
-              : bi('＋ Báo tắc / ngập', '＋ 渋滞・冠水登録', '＋ Pin Alert') }}
+              ? bi('Chạm Map ghim...', 'マップ選択...', 'Click map...')
+              : bi('＋ Báo tắc / ngập', '＋ 渋滞・冠水', '＋ Pin Alert') }}
           </span>
         </button>
 
         <button
           v-if="overdueCount > 0"
           type="button"
-          class="btn btn-sm btn-warn !min-w-[148px]"
+          class="btn btn-sm btn-warn !min-w-[142px]"
           data-testid="btn_open_eod_from_map"
           @click="emit('openOverdueModal')"
         >
@@ -107,7 +121,7 @@
 
         <button
           type="button"
-          class="btn btn-sm !min-w-[98px]"
+          class="btn btn-sm !min-w-[94px]"
           data-testid="btn_refresh_fleet_map"
           :disabled="loading"
           @click="emit('refresh')"
@@ -121,7 +135,7 @@
 
         <button
           type="button"
-          class="btn btn-sm btn-primary !min-w-[118px]"
+          class="btn btn-sm btn-primary !min-w-[115px]"
           data-testid="btn_toggle_fleet_fullscreen"
           @click="toggleFullscreen"
         >
@@ -146,7 +160,7 @@
       <div
         :class="[
           'flex flex-col border border-slate-200 rounded-xl bg-white overflow-hidden shadow-xs order-1',
-          isFullscreen ? 'h-full min-h-0' : 'h-[700px]'
+          isFullscreen ? 'h-full min-h-0' : 'h-[710px]'
         ]"
         data-testid="panel_left_vehicle_selector"
       >
@@ -154,8 +168,7 @@
         <div class="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
           <div class="min-w-0">
             <div class="text-[12px] font-extrabold tracking-wide flex items-center gap-1.5">
-              <Car class="w-4 h-4 text-blue-300 shrink-0" />
-              <span>{{ bi('DANH SÁCH CHỌN XE', '車両リスト', 'FLEET VEHICLES') }}</span>
+              <span>🚘 {{ bi('DANH SÁCH CHỌN XE', '車両リスト', 'FLEET VEHICLES') }}</span>
               <span class="px-1.5 py-0.2 rounded-full bg-white/15 text-[11px]">{{ vehicles.length }}</span>
             </div>
             <div class="text-[10.5px] text-slate-300 truncate">
@@ -177,7 +190,7 @@
           </select>
         </div>
 
-        <!-- Spacious Vertical-Scrolling Vehicle List (Takes 100% of Left Column Height!) -->
+        <!-- Spacious Vertical-Scrolling Vehicle List -->
         <div class="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 bg-white">
           <div v-if="!pagedVehicles.length" class="p-8 text-center space-y-2">
             <div class="text-[13px] font-bold text-slate-500">
@@ -197,21 +210,25 @@
             v-for="v in pagedVehicles"
             :key="v.vehicle_id"
             type="button"
-            class="w-full text-left px-3.5 py-2.5 hover:bg-slate-50/90 transition flex items-start justify-between gap-2 cursor-pointer"
+            class="w-full text-left px-3.5 py-2.5 hover:bg-slate-50/90 transition flex items-center justify-between gap-2.5 cursor-pointer"
             :class="selectedVehicleId === v.vehicle_id ? 'bg-blue-50/90 border-l-4 border-l-[#2563EB]' : 'border-l-4 border-l-transparent'"
             :data-testid="`roster_veh_${v.vehicle_id}`"
             @mouseenter="hoveredVehicleId = v.vehicle_id"
             @mouseleave="hoveredVehicleId = ''"
             @click="focusVehicle(v, true, false)"
           >
+            <!-- Mini Top-Down Car Thumbnail in Roster -->
+            <div class="w-7 h-9 flex items-center justify-center shrink-0">
+              <NoriTopDownCarSvg
+                :state="v.fleet_state"
+                :moving="v.speed_kmh > 0"
+                :width="20"
+                :height="34"
+              />
+            </div>
+
             <div class="min-w-0 flex-1 space-y-0.5">
               <div class="flex items-center gap-1.5 flex-wrap">
-                <span
-                  class="w-5 h-5 rounded-full flex items-center justify-center text-white shrink-0"
-                  :class="markerBgClass(v.fleet_state)"
-                >
-                  <Car class="w-3 h-3" />
-                </span>
                 <span class="font-extrabold text-[13px] text-slate-900">{{ v.plate_no }}</span>
                 <span class="text-[11px] text-slate-500 font-semibold">· {{ v.branch }}</span>
                 <span v-if="v.speed_kmh > 0" class="px-1.5 py-0.2 rounded bg-blue-100/80 text-blue-800 text-[10px] font-extrabold">
@@ -288,17 +305,17 @@
       <div
         :class="[
           'flex flex-col gap-3 min-w-0 order-2',
-          isFullscreen ? 'h-full min-h-0' : 'min-h-[700px]'
+          isFullscreen ? 'h-full min-h-0' : 'min-h-[710px]'
         ]"
         data-testid="panel_right_map_and_route"
       >
-        <!-- RIGHT TOP: Interactive OpenStreetMap Viewport with Minimalist Car & Hazard Icons -->
+        <!-- RIGHT TOP: Interactive OpenStreetMap with Rotated Top-Down Cars, Directional Arrows & Map Layer Switcher -->
         <div
           ref="mapBoxRef"
           :class="[
             'relative w-full rounded-xl border border-slate-200 bg-[#E6EEF6] overflow-hidden select-none shadow-inner',
             addingHazardPinMode ? 'cursor-crosshair ring-2 ring-amber-500' : 'cursor-grab active:cursor-grabbing',
-            isFullscreen ? 'flex-1 min-h-[360px]' : 'h-[490px]'
+            isFullscreen ? 'flex-1 min-h-[370px]' : 'h-[500px]'
           ]"
           data-testid="canvas_fleet_osm_map"
           @pointerdown="onPointerDown"
@@ -308,7 +325,7 @@
           @click="onMapCanvasClick"
           @wheel.prevent="onWheelZoom"
         >
-          <!-- Slippy OpenStreetMap 256px Tiles -->
+          <!-- Slippy Map 256px Tiles (Supports OSM Street, Bright Transport & Satellite Layers) -->
           <div class="absolute inset-0 pointer-events-none overflow-hidden">
             <img
               v-for="t in visibleTiles"
@@ -327,24 +344,26 @@
             >
           </div>
 
-          <!-- SVG Real Street Polylines + Subtle Active Hazard Highlight -->
+          <!-- SVG Real Street Polylines + Directional Chevrons + Translucent Hazard Rings -->
           <svg
             class="absolute inset-0 w-full h-full pointer-events-none overflow-hidden"
             :viewBox="`0 0 ${viewportW} ${viewportH}`"
           >
-            <!-- Subtle local radius ONLY around currently hovered or clicked hazard -->
-            <circle
-              v-if="showTrafficHazards && highlightedHazardCircle"
-              :cx="highlightedHazardCircle.x"
-              :cy="highlightedHazardCircle.y"
-              :r="highlightedHazardCircle.radiusPx"
-              :fill="hazardFillRgba(highlightedHazardCircle.hazard.kind)"
-              :stroke="hazardStrokeHex(highlightedHazardCircle.hazard.kind)"
-              stroke-width="1.5"
-              stroke-dasharray="4 3"
-            />
+            <!-- Clean Translucent Traffic / Flood Hazard Rings (Ride-Hailing Map Style) -->
+            <template v-if="showTrafficHazards">
+              <circle
+                v-for="hz in projectedHazards"
+                :key="`hz_ring_${hz.hazard.id}`"
+                :cx="hz.x"
+                :cy="hz.y"
+                :r="activeHazardPopup?.id === hz.hazard.id || hoveredHazardId === hz.hazard.id ? 20 : 14"
+                :fill="hazardFillRgba(hz.hazard.kind)"
+                :stroke="hazardStrokeHex(hz.hazard.kind)"
+                stroke-width="1.8"
+              />
+            </template>
 
-            <!-- Optional Background Moving Fleet Road Polylines (only when showAllMovingRoutes is checked) -->
+            <!-- Optional Background Moving Fleet Road Polylines -->
             <template v-if="showSelectedRoute && showAllMovingRoutes">
               <g v-for="bg in backgroundRoadPolylines" :key="`bg_road_${bg.id}`">
                 <polyline
@@ -354,22 +373,22 @@
                   stroke-width="4.5"
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  opacity="0.7"
+                  opacity="0.72"
                 />
                 <polyline
                   :points="bg.pointsAttr"
                   fill="none"
                   :stroke="bg.color"
-                  stroke-width="2.5"
+                  stroke-width="2.6"
                   stroke-dasharray="6 5"
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  opacity="0.6"
+                  opacity="0.62"
                 />
               </g>
             </template>
 
-            <!-- Alternative Bypass Street Route (when selected vehicle has 2 road options) -->
+            <!-- Alternative Bypass Street Route -->
             <template v-if="showSelectedRoute && inactiveAltRouteSvg">
               <polyline
                 :points="inactiveAltRouteSvg.pointsAttr"
@@ -392,23 +411,23 @@
               />
             </template>
 
-            <!-- Selected Vehicle Real Street Route (Traveled + Ahead) -->
+            <!-- Selected Vehicle Real Street Route (Traveled + Ahead + Directional Arrows!) -->
             <template v-if="showSelectedRoute && selectedRoadSvg">
               <polyline
                 :points="selectedRoadSvg.fullPointsAttr"
                 fill="none"
                 stroke="#FFFFFF"
-                stroke-width="8.5"
+                stroke-width="9"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                opacity="0.95"
+                opacity="0.96"
               />
               <polyline
                 v-if="selectedRoadSvg.traveledPointsAttr"
                 :points="selectedRoadSvg.traveledPointsAttr"
                 fill="none"
                 stroke="#94A3B8"
-                stroke-width="4.5"
+                stroke-width="4.8"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               />
@@ -416,11 +435,26 @@
                 :points="selectedRoadSvg.aheadPointsAttr"
                 fill="none"
                 :stroke="selectedRoadSvg.color"
-                stroke-width="4.8"
+                stroke-width="5.6"
                 :stroke-dasharray="selectedRoadSvg.dashed ? '9 6' : undefined"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               />
+              <!-- White Directional Chevrons Along the Active Road Route -->
+              <g
+                v-for="(ch, cIdx) in selectedRoadChevrons"
+                :key="`chev_${cIdx}`"
+                :transform="`translate(${ch.x.toFixed(1)}, ${ch.y.toFixed(1)}) rotate(${ch.angleDeg.toFixed(1)})`"
+              >
+                <path
+                  d="M -3 -2.6 L 2.6 0 L -3 2.6"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </g>
             </template>
 
             <!-- Colored Congestion (Red) & Flood (Sky-Blue) Road Segments along Selected Street Route -->
@@ -439,7 +473,7 @@
                   :points="seg.pointsAttr"
                   fill="none"
                   :stroke="hazardStrokeHex(seg.kind)"
-                  stroke-width="5.5"
+                  stroke-width="5.6"
                   :stroke-dasharray="seg.kind === 'flood' ? '7 5' : undefined"
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -448,11 +482,11 @@
             </template>
           </svg>
 
-          <!-- Compact Pickup (A) & Dropoff (B) Endpoint Dots for Selected Route -->
+          <!-- Compact Pickup (A) & Dropoff (B) Endpoint Dots -->
           <template v-if="showSelectedRoute && selectedEndpointsPx">
             <div
               v-if="inViewport(selectedEndpointsPx.pickup.x, selectedEndpointsPx.pickup.y)"
-              class="absolute pointer-events-none -translate-x-1/2 -translate-y-1/2 z-10 group"
+              class="absolute pointer-events-none -translate-x-1/2 -translate-y-1/2 z-10"
               :style="{ left: `${selectedEndpointsPx.pickup.x}px`, top: `${selectedEndpointsPx.pickup.y}px` }"
             >
               <div class="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold border-2 border-white shadow-md flex items-center justify-center">
@@ -470,14 +504,14 @@
             </div>
           </template>
 
-          <!-- Minimalist 22px Traffic / Flood / Roadwork Micro-Icons (Hover or Click for Info) -->
+          <!-- Minimalist Translucent Hazard Hit-Targets (Hover or Click for Advisory) -->
           <div v-if="showTrafficHazards" class="absolute inset-0 overflow-hidden pointer-events-none">
             <button
               v-for="hz in projectedHazards"
               :key="hz.hazard.id"
               type="button"
-              class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer group focus:outline-none transition-transform"
-              :class="activeHazardPopup?.id === hz.hazard.id || hoveredHazardId === hz.hazard.id ? 'z-35 scale-115' : 'z-15'"
+              class="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full pointer-events-auto cursor-pointer flex items-center justify-center focus:outline-none"
+              :class="activeHazardPopup?.id === hz.hazard.id || hoveredHazardId === hz.hazard.id ? 'z-35' : 'z-15'"
               :style="{ left: `${hz.x}px`, top: `${hz.y}px` }"
               :data-testid="`pin_hazard_${hz.hazard.id}`"
               @mouseenter="hoveredHazardId = hz.hazard.id"
@@ -485,14 +519,14 @@
               @pointerdown.stop
               @click.stop="selectHazardPin(hz.hazard)"
             >
-              <div
-                class="w-5.5 h-5.5 rounded-full border-[1.5px] border-white shadow-md flex items-center justify-center text-white"
+              <span
+                class="w-4 h-4 rounded-full border border-white shadow-xs flex items-center justify-center text-white"
                 :class="hazardBadgePillClass(hz.hazard.kind)"
               >
-                <Waves v-if="hz.hazard.kind === 'flood'" class="w-3 h-3" />
-                <Construction v-else-if="hz.hazard.kind === 'roadwork'" class="w-3 h-3" />
-                <AlertTriangle v-else class="w-3 h-3" />
-              </div>
+                <Waves v-if="hz.hazard.kind === 'flood'" class="w-2.5 h-2.5" />
+                <Construction v-else-if="hz.hazard.kind === 'roadwork'" class="w-2.5 h-2.5" />
+                <AlertTriangle v-else class="w-2.5 h-2.5" />
+              </span>
 
               <!-- Compact 1-Line Hover Micro-Tooltip -->
               <div
@@ -504,14 +538,17 @@
             </button>
           </div>
 
-          <!-- Minimalist 30px Car Icons (Hover or Click to Show License Plate!) -->
+          <!-- Ride-Hailing Top-Down Rotated Car Icons + Smooth Street Cruising + Floating Plate Pill -->
           <div class="absolute inset-0 overflow-hidden pointer-events-none">
             <button
               v-for="m in projectedMarkers"
               :key="m.veh.vehicle_id"
               type="button"
-              class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer group focus:outline-none transition-transform"
-              :class="isPlateTooltipVisible(m.veh.vehicle_id) ? 'z-35 scale-110' : 'z-20 hover:z-35 hover:scale-110'"
+              class="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer group focus:outline-none"
+              :class="[
+                isPlateTooltipVisible(m.veh.vehicle_id) || selectedVehicleId === m.veh.vehicle_id ? 'z-35' : 'z-20 hover:z-35',
+                !cameraMoving && liveMotionEnabled && m.isMoving ? 'transition-[left,top] duration-350 ease-linear' : ''
+              ]"
               :style="{ left: `${m.x}px`, top: `${m.y}px` }"
               :data-testid="`marker_veh_${m.veh.vehicle_id}`"
               @mouseenter="hoveredVehicleId = m.veh.vehicle_id"
@@ -519,35 +556,40 @@
               @pointerdown.stop
               @click.stop="onCarMarkerClick(m.veh)"
             >
-              <!-- Subtle Pulse ONLY for Selected or Overdue Car -->
+              <!-- Soft Translucent Radar Halo Around Selected or Hovered Car -->
               <span
-                v-if="selectedVehicleId === m.veh.vehicle_id || m.veh.fleet_state === 'overdue'"
-                class="absolute -inset-1 rounded-full animate-ping opacity-30"
-                :class="m.veh.fleet_state === 'overdue' ? 'bg-amber-500' : 'bg-blue-600'"
+                v-if="selectedVehicleId === m.veh.vehicle_id || isPlateTooltipVisible(m.veh.vehicle_id)"
+                class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-13 h-13 rounded-full pointer-events-none"
+                :class="m.veh.fleet_state === 'overdue'
+                  ? 'bg-amber-500/18 border border-amber-500/45'
+                  : 'bg-blue-500/16 border border-blue-500/38'"
               />
 
-              <!-- Compact Circular Car Icon -->
+              <!-- Rotated Top-Down Vector Car Chassis Aligned to Exact Road Heading -->
               <div
-                class="relative w-7.5 h-7.5 rounded-full border-2 border-white shadow-md flex items-center justify-center text-white transition"
-                :class="[
-                  markerBgClass(m.veh.fleet_state),
-                  selectedVehicleId === m.veh.vehicle_id ? 'ring-3 ring-slate-900/30 scale-105' : ''
-                ]"
+                class="relative flex items-center justify-center transition-transform duration-350 ease-linear group-hover:scale-110"
+                :class="selectedVehicleId === m.veh.vehicle_id ? 'scale-112' : ''"
+                :style="{ transform: `rotate(${m.rotationDeg.toFixed(1)}deg)` }"
               >
-                <Car class="w-4 h-4" />
+                <NoriTopDownCarSvg
+                  :state="m.veh.fleet_state"
+                  :moving="m.isMoving"
+                  :width="25"
+                  :height="43"
+                />
               </div>
 
-              <!-- License Plate & Status Tooltip (Shown ONLY on Hover or Active Click!) -->
+              <!-- Ride-Hailing Floating Pill (`30K-888.99 • 42km/h`) — Shown ONLY on Hover or Active Click -->
               <div
                 v-if="isPlateTooltipVisible(m.veh.vehicle_id)"
-                class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 px-2.5 py-1 rounded-lg bg-slate-900/95 text-white text-[11px] shadow-xl whitespace-nowrap flex items-center gap-1.5 border border-white/15"
+                class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 px-2.5 py-1 rounded-full text-white text-[11px] font-extrabold shadow-xl whitespace-nowrap flex items-center gap-1.5 border border-white/35"
+                :class="floatingPillClass(m.veh.fleet_state)"
                 :data-testid="`tooltip_plate_${m.veh.vehicle_id}`"
               >
-                <span class="w-2 h-2 rounded-full shrink-0" :class="markerDotClass(m.veh.fleet_state)" />
-                <span class="font-extrabold tracking-wide">{{ m.veh.plate_no }}</span>
-                <span class="text-slate-300 text-[10px]">· {{ stateShortLabel(m.veh.fleet_state) }}</span>
-                <span v-if="m.veh.speed_kmh > 0" class="px-1 rounded bg-white/15 text-[10px] font-bold text-sky-200">
-                  {{ Math.round(m.veh.speed_kmh) }}km/h
+                <span>{{ m.veh.plate_no }}</span>
+                <span class="opacity-75">•</span>
+                <span>
+                  {{ m.veh.speed_kmh > 0 ? `${Math.round(m.veh.speed_kmh)}km/h` : stateShortLabel(m.veh.fleet_state) }}
                 </span>
               </div>
             </button>
@@ -555,7 +597,7 @@
 
           <!-- Top-Left Quick Region Jump Pills -->
           <div
-            class="absolute top-2.5 left-2.5 z-30 flex flex-wrap items-center gap-1.5 max-w-[82%]"
+            class="absolute top-2.5 left-2.5 z-30 flex flex-wrap items-center gap-1.5 max-w-[54%]"
             @pointerdown.stop
           >
             <button
@@ -584,66 +626,94 @@
               class="px-2.5 py-1 rounded-lg bg-white/95 hover:bg-white text-slate-800 text-[11px] font-bold border border-slate-200 shadow-xs cursor-pointer"
               @click.stop="jumpRegion(21.155, 106.015, 11)"
             >
-              Bắc Ninh · KCN
+              Bắc Ninh
             </button>
-            <span
-              v-if="routingBusyCount > 0"
-              class="px-2 py-0.5 rounded-md bg-slate-900/85 text-white text-[10px] font-bold"
-            >
-              🛣️ {{ bi('Đang tải đường bộ...', '道路計算中...', 'Routing...') }}
-            </span>
           </div>
 
-          <!-- Top-Right Zoom & Fullscreen Controls -->
+          <!-- Top-Right Map Style Pill Switcher (OSM Street | Bright Transport | Real Satellite) + Zoom Toolbar -->
           <div
-            class="absolute top-2.5 right-2.5 z-30 flex flex-col bg-white/95 rounded-lg border border-slate-200 shadow-md overflow-hidden"
+            class="absolute top-2.5 right-2.5 z-30 flex items-start gap-2"
             @pointerdown.stop
           >
-            <button
-              type="button"
-              class="w-8 h-8 flex items-center justify-center font-extrabold text-slate-800 hover:bg-slate-100 cursor-pointer"
-              :title="bi('Phóng to', '拡大', 'Zoom in')"
-              @click.stop="setZoom(zoom + 1)"
+            <!-- 3-Mode Map Layer Switcher -->
+            <div
+              class="hidden sm:inline-flex items-center p-0.5 rounded-xl bg-white/95 border border-slate-200 shadow-md text-[11px] font-bold"
+              data-testid="bar_map_tile_style"
             >
-              ＋
-            </button>
-            <div class="h-px bg-slate-200" />
-            <button
-              type="button"
-              class="w-8 h-8 flex items-center justify-center font-extrabold text-slate-800 hover:bg-slate-100 cursor-pointer"
-              :title="bi('Thu nhỏ', '縮小', 'Zoom out')"
-              @click.stop="setZoom(zoom - 1)"
-            >
-              －
-            </button>
-            <div class="h-px bg-slate-200" />
-            <button
-              type="button"
-              class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
-              :title="bi('Căn lộ trình xe chọn', '選択ルート表示', 'Fit route')"
-              @click.stop="fitSelectedVehicleRoute"
-            >
-              🛣️
-            </button>
-            <div class="h-px bg-slate-200" />
-            <button
-              type="button"
-              class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
-              :title="bi('Căn toàn đội xe', '全体表示', 'Fit fleet')"
-              @click.stop="fitAllVehicles"
-            >
-              🎯
-            </button>
-            <div class="h-px bg-slate-200" />
-            <button
-              type="button"
-              class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
-              :title="isFullscreen ? bi('Thoát toàn màn hình', '全画面を閉じる', 'Exit fullscreen') : bi('Toàn màn hình', '全画面表示', 'Fullscreen')"
-              @click.stop="toggleFullscreen"
-            >
-              <Minimize2 v-if="isFullscreen" class="w-3.5 h-3.5" />
-              <Maximize2 v-else class="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                :class="mapTileStyle === 'osm' ? 'bg-[#1D4ED8] text-white shadow-xs' : 'text-slate-700 hover:bg-slate-100'"
+                @click.stop="mapTileStyle = 'osm'"
+              >
+                {{ bi('Đường phố OSM', '標準マップ', 'OSM Street') }}
+              </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                :class="mapTileStyle === 'bright' ? 'bg-[#1D4ED8] text-white shadow-xs' : 'text-slate-700 hover:bg-slate-100'"
+                @click.stop="mapTileStyle = 'bright'"
+              >
+                {{ bi('Giao thông sáng', '交通マップ', 'Bright Roads') }}
+              </button>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                :class="mapTileStyle === 'satellite' ? 'bg-[#1D4ED8] text-white shadow-xs' : 'text-slate-700 hover:bg-slate-100'"
+                @click.stop="mapTileStyle = 'satellite'"
+              >
+                {{ bi('Vệ tinh thực tế', '航空写真', 'Satellite') }}
+              </button>
+            </div>
+
+            <!-- Vertical Zoom & Fullscreen Controls -->
+            <div class="flex flex-col bg-white/95 rounded-lg border border-slate-200 shadow-md overflow-hidden">
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center font-extrabold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                :title="bi('Phóng to', '拡大', 'Zoom in')"
+                @click.stop="setZoom(zoom + 1)"
+              >
+                ＋
+              </button>
+              <div class="h-px bg-slate-200" />
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center font-extrabold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                :title="bi('Thu nhỏ', '縮小', 'Zoom out')"
+                @click.stop="setZoom(zoom - 1)"
+              >
+                －
+              </button>
+              <div class="h-px bg-slate-200" />
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
+                :title="bi('Căn lộ trình xe chọn', '選択ルート表示', 'Fit route')"
+                @click.stop="fitSelectedVehicleRoute"
+              >
+                🛣️
+              </button>
+              <div class="h-px bg-slate-200" />
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
+                :title="bi('Căn toàn đội xe', '全体表示', 'Fit fleet')"
+                @click.stop="fitAllVehicles"
+              >
+                🎯
+              </button>
+              <div class="h-px bg-slate-200" />
+              <button
+                type="button"
+                class="w-8 h-8 flex items-center justify-center text-slate-800 hover:bg-slate-100 cursor-pointer"
+                :title="isFullscreen ? bi('Thoát toàn màn hình', '全画面を閉じる', 'Exit fullscreen') : bi('Toàn màn hình', '全画面表示', 'Fullscreen')"
+                @click.stop="toggleFullscreen"
+              >
+                <Minimize2 v-if="isFullscreen" class="w-3.5 h-3.5" />
+                <Maximize2 v-else class="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <!-- Compact Clicked Hazard Popover Card -->
@@ -771,14 +841,14 @@
           <!-- Minimalist Bottom Map Legend -->
           <div class="absolute left-2.5 right-2.5 bottom-2 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
             <div class="flex flex-wrap items-center gap-2.5 px-2.5 py-1 rounded-lg bg-slate-900/85 text-white text-[10px] font-semibold shadow-sm">
-              <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-blue-400 inline-block" /> {{ bi('Đang chạy', '乗車中', 'Onboard') }}</span>
+              <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-blue-400 inline-block" /> {{ bi('Đang chở khách', '乗車中', 'Onboard') }}</span>
               <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-violet-400 inline-block" /> {{ bi('Đang đón', '迎車中', 'Pickup') }}</span>
-              <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> {{ bi('Chờ/Xong', '待機/完', 'Ready') }}</span>
+              <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-emerald-400 inline-block" /> {{ bi('Chờ/Xong ca', '待機/完', 'Ready') }}</span>
               <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-slate-300 inline-block" /> {{ bi('Xe rảnh', '空き', 'Idle') }}</span>
               <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-amber-400 inline-block" /> {{ bi('Quá hạn', '超過', 'Overdue') }}</span>
               <span class="inline-flex items-center gap-1"><i class="w-2 h-2 rounded-full bg-red-400 inline-block" /> {{ bi('Bảo dưỡng', '整備', 'Maint') }}</span>
-              <span class="text-red-300 font-bold">━ {{ bi('Tắc', '渋滞', 'Jam') }}</span>
-              <span class="text-sky-300 font-bold">┅ {{ bi('Ngập', '冠水', 'Flood') }}</span>
+              <span class="text-red-300 font-bold">◯ {{ bi('Tắc', '渋滞', 'Jam') }}</span>
+              <span class="text-sky-300 font-bold">◯ {{ bi('Ngập', '冠水', 'Flood') }}</span>
             </div>
             <div class="px-2 py-0.5 rounded bg-white/85 text-[9.5px] font-semibold text-slate-600">
               © OpenStreetMap · OSRM Street Routing
@@ -800,16 +870,21 @@
           </div>
 
           <div v-else class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-            <!-- COL 1 (4/12): Vehicle, Driver, Km Quota & Quick Actions -->
+            <!-- COL 1 (4/12): Vehicle, Compass Heading, Driver, Km Quota & Quick Actions -->
             <div class="lg:col-span-4 bg-white rounded-lg border border-slate-200/90 p-3 space-y-2">
               <div class="flex items-start justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span
-                    class="w-7 h-7 rounded-full flex items-center justify-center text-white shrink-0 shadow-xs"
-                    :class="markerBgClass(selectedVehicle.fleet_state)"
+                <div class="flex items-center gap-2.5">
+                  <div
+                    class="w-8 h-10 flex items-center justify-center shrink-0 transition-transform duration-350"
+                    :style="{ transform: `rotate(${selectedSnappedPose.bearingDeg.toFixed(0)}deg)` }"
                   >
-                    <Car class="w-4 h-4" />
-                  </span>
+                    <NoriTopDownCarSvg
+                      :state="selectedVehicle.fleet_state"
+                      :moving="selectedVehicle.speed_kmh > 0"
+                      :width="22"
+                      :height="38"
+                    />
+                  </div>
                   <div>
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="text-[14.5px] font-extrabold text-slate-900">{{ selectedVehicle.plate_no }}</span>
@@ -822,9 +897,14 @@
                     </div>
                   </div>
                 </div>
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[11px] font-extrabold whitespace-nowrap">
-                  {{ selectedVehicle.speed_kmh > 0 ? `${Math.round(selectedVehicle.speed_kmh)} km/h` : bi('Đang đỗ', '停車中', 'Parked') }}
-                </span>
+                <div class="text-right shrink-0">
+                  <div class="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[11px] font-extrabold whitespace-nowrap">
+                    {{ selectedVehicle.speed_kmh > 0 ? `${Math.round(selectedVehicle.speed_kmh)} km/h` : bi('Đang đỗ', '停車中', 'Parked') }}
+                  </div>
+                  <div class="text-[10px] text-blue-700 font-bold mt-0.5 whitespace-nowrap">
+                    {{ selectedCompassText }}
+                  </div>
+                </div>
               </div>
 
               <div class="text-[11.5px] text-slate-600 space-y-0.5 pt-0.5">
@@ -833,7 +913,7 @@
                   <span v-if="selectedVehicle.driver_phone" class="text-slate-500">📞 {{ selectedVehicle.driver_phone }}</span>
                 </div>
                 <div class="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>🧭 GPS: {{ selectedSnappedCoords.lat.toFixed(4) }}, {{ selectedSnappedCoords.lng.toFixed(4) }}</span>
+                  <span>🧭 GPS: {{ selectedSnappedPose.lat.toFixed(4) }}, {{ selectedSnappedPose.lng.toFixed(4) }}</span>
                   <span>ODO: {{ selectedVehicle.current_odo_km.toLocaleString('en-US') }} km</span>
                 </div>
               </div>
@@ -1041,7 +1121,6 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   AlertTriangle,
   CalendarClock,
-  Car,
   CheckCircle2,
   ClockAlert,
   Construction,
@@ -1052,16 +1131,20 @@ import {
   X,
   XCircle
 } from 'lucide-vue-next'
+import NoriTopDownCarSvg from '~/components/nori/NoriTopDownCarSvg.vue'
 import { useNori } from '~/composables/useNori'
 import {
   DEFAULT_ROAD_HAZARDS,
   analyzeRouteHazards,
+  compassHeadingLabel,
   computeVehicleRoadProgress,
   fetchRealRoadRoute,
   interpolateAlongRoadPolyline,
   loadCustomRoadHazards,
+  parkedVehicleHeadingDeg,
   routeCacheKey,
   saveCustomRoadHazards,
+  shortestRotationTarget,
   type HazardKind,
   type RealRoadRouteResult,
   type RoadHazardZone
@@ -1143,6 +1226,8 @@ export interface FleetMapSummary {
   maintenance_count: number
 }
 
+type MapTileStyle = 'osm' | 'bright' | 'satellite'
+
 const props = defineProps<{
   vehicles: FleetVehicleMapItem[]
   summary: FleetMapSummary
@@ -1164,22 +1249,31 @@ const { bi, tri } = useNori()
 
 const mapBoxRef = ref<HTMLElement | null>(null)
 const viewportW = ref(860)
-const viewportH = ref(490)
+const viewportH = ref(500)
 const centerLat = ref(21.052)
 const centerLng = ref(105.825)
 const zoom = ref(11)
+const mapTileStyle = ref<MapTileStyle>('osm')
 
 const selectedVehicleId = ref('')
 const hoveredVehicleId = ref('')
 const pinnedPlateVehicleId = ref('')
 const hoveredHazardId = ref('')
 
-// Show/Hide visibility states
+// Show/Hide & Live Motion states
+const liveMotionEnabled = ref(true)
 const showSelectedRoute = ref(true)
 const showAllMovingRoutes = ref(false)
 const showTrafficHazards = ref(true)
 const isFullscreen = ref(false)
 const useAltRoadOption = ref(false)
+const cameraMoving = ref(false)
+
+// Live road motion progress offsets & unwrapped CSS heading angles
+const liveMotionOffsets = reactive<Record<string, number>>({})
+const continuousHeadings: Record<string, number> = {}
+let motionTimer: ReturnType<typeof setInterval> | null = null
+let cameraSettleTimer: ReturnType<typeof setTimeout> | null = null
 
 // Pagination state for Left-Hand Tall Vehicle Roster
 const fleetPage = ref(1)
@@ -1222,7 +1316,15 @@ let lastPtrX = 0
 let lastPtrY = 0
 let lastVehicleSetSig = ''
 
-// Web Mercator projection helpers (256px standard OSM slippy tiles)
+function pulseCameraMoving(): void {
+  cameraMoving.value = true
+  if (cameraSettleTimer) clearTimeout(cameraSettleTimer)
+  cameraSettleTimer = setTimeout(() => {
+    cameraMoving.value = false
+  }, 90)
+}
+
+// Web Mercator projection helpers (256px standard slippy tiles)
 function worldSize(z: number): number {
   return 256 * Math.pow(2, z)
 }
@@ -1267,12 +1369,7 @@ function unprojectPxToLatLng(px: number, py: number): { lat: number, lng: number
   }
 }
 
-function kmToPixelsAtLat(km: number, lat: number): number {
-  const metersPerPixel = (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, zoom.value)
-  return Math.max(16, Math.min(140, (km * 1000) / Math.max(0.1, metersPerPixel)))
-}
-
-function inViewport(x: number, y: number, pad = 40): boolean {
+function inViewport(x: number, y: number, pad = 45): boolean {
   return x >= -pad && x <= viewportW.value + pad && y >= -pad && y <= viewportH.value + pad
 }
 
@@ -1319,8 +1416,19 @@ function setFleetPage(nextPage: number): void {
   fleetPage.value = Math.max(1, Math.min(totalFleetPages.value, nextPage))
 }
 
+function tileUrlForStyle(style: MapTileStyle, z: number, wx: number, y: number): string {
+  if (style === 'satellite') {
+    return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${wx}`
+  }
+  if (style === 'bright') {
+    return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${wx}`
+  }
+  return `https://tile.openstreetmap.org/${z}/${wx}/${y}.png`
+}
+
 const visibleTiles = computed(() => {
   const z = zoom.value
+  const style = mapTileStyle.value
   const maxTile = (1 << z) - 1
   const cWx = lonToWorldX(centerLng.value, z)
   const cWy = latToWorldY(centerLat.value, z)
@@ -1337,8 +1445,8 @@ const visibleTiles = computed(() => {
     const wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1)
     for (let ty = minTy; ty <= maxTy; ty++) {
       list.push({
-        key: `osm_${z}_${tx}_${ty}`,
-        url: `https://tile.openstreetmap.org/${z}/${wrappedTx}/${ty}.png`,
+        key: `${style}_${z}_${tx}_${ty}`,
+        url: tileUrlForStyle(style, z, wrappedTx, ty),
         left: tx * 256 - topLeftWx,
         top: ty * 256 - topLeftWy,
         z,
@@ -1363,10 +1471,6 @@ function onTileError(ev: Event, z: number, wx: number, y: number): void {
   }
 }
 
-/**
- * Strictly returns a vehicle ONLY if it exists in the current filtered `props.vehicles`!
- * Never shows ghost vehicles or ghost routes when filtered out.
- */
 const selectedVehicle = computed<FleetVehicleMapItem | null>(() => {
   if (!props.vehicles.length || !selectedVehicleId.value) return null
   return props.vehicles.find(v => v.vehicle_id === selectedVehicleId.value) || null
@@ -1384,21 +1488,55 @@ function getRoadPointsForBooking(bk: FleetActiveTripDto, allowAlt = false): Arra
   return bk.route_polyline
 }
 
-function getSnappedVehicleLatLng(v: FleetVehicleMapItem): { lat: number, lng: number, splitIndex: number } {
-  const bk = v.active_booking
-  if (!bk) return { lat: v.lat, lng: v.lng, splitIndex: 0 }
-  const isSelected = selectedVehicle.value?.vehicle_id === v.vehicle_id
-  const pts = getRoadPointsForBooking(bk, isSelected)
-  if (pts.length >= 3) {
-    const ratio = computeVehicleRoadProgress(v.vehicle_id, v.fleet_state, bk.trip_step)
-    return interpolateAlongRoadPolyline(pts, ratio)
-  }
-  return { lat: v.lat, lng: v.lng, splitIndex: 0 }
+function getEffectiveRoadProgress(v: FleetVehicleMapItem, bk: FleetActiveTripDto): number {
+  const base = computeVehicleRoadProgress(v.vehicle_id, v.fleet_state, bk.trip_step)
+  const isMoving = v.speed_kmh > 0 && (v.fleet_state === 'on_trip' || v.fleet_state === 'pickup')
+  if (!isMoving) return base
+  const delta = liveMotionOffsets[v.vehicle_id] || 0
+  // Smooth continuous cruise within [0.06 .. 0.93] along the real street route
+  const span = 0.87
+  const raw = ((base - 0.06 + delta) % span + span) % span
+  return 0.06 + raw
 }
 
-const selectedSnappedCoords = computed(() => {
-  if (!selectedVehicle.value) return { lat: 21.0338, lng: 105.814, splitIndex: 0 }
-  return getSnappedVehicleLatLng(selectedVehicle.value)
+function getSnappedVehiclePose(v: FleetVehicleMapItem): {
+  lat: number
+  lng: number
+  splitIndex: number
+  bearingDeg: number
+} {
+  const bk = v.active_booking
+  if (!bk) {
+    return {
+      lat: v.lat,
+      lng: v.lng,
+      splitIndex: 0,
+      bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id)
+    }
+  }
+  const isSelected = selectedVehicle.value?.vehicle_id === v.vehicle_id
+  const pts = getRoadPointsForBooking(bk, isSelected)
+  if (pts.length >= 2) {
+    const ratio = getEffectiveRoadProgress(v, bk)
+    return interpolateAlongRoadPolyline(pts, ratio)
+  }
+  return {
+    lat: v.lat,
+    lng: v.lng,
+    splitIndex: 0,
+    bearingDeg: parkedVehicleHeadingDeg(v.vehicle_id)
+  }
+}
+
+const selectedSnappedPose = computed(() => {
+  if (!selectedVehicle.value) return { lat: 21.0338, lng: 105.814, splitIndex: 0, bearingDeg: 0 }
+  return getSnappedVehiclePose(selectedVehicle.value)
+})
+
+const selectedCompassText = computed(() => {
+  const c = compassHeadingLabel(selectedSnappedPose.value.bearingDeg)
+  const deg = ((Math.round(selectedSnappedPose.value.bearingDeg) % 360) + 360) % 360
+  return `${c.arrow} ${bi(c.vi, c.ja, c.en)} (${deg}°)`
 })
 
 const selectedResolvedRoute = computed<RealRoadRouteResult | null>(() => {
@@ -1441,9 +1579,19 @@ const activeRouteViaSummary = computed(() => {
 const projectedMarkers = computed(() => {
   return props.vehicles
     .map((veh) => {
-      const snapped = getSnappedVehicleLatLng(veh)
-      const p = projectLatLng(snapped.lat, snapped.lng)
-      return { veh, x: p.x, y: p.y }
+      const pose = getSnappedVehiclePose(veh)
+      const p = projectLatLng(pose.lat, pose.lng)
+      const prevAngle = continuousHeadings[veh.vehicle_id] ?? pose.bearingDeg
+      const smoothAngle = shortestRotationTarget(prevAngle, pose.bearingDeg)
+      continuousHeadings[veh.vehicle_id] = smoothAngle
+      const isMoving = veh.speed_kmh > 0 && (veh.fleet_state === 'on_trip' || veh.fleet_state === 'pickup')
+      return {
+        veh,
+        x: p.x,
+        y: p.y,
+        rotationDeg: smoothAngle,
+        isMoving
+      }
     })
     .filter(m => inViewport(m.x, m.y))
 })
@@ -1452,20 +1600,9 @@ const projectedHazards = computed(() => {
   return allHazards.value
     .map((hazard) => {
       const p = projectLatLng(hazard.lat, hazard.lng)
-      return {
-        hazard,
-        x: p.x,
-        y: p.y,
-        radiusPx: kmToPixelsAtLat(hazard.radiusKm, hazard.lat)
-      }
+      return { hazard, x: p.x, y: p.y }
     })
-    .filter(h => inViewport(h.x, h.y, 100))
-})
-
-const highlightedHazardCircle = computed(() => {
-  const activeId = activeHazardPopup.value?.id || hoveredHazardId.value
-  if (!activeId) return null
-  return projectedHazards.value.find(h => h.hazard.id === activeId) || null
+    .filter(h => inViewport(h.x, h.y, 80))
 })
 
 function pointsToSvgAttr(pts: Array<[number, number]>): string {
@@ -1481,7 +1618,6 @@ const backgroundRoadPolylines = computed(() => {
   return props.vehicles
     .filter((v) => {
       if (!v.active_booking || v.vehicle_id === selectedVehicle.value?.vehicle_id) return false
-      // Only show actually moving / in-progress vehicles when "Mọi xe đang chạy" is checked
       if (!['on_trip', 'pickup', 'overdue'].includes(v.fleet_state)) return false
       const key = routeCacheKey(
         v.active_booking.pickup_lat,
@@ -1507,6 +1643,19 @@ const inactiveAltRouteSvg = computed(() => {
   }
 })
 
+const selectedRoadAheadPts = computed<Array<[number, number]>>(() => {
+  const veh = selectedVehicle.value
+  const bk = veh?.active_booking
+  if (!veh || !bk) return []
+  const pts = activeSelectedRoadPoints.value
+  if (pts.length < 2) return []
+  const pose = getSnappedVehiclePose(veh)
+  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
+  return split < pts.length - 1
+    ? [[pose.lat, pose.lng], ...pts.slice(split + 1)]
+    : pts
+})
+
 const selectedRoadSvg = computed(() => {
   const veh = selectedVehicle.value
   const bk = veh?.active_booking
@@ -1514,14 +1663,12 @@ const selectedRoadSvg = computed(() => {
   const pts = activeSelectedRoadPoints.value
   if (pts.length < 2) return null
 
-  const snapped = getSnappedVehicleLatLng(veh)
-  const split = Math.max(0, Math.min(pts.length - 1, snapped.splitIndex))
+  const pose = getSnappedVehiclePose(veh)
+  const split = Math.max(0, Math.min(pts.length - 1, pose.splitIndex))
   const traveledPts: Array<[number, number]> = split >= 1
-    ? [...pts.slice(0, split + 1), [snapped.lat, snapped.lng]]
+    ? [...pts.slice(0, split + 1), [pose.lat, pose.lng]]
     : []
-  const aheadPts: Array<[number, number]> = split < pts.length - 1
-    ? [[snapped.lat, snapped.lng], ...pts.slice(split + 1)]
-    : pts
+  const aheadPts = selectedRoadAheadPts.value
 
   const st = veh.fleet_state || 'on_trip'
   const color = st === 'overdue' ? '#D97706' : st === 'pickup' ? '#7C3AED' : st === 'completed_today' ? '#0D9488' : '#2563EB'
@@ -1532,6 +1679,44 @@ const selectedRoadSvg = computed(() => {
     color,
     dashed: st === 'waiting' || st === 'overdue'
   }
+})
+
+/**
+ * Computes evenly spaced directional chevrons (❯) along the active road route in screen space,
+ * illustrating the exact travel direction along highways and streets!
+ */
+const selectedRoadChevrons = computed(() => {
+  const pts = selectedRoadAheadPts.value
+  if (pts.length < 2) return []
+  const screenPts = pts.map(([lat, lng]) => projectLatLng(lat, lng))
+  const chevrons: Array<{ x: number, y: number, angleDeg: number }> = []
+  const spacingPx = 70
+  let nextTargetPx = 42
+  let accumPx = 0
+
+  for (let i = 1; i < screenPts.length; i++) {
+    const a = screenPts[i - 1]!
+    const b = screenPts[i]!
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const segPx = Math.hypot(dx, dy)
+    if (segPx < 0.5) continue
+    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI
+
+    while (accumPx + segPx >= nextTargetPx) {
+      const t = (nextTargetPx - accumPx) / segPx
+      const cx = a.x + dx * t
+      const cy = a.y + dy * t
+      if (inViewport(cx, cy, 10)) {
+        chevrons.push({ x: cx, y: cy, angleDeg })
+      }
+      nextTargetPx += spacingPx
+      if (chevrons.length >= 28) break
+    }
+    accumPx += segPx
+    if (chevrons.length >= 28) break
+  }
+  return chevrons
 })
 
 const selectedHazardSegmentsSvg = computed(() => {
@@ -1603,6 +1788,20 @@ async function hydrateAllActiveFleetRoadRoutes(list: FleetVehicleMapItem[]): Pro
   }
 }
 
+function tickLiveRoadMotion(): void {
+  if (!liveMotionEnabled.value || dragging.value) return
+  for (const v of props.vehicles) {
+    const bk = v.active_booking
+    if (!bk || v.speed_kmh <= 0) continue
+    if (v.fleet_state !== 'on_trip' && v.fleet_state !== 'pickup') continue
+    const key = routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)
+    const distKm = resolvedRoadRoutes[key]?.distanceKm || 18
+    // Realistic visual cruising speed along road polyline (~350ms tick)
+    const stepRatio = Math.max(0.0014, Math.min(0.0045, (v.speed_kmh / 3600) * 1.45 / Math.max(4, distKm) * 18))
+    liveMotionOffsets[v.vehicle_id] = (liveMotionOffsets[v.vehicle_id] || 0) + stepRatio
+  }
+}
+
 const filterChips = computed(() => {
   const s = props.summary
   return [
@@ -1652,17 +1851,18 @@ const filterChips = computed(() => {
 })
 
 function selectStateFilter(key: string): void {
-  // Toggle back to All ('') if user clicks an already-active status filter chip!
   const nextKey = props.activeStateFilter === key && key !== '' ? '' : key
   fleetPage.value = 1
   emit('updateStateFilter', nextKey)
 }
 
 function setZoom(next: number): void {
+  pulseCameraMoving()
   zoom.value = Math.max(6, Math.min(17, next))
 }
 
 function jumpRegion(lat: number, lng: number, z: number): void {
+  pulseCameraMoving()
   centerLat.value = lat
   centerLng.value = lng
   zoom.value = z
@@ -1670,6 +1870,7 @@ function jumpRegion(lat: number, lng: number, z: number): void {
 
 function fitBoundsPoints(pts: Array<[number, number]>, maxAllowedZoom = 14): void {
   if (!pts.length) return
+  pulseCameraMoving()
   if (pts.length === 1) {
     centerLat.value = pts[0]![0]
     centerLng.value = pts[0]![1]
@@ -1705,11 +1906,9 @@ function fitBoundsPoints(pts: Array<[number, number]>, maxAllowedZoom = 14): voi
 }
 
 function fitAllVehicles(): void {
-  if (!props.vehicles.length) {
-    return
-  }
+  if (!props.vehicles.length) return
   const pts: Array<[number, number]> = props.vehicles.map((v) => {
-    const s = getSnappedVehicleLatLng(v)
+    const s = getSnappedVehiclePose(v)
     return [s.lat, s.lng]
   })
   fitBoundsPoints(pts, 13)
@@ -1725,12 +1924,11 @@ function fitSelectedVehicleRoute(): void {
       return
     }
   }
-  const s = getSnappedVehicleLatLng(v)
+  const s = getSnappedVehiclePose(v)
   jumpRegion(s.lat, s.lng, 14)
 }
 
 function onCarMarkerClick(v: FleetVehicleMapItem): void {
-  // Toggle plate tooltip if clicking the already-selected car, otherwise select & show plate
   if (selectedVehicleId.value === v.vehicle_id && pinnedPlateVehicleId.value === v.vehicle_id) {
     pinnedPlateVehicleId.value = ''
   } else {
@@ -1754,10 +1952,8 @@ function focusVehicle(v: FleetVehicleMapItem, zoomToRoute: boolean, syncPaginati
       if (v.active_booking && showSelectedRoute.value) {
         fitSelectedVehicleRoute()
       } else {
-        const s = getSnappedVehicleLatLng(v)
-        centerLat.value = s.lat
-        centerLng.value = s.lng
-        if (zoom.value < 13) zoom.value = 13
+        const s = getSnappedVehiclePose(v)
+        jumpRegion(s.lat, s.lng, Math.max(zoom.value, 13))
       }
     }
   })
@@ -1771,9 +1967,7 @@ function selectHazardPin(hz: RoadHazardZone, panTo = false): void {
   activeHazardPopup.value = hz
   showTrafficHazards.value = true
   if (panTo) {
-    centerLat.value = hz.lat
-    centerLng.value = hz.lng
-    if (zoom.value < 13) zoom.value = 13
+    jumpRegion(hz.lat, hz.lng, Math.max(zoom.value, 13))
   }
 }
 
@@ -1788,7 +1982,6 @@ function toggleAddHazardMode(): void {
 function onMapCanvasClick(e: MouseEvent): void {
   if (dragMovedPx > 6) return
   if (!addingHazardPinMode.value) {
-    // Clicking empty map space cleanly dismisses open popups/pinned plate bubbles
     activeHazardPopup.value = null
     pinnedPlateVehicleId.value = ''
     return
@@ -1862,6 +2055,7 @@ function toggleFullscreen(): void {
 
 function onPointerDown(e: PointerEvent): void {
   dragging.value = true
+  cameraMoving.value = true
   dragMovedPx = 0
   lastPtrX = e.clientX
   lastPtrY = e.clientY
@@ -1883,6 +2077,7 @@ function onPointerMove(e: PointerEvent): void {
 
 function onPointerUp(): void {
   dragging.value = false
+  pulseCameraMoving()
 }
 
 function onWheelZoom(e: WheelEvent): void {
@@ -1952,6 +2147,7 @@ onMounted(() => {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeyDown)
+    motionTimer = setInterval(tickLiveRoadMotion, 350)
   }
   fitAllVehicles()
   void hydrateAllActiveFleetRoadRoutes(props.vehicles)
@@ -1959,6 +2155,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   resizeObs?.disconnect()
+  if (motionTimer) clearInterval(motionTimer)
+  if (cameraSettleTimer) clearTimeout(cameraSettleTimer)
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeyDown)
   }
@@ -1968,15 +2166,15 @@ function hazardStrokeHex(kind: HazardKind): string {
   switch (kind) {
     case 'flood': return '#0284C7'
     case 'roadwork': return '#D97706'
-    default: return '#DC2626'
+    default: return '#EF4444'
   }
 }
 
 function hazardFillRgba(kind: HazardKind): string {
   switch (kind) {
-    case 'flood': return 'rgba(2, 132, 199, 0.14)'
-    case 'roadwork': return 'rgba(217, 119, 6, 0.14)'
-    default: return 'rgba(220, 38, 38, 0.14)'
+    case 'flood': return 'rgba(14, 165, 233, 0.16)'
+    case 'roadwork': return 'rgba(217, 119, 6, 0.16)'
+    default: return 'rgba(239, 68, 68, 0.16)'
   }
 }
 
@@ -1988,31 +2186,17 @@ function hazardBadgePillClass(kind: HazardKind): string {
   }
 }
 
-function markerBgClass(st: string): string {
+function floatingPillClass(st: string): string {
   switch (st) {
-    case 'on_trip': return 'bg-blue-600'
-    case 'pickup': return 'bg-violet-600'
-    case 'overdue': return 'bg-amber-500'
-    case 'need_sub': return 'bg-yellow-600'
-    case 'waiting': return 'bg-emerald-600'
-    case 'completed_today': return 'bg-teal-600'
-    case 'monthly_off': return 'bg-cyan-600'
-    case 'maintenance': return 'bg-red-600'
-    default: return 'bg-slate-600'
-  }
-}
-
-function markerDotClass(st: string): string {
-  switch (st) {
-    case 'on_trip': return 'bg-blue-400'
-    case 'pickup': return 'bg-violet-400'
-    case 'overdue': return 'bg-amber-400'
-    case 'need_sub': return 'bg-yellow-300'
-    case 'waiting': return 'bg-emerald-400'
-    case 'completed_today': return 'bg-teal-300'
-    case 'monthly_off': return 'bg-cyan-300'
-    case 'maintenance': return 'bg-red-400'
-    default: return 'bg-slate-300'
+    case 'on_trip': return 'bg-[#2563EB]'
+    case 'pickup': return 'bg-[#7C3AED]'
+    case 'overdue':
+    case 'need_sub': return 'bg-[#D97706]'
+    case 'waiting':
+    case 'completed_today': return 'bg-[#059669]'
+    case 'monthly_off': return 'bg-[#0891B2]'
+    case 'maintenance': return 'bg-[#DC2626]'
+    default: return 'bg-slate-800'
   }
 }
 
@@ -2092,7 +2276,7 @@ function googleMapsUrlForVehicle(v: FleetVehicleMapItem): string {
   if (bk) {
     return `https://www.google.com/maps/dir/?api=1&origin=${bk.pickup_lat},${bk.pickup_lng}&destination=${bk.dropoff_lat},${bk.dropoff_lng}&travelmode=driving`
   }
-  const s = getSnappedVehicleLatLng(v)
+  const s = getSnappedVehiclePose(v)
   return `https://www.google.com/maps/?q=${s.lat},${s.lng}`
 }
 </script>

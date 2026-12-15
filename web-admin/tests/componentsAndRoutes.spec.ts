@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriFleetMapPanel, { type FleetMapSummary, type FleetVehicleMapItem } from '~/components/nori/NoriFleetMapPanel.vue'
+import { computeBearingDeg } from '~/lib/roadRoutingAndHazards'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
 import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
@@ -526,7 +527,12 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(wrapper.find('[data-testid="fleet_vehicle_pagination"]').text()).toContain('11–12 / 12 xe')
     expect(wrapper.findAll('[data-testid^="roster_veh_"]').length).toBe(2)
 
-    // 3. Verify Minimalist Car Icons: NO license plate tooltip shown by default, shown on hover or click!
+    // 3. Verify Top-Down Rotated Car SVG + Compass Bearing + Hover/Click Floating Pill!
+    expect(Math.round(computeBearingDeg(21.0, 105.8, 21.1, 105.8))).toBe(0)
+    expect(Math.round(computeBearingDeg(21.0, 105.8, 21.0, 105.9))).toBe(90)
+    expect(wrapper.find('[data-testid="marker_veh_V25"] svg').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="marker_veh_V25"]').html()).toContain('rotate(')
+
     expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(false)
     await wrapper.find('[data-testid="marker_veh_V25"]').trigger('mouseenter')
     expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(true)
@@ -536,11 +542,16 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     await wrapper.find('[data-testid="marker_veh_V25"]').trigger('click')
     expect(wrapper.find('[data-testid="tooltip_plate_V25"]').exists()).toBe(true)
 
-    // 4. Verify pure keyless OpenStreetMap tiles + OSRM real road street summary + flood/congestion route alerts
+    // 4. Verify pure keyless OpenStreetMap tiles + 3-mode Map Tile Switcher + OSRM street summary + flood/jam alerts
     const tileImgs = wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')
     expect(tileImgs.length).toBeGreaterThan(0)
     expect(tileImgs[0]!.attributes('src')).toContain('https://tile.openstreetmap.org/')
     expect(tileImgs[0]!.attributes('src')).not.toContain('cartocdn')
+
+    const styleBtns = wrapper.findAll('[data-testid="bar_map_tile_style"] button')
+    expect(styleBtns.length).toBe(3)
+    await styleBtns[2]!.trigger('click')
+    expect(wrapper.findAll('[data-testid="canvas_fleet_osm_map"] img')[0]!.attributes('src')).toContain('World_Imagery')
 
     const inspectorText = wrapper.find('[data-testid="card_selected_vehicle_inspector"]').text()
     expect(inspectorText).toContain('Đường Võ Chí Công')
@@ -572,5 +583,6 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(dispatchSrc).toContain('data-testid="tab_fleet_map"')
     expect(dispatchSrc).toContain('data-testid="dlg_overdue_reconcile"')
     expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
+    wrapper.unmount()
   })
 })
