@@ -603,6 +603,21 @@ class MockCustomerRepository implements CustomerRepository {
       'dept_en': 'Individual Customer',
       'status': 'active',
     },
+    {
+      'id': 'U-P03',
+      'group': 'corp',
+      'role': 'R04',
+      'loginId': '',
+      'name': 'Phạm Gia Bảo',
+      'phone': '0987654321',
+      'email': 'bao.pending@sakura-vn.co.jp',
+      'branch': 'HN',
+      'companyCode': 'SAKURA-VN',
+      'dept_vi': 'Phòng Mua hàng',
+      'dept_ja': '購買部',
+      'dept_en': 'Procurement',
+      'status': 'pending',
+    },
   ];
 
   static const List<Map<String, dynamic>> _rawContracts = [

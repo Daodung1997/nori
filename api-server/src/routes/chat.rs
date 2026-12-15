@@ -100,11 +100,245 @@ fn build_perspective_title(
     }
 }
 
+/// Ensures every authenticated Driver (R02) and Customer (R03/R04/R05) has:
+/// 1. Their dedicated 1-1 Admin support room (`DRV_ADMIN` / `CUS_ADMIN`)
+/// 2. Deterministic `TRIP_GROUP` rooms (`ROOM-TRIP-<suffix>`) for all their active confirmed/sub_assigned trips
+pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> Result<(), ApiError> {
+    match claims.role.as_str() {
+        "R02" => {
+            let Some(ref did) = claims.driver_id else {
+                return Ok(());
+            };
+            let drv_row = crate::db::query(
+                "SELECT a.full_name, d.license_class, COALESCE(b.name_vi, 'NORI') AS br_vi,
+                        COALESCE(b.name_ja, 'NORI') AS br_ja, COALESCE(b.name_en, 'NORI') AS br_en,
+                        COALESCE(v.plate_no, '') AS plate_no
+                 FROM driver_profiles d
+                 JOIN accounts a ON a.id = d.account_id
+                 LEFT JOIN branches b ON b.id = d.branch_id
+                 LEFT JOIN vehicles v ON v.id = COALESCE(d.today_vehicle_id, d.default_vehicle_id)
+                 WHERE d.id = ?",
+            )
+            .bind(did)
+            .fetch_optional(pool)
+            .await?;
+
+            if let Some(dr) = drv_row {
+                let dname: String = dr.get("full_name");
+                let lic: String = dr.get("license_class");
+                let plate: String = dr.get("plate_no");
+                let admin_rm_id = if did == "D01" {
+                    "ROOM-DRV-ADMIN".to_string()
+                } else {
+                    format!("ROOM-DRV-ADMIN-{}", did)
+                };
+                let title = if plate.is_empty() {
+                    dname.clone()
+                } else {
+                    format!("{} ({})", dname, plate)
+                };
+                let sub_vi = format!("{} · Bằng {}", dr.get::<String, _>("br_vi"), lic);
+                let sub_ja = format!("{} · 免許 {}", dr.get::<String, _>("br_ja"), lic);
+                let sub_en = format!("{} · License {}", dr.get::<String, _>("br_en"), lic);
+
+                let exists_drv_adm: Option<String> = crate::db::query_scalar(
+                    "SELECT id FROM chat_rooms WHERE room_type = 'DRV_ADMIN' AND driver_id = ? LIMIT 1",
+                )
+                .bind(did)
+                .fetch_optional(pool)
+                .await?;
+
+                if exists_drv_adm.is_none() {
+                    crate::db::query(
+                        "INSERT INTO chat_rooms (id, room_type, driver_id, driver_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en)
+                         VALUES (?, 'DRV_ADMIN', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (id) DO NOTHING",
+                    )
+                    .bind(&admin_rm_id)
+                    .bind(did)
+                    .bind(&dname)
+                    .bind(&plate)
+                    .bind(&title)
+                    .bind(&title)
+                    .bind(&title)
+                    .bind(&sub_vi)
+                    .bind(&sub_ja)
+                    .bind(&sub_en)
+                    .execute(pool)
+                    .await?;
+                }
+
+                let trip_rows = crate::db::query(
+                    "SELECT b.id, b.booking_no, b.passenger_name, b.requester_account_id,
+                            b.is_substitute_bu, COALESCE(v.plate_no, '') AS plate_no
+                     FROM bookings b
+                     LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                     WHERE b.driver_id = ? AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED')",
+                )
+                .bind(did)
+                .fetch_all(pool)
+                .await?;
+
+                for tr in trip_rows {
+                    let bid: String = tr.get("id");
+                    let has_rm: Option<String> = crate::db::query_scalar(
+                        "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
+                    )
+                    .bind(&bid)
+                    .fetch_optional(pool)
+                    .await?;
+                    if has_rm.is_none() {
+                        let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
+                        let bno: String = tr.get("booking_no");
+                        let pax: String = tr.get("passenger_name");
+                        let req_acc: Option<String> = tr.get("requester_account_id");
+                        let tplate: String = tr.get("plate_no");
+                        let is_bu: i64 = tr.get("is_substitute_bu");
+                        let ttitle = format!("{} · {} & {}", bno, pax, dname);
+                        crate::db::query(
+                            "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
+                             VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT (id) DO NOTHING",
+                        )
+                        .bind(&rm_id)
+                        .bind(&bid)
+                        .bind(req_acc)
+                        .bind(did)
+                        .bind(&pax)
+                        .bind(&dname)
+                        .bind(&bno)
+                        .bind(&tplate)
+                        .bind(&ttitle)
+                        .bind(&ttitle)
+                        .bind(&ttitle)
+                        .bind(is_bu)
+                        .execute(pool)
+                        .await?;
+                    }
+                }
+            }
+        }
+        "R03" | "R04" | "R05" => {
+            let acc_row = crate::db::query(
+                "SELECT a.full_name, a.customer_profile_id, COALESCE(cp.name, 'Khách hàng cá nhân') AS cp_name
+                 FROM accounts a
+                 LEFT JOIN customer_profiles cp ON cp.id = a.customer_profile_id
+                 WHERE a.id = ?",
+            )
+            .bind(&claims.sub)
+            .fetch_optional(pool)
+            .await?;
+
+            if let Some(ar) = acc_row {
+                let cname: String = ar.get("full_name");
+                let cprof: Option<String> = ar.get("customer_profile_id");
+                let cp_name: String = ar.get("cp_name");
+                let exists_cus_adm: Option<String> = crate::db::query_scalar(
+                    "SELECT id FROM chat_rooms WHERE room_type = 'CUS_ADMIN' AND customer_account_id = ? LIMIT 1",
+                )
+                .bind(&claims.sub)
+                .fetch_optional(pool)
+                .await?;
+
+                if exists_cus_adm.is_none() {
+                    let admin_rm_id = if claims.sub == "U-C01" {
+                        "ROOM-CUS-ADMIN".to_string()
+                    } else {
+                        format!("ROOM-CUS-ADMIN-{}", claims.sub)
+                    };
+                    let title = format!("{} ({})", cname, cp_name);
+                    crate::db::query(
+                        "INSERT INTO chat_rooms (id, room_type, customer_account_id, customer_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en)
+                         VALUES (?, 'CUS_ADMIN', ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT (id) DO NOTHING",
+                    )
+                    .bind(&admin_rm_id)
+                    .bind(&claims.sub)
+                    .bind(&cname)
+                    .bind(&title)
+                    .bind(&title)
+                    .bind(&title)
+                    .bind(&cp_name)
+                    .bind(&cp_name)
+                    .bind(&cp_name)
+                    .execute(pool)
+                    .await?;
+                }
+
+                let trip_rows = crate::db::query(
+                    "SELECT b.id, b.booking_no, b.passenger_name, b.requester_account_id, b.driver_id,
+                            b.is_substitute_bu, COALESCE(v.plate_no, '') AS plate_no,
+                            COALESCE(da.full_name, '') AS drv_name
+                     FROM bookings b
+                     LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                     LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+                     LEFT JOIN accounts da ON da.id = dp.account_id
+                     WHERE b.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+                       AND (b.requester_account_id = ? OR (? != '' AND b.customer_profile_id = ?))",
+                )
+                .bind(&claims.sub)
+                .bind(cprof.as_deref().unwrap_or(""))
+                .bind(cprof.as_deref().unwrap_or(""))
+                .fetch_all(pool)
+                .await?;
+
+                for tr in trip_rows {
+                    let bid: String = tr.get("id");
+                    let has_rm: Option<String> = crate::db::query_scalar(
+                        "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
+                    )
+                    .bind(&bid)
+                    .fetch_optional(pool)
+                    .await?;
+                    if has_rm.is_none() {
+                        let rm_id = format!("ROOM-TRIP-{}", bid.strip_prefix("BK-").unwrap_or(&bid));
+                        let bno: String = tr.get("booking_no");
+                        let pax: String = tr.get("passenger_name");
+                        let req_acc: Option<String> = tr.get("requester_account_id");
+                        let did: Option<String> = tr.get("driver_id");
+                        let dname: String = tr.get("drv_name");
+                        let tplate: String = tr.get("plate_no");
+                        let is_bu: i64 = tr.get("is_substitute_bu");
+                        let ttitle = if dname.is_empty() {
+                            format!("{} · {}", bno, pax)
+                        } else {
+                            format!("{} · {} & {}", bno, pax, dname)
+                        };
+                        crate::db::query(
+                            "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, is_substitute_bu)
+                             VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT (id) DO NOTHING",
+                        )
+                        .bind(&rm_id)
+                        .bind(&bid)
+                        .bind(req_acc.or_else(|| Some(claims.sub.clone())))
+                        .bind(did)
+                        .bind(&pax)
+                        .bind(&dname)
+                        .bind(&bno)
+                        .bind(&tplate)
+                        .bind(&ttitle)
+                        .bind(&ttitle)
+                        .bind(&ttitle)
+                        .bind(is_bu)
+                        .execute(pool)
+                        .await?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 async fn list_chat_rooms(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<ChatRoomsQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    ensure_role_default_chat_rooms(&state.db, &auth.0).await?;
+
     let rtype_filter = match q.room_type.as_deref().unwrap_or("all").trim().to_uppercase().as_str() {
         "TRIP_GROUP" => "TRIP_GROUP".to_string(),
         "CUS_ADMIN" => "CUS_ADMIN".to_string(),
@@ -113,9 +347,15 @@ async fn list_chat_rooms(
     };
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
 
-    let rows = crate::db::query("SELECT * FROM chat_rooms ORDER BY updated_at DESC, id ASC")
-        .fetch_all(&state.db)
-        .await?;
+    let rows = crate::db::query(
+        "SELECT r.*, b.customer_profile_id AS booking_cprof, a.customer_profile_id AS room_cus_cprof
+         FROM chat_rooms r
+         LEFT JOIN bookings b ON b.id = r.booking_id
+         LEFT JOIN accounts a ON a.id = r.customer_account_id
+         ORDER BY r.updated_at DESC, r.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
 
     let mut filtered = Vec::new();
     for r in rows {
@@ -125,6 +365,8 @@ async fn list_chat_rooms(
         }
         let cus_acc: Option<String> = r.get("customer_account_id");
         let drv_id: Option<String> = r.get("driver_id");
+        let booking_cprof: Option<String> = r.get("booking_cprof");
+        let room_cus_cprof: Option<String> = r.get("room_cus_cprof");
 
         match auth.0.role.as_str() {
             "R02" => {
@@ -136,10 +378,12 @@ async fn list_chat_rooms(
                 if rtype == "DRV_ADMIN" {
                     continue;
                 }
-                if let Some(ref ca) = cus_acc {
-                    if ca != &auth.0.sub && auth.0.role != "R03" {
-                        continue;
-                    }
+                let is_direct_owner = cus_acc.as_deref() == Some(auth.0.sub.as_str());
+                let same_company = auth.0.customer_profile_id.is_some()
+                    && (auth.0.customer_profile_id == booking_cprof
+                        || (auth.0.role == "R03" && auth.0.customer_profile_id == room_cus_cprof));
+                if !is_direct_owner && !same_company {
+                    continue;
                 }
             }
             _ => {}
@@ -315,6 +559,7 @@ async fn authorize_room_access(
     claims: &Claims,
     room_id: &str,
 ) -> Result<String, ApiError> {
+    ensure_role_default_chat_rooms(pool, claims).await?;
     let room = crate::db::query(
         "SELECT r.room_type, r.customer_account_id, r.driver_id,
                 b.customer_profile_id AS booking_cprof, a.customer_profile_id AS room_cus_cprof

@@ -133,23 +133,37 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
   Future<void> _sendOtp(CustomerStore store) async {
     setState(() => _emailTouched = true);
     if (_emailInlineError(store) != null) return;
-    final email = _emailCtrl.text.trim();
-    await store.apiClient.requestOtp(
-      email: email,
+    final targetEmail = store.currentUser.email.isNotEmpty
+        ? store.currentUser.email
+        : _emailCtrl.text.trim();
+    final res = await store.apiClient.requestOtp(
+      email: targetEmail,
       purpose: 'CHANGE_PW',
       uiLang: store.lang.code,
     );
     if (!mounted) return;
-    final otpCode = store.apiClient.lastOtpPreview ?? '682419';
+    final preview = store.apiClient.lastOtpPreview;
+    final fallbackOtp = store.apiClient.isOnline ? '' : '682419';
+    final otpCode = preview ?? fallbackOtp;
+    if (!res.ok && store.apiClient.isOnline) {
+      store.emitToast(res.code ?? 'MSG-AUTH-E04', forceType: NoriMsgType.error);
+      return;
+    }
     setState(() {
       _otpCtrl.text = otpCode;
       _otpTouched = false;
       _errorText = null;
-      _otpHintText = store.tr(
-        '📧 Đã gửi mã xác thực 6 số tới $email (Mã OTP: $otpCode)',
-        '📧 $email 宛に6桁認証コードを送信しました（コード: $otpCode）',
-        '📧 6-digit verification code sent to $email (OTP: $otpCode)',
-      );
+      _otpHintText = otpCode.isNotEmpty
+          ? store.tr(
+              '📧 Đã gửi mã xác thực 6 số tới $targetEmail (Mã OTP: $otpCode)',
+              '📧 $targetEmail 宛に6桁認証コードを送信しました（コード: $otpCode）',
+              '📧 6-digit verification code sent to $targetEmail (OTP: $otpCode)',
+            )
+          : store.tr(
+              '📧 Đã gửi mã xác thực 6 số tới hộp thư $targetEmail — Vui lòng kiểm tra Email.',
+              '📧 $targetEmail 宛に6桁認証コードを送信しました。メールをご確認ください。',
+              '📧 6-digit verification code sent to $targetEmail — Please check your inbox.',
+            );
     });
     store.emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
   }

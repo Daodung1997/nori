@@ -46,6 +46,9 @@ pub fn router() -> Router<AppState> {
         .route("/driver/trips/today", get(get_driver_today_trips))
         .route("/driver/trips/{id}/step", post(advance_driver_trip_step))
         .route("/driver/gps", post(push_driver_gps))
+        .route("/driver/vehicle-swap", post(driver_swap_today_vehicle))
+        .route("/driver/odo", post(driver_confirm_odo))
+        .route("/driver/simulate-km", post(driver_simulate_km))
 }
 
 #[derive(Deserialize)]
@@ -1018,7 +1021,7 @@ async fn get_dispatch_matrix(
         })))
     } else {
         let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT COUNT(*)
+            "SELECT COUNT(DISTINCT v.id)
              FROM vehicles v
              LEFT JOIN branches br ON br.id = v.branch_id
              LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
@@ -1047,7 +1050,7 @@ async fn get_dispatch_matrix(
         let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days,
+            "SELECT DISTINCT ON (v.id) v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days,
                     br.code AS branch_code, a.full_name AS paired_driver_name
              FROM vehicles v
              LEFT JOIN branches br ON br.id = v.branch_id
@@ -1263,7 +1266,7 @@ async fn find_available_vehicles(
     validate_date_range(sd, ed)?;
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT v.id, v.branch_id, b.code AS branch_code,
+        "SELECT DISTINCT ON (v.id) v.id, v.branch_id, b.code AS branch_code,
                 b.name_vi AS branch_name_vi, b.name_ja AS branch_name_ja, b.name_en AS branch_name_en,
                 v.plate_no, v.model_name, v.seats, v.min_license,
                 d.id AS paired_driver_id, d.license_class AS paired_driver_license,
@@ -1292,7 +1295,7 @@ async fn find_available_vehicles(
             .push_bind(pat)
             .push(")");
     }
-    qb.push(" ORDER BY v.seats ASC, v.plate_no ASC");
+    qb.push(" ORDER BY v.id ASC, d.id ASC");
 
     let vehicles = qb.build().fetch_all(&state.db).await?;
     let mut available = Vec::new();
@@ -1551,10 +1554,10 @@ async fn get_dispatch_form_options(
     for dr in driver_rows {
         let did: String = dr.get("id");
         let is_included = inc_drv == Some(did.as_str());
-        let leave_cnt: i64 = if ed >= sd {
+        let leave_cnt: i64 = if ed >= sd && !valid_window {
             crate::db::query_scalar(
                 "SELECT COUNT(*) FROM driver_leave_periods
-                 WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
+                 WHERE driver_id = ? AND session = 'ALL' AND NOT (to_date < ? OR from_date > ?)",
             )
             .bind(&did)
             .bind(sd)
@@ -1812,9 +1815,11 @@ async fn ensure_trip_chat_room(
     if let Some(rm_id) = existing {
         crate::db::query(
             "UPDATE chat_rooms
-             SET driver_id = ?, driver_label = ?, plate_no_label = ?, is_substitute_bu = ?
+             SET customer_account_id = ?, customer_label = ?, driver_id = ?, driver_label = ?, plate_no_label = ?, is_substitute_bu = ?
              WHERE id = ?",
         )
+        .bind(requester_account_id)
+        .bind(passenger_name)
         .bind(driver_id)
         .bind(&drv_name)
         .bind(&plate)
@@ -1823,12 +1828,24 @@ async fn ensure_trip_chat_room(
         .execute(&state.db)
         .await?;
     } else {
-        let rm_id = format!("RM-{}", Uuid::new_v4());
+        let rm_id = format!(
+            "ROOM-TRIP-{}",
+            booking_id.strip_prefix("BK-").unwrap_or(booking_id)
+        );
         crate::db::query(
             "INSERT INTO chat_rooms (
                 id, room_type, booking_id, customer_account_id, driver_id,
                 customer_label, driver_label, booking_no_label, plate_no_label, is_substitute_bu
-             ) VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET
+                booking_id = EXCLUDED.booking_id,
+                customer_account_id = EXCLUDED.customer_account_id,
+                driver_id = EXCLUDED.driver_id,
+                customer_label = EXCLUDED.customer_label,
+                driver_label = EXCLUDED.driver_label,
+                booking_no_label = EXCLUDED.booking_no_label,
+                plate_no_label = EXCLUDED.plate_no_label,
+                is_substitute_bu = EXCLUDED.is_substitute_bu",
         )
         .bind(&rm_id)
         .bind(booking_id)
@@ -1861,7 +1878,7 @@ async fn create_booking(
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
-    let payment_type = match req.payment_type.as_deref() {
+    let payment_type = match req.payment_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
         Some("CASH") => "CASH",
         _ => "INVOICE",
     };
@@ -1873,26 +1890,39 @@ async fn create_booking(
         ));
     }
 
+    let rtype_norm = match req.rental_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
+        Some("FIXED") => "FIXED",
+        Some("SHARED") => "SHARED",
+        Some("WALKIN") => "WALKIN",
+        Some("SPOT") => "SPOT",
+        _ => if req.is_walk_in { "WALKIN" } else { "SPOT" },
+    };
+
     if let Some(ref cid) = req.contract_id {
         if !cid.trim().is_empty() {
-            let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
+            let ct = crate::db::query("SELECT start_date, end_date, operating_weekdays_csv FROM contracts WHERE id = ?")
                 .bind(cid)
                 .fetch_optional(&state.db)
                 .await?
                 .ok_or_else(|| ApiError::not_found("Contract not found"))?;
             let c_start: String = ct.get("start_date");
             let c_end: String = ct.get("end_date");
-            validate_within_contract(sd_dt, &c_start, &c_end, None)?;
-            validate_within_contract(ed_dt, &c_start, &c_end, None)?;
+            let wdays: String = ct.get("operating_weekdays_csv");
+            let chk_wdays = if rtype_norm == "FIXED" { Some(wdays.as_str()) } else { None };
+            validate_within_contract(sd_dt, &c_start, &c_end, chk_wdays)?;
+            validate_within_contract(ed_dt, &c_start, &c_end, chk_wdays)?;
         }
     }
 
     let vid = req.vehicle_id.as_deref().filter(|s| !s.trim().is_empty());
     let did = req.driver_id.as_deref().filter(|s| !s.trim().is_empty());
-    let req_acc = req
-        .requester_account_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty());
+    let req_acc = if req.is_walk_in {
+        None
+    } else {
+        req.requester_account_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    };
 
     let (status, color_state, msg_code) = if req.save_as_draft {
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
@@ -1913,11 +1943,16 @@ async fn create_booking(
         } else {
             "YELLOW"
         };
-        let col = req.color_state.as_deref().unwrap_or(def_color);
+        let col = match req.color_state.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
+            Some("GREEN") => "GREEN",
+            Some("YELLOW") => "YELLOW",
+            Some("KEEP") => "KEEP",
+            _ => def_color,
+        };
         ("CONFIRMED", col, "MSG-WEB-S01")
     };
 
-    let prefix = if req.rental_type.as_deref() == Some("FIXED") && req.contract_id.is_some() {
+    let prefix = if rtype_norm == "FIXED" && req.contract_id.is_some() {
         "CT"
     } else {
         "BK"
@@ -1925,12 +1960,9 @@ async fn create_booking(
     let booking_no = next_booking_no(&state.db, prefix, sd).await?;
     let id = format!("BK-{}", Uuid::new_v4());
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
-    let rtype = req
-        .rental_type
-        .as_deref()
-        .unwrap_or(if req.is_walk_in { "WALKIN" } else { "SPOT" });
+    let rtype = rtype_norm;
     let route = req.route_vi.as_deref().unwrap_or("");
-    let glang = match req.guest_lang.as_deref() {
+    let glang = match req.guest_lang.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
         Some("ja") => "ja",
         Some("en") => "en",
         _ => "vi",
@@ -2014,7 +2046,8 @@ async fn update_booking(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let existing = crate::db::query(
-        "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, status
+        "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang
          FROM bookings WHERE id = ?",
     )
     .bind(&id)
@@ -2027,21 +2060,41 @@ async fn update_booking(
     let orig_contract_id: Option<String> = existing.get("contract_id");
     let orig_customer_id: Option<String> = existing.get("customer_profile_id");
     let orig_req_acc_id: Option<String> = existing.get("requester_account_id");
+    let orig_rental_type: String = existing.get("rental_type");
+    let orig_status: String = existing.get("status");
+    let orig_is_bu: bool = existing.get::<i64, _>("is_substitute_bu") != 0;
+    let orig_route_vi: String = existing.get("route_vi");
+    let orig_route_ja: String = existing.get("route_ja");
+    let orig_route_en: String = existing.get("route_en");
+    let orig_guest_lang: String = existing.get("guest_lang");
 
-    let eff_contract_id = if orig_contract_id.is_some() {
+    let eff_contract_id = if req.is_walk_in {
+        None
+    } else if orig_contract_id.is_some() {
         orig_contract_id
     } else {
         req.contract_id.filter(|s| !s.is_empty())
     };
-    let eff_customer_id = if eff_contract_id.is_some() && orig_customer_id.is_some() {
-        orig_customer_id
+    let eff_customer_id = if req.is_walk_in {
+        None
+    } else if eff_contract_id.is_some() && orig_customer_id.is_some() {
+        orig_customer_id.clone()
     } else {
         req.customer_profile_id.filter(|s| !s.is_empty())
     };
-    let eff_req_acc_id = req
-        .requester_account_id
-        .filter(|s| !s.trim().is_empty())
-        .or(orig_req_acc_id);
+    let eff_req_acc_id = if req.is_walk_in {
+        None
+    } else if let Some(raw_acc) = req.requester_account_id {
+        if raw_acc.trim().is_empty() {
+            None
+        } else {
+            Some(raw_acc)
+        }
+    } else if eff_customer_id == orig_customer_id {
+        orig_req_acc_id
+    } else {
+        None
+    };
     let eff_branch_id = if let Some(ref b_raw) = req.branch_id {
         if !b_raw.trim().is_empty() {
             resolve_branch_id(&state.db, Some(b_raw)).await?
@@ -2052,24 +2105,39 @@ async fn update_booking(
         orig_branch_id
     };
 
+    let eff_rental_type = if req.is_walk_in {
+        "WALKIN"
+    } else {
+        match req.rental_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
+            Some("FIXED") => "FIXED",
+            Some("SHARED") => "SHARED",
+            Some("SPOT") => "SPOT",
+            Some("WALKIN") => "WALKIN",
+            _ => orig_rental_type.as_str(),
+        }
+    };
+
     let sd = req.start_date.trim();
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
     if let Some(ref cid) = eff_contract_id {
-        let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
+        let ct = crate::db::query("SELECT start_date, end_date, operating_weekdays_csv FROM contracts WHERE id = ?")
             .bind(cid)
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| ApiError::not_found("Contract not found"))?;
         let c_start: String = ct.get("start_date");
         let c_end: String = ct.get("end_date");
-        validate_within_contract(sd_dt, &c_start, &c_end, None)?;
-        validate_within_contract(ed_dt, &c_start, &c_end, None)?;
+        let wdays: String = ct.get("operating_weekdays_csv");
+        let chk_wdays = if eff_rental_type == "FIXED" { Some(wdays.as_str()) } else { None };
+        validate_within_contract(sd_dt, &c_start, &c_end, chk_wdays)?;
+        validate_within_contract(ed_dt, &c_start, &c_end, chk_wdays)?;
     }
 
     let vid = req.vehicle_id.as_deref().filter(|s| !s.trim().is_empty());
     let did = req.driver_id.as_deref().filter(|s| !s.trim().is_empty());
+    let eff_is_bu = req.is_substitute_bu || (orig_is_bu && orig_status == "SUB_ASSIGNED");
 
     let (status, color_state, msg_code) = if req.save_as_draft {
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
@@ -2090,26 +2158,43 @@ async fn update_booking(
         } else {
             "YELLOW"
         };
-        let col = req.color_state.as_deref().unwrap_or(def_color);
-        let st = if req.is_substitute_bu {
-            "SUB_ASSIGNED"
-        } else {
-            "CONFIRMED"
+        let col = match req.color_state.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
+            Some("GREEN") => "GREEN",
+            Some("YELLOW") => "YELLOW",
+            Some("KEEP") => "KEEP",
+            _ => def_color,
+        };
+        let st = match orig_status.as_str() {
+            "PENDING_CORP" => "PENDING_CORP",
+            "COMPLETED" => "COMPLETED",
+            "IN_PROGRESS" => "IN_PROGRESS",
+            _ => if eff_is_bu { "SUB_ASSIGNED" } else { "CONFIRMED" },
         };
         (st, col, "MSG-WEB-S01")
     };
 
-    let route = req.route_vi.as_deref().unwrap_or("");
-    let payment_type = match req.payment_type.as_deref() {
+    let route_vi = req.route_vi.as_deref().unwrap_or(&orig_route_vi);
+    let (route_ja, route_en) = if route_vi == orig_route_vi {
+        (orig_route_ja.as_str(), orig_route_en.as_str())
+    } else {
+        (route_vi, route_vi)
+    };
+    let payment_type = match req.payment_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
         Some("CASH") => "CASH",
         _ => "INVOICE",
+    };
+    let eff_guest_lang = match req.guest_lang.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("ja") => "ja",
+        Some("en") => "en",
+        Some("vi") => "vi",
+        _ => orig_guest_lang.as_str(),
     };
 
     crate::db::query(
         "UPDATE bookings
          SET branch_id = ?, contract_id = ?, customer_profile_id = ?, requester_account_id = ?,
-             is_walk_in = ?, guest_phone = COALESCE(?, guest_phone), guest_email = COALESCE(?, guest_email),
-             guest_lang = COALESCE(?, guest_lang), passenger_name = ?,
+             rental_type = ?, is_walk_in = ?, guest_phone = COALESCE(?, guest_phone), guest_email = COALESCE(?, guest_email),
+             guest_lang = ?, passenger_name = ?,
              start_date = ?, end_date = ?, start_time = ?, end_time = ?,
              requested_seats = ?, driver_id = ?, vehicle_id = ?,
              is_substitute_bu = ?, color_state = ?, status = ?,
@@ -2121,10 +2206,11 @@ async fn update_booking(
     .bind(&eff_contract_id)
     .bind(&eff_customer_id)
     .bind(&eff_req_acc_id)
+    .bind(eff_rental_type)
     .bind(if req.is_walk_in { 1 } else { 0 })
     .bind(req.guest_phone.as_deref())
     .bind(req.guest_email.as_deref())
-    .bind(req.guest_lang.as_deref())
+    .bind(eff_guest_lang)
     .bind(req.passenger_name.trim())
     .bind(sd)
     .bind(ed)
@@ -2133,15 +2219,15 @@ async fn update_booking(
     .bind(req.requested_seats.unwrap_or(7))
     .bind(did)
     .bind(vid)
-    .bind(if req.is_substitute_bu { 1 } else { 0 })
+    .bind(if eff_is_bu { 1 } else { 0 })
     .bind(color_state)
     .bind(status)
     .bind(payment_type)
     .bind(req.cash_amount_vnd.unwrap_or(0))
     .bind(req.flight_info.as_deref().unwrap_or(""))
-    .bind(route)
-    .bind(route)
-    .bind(route)
+    .bind(route_vi)
+    .bind(route_ja)
+    .bind(route_en)
     .bind(req.maps_url.as_deref().unwrap_or(""))
     .bind(&id)
     .execute(&state.db)
@@ -2156,7 +2242,7 @@ async fn update_booking(
             eff_req_acc_id.as_deref(),
             did,
             vid,
-            req.is_substitute_bu,
+            eff_is_bu,
         )
         .await?;
     }
@@ -2235,20 +2321,6 @@ async fn customer_request_booking(
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
-    if let Some(ref cid) = req.contract_id {
-        if !cid.is_empty() {
-            let ct = crate::db::query("SELECT start_date, end_date FROM contracts WHERE id = ?")
-                .bind(cid)
-                .fetch_optional(&state.db)
-                .await?
-                .ok_or_else(|| ApiError::not_found("Contract not found"))?;
-            let cs: String = ct.get("start_date");
-            let ce: String = ct.get("end_date");
-            validate_within_contract(sd_dt, &cs, &ce, None)?;
-            validate_within_contract(ed_dt, &cs, &ce, None)?;
-        }
-    }
-
     let acc = crate::db::query(
         "SELECT full_name, phone, email, ui_lang, customer_profile_id FROM accounts WHERE id = ?",
     )
@@ -2261,6 +2333,24 @@ async fn customer_request_booking(
     let email: String = acc.get("email");
     let lang: String = acc.get("ui_lang");
     let cprof: Option<String> = acc.get("customer_profile_id");
+
+    if let Some(ref cid) = req.contract_id {
+        if !cid.is_empty() {
+            let ct = crate::db::query("SELECT customer_profile_id, start_date, end_date FROM contracts WHERE id = ?")
+                .bind(cid)
+                .fetch_optional(&state.db)
+                .await?
+                .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+            let ct_cprof: String = ct.get("customer_profile_id");
+            if cprof.as_deref() != Some(ct_cprof.as_str()) {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+            let cs: String = ct.get("start_date");
+            let ce: String = ct.get("end_date");
+            validate_within_contract(sd_dt, &cs, &ce, None)?;
+            validate_within_contract(ed_dt, &cs, &ce, None)?;
+        }
+    }
     let passenger = req
         .passenger_name
         .as_deref()
@@ -2501,11 +2591,45 @@ async fn remind_substitute(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_customer()?;
-    let bno: String = crate::db::query_scalar("SELECT booking_no FROM bookings WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Booking not found"))?;
+    let bk = crate::db::query(
+        "SELECT booking_no, passenger_name, start_date, start_time, end_time, customer_profile_id, requester_account_id
+         FROM bookings WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Booking not found"))?;
+
+    let bk_cprof: Option<String> = bk.get("customer_profile_id");
+    let bk_req_acc: Option<String> = bk.get("requester_account_id");
+    let owns = bk_req_acc.as_deref() == Some(auth.0.sub.as_str())
+        || (auth.0.customer_profile_id.is_some() && bk_cprof == auth.0.customer_profile_id);
+    if !owns {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
+
+    let bno: String = bk.get("booking_no");
+    let pax: String = bk.get("passenger_name");
+    let sdate: String = bk.get("start_date");
+    let stime: String = bk.get("start_time");
+    let etime: String = bk.get("end_time");
+    let now_hhmm = chrono::Utc::now().format("%H:%M").to_string();
+
+    let sr_id = format!("SR-{}", Uuid::new_v4());
+    crate::db::query(
+        "INSERT INTO sub_reminders (id, booking_id, booking_no, passenger, service_date, start_time, end_time, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&sr_id)
+    .bind(&id)
+    .bind(&bno)
+    .bind(&pax)
+    .bind(&sdate)
+    .bind(&stime)
+    .bind(&etime)
+    .bind(&now_hhmm)
+    .execute(&state.db)
+    .await?;
 
     let ntf_id = format!("NTF-{}", Uuid::new_v4());
     let title_vi = format!("Khách nhắc bố trí xe thay thế BU ({})", bno);
@@ -2520,6 +2644,10 @@ async fn remind_substitute(
     .execute(&state.db)
     .await?;
 
+    let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+        notif_type: "SUB_REMINDER".to_string(),
+        title_vi: title_vi.clone(),
+    });
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "subReminders".to_string(),
     });
@@ -3019,4 +3147,211 @@ async fn push_driver_gps(
     });
 
     Ok(api_ok(serde_json::json!({ "synced": true })))
+}
+
+#[derive(Deserialize)]
+pub struct DriverVehicleSwapReq {
+    pub today_vehicle_id: Option<String>,
+}
+
+async fn driver_swap_today_vehicle(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<DriverVehicleSwapReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let driver_id = auth.require_driver()?.to_string();
+    let target_vid = req
+        .today_vehicle_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(vid) = target_vid {
+        let _exists: String = crate::db::query_scalar("SELECT id FROM vehicles WHERE id = ?")
+            .bind(vid)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+    }
+
+    crate::db::query("UPDATE driver_profiles SET today_vehicle_id = ? WHERE id = ?")
+        .bind(target_vid)
+        .bind(&driver_id)
+        .execute(&state.db)
+        .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "driver_id": driver_id,
+            "today_vehicle_id": target_vid
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DriverConfirmOdoReq {
+    pub vehicle_id: String,
+    pub end_odo_km: i64,
+}
+
+async fn driver_confirm_odo(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<DriverConfirmOdoReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let _driver_id = auth.require_driver()?;
+    let cur_odo: i64 = crate::db::query_scalar("SELECT current_odo_km FROM vehicles WHERE id = ?")
+        .bind(req.vehicle_id.trim())
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+
+    if req.end_odo_km < cur_odo {
+        return Err(ApiError::bad_request("MSG-DRV-E01"));
+    }
+
+    crate::db::query("UPDATE vehicles SET current_odo_km = ?, idle_days = 0 WHERE id = ?")
+        .bind(req.end_odo_km)
+        .bind(req.vehicle_id.trim())
+        .execute(&state.db)
+        .await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "vehicle_id": req.vehicle_id.trim(),
+            "current_odo_km": req.end_odo_km
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DriverSimulateKmReq {
+    pub booking_id: Option<String>,
+    pub delta_km: Option<f64>,
+}
+
+async fn driver_simulate_km(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<DriverSimulateKmReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let driver_id = auth.require_driver()?.to_string();
+    let delta = req.delta_km.unwrap_or(15.0).clamp(0.1, 500.0);
+
+    let bk_row = if let Some(ref bid) = req.booking_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        crate::db::query(
+            "SELECT id, vehicle_id, contract_id, customer_profile_id, start_date, gps_service_km
+             FROM bookings WHERE id = ? AND driver_id = ?",
+        )
+        .bind(bid)
+        .bind(&driver_id)
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        crate::db::query(
+            "SELECT id, vehicle_id, contract_id, customer_profile_id, start_date, gps_service_km
+             FROM bookings
+             WHERE driver_id = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED')
+             ORDER BY CASE WHEN trip_step = 'ONBOARD' THEN 0 WHEN trip_step = 'PICKUP' THEN 1 ELSE 2 END, start_date DESC
+             LIMIT 1",
+        )
+        .bind(&driver_id)
+        .fetch_optional(&state.db)
+        .await?
+    }
+    .ok_or_else(|| ApiError::not_found("Active driver trip not found"))?;
+
+    let bid: String = bk_row.get("id");
+    let new_trip_km = bk_row.get::<f64, _>("gps_service_km") + delta;
+    crate::db::query("UPDATE bookings SET gps_service_km = ? WHERE id = ?")
+        .bind(new_trip_km)
+        .bind(&bid)
+        .execute(&state.db)
+        .await?;
+
+    let mut daily_total_km = new_trip_km;
+    let mut excess_km = 0.0_f64;
+
+    if let Some(vid) = bk_row.get::<Option<String>, _>("vehicle_id") {
+        let sdate: String = bk_row.get("start_date");
+        let cid: Option<String> = bk_row.get("contract_id");
+        let cprof: Option<String> = bk_row.get("customer_profile_id");
+
+        let sum_km: f64 = crate::db::query_scalar(
+            "SELECT CAST(COALESCE(SUM(gps_service_km), 0.0) AS DOUBLE PRECISION) FROM bookings
+             WHERE vehicle_id = ? AND start_date = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED')",
+        )
+        .bind(&vid)
+        .bind(&sdate)
+        .fetch_one(&state.db)
+        .await?;
+        daily_total_km = sum_km;
+
+        let (daily_limit, over_rate) = if let Some(ref c_id) = cid {
+            crate::db::query_as::<_, (i64, i64)>(
+                "SELECT daily_km_limit, excess_km_rate_vnd FROM contracts WHERE id = ?",
+            )
+            .bind(c_id)
+            .fetch_optional(&state.db)
+            .await?
+            .unwrap_or((100, 12000))
+        } else {
+            (100, 12000)
+        };
+
+        excess_km = (sum_km - daily_limit as f64).max(0.0);
+        let excess_fee = (excess_km * over_rate as f64).round() as i64;
+        let mil_id = format!("MIL-{}", Uuid::new_v4());
+
+        crate::db::query(
+            "INSERT INTO daily_mileage_settlements (
+                id, service_date, vehicle_id, driver_id, contract_id, customer_profile_id,
+                gps_km, daily_limit_km, over_rate_vnd, excess_km, excess_fee_vnd, is_settled
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+             ON CONFLICT(service_date, vehicle_id) DO UPDATE SET
+                gps_km = excluded.gps_km,
+                excess_km = CASE WHEN daily_mileage_settlements.is_settled = 0 THEN excluded.excess_km ELSE daily_mileage_settlements.excess_km END,
+                excess_fee_vnd = CASE WHEN daily_mileage_settlements.is_settled = 0 THEN excluded.excess_fee_vnd ELSE daily_mileage_settlements.excess_fee_vnd END",
+        )
+        .bind(&mil_id)
+        .bind(&sdate)
+        .bind(&vid)
+        .bind(&driver_id)
+        .bind(&cid)
+        .bind(&cprof)
+        .bind(sum_km)
+        .bind(daily_limit)
+        .bind(over_rate)
+        .bind(excess_km)
+        .bind(excess_fee)
+        .execute(&state.db)
+        .await?;
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "mileageLogs".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        if excess_km > 0.0 { "MSG-DRV-W01" } else { "MSG-DRV-S01" },
+        serde_json::json!({
+            "booking_id": bid,
+            "trip_gps_km": new_trip_km,
+            "daily_total_gps_km": daily_total_km,
+            "excess_km": excess_km
+        }),
+    ))
 }

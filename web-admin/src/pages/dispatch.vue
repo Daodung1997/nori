@@ -1639,7 +1639,7 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
   const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
   const cashRaw = String(form.cashAmount || '').trim()
   const cashAmount = form.paymentType === 'cash' && cashRaw ? Number(cashRaw) : 0
-  const wasSub = Boolean(existing && existing.status === 'need_sub')
+  const wasSub = Boolean(existing && (existing.status === 'need_sub' || existing.status === 'sub_assigned'))
 
   if (!isDraft && lockedContract && existing?.contract_start && existing?.contract_end) {
     const sd = form.date
@@ -1686,7 +1686,9 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
     })
     if (status !== 200 || !envelope.ok) {
       const code = envelope.code || 'MSG-WEB-E01'
-      formErr.value = msgText(code)
+      formErr.value = envelope.message
+        ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+        : msgText(code)
       return
     }
     modalOpen.value = false

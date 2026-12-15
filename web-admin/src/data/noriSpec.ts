@@ -887,6 +887,18 @@ export const SPEC_MESSAGES: Record<string, SpecMessage> = {
     "jp": "相手の言語設定に合わせてメッセージを自動翻訳して送信しました。",
     "vi": "Đã gửi tin nhắn kèm bản dịch tự động theo ngôn ngữ cài đặt của người nhận.",
     "en": "Message sent and auto-translated to the recipient language."
+  },
+  "MSG-AUTH-E99": {
+    "type": "Error",
+    "jp": "アクセス権限がないか、セッションの有効期限が切れました。",
+    "vi": "Không có quyền thực hiện thao tác này hoặc phiên đăng nhập đã hết hạn.",
+    "en": "Permission denied or your session has expired."
+  },
+  "MSG-SYS-ERR": {
+    "type": "Error",
+    "jp": "サーバー内部エラーが発生しました。しばらくしてから再試行してください。",
+    "vi": "Đã xảy ra lỗi xử lý trên máy chủ. Vui lòng thử lại sau.",
+    "en": "An internal server error occurred. Please try again shortly."
   }
 }
 

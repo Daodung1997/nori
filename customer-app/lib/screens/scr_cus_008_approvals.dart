@@ -21,14 +21,21 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
     final isManagerR03 = store.currentUser.role == 'R03';
-    final memberReqs = isManagerR03
-        ? store.memberRequests
+    final isIndR05 = store.currentUser.role == 'R05';
+    final userComp = store.currentUser.companyCode.toUpperCase();
+    final myContractIds = store.contracts
+        .where((c) => c.code.toUpperCase() == userComp)
+        .map((c) => c.id)
+        .toSet();
+    final memberReqs = isIndR05
+        ? const []
         : store.memberRequests
-            .where((m) => m.companyCode == store.currentUser.companyCode)
+            .where((m) => m.companyCode.toUpperCase() == userComp)
             .toList();
     final sharedBookings = store.bookings
         .where((b) =>
             b.type == 'shared' &&
+            (myContractIds.isEmpty || b.cusId.isEmpty || myContractIds.contains(b.cusId)) &&
             (isManagerR03 || b.passenger == store.currentUser.name))
         .toList();
 
@@ -45,12 +52,19 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
                   '法人管理者 (R03)',
                   'Corporate Manager (R03)',
                 )
-              : bi(
-                  lang,
-                  'Nhân viên doanh nghiệp (${store.currentUser.role} · Chỉ xem)',
-                  '法人社員 (${store.currentUser.role} · 閲覧のみ)',
-                  'Corporate Staff (${store.currentUser.role} · View Only)',
-                ),
+              : isIndR05
+                  ? bi(
+                      lang,
+                      'Khách hàng cá nhân (R05)',
+                      '個人顧客 (R05)',
+                      'Individual Customer (R05)',
+                    )
+                  : bi(
+                      lang,
+                      'Nhân viên doanh nghiệp (${store.currentUser.role} · Chỉ xem)',
+                      '法人社員 (${store.currentUser.role} · 閲覧のみ)',
+                      'Corporate Staff (${store.currentUser.role} · View Only)',
+                    ),
           title: bi(
             lang,
             '✅ Duyệt Xe chung Phòng ban',

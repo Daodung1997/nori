@@ -195,7 +195,7 @@ async fn list_vehicles(
                ))
                OR (? = 'maint' AND EXISTS (
                    SELECT 1 FROM vehicle_maintenance_periods mp
-                   WHERE mp.vehicle_id = v.id AND mp.to_date >= ?
+                   WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
                ))
                OR (? = 'idle' AND v.idle_days >= ?)
                OR (? = 'spare' AND d.id IS NULL)

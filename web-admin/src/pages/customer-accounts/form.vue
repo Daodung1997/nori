@@ -392,6 +392,10 @@ async function saveCusUser(): Promise<void> {
       toast('MSG-COM-E02', 'Error', ['Ngày bắt đầu hợp đồng', '契約開始日', 'Contract Start Date'])
       return
     }
+    if (!form.conEnd) {
+      toast('MSG-COM-E02', 'Error', ['Ngày kết thúc hợp đồng', '契約終了日', 'Contract End Date'])
+      return
+    }
     if (!form.conWeekdays.length) {
       toast('MSG-COM-E02', 'Error', ['Ngày chạy trong tuần', '運行曜日', 'Operating Weekdays'])
       return
@@ -400,7 +404,7 @@ async function saveCusUser(): Promise<void> {
       toast('MSG-COM-E02', 'Error', ['Khung giờ phục vụ hợp lệ', '有効な運行時間帯', 'Valid Operating Hours'])
       return
     }
-    if (form.conEnd && form.conEnd < form.conStart) {
+    if (form.conEnd < form.conStart) {
       toast('MSG-WEB-E03', 'Error')
       return
     }
@@ -410,8 +414,11 @@ async function saveCusUser(): Promise<void> {
   try {
     markLocalSyncActivity()
     if (ind) {
-      const existingProfId = loadedAccount.value?.customer_profile_id || null
-      companyCode = loadedAccount.value?.customer_code || `IND-${String(Date.now()).slice(-5)}`
+      const wasAlreadyInd = loadedAccount.value?.role === 'R05'
+      const existingProfId = wasAlreadyInd ? (loadedAccount.value?.customer_profile_id || null) : null
+      companyCode = (wasAlreadyInd && loadedAccount.value?.customer_code)
+        ? loadedAccount.value.customer_code
+        : `IND-${String(Date.now()).slice(-5)}`
       const profPath = existingProfId ? `/customers/${encodeURIComponent(existingProfId)}` : '/customers'
       const profMethod = existingProfId ? 'PUT' : 'POST'
       const drvNotes = form.driverNotes.trim()
@@ -440,7 +447,7 @@ async function saveCusUser(): Promise<void> {
       })
 
       if (profRes.status !== 200 || !profRes.envelope.ok || !profRes.envelope.data) {
-        toast(profRes.envelope.code || 'MSG-WEB-E04', 'Error')
+        toast(profRes.envelope.message?.[lang.value] || profRes.envelope.code || 'MSG-WEB-E04', 'Error')
         return
       }
 
@@ -460,13 +467,13 @@ async function saveCusUser(): Promise<void> {
           }
         })
         if (patchRes.status !== 200 || !patchRes.envelope.ok) {
-          toast(patchRes.envelope.code || 'MSG-WEB-E04', 'Error')
+          toast(patchRes.envelope.message?.[lang.value] || patchRes.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
       }
 
       if (autoCon && profileId) {
-        await apiRequest('/contracts', {
+        const conRes = await apiRequest('/contracts', {
           method: 'POST',
           body: {
             customer_profile_id: profileId,
@@ -483,11 +490,15 @@ async function saveCusUser(): Promise<void> {
             assigned_account_ids: createdAccId ? [createdAccId] : []
           }
         })
+        if (conRes.status !== 200 || !conRes.envelope.ok) {
+          toast(conRes.envelope.message?.[lang.value] || conRes.envelope.code || 'MSG-COM-E01', 'Error')
+          return
+        }
       }
     } else {
       const corpProf = corpCompanies.value.find(c => c.code.toUpperCase() === companyCode)
       if (!corpProf) {
-        toast('MSG-AUTH-E02', 'Error')
+        toast(bi('Không tìm thấy mã doanh nghiệp trong danh mục.', '指定された法人コードが見つかりません。', 'Corporate code not found in directory.'), 'Error')
         return
       }
       if (curUserId.value) {
@@ -503,7 +514,7 @@ async function saveCusUser(): Promise<void> {
           }
         })
         if (res.status !== 200 || !res.envelope.ok) {
-          toast(res.envelope.code || 'MSG-WEB-E04', 'Error')
+          toast(res.envelope.message?.[lang.value] || res.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
       } else {
@@ -521,7 +532,7 @@ async function saveCusUser(): Promise<void> {
           }
         })
         if (res.status !== 200 || !res.envelope.ok) {
-          toast(res.envelope.code || 'MSG-WEB-E04', 'Error')
+          toast(res.envelope.message?.[lang.value] || res.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
       }

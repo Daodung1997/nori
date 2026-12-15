@@ -350,7 +350,7 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
     name_vi: !nameVi
       ? msgText('MSG-COM-E02', ['Tên chi nhánh tiếng Việt', '拠点名（ベトナム語）', 'Branch Name (VI)'])
       : '',
-    phone: cleanPhone && !/^\d{8,12}$/.test(cleanPhone)
+    phone: cleanPhone && !/^\d{9,11}$/.test(cleanPhone)
       ? msgText('MSG-COM-E04')
       : ''
   }
@@ -359,7 +359,7 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
 function onBranchCodeInput(): void {
   touch('code')
   scheduleRemoteUniqueCheck(
-    () => ({ branch_code: form.code.trim(), exclude_branch_id: curBrId.value }),
+    () => ({ branch_code: form.code.trim().toUpperCase().replace(/\s+/g, '_'), exclude_branch_id: curBrId.value }),
     key => key === 'branch_code'
       ? { field: 'code', text: bi('Mã chi nhánh đã tồn tại trên CSDL.', 'この拠点コードは既に登録されています。', 'Branch code already exists in database.') }
       : null
@@ -423,7 +423,12 @@ async function saveBr(): Promise<void> {
       }
     })
     if (status !== 200 || !envelope.ok) {
-      toast(envelope.code || 'MSG-COM-E01', 'Error')
+      toast(
+        envelope.message
+          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+          : (envelope.code || 'MSG-COM-E01'),
+        'Error'
+      )
       return
     }
     modalOpen.value = false

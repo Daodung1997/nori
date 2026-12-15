@@ -385,19 +385,17 @@ const activeCorpMemberCount = computed(() =>
 
 const matchingApprovers = computed(() => {
   const all = userList.value.filter(u => u.role === 'R03')
-  const hits = form.profileCode
+  return form.profileCode
     ? all.filter(a => a.companyCode.toUpperCase() === form.profileCode.toUpperCase())
     : all
-  return hits.length ? hits : all
 })
 
 const matchingCustomerUsers = computed(() => {
   const p = selectedProfileObj.value
-  if (!p) return userList.value
-  const hits = userList.value.filter(
+  if (!p) return []
+  return userList.value.filter(
     u => u.companyCode.toUpperCase() === p.code.toUpperCase() || u.id === p.primaryUserId
   )
-  return hits.length ? hits : userList.value
 })
 
 function autoFillTitle(): void {

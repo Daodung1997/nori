@@ -316,6 +316,7 @@ class NoriCustomerApiClient {
     String purpose = 'RESET_PW',
     String uiLang = 'vi',
   }) async {
+    lastOtpPreview = null;
     final res = await requestJson(
       '/auth/otp/request',
       method: 'POST',
@@ -342,9 +343,9 @@ class NoriCustomerApiClient {
     required String newPassword,
     required String confirmPassword,
     String purpose = 'RESET_PW',
-  }) {
+  }) async {
     markLocalMutation();
-    return requestJson(
+    final res = await requestJson(
       '/auth/password/reset',
       method: 'POST',
       body: {
@@ -355,6 +356,17 @@ class NoriCustomerApiClient {
         'purpose': purpose,
       },
     );
+    if (res.ok && res.data != null) {
+      final newTok = res.data!['token']?.toString();
+      final newRt = res.data!['refresh_token']?.toString();
+      if (newTok != null && newTok.isNotEmpty) {
+        authToken = newTok;
+      }
+      if (newRt != null && newRt.isNotEmpty) {
+        refreshToken = newRt;
+      }
+    }
+    return res;
   }
 
   Future<void> updateSettings({
@@ -363,7 +375,7 @@ class NoriCustomerApiClient {
     bool? faceIdEnabled,
   }) async {
     if (authToken == null) return;
-    await requestJson(
+    final res = await requestJson(
       '/auth/settings',
       method: 'PATCH',
       body: {
@@ -372,6 +384,14 @@ class NoriCustomerApiClient {
         'face_id_enabled': ?faceIdEnabled,
       },
     );
+    if (faceIdEnabled == false) {
+      biometricToken = null;
+    } else if (res.ok && res.data != null) {
+      final bio = res.data!['biometric_token']?.toString();
+      if (bio != null && bio.isNotEmpty) {
+        biometricToken = bio;
+      }
+    }
   }
 
   Future<Map<String, dynamic>?> checkAppVersion({
@@ -506,6 +526,16 @@ class NoriCustomerApiClient {
         'off_date': offDate,
         'note_vi': ?noteVi,
       },
+    );
+    return res.ok;
+  }
+
+  Future<bool> deleteMonthlyOffRemote(String monthlyOffId) async {
+    if (authToken == null || monthlyOffId.isEmpty) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/monthly-off/${Uri.encodeComponent(monthlyOffId)}',
+      method: 'DELETE',
     );
     return res.ok;
   }

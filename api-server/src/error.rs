@@ -84,20 +84,23 @@ impl ApiError {
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
         let msg = err.to_string();
-        if msg.contains("accounts.phone") {
+        if msg.contains("accounts.phone") || msg.contains("accounts_phone_key") {
             return Self::conflict("MSG-WEB-E04", "Duplicate phone across accounts");
         }
-        if msg.contains("accounts.email") {
+        if msg.contains("accounts.email") || msg.contains("accounts_email_key") {
             return Self::conflict("MSG-WEB-E06", "Duplicate email across accounts");
         }
-        if msg.contains("accounts.login_id") {
+        if msg.contains("accounts.login_id") || msg.contains("accounts_login_id_key") {
             return Self::conflict("MSG-WEB-E07", "Duplicate login_id");
         }
-        if msg.contains("vehicles.plate_no") {
+        if msg.contains("vehicles.plate_no") || msg.contains("vehicles_plate_no_key") {
             return Self::conflict("MSG-WEB-E03", "Duplicate plate_no");
         }
-        if msg.contains("branches.code") {
-            return Self::conflict("MSG-WEB-E08", "Duplicate branch code");
+        if msg.contains("branches.code")
+            || msg.contains("branches_code_key")
+            || msg.contains("customer_profiles_code_key")
+        {
+            return Self::conflict("MSG-WEB-E08", "Duplicate branch or customer code");
         }
         Self::internal(err)
     }

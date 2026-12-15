@@ -21,7 +21,7 @@ class ScrDrv003ResetPassword extends StatefulWidget {
 }
 
 class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
-  final TextEditingController _otpCtrl = TextEditingController(text: '682419');
+  final TextEditingController _otpCtrl = TextEditingController();
   final TextEditingController _newPwCtrl = TextEditingController();
   final TextEditingController _cfmPwCtrl = TextEditingController();
 
@@ -94,16 +94,28 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
   @override
   void initState() {
     super.initState();
+    final preview = _store.apiClient.lastOtpPreview;
+    if (preview != null && preview.isNotEmpty) {
+      _otpCtrl.text = preview;
+    } else if (!_store.apiClient.isOnline) {
+      _otpCtrl.text = '682419';
+    }
     _newPwCtrl.addListener(() {
       if (mounted) setState(() {});
     });
     if (_store.resetOtpSentBanner && _store.pendingResetEmail.isNotEmpty) {
       final email = _store.pendingResetEmail;
-      _infoMsg = _store.bi(
-        '📧 Đã gửi mã xác thực tới $email (Mã OTP mẫu: 682419)',
-        '📧 $email 宛に認証コードを送信しました（デモOTP: 682419）',
-        '📧 Verification code sent to $email (Demo OTP: 682419)',
-      );
+      _infoMsg = _otpCtrl.text.isNotEmpty
+          ? _store.bi(
+              '📧 Đã gửi mã xác thực tới $email (Mã OTP: ${_otpCtrl.text})',
+              '📧 $email 宛に認証コードを送信しました（OTP: ${_otpCtrl.text}）',
+              '📧 Verification code sent to $email (OTP: ${_otpCtrl.text})',
+            )
+          : _store.bi(
+              '📧 Đã gửi mã xác thực 6 số tới hộp thư $email — Vui lòng kiểm tra Email.',
+              '📧 $email 宛に6桁認証コードを送信しました。メールをご確認ください。',
+              '📧 6-digit verification code sent to $email — Please check your inbox.',
+            );
     }
     _startCountdown();
   }

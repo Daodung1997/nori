@@ -470,8 +470,10 @@ import {
   apiRequest,
   buildQuery,
   getAuthToken,
+  getRefreshToken,
   markLocalSyncActivity,
-  resolveApiBase
+  resolveApiBase,
+  tryRefreshAccessToken
 } from '~/lib/noriApi'
 
 interface AppVersionRow {
@@ -734,15 +736,24 @@ async function onBinaryFileSelected(e: Event): Promise<void> {
       bundle_id: form.bundle_id.trim(),
       file_name: file.name
     })
-    const token = getAuthToken()
-    const resp = await fetch(`${resolveApiBase()}/app-versions/upload${qs}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      },
-      body: file
-    })
+    const uploadOnce = async () => {
+      const token = getAuthToken()
+      return fetch(`${resolveApiBase()}/app-versions/upload${qs}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: file
+      })
+    }
+    let resp = await uploadOnce()
+    if (resp.status === 401 && getRefreshToken()) {
+      const refreshed = await tryRefreshAccessToken()
+      if (refreshed) {
+        resp = await uploadOnce()
+      }
+    }
     const json = await resp.json() as {
       ok: boolean
       data?: {
@@ -810,11 +821,13 @@ async function saveVersion(): Promise<void> {
     })
     if (status !== 200 || !envelope.ok) {
       toast(
-        bi(
-          'Phiên bản và Build Number này đã tồn tại trên cùng ứng dụng & hệ điều hành.',
-          '同一アプリ・OSでこのバージョンとビルド番号は既に登録されています。',
-          'This Version and Build Number already exists for this App & OS.'
-        ),
+        envelope.message
+          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+          : bi(
+              'Phiên bản và Build Number này đã tồn tại trên cùng ứng dụng & hệ điều hành.',
+              '同一アプリ・OSでこのバージョンとビルド番号は既に登録されています。',
+              'This Version and Build Number already exists for this App & OS.'
+            ),
         'Error'
       )
       return

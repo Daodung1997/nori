@@ -552,6 +552,14 @@ async fn create_customer(
         "CORP"
     };
     let code = req.code.trim().to_uppercase();
+    let code_clash: Option<String> =
+        crate::db::query_scalar("SELECT id FROM customer_profiles WHERE UPPER(code) = ? LIMIT 1")
+            .bind(&code)
+            .fetch_optional(&state.db)
+            .await?;
+    if code_clash.is_some() {
+        return Err(ApiError::conflict("MSG-WEB-E08", "Duplicate customer code"));
+    }
     let prof_id = format!("CUS-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
     let dn_vi = req.driver_notes_vi.as_deref().unwrap_or("");
     let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
@@ -664,21 +672,91 @@ async fn update_customer(
     Json(req): Json<UpsertCustomerReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let dn_vi = req.driver_notes_vi.as_deref().unwrap_or("");
-    let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
-    let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
+    if req.name.trim().is_empty() || req.code.trim().is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    let code = req.code.trim().to_uppercase();
+    let code_clash: Option<String> = crate::db::query_scalar(
+        "SELECT id FROM customer_profiles WHERE UPPER(code) = ? AND id != ? LIMIT 1",
+    )
+    .bind(&code)
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?;
+    if code_clash.is_some() {
+        return Err(ApiError::conflict("MSG-WEB-E08", "Duplicate customer code"));
+    }
+
+    let existing = crate::db::query(
+        "SELECT profile_type, phone, email, driver_notes_vi, driver_notes_ja, driver_notes_en
+         FROM customer_profiles WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Customer profile not found"))?;
+
+    let ptype: String = existing.get("profile_type");
+    let cur_phone: String = existing.get("phone");
+    let cur_email: String = existing.get("email");
+    let cur_dn_vi: String = existing.get("driver_notes_vi");
+    let cur_dn_ja: String = existing.get("driver_notes_ja");
+    let cur_dn_en: String = existing.get("driver_notes_en");
+
+    let eff_phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => normalize_phone(p)?,
+        None => cur_phone,
+    };
+    let eff_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(e) => normalize_email(e)?,
+        None => cur_email,
+    };
+
+    let dn_vi = req.driver_notes_vi.as_deref().unwrap_or(&cur_dn_vi);
+    let dn_ja = req
+        .driver_notes_ja
+        .as_deref()
+        .unwrap_or(if dn_vi == cur_dn_vi { &cur_dn_ja } else { dn_vi });
+    let dn_en = req
+        .driver_notes_en
+        .as_deref()
+        .unwrap_or(if dn_vi == cur_dn_vi { &cur_dn_en } else { dn_vi });
+
+    if ptype == "INDIVIDUAL" {
+        if let Some(acc_id) = crate::db::query_scalar::<_, String>(
+            "SELECT id FROM accounts WHERE customer_profile_id = ? AND role = 'R05' LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            if !eff_phone.is_empty() && !eff_email.is_empty() {
+                ensure_account_unique(&state.db, None, &eff_phone, &eff_email, Some(&acc_id))
+                    .await?;
+                crate::db::query(
+                    "UPDATE accounts SET full_name = ?, phone = ?, email = ? WHERE id = ?",
+                )
+                .bind(req.name.trim())
+                .bind(&eff_phone)
+                .bind(&eff_email)
+                .bind(&acc_id)
+                .execute(&state.db)
+                .await?;
+            }
+        }
+    }
 
     crate::db::query(
         "UPDATE customer_profiles
-         SET code = UPPER(?), name = ?, contact_info = ?, phone = ?, email = ?, address = ?,
+         SET code = ?, name = ?, contact_info = ?, phone = ?, email = ?, address = ?,
              general_note = ?, driver_notes_vi = ?, driver_notes_ja = ?, driver_notes_en = ?
          WHERE id = ?",
     )
-    .bind(req.code.trim())
+    .bind(&code)
     .bind(req.name.trim())
     .bind(req.contact_info.as_deref().unwrap_or(""))
-    .bind(req.phone.as_deref().unwrap_or(""))
-    .bind(req.email.as_deref().unwrap_or(""))
+    .bind(&eff_phone)
+    .bind(&eff_email)
     .bind(req.address.as_deref().unwrap_or(""))
     .bind(req.general_note.as_deref().unwrap_or(""))
     .bind(dn_vi)
@@ -1015,6 +1093,27 @@ async fn update_customer_account(
     Json(req): Json<PatchAccReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let cur = crate::db::query("SELECT phone, email FROM accounts WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Customer account not found"))?;
+    let next_phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ph) => normalize_phone(ph)?,
+        None => cur.get::<String, _>("phone"),
+    };
+    let next_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(em) => normalize_email(em)?,
+        None => cur.get::<String, _>("email"),
+    };
+    ensure_account_unique(&state.db, None, &next_phone, &next_email, Some(&id)).await?;
+
+    if let Some(ref pw) = req.password {
+        if !pw.is_empty() {
+            validate_password_level1(pw)?;
+        }
+    }
+
     if let Some(ref fname) = req.full_name {
         crate::db::query("UPDATE accounts SET full_name = ? WHERE id = ?")
             .bind(fname.trim())
@@ -1022,26 +1121,12 @@ async fn update_customer_account(
             .execute(&state.db)
             .await?;
     }
-    if let Some(ref ph) = req.phone {
-        if !ph.trim().is_empty() {
-            let np = normalize_phone(ph)?;
-            crate::db::query("UPDATE accounts SET phone = ? WHERE id = ?")
-                .bind(&np)
-                .bind(&id)
-                .execute(&state.db)
-                .await?;
-        }
-    }
-    if let Some(ref em) = req.email {
-        if !em.trim().is_empty() {
-            let ne = normalize_email(em)?;
-            crate::db::query("UPDATE accounts SET email = ? WHERE id = ?")
-                .bind(&ne)
-                .bind(&id)
-                .execute(&state.db)
-                .await?;
-        }
-    }
+    crate::db::query("UPDATE accounts SET phone = ?, email = ? WHERE id = ?")
+        .bind(&next_phone)
+        .bind(&next_email)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     if let Some(ref cpid) = req.customer_profile_id {
         if !cpid.trim().is_empty() {
             crate::db::query("UPDATE accounts SET customer_profile_id = ? WHERE id = ?")
@@ -1061,15 +1146,25 @@ async fn update_customer_account(
             .await?;
     }
     if let Some(ref ul) = req.ui_lang {
+        let norm_lang = match ul.trim().to_lowercase().as_str() {
+            "ja" => "ja",
+            "en" => "en",
+            _ => "vi",
+        };
         crate::db::query("UPDATE accounts SET ui_lang = ? WHERE id = ?")
-            .bind(ul.trim().to_lowercase())
+            .bind(norm_lang)
             .bind(&id)
             .execute(&state.db)
             .await?;
     }
     if let Some(ref st) = req.status {
+        let norm_st = match st.trim().to_uppercase().as_str() {
+            "PENDING" => "PENDING",
+            "LOCKED" => "LOCKED",
+            _ => "ACTIVE",
+        };
         crate::db::query("UPDATE accounts SET status = ? WHERE id = ?")
-            .bind(st.trim().to_uppercase())
+            .bind(norm_st)
             .bind(&id)
             .execute(&state.db)
             .await?;
@@ -1085,7 +1180,6 @@ async fn update_customer_account(
     }
     if let Some(ref pw) = req.password {
         if !pw.is_empty() {
-            validate_password_level1(pw)?;
             let h = hash_password(pw)?;
             crate::db::query("UPDATE accounts SET password_hash = ? WHERE id = ?")
                 .bind(&h)
@@ -1312,9 +1406,62 @@ async fn update_admin_account(
     Json(req): Json<PatchAccReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let cur = crate::db::query(
+        "SELECT login_id, phone, email, status FROM accounts WHERE id = ? AND role = 'R01'",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Admin account not found"))?;
+
+    let next_lid = req
+        .login_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_uppercase)
+        .or_else(|| cur.get::<Option<String>, _>("login_id"));
+    let next_phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ph) => normalize_phone(ph)?,
+        None => cur.get::<String, _>("phone"),
+    };
+    let next_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(em) => normalize_email(em)?,
+        None => cur.get::<String, _>("email"),
+    };
+    ensure_account_unique(&state.db, next_lid.as_deref(), &next_phone, &next_email, Some(&id))
+        .await?;
+
+    if let Some(ref pw) = req.password {
+        if !pw.is_empty() {
+            validate_password_level1(pw)?;
+        }
+    }
+
     if let Some(ref st) = req.status {
+        let norm_st = match st.trim().to_uppercase().as_str() {
+            "LOCKED" => "LOCKED",
+            _ => "ACTIVE",
+        };
+        if norm_st == "LOCKED" {
+            if id == auth.0.sub {
+                return Err(ApiError::forbidden("MSG-AUTH-E99"));
+            }
+            let active_admins: i64 = crate::db::query_scalar(
+                "SELECT COUNT(*) FROM accounts WHERE role = 'R01' AND status = 'ACTIVE' AND id != ?",
+            )
+            .bind(&id)
+            .fetch_one(&state.db)
+            .await?;
+            if active_admins == 0 {
+                return Err(ApiError::conflict(
+                    "MSG-WEB-E01",
+                    "Cannot lock the last active administrator account",
+                ));
+            }
+        }
         crate::db::query("UPDATE accounts SET status = ? WHERE id = ? AND role = 'R01'")
-            .bind(st.trim().to_uppercase())
+            .bind(norm_st)
             .bind(&id)
             .execute(&state.db)
             .await?;
@@ -1326,35 +1473,19 @@ async fn update_admin_account(
             .execute(&state.db)
             .await?;
     }
-    if let Some(ref lid) = req.login_id {
-        if !lid.trim().is_empty() {
-            crate::db::query("UPDATE accounts SET login_id = UPPER(?) WHERE id = ? AND role = 'R01'")
-                .bind(lid.trim())
-                .bind(&id)
-                .execute(&state.db)
-                .await?;
-        }
+    if let Some(ref lid) = next_lid {
+        crate::db::query("UPDATE accounts SET login_id = ? WHERE id = ? AND role = 'R01'")
+            .bind(lid)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
     }
-    if let Some(ref ph) = req.phone {
-        if !ph.trim().is_empty() {
-            let np = normalize_phone(ph)?;
-            crate::db::query("UPDATE accounts SET phone = ? WHERE id = ? AND role = 'R01'")
-                .bind(&np)
-                .bind(&id)
-                .execute(&state.db)
-                .await?;
-        }
-    }
-    if let Some(ref em) = req.email {
-        if !em.trim().is_empty() {
-            let ne = normalize_email(em)?;
-            crate::db::query("UPDATE accounts SET email = ? WHERE id = ? AND role = 'R01'")
-                .bind(&ne)
-                .bind(&id)
-                .execute(&state.db)
-                .await?;
-        }
-    }
+    crate::db::query("UPDATE accounts SET phone = ?, email = ? WHERE id = ? AND role = 'R01'")
+        .bind(&next_phone)
+        .bind(&next_email)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     if let Some(ref bid) = req.branch_id {
         if !bid.trim().is_empty() {
             let resolved = resolve_branch_id(&state.db, Some(bid)).await?;
@@ -1383,7 +1514,6 @@ async fn update_admin_account(
     }
     if let Some(ref pw) = req.password {
         if !pw.is_empty() {
-            validate_password_level1(pw)?;
             let h = hash_password(pw)?;
             crate::db::query("UPDATE accounts SET password_hash = ? WHERE id = ? AND role = 'R01'")
                 .bind(&h)

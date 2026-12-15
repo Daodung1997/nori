@@ -13,7 +13,7 @@ class ScrCus009Chat extends StatefulWidget {
 }
 
 class _ScrCus009ChatState extends State<ScrCus009Chat> {
-  String _currentRoomId = 'ROOM-TRIP-101';
+  bool _isSupportTab = false;
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
@@ -69,9 +69,9 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
     });
   }
 
-  void _switchRoom(String roomId) {
-    if (_currentRoomId == roomId) return;
-    setState(() => _currentRoomId = roomId);
+  void _switchSupportTab(bool support) {
+    if (_isSupportTab == support) return;
+    setState(() => _isSupportTab = support);
     _scrollToBottom();
   }
 
@@ -85,7 +85,9 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   void _send(CustomerStore store, String text) {
     final clean = text.trim();
     if (clean.isEmpty) return;
-    store.sendChatMessage(roomId: _currentRoomId, rawText: clean);
+    final roomId =
+        _isSupportTab ? store.activeSupportChatRoomId : store.activeTripChatRoomId;
+    store.sendChatMessage(roomId: roomId, rawText: clean);
     _msgCtrl.clear();
     _scrollToBottom();
   }
@@ -94,20 +96,28 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
-    final isPrivate = _currentRoomId == 'ROOM-CUS-ADMIN';
-    final messages = store.messagesForRoom(_currentRoomId);
-    final quickList =
-        _quickReplies[_currentRoomId]?[lang] ?? _quickReplies['ROOM-TRIP-101']![AppLang.vi]!;
+    final isPrivate = _isSupportTab;
+    final effectiveRoomId =
+        isPrivate ? store.activeSupportChatRoomId : store.activeTripChatRoomId;
+    final messages = store.messagesForRoom(effectiveRoomId);
+    final quickList = isPrivate
+        ? (_quickReplies['ROOM-CUS-ADMIN']![lang] ??
+            _quickReplies['ROOM-CUS-ADMIN']![AppLang.vi]!)
+        : (_quickReplies['ROOM-TRIP-101']![lang] ??
+            _quickReplies['ROOM-TRIP-101']![AppLang.vi]!);
+
+    final activeBk = store.bookings.isNotEmpty ? store.activeHomeBooking : null;
+    final drvName = activeBk != null
+        ? (store.driverById(activeBk.driverId)?.name ?? 'NORI Driver')
+        : 'Nguyễn Văn Hùng';
+    final bno = activeBk != null && activeBk.bookingNo.isNotEmpty
+        ? activeBk.bookingNo
+        : '#1550';
 
     final headerTitle = isPrivate
         ? bi(lang, '🛡️ Hỗ trợ NORI (Customer ⇄ Admin)',
             '🛡️ NORIサポート窓口', '🛡️ NORI Dispatch Support')
-        : bi(
-            lang,
-            '#1550 · Nguyễn Văn Hùng & Admin',
-            '#1550 · グエン・バン・フン & 管理者',
-            '#1550 · Nguyen Van Hung & Admin',
-          );
+        : '$bno · $drvName & Admin';
 
     return Column(
       children: [
@@ -145,8 +155,8 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                       '👥 運行グループ',
                       '👥 Trip Group (3-Party)',
                     ),
-                    active: _currentRoomId == 'ROOM-TRIP-101',
-                    onTap: () => _switchRoom('ROOM-TRIP-101'),
+                    active: !isPrivate,
+                    onTap: () => _switchSupportTab(false),
                   ),
                 ),
                 const SizedBox(width: 4),
@@ -158,8 +168,8 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                       '🛡️ サポート窓口',
                       '🛡️ Dispatch Support',
                     ),
-                    active: _currentRoomId == 'ROOM-CUS-ADMIN',
-                    onTap: () => _switchRoom('ROOM-CUS-ADMIN'),
+                    active: isPrivate,
+                    onTap: () => _switchSupportTab(true),
                   ),
                 ),
               ],

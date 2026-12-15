@@ -281,6 +281,22 @@ class DriverStore extends ChangeNotifier {
       _selectedBookingId = trips.first.id;
       _activeChatRoomId = roomIdForBooking(trips.first.id);
     }
+    if (!NoriDriverApiClient.isTestEnv) {
+      unawaited(
+        _api
+            .loginDriver(
+              identifier: target.phone,
+              password: (target.password != null && target.password!.isNotEmpty)
+                  ? target.password!
+                  : 'Nori@2026',
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+          }
+        }),
+      );
+    }
     notifyListeners();
   }
 
@@ -292,12 +308,7 @@ class DriverStore extends ChangeNotifier {
     final nextVeh = drv.isTempVehicleSwapped ? drv.defaultVeh : 'V08';
     _drivers[idx] = drv.copyWith(todayVeh: nextVeh);
     if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(
-        _api.syncCollection(
-          'drivers',
-          _drivers.map((e) => e.toJson()).toList(),
-        ),
-      );
+      unawaited(_api.swapTodayVehicleRemote(nextVeh));
     }
     notifyListeners();
   }
@@ -308,6 +319,8 @@ class DriverStore extends ChangeNotifier {
           (b) =>
               !b.monthlyOff &&
               b.status != 'rejected' &&
+              b.status != 'cancelled' &&
+              b.status != 'pending_corp' &&
               b.status != 'unassigned' &&
               b.status != 'draft' &&
               b.date == NoriI18n.todayIso,
@@ -324,12 +337,15 @@ class DriverStore extends ChangeNotifier {
           (b) =>
               b.driverId == _loggedDriverId &&
               !b.monthlyOff &&
+              b.status != 'rejected' &&
+              b.status != 'cancelled' &&
+              b.status != 'pending_corp' &&
               b.status != 'draft' &&
               b.status != 'unassigned',
         )
         .toList()
       ..sort((a, b) => a.start.compareTo(b.start));
-    return anyDateMine.isNotEmpty ? anyDateMine : allValid;
+    return anyDateMine;
   }
 
   Booking get activeBooking {
@@ -395,17 +411,6 @@ class DriverStore extends ChangeNotifier {
         );
         if (ok) {
           await refreshFromRemote();
-        } else {
-          await _api.syncCollection(
-            'bookings',
-            _bookings.map((e) => e.toJson()).toList(),
-          );
-          if (targetStep == TripStep.done) {
-            await _api.syncCollection(
-              'mileageLogs',
-              _mileageLogs.map((e) => e.toJson()).toList(),
-            );
-          }
         }
       }());
     }
@@ -415,7 +420,9 @@ class DriverStore extends ChangeNotifier {
   double totalGpsKmTodayForVehicle(String vehicleId) {
     final legs = sameDayLegsForVehicle(vehicleId);
     final sum = legs.fold<double>(0, (acc, b) => acc + b.kmToday);
-    return sum > 0 ? sum : 128.0;
+    if (sum > 0) return sum;
+    final log = todayMileageLogForVehicle(vehicleId);
+    return log?.gpsKm ?? 0.0;
   }
 
   /// Simulate "+ Chạy thêm 15 km" on SCR_DRV_005.
@@ -434,18 +441,7 @@ class DriverStore extends ChangeNotifier {
           speedKmh: 45.0,
         ),
       );
-      unawaited(
-        _api.syncCollection(
-          'bookings',
-          _bookings.map((e) => e.toJson()).toList(),
-        ),
-      );
-      unawaited(
-        _api.syncCollection(
-          'mileageLogs',
-          _mileageLogs.map((e) => e.toJson()).toList(),
-        ),
-      );
+      unawaited(_api.simulateKmRemote(bookingId: cur.id, deltaKm: 15.0));
     }
     final contract = contractById(cur.cusId);
     final limit = contract?.limitKm ?? cur.limitKm;
@@ -488,15 +484,9 @@ class DriverStore extends ChangeNotifier {
     );
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
-        _api.syncCollection(
-          'vehicles',
-          _vehicles.map((e) => e.toJson()).toList(),
-        ),
-      );
-      unawaited(
-        _api.syncCollection(
-          'mileageLogs',
-          _mileageLogs.map((e) => e.toJson()).toList(),
+        _api.confirmOdoRemote(
+          vehicleId: cur.vehicleId,
+          endOdoKm: endOdo,
         ),
       );
     }
@@ -691,9 +681,14 @@ class DriverStore extends ChangeNotifier {
     emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
   }
 
-  bool verifyOtp(String otp) =>
-      _repository.verifyOtpCode(otp) ||
-      (_api.lastOtpPreview != null && otp.trim() == _api.lastOtpPreview);
+  bool verifyOtp(String otp) {
+    final clean = otp.trim();
+    if (!NoriDriverApiClient.isTestEnv) {
+      return RegExp(r'^\d{6}$').hasMatch(clean);
+    }
+    return _repository.verifyOtpCode(clean) ||
+        (_api.lastOtpPreview != null && clean == _api.lastOtpPreview);
+  }
 
   String? completePasswordReset({
     required String otp,
@@ -797,6 +792,7 @@ class DriverStore extends ChangeNotifier {
     }
 
     final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    final prevEmail = idx >= 0 ? _drivers[idx].email : cleanEmail;
     if (idx >= 0) {
       _drivers[idx] = _drivers[idx].copyWith(
         email: cleanEmail,
@@ -807,30 +803,22 @@ class DriverStore extends ChangeNotifier {
     }
     _lang = selectedLang;
     if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(
-        _api.updateSettings(
-          email: cleanEmail,
-          uiLang: selectedLang.code,
-          faceIdEnabled: faceIdEnabled,
-        ),
-      );
-      unawaited(
-        _api.syncCollection(
-          'drivers',
-          _drivers.map((e) => e.toJson()).toList(),
-        ),
-      );
-      if (newPassword.isNotEmpty) {
-        unawaited(
-          _api.resetPassword(
-            email: cleanEmail,
+      unawaited(() async {
+        if (newPassword.isNotEmpty) {
+          await _api.resetPassword(
+            email: prevEmail.isNotEmpty ? prevEmail : cleanEmail,
             otpCode: otp.trim(),
             newPassword: newPassword,
             confirmPassword: newPassword,
             purpose: 'CHANGE_PW',
-          ),
+          );
+        }
+        await _api.updateSettings(
+          email: cleanEmail,
+          uiLang: selectedLang.code,
+          faceIdEnabled: faceIdEnabled,
         );
-      }
+      }());
     }
     emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
     return null;
@@ -847,6 +835,22 @@ class DriverStore extends ChangeNotifier {
   static String roomIdForBooking(String bookingId) {
     final suffix = bookingId.replaceFirst(RegExp(r'^BK-'), '');
     return 'ROOM-TRIP-$suffix';
+  }
+
+  String get activeDriverAdminRoomId {
+    final drvRooms = _chatRooms.where((r) => r.type == 'drv_admin').toList();
+    if (drvRooms.isNotEmpty) {
+      final exact = drvRooms
+          .where((r) =>
+              _loggedDriverId == 'D01'
+                  ? r.id == 'ROOM-DRV-ADMIN'
+                  : r.id == 'ROOM-DRV-ADMIN-$_loggedDriverId')
+          .toList();
+      if (exact.isNotEmpty) return exact.first.id;
+    }
+    return _loggedDriverId == 'D01'
+        ? 'ROOM-DRV-ADMIN'
+        : 'ROOM-DRV-ADMIN-$_loggedDriverId';
   }
 
   void selectChatRoom(String roomId) {
@@ -880,19 +884,13 @@ class DriverStore extends ChangeNotifier {
       ),
     );
     if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(() async {
-        final ok = await _api.sendChatMessageRemote(
+      unawaited(
+        _api.sendChatMessageRemote(
           roomId: roomId,
           text: clean,
           origLang: translated.origLang,
-        );
-        if (!ok) {
-          await _api.syncCollection(
-            'chatMessages',
-            _chatMessages.map((e) => e.toJson()).toList(),
-          );
-        }
-      }());
+        ),
+      );
     }
     emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);
   }

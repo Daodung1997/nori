@@ -74,6 +74,7 @@
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
                   </NuxtLink>
                   <button
+                    v-if="u.id !== authAccount?.id || u.status === 'locked'"
                     type="button"
                     class="btn btn-sm"
                     :class="u.status === 'locked' ? 'btn-teal' : 'btn-danger'"
@@ -117,7 +118,7 @@ interface AdminAccRowDto {
 }
 
 const route = useRoute()
-const { bi, tri, msgText, toast, roleLabel } = useNori()
+const { authAccount, lang, bi, tri, msgText, toast, roleLabel } = useNori()
 
 const users = ref<AdminAccRowDto[]>([])
 const totalCount = ref(0)
@@ -189,6 +190,8 @@ async function toggleLock(u: AdminAccRowDto): Promise<void> {
     if (status === 200 && envelope.ok) {
       await loadAdmins()
       toast('MSG-WEB-S08', 'Success')
+    } else {
+      toast(envelope.message?.[lang.value] || envelope.code || 'MSG-AUTH-E99', 'Error')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')

@@ -501,7 +501,7 @@ async function saveProfile(): Promise<void> {
     })
 
     if (status !== 200 || !envelope.ok || !envelope.data) {
-      toast(envelope.code || 'MSG-WEB-E08', 'Error')
+      toast(envelope.message?.[lang.value] || envelope.code || 'MSG-WEB-E08', 'Error')
       return
     }
 
@@ -509,7 +509,7 @@ async function saveProfile(): Promise<void> {
     const accountId = envelope.data.created_account_id
 
     if (autoContract && profileId) {
-      await apiRequest('/contracts', {
+      const conRes = await apiRequest('/contracts', {
         method: 'POST',
         body: {
           customer_profile_id: profileId,
@@ -526,6 +526,10 @@ async function saveProfile(): Promise<void> {
           assigned_account_ids: accountId ? [accountId] : []
         }
       })
+      if (conRes.status !== 200 || !conRes.envelope.ok) {
+        toast(conRes.envelope.message?.[lang.value] || conRes.envelope.code || 'MSG-COM-E01', 'Error')
+        return
+      }
     }
 
     await router.push({ path: '/customers/detail', query: { code, saved: '1' } })

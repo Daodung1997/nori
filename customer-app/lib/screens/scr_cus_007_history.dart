@@ -20,8 +20,15 @@ class _ScrCus007HistoryState extends State<ScrCus007History> {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
+    final myContractIds = store.contracts
+        .where((c) => c.code.toUpperCase() == store.currentUser.companyCode.toUpperCase())
+        .map((c) => c.id)
+        .toSet();
     final logs = store.mileageLogs
-        .where((m) => m.date.startsWith(_selectedMonth))
+        .where((m) =>
+            m.date.startsWith(_selectedMonth) &&
+            (store.currentUser.companyCode.isEmpty ||
+                myContractIds.contains(m.cusId)))
         .toList();
 
     var totalKm = 0.0;

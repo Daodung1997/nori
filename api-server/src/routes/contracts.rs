@@ -749,6 +749,7 @@ async fn generate_monthly_bookings(
     auth.require_admin()?;
     let ct = crate::db::query(
         "SELECT ct.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+                COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id,
                 v.branch_id AS vehicle_branch_id, v.seats AS vehicle_seats
          FROM contracts ct
          JOIN customer_profiles c ON c.id = ct.customer_profile_id
@@ -798,7 +799,7 @@ async fn generate_monthly_bookings(
         None => resolve_branch_id(&state.db, None).await?,
     };
     let seats = ct.get::<Option<i64>, _>("vehicle_seats").unwrap_or(7);
-    let vid: Option<String> = ct.get("paired_vehicle_id");
+    let vid: Option<String> = ct.get("eff_vehicle_id");
     let did: Option<String> = ct.get("paired_driver_id");
     let st_time: String = ct.get("fixed_start_time");
     let et_time: String = ct.get("fixed_end_time");

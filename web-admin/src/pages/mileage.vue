@@ -347,7 +347,11 @@ async function settleRow(id: string): Promise<void> {
 
 async function exportCsv(): Promise<void> {
   if (!import.meta.client) return
-  const csv = await apiDownloadText('/mileage/export.csv')
+  const qs = buildQuery({
+    filter: filterMode.value,
+    q: searchKw.value.trim()
+  })
+  const csv = await apiDownloadText(`/mileage/export.csv${qs}`)
   if (!csv) {
     toast('MSG-COM-E01', 'Error')
     return

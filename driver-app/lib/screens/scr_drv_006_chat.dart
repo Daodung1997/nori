@@ -117,7 +117,9 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
   @override
   Widget build(BuildContext context) {
     final activeRoomId = _store.activeChatRoomId;
-    final isAdminRoom = activeRoomId == 'ROOM-DRV-ADMIN';
+    final adminRoomId = _store.activeDriverAdminRoomId;
+    final isAdminRoom =
+        activeRoomId == 'ROOM-DRV-ADMIN' || activeRoomId == adminRoomId || activeRoomId.startsWith('ROOM-DRV-ADMIN-');
     final lang = _store.lang;
     final rooms = _store.chatRooms;
     final activeRoom = rooms.firstWhere(
@@ -133,7 +135,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
           chatTrips.isNotEmpty ? chatTrips.first : _store.activeBooking,
     );
     final selectedTripRoomId = DriverStore.roomIdForBooking(selectedTrip.id);
-    final effectiveRoomId = isAdminRoom ? 'ROOM-DRV-ADMIN' : selectedTripRoomId;
+    final effectiveRoomId = isAdminRoom ? adminRoomId : selectedTripRoomId;
     final messages = _store.messagesForRoom(effectiveRoomId);
     final quickChips = _quickReplies(isAdminRoom, lang);
     final passengerName = !isAdminRoom && chatTrips.isNotEmpty
@@ -205,7 +207,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                           ),
                           isActive: isAdminRoom,
                           onTap: () {
-                            _store.selectChatRoom('ROOM-DRV-ADMIN');
+                            _store.selectChatRoom(adminRoomId);
                             _scrollToBottom();
                           },
                         ),

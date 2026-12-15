@@ -11,12 +11,9 @@ function normSearch(str: string): string {
 
 function getActiveUiLang(): 'vi' | 'ja' | 'en' {
   try {
-    const raw = window.localStorage.getItem('nori_v02_lang')
-    if (raw) {
-      const parsed = JSON.parse(raw) as string
-      if (parsed === 'ja' || parsed === 'en' || parsed === 'vi') {
-        return parsed
-      }
+    const raw = window.localStorage.getItem('nori_v02_ui_lang')
+    if (raw === 'ja' || raw === 'en' || raw === 'vi') {
+      return raw
     }
   } catch {
     // Fallback to document lang

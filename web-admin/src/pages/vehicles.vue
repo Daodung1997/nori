@@ -243,6 +243,7 @@
               <label>{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
               <select v-model="form.minLicense" class="input" data-testid="sel_veh_min_license">
                 <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
+                <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
                 <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
                 <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
                 <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
@@ -606,8 +607,8 @@ async function openVeh(id: string | null): Promise<void> {
       // use table row if available
     }
     if (!v) return
-    editingMaintPeriods.value = v.maintPeriods || []
     const curM = v.active_maint || v.next_maint || null
+    editingMaintPeriods.value = curM ? [curM] : []
     form.plate = v.plate
     form.model = v.model
     form.branch = v.branch || activeBr
@@ -656,23 +657,33 @@ async function saveVeh(): Promise<void> {
       }
     })
     if (status !== 200 || !envelope.ok || !envelope.data) {
-      toast(envelope.code || 'MSG-WEB-E03', 'Error')
+      toast(
+        envelope.message
+          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+          : (envelope.code || 'MSG-WEB-E03'),
+        'Error'
+      )
       return
     }
     const vid = curVehId.value || envelope.data.id
-    for (const mp of editingMaintPeriods.value) {
-      await apiRequest(`/vehicles/${encodeURIComponent(vid)}/maintenance/${encodeURIComponent(mp.id)}`, {
+    const prevMaint = editingMaintPeriods.value[0] || null
+    const maintChanged = !prevMaint
+      || prevMaint.type !== form.maintType
+      || prevMaint.from !== form.maintFrom
+      || prevMaint.to !== form.maintTo
+    if (prevMaint && (!form.maintType || maintChanged)) {
+      await apiRequest(`/vehicles/${encodeURIComponent(vid)}/maintenance/${encodeURIComponent(prevMaint.id)}`, {
         method: 'DELETE'
       }).catch(() => {})
     }
-    if (form.maintType && form.maintFrom && form.maintTo) {
+    if (form.maintType && form.maintFrom && form.maintTo && maintChanged) {
       await apiRequest(`/vehicles/${encodeURIComponent(vid)}/maintenance`, {
         method: 'POST',
         body: {
           maint_type: form.maintType.toUpperCase(),
           from_date: form.maintFrom,
           to_date: form.maintTo,
-          note: ''
+          note: prevMaint?.note || ''
         }
       }).catch(() => {})
     }

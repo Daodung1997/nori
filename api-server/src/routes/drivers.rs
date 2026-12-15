@@ -294,7 +294,7 @@ async fn list_drivers(
                ))
                OR (? = 'off' AND EXISTS (
                    SELECT 1 FROM driver_leave_periods lv
-                   WHERE lv.driver_id = d.id AND lv.to_date >= ?
+                   WHERE lv.driver_id = d.id AND ? BETWEEN lv.from_date AND lv.to_date
                ))
                OR (? = 'pool' AND (d.default_vehicle_id IS NULL OR d.default_vehicle_id = ''))
           )
@@ -651,9 +651,16 @@ async fn update_driver(
         }
     }
 
-    let status = match req.status.as_deref() {
+    let cur_status: String =
+        crate::db::query_scalar("SELECT status FROM accounts WHERE id = ?")
+            .bind(&acc_id)
+            .fetch_optional(&state.db)
+            .await?
+            .unwrap_or_else(|| "ACTIVE".to_string());
+    let status = match req.status.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
         Some("LOCKED") => "LOCKED",
-        _ => "ACTIVE",
+        Some("ACTIVE") => "ACTIVE",
+        _ => cur_status.as_str(),
     };
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
     let ui_lang = match req.ui_lang.as_deref() {

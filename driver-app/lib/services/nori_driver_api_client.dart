@@ -286,6 +286,7 @@ class NoriDriverApiClient {
     String purpose = 'RESET_PW',
     String uiLang = 'vi',
   }) async {
+    lastOtpPreview = null;
     final res = await requestJson(
       '/auth/otp/request',
       method: 'POST',
@@ -312,9 +313,9 @@ class NoriDriverApiClient {
     required String newPassword,
     required String confirmPassword,
     String purpose = 'RESET_PW',
-  }) {
+  }) async {
     markLocalMutation();
-    return requestJson(
+    final res = await requestJson(
       '/auth/password/reset',
       method: 'POST',
       body: {
@@ -325,6 +326,17 @@ class NoriDriverApiClient {
         'purpose': purpose,
       },
     );
+    if (res.ok && res.data != null) {
+      final newTok = res.data!['token']?.toString();
+      final newRt = res.data!['refresh_token']?.toString();
+      if (newTok != null && newTok.isNotEmpty) {
+        authToken = newTok;
+      }
+      if (newRt != null && newRt.isNotEmpty) {
+        refreshToken = newRt;
+      }
+    }
+    return res;
   }
 
   Future<void> updateSettings({
@@ -333,7 +345,7 @@ class NoriDriverApiClient {
     bool? faceIdEnabled,
   }) async {
     if (authToken == null) return;
-    await requestJson(
+    final res = await requestJson(
       '/auth/settings',
       method: 'PATCH',
       body: {
@@ -342,6 +354,14 @@ class NoriDriverApiClient {
         'face_id_enabled': ?faceIdEnabled,
       },
     );
+    if (faceIdEnabled == false) {
+      biometricToken = null;
+    } else if (res.ok && res.data != null) {
+      final bio = res.data!['biometric_token']?.toString();
+      if (bio != null && bio.isNotEmpty) {
+        biometricToken = bio;
+      }
+    }
   }
 
   Future<Map<String, dynamic>?> checkAppVersion({
@@ -420,6 +440,53 @@ class NoriDriverApiClient {
         'lat': lat,
         'lng': lng,
         'speed_kmh': speedKmh,
+      },
+    );
+    return res.ok;
+  }
+
+  Future<bool> swapTodayVehicleRemote(String? todayVehicleId) async {
+    if (authToken == null) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/vehicle-swap',
+      method: 'POST',
+      body: {
+        'today_vehicle_id': todayVehicleId,
+      },
+    );
+    return res.ok;
+  }
+
+  Future<bool> confirmOdoRemote({
+    required String vehicleId,
+    required int endOdoKm,
+  }) async {
+    if (authToken == null || vehicleId.isEmpty) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/odo',
+      method: 'POST',
+      body: {
+        'vehicle_id': vehicleId,
+        'end_odo_km': endOdoKm,
+      },
+    );
+    return res.ok;
+  }
+
+  Future<bool> simulateKmRemote({
+    String? bookingId,
+    double deltaKm = 15.0,
+  }) async {
+    if (authToken == null) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/simulate-km',
+      method: 'POST',
+      body: {
+        'booking_id': ?bookingId,
+        'delta_km': deltaKm,
       },
     );
     return res.ok;

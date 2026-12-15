@@ -260,6 +260,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
 
         users.push(json!({
             "id": r.get::<String, _>("id"),
+            "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
             "group": group,
             "role": role,
             "loginId": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
@@ -442,7 +443,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
 
     // 8. Monthly Off Pool
     let moff_rows = crate::db::query(
-        "SELECT m.*, COALESCE(c.name, 'Monthly Client') AS cus_name
+        "SELECT m.*, ct.customer_profile_id AS ct_cprof, COALESCE(c.name, 'Monthly Client') AS cus_name
          FROM monthly_off_schedules m
          LEFT JOIN contracts ct ON ct.id = m.contract_id
          LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
@@ -455,6 +456,8 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .map(|r| {
             json!({
                 "id": r.get::<String, _>("id"),
+                "contractId": r.get::<Option<String>, _>("contract_id"),
+                "cusProfileId": r.get::<Option<String>, _>("ct_cprof"),
                 "date": r.get::<String, _>("off_date"),
                 "cusName": r.get::<String, _>("cus_name"),
                 "vehicleId": r.get::<String, _>("vehicle_id"),
@@ -504,6 +507,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                 "vehicleId": r.get::<String, _>("vehicle_id"),
                 "driverId": r.get::<String, _>("driver_id"),
                 "cusId": r.get::<Option<String>, _>("contract_id").unwrap_or_default(),
+                "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
                 "gpsKm": eff,
                 "limitKm": r.get::<i64, _>("daily_limit_km"),
                 "overRate": r.get::<i64, _>("over_rate_vnd"),
@@ -554,6 +558,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             json!({
                 "id": r.get::<String, _>("id"),
                 "type": r.get::<String, _>("room_type").to_lowercase(),
+                "bookingId": r.get::<Option<String>, _>("booking_id"),
+                "customerAccountId": r.get::<Option<String>, _>("customer_account_id"),
+                "driverId": r.get::<Option<String>, _>("driver_id"),
                 "bookingNo": bno,
                 "title_vi": tvi,
                 "title_ja": tja,
@@ -668,13 +675,164 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }))
 }
 
-/// GET /api/v1/bootstrap — Unified live relational snapshot (Requires valid authenticated session)
+fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claims) -> Value {
+    if claims.role == "R01" {
+        return snap;
+    }
+    let Some(obj) = snap.as_object_mut() else {
+        return snap;
+    };
+
+    if claims.role == "R02" {
+        let did = claims.driver_id.as_deref().unwrap_or("");
+        if let Some(arr) = obj.get_mut("bookings").and_then(Value::as_array_mut) {
+            arr.retain(|b| b["driverId"].as_str() == Some(did));
+        }
+        if let Some(arr) = obj.get_mut("mileageLogs").and_then(Value::as_array_mut) {
+            arr.retain(|m| m["driverId"].as_str() == Some(did));
+        }
+        let mut allowed_rooms = std::collections::HashSet::new();
+        if let Some(arr) = obj.get_mut("chatRooms").and_then(Value::as_array_mut) {
+            arr.retain(|r| {
+                let keep = r["type"].as_str() != Some("cus_admin")
+                    && r["driverId"].as_str() == Some(did);
+                if keep {
+                    if let Some(id) = r["id"].as_str() {
+                        allowed_rooms.insert(id.to_string());
+                    }
+                }
+                keep
+            });
+        }
+        if let Some(arr) = obj.get_mut("chatMessages").and_then(Value::as_array_mut) {
+            arr.retain(|m| {
+                m["roomId"]
+                    .as_str()
+                    .map(|rid| allowed_rooms.contains(rid))
+                    .unwrap_or(false)
+            });
+        }
+        obj.insert("users".to_string(), json!([]));
+        obj.insert("memberRequests".to_string(), json!([]));
+        return snap;
+    }
+
+    // Customer roles: R03, R04, R05 — isolate strictly to own customer_profile_id / account_id
+    let cprof = claims.customer_profile_id.as_deref().unwrap_or("");
+    let acc_id = claims.sub.as_str();
+    let mut own_comp_code = String::new();
+    if let Some(arr) = obj.get_mut("customerProfiles").and_then(Value::as_array_mut) {
+        arr.retain(|cp| {
+            let keep = !cprof.is_empty() && cp["id"].as_str() == Some(cprof);
+            if keep {
+                own_comp_code = cp["code"].as_str().unwrap_or("").to_string();
+            }
+            keep
+        });
+    }
+    if let Some(arr) = obj.get_mut("users").and_then(Value::as_array_mut) {
+        arr.retain(|u| {
+            u["id"].as_str() == Some(acc_id)
+                || (claims.role != "R05"
+                    && !cprof.is_empty()
+                    && u["cusProfileId"].as_str() == Some(cprof))
+        });
+    }
+    let mut own_contract_ids = std::collections::HashSet::new();
+    for key in ["contracts", "customers"] {
+        if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
+            arr.retain(|ct| {
+                let keep = !cprof.is_empty() && ct["cusProfileId"].as_str() == Some(cprof);
+                if keep {
+                    if let Some(cid) = ct["id"].as_str() {
+                        own_contract_ids.insert(cid.to_string());
+                    }
+                }
+                keep
+            });
+        }
+    }
+    let mut own_booking_ids = std::collections::HashSet::new();
+    if let Some(arr) = obj.get_mut("bookings").and_then(Value::as_array_mut) {
+        arr.retain(|b| {
+            let keep = (!cprof.is_empty() && b["cusProfileId"].as_str() == Some(cprof))
+                || b["userId"].as_str() == Some(acc_id);
+            if keep {
+                if let Some(bid) = b["id"].as_str() {
+                    own_booking_ids.insert(bid.to_string());
+                }
+            }
+            keep
+        });
+    }
+    if let Some(arr) = obj.get_mut("mileageLogs").and_then(Value::as_array_mut) {
+        arr.retain(|m| {
+            (!cprof.is_empty() && m["cusProfileId"].as_str() == Some(cprof))
+                || m["cusId"]
+                    .as_str()
+                    .map(|cid| !cid.is_empty() && own_contract_ids.contains(cid))
+                    .unwrap_or(false)
+        });
+    }
+    if let Some(arr) = obj.get_mut("monthlyOffPool").and_then(Value::as_array_mut) {
+        arr.retain(|mo| {
+            (!cprof.is_empty() && mo["cusProfileId"].as_str() == Some(cprof))
+                || mo["contractId"]
+                    .as_str()
+                    .map(|cid| own_contract_ids.contains(cid))
+                    .unwrap_or(false)
+        });
+    }
+    if claims.role == "R05" || own_comp_code.is_empty() {
+        obj.insert("memberRequests".to_string(), json!([]));
+    } else if let Some(arr) = obj.get_mut("memberRequests").and_then(Value::as_array_mut) {
+        arr.retain(|mr| {
+            mr["companyCode"]
+                .as_str()
+                .map(|cc| cc.eq_ignore_ascii_case(&own_comp_code))
+                .unwrap_or(false)
+        });
+    }
+
+    let mut allowed_rooms = std::collections::HashSet::new();
+    if let Some(arr) = obj.get_mut("chatRooms").and_then(Value::as_array_mut) {
+        arr.retain(|r| {
+            if r["type"].as_str() == Some("drv_admin") {
+                return false;
+            }
+            let direct = r["customerAccountId"].as_str() == Some(acc_id);
+            let via_bk = r["bookingId"]
+                .as_str()
+                .map(|bid| own_booking_ids.contains(bid))
+                .unwrap_or(false);
+            let keep = direct || via_bk;
+            if keep {
+                if let Some(rid) = r["id"].as_str() {
+                    allowed_rooms.insert(rid.to_string());
+                }
+            }
+            keep
+        });
+    }
+    if let Some(arr) = obj.get_mut("chatMessages").and_then(Value::as_array_mut) {
+        arr.retain(|m| {
+            m["roomId"]
+                .as_str()
+                .map(|rid| allowed_rooms.contains(rid))
+                .unwrap_or(false)
+        });
+    }
+    snap
+}
+
+/// GET /api/v1/bootstrap — Unified live relational snapshot (Authenticated & tenant-scoped by role)
 async fn get_bootstrap_snapshot(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    crate::routes::chat::ensure_role_default_chat_rooms(&state.db, &auth.0).await?;
     let snap = build_full_snapshot(&state).await?;
-    Ok(api_ok(snap))
+    Ok(api_ok(filter_snapshot_for_claims(snap, &auth.0)))
 }
 
 /// POST /api/v1/demo/reset — Resets & reseeds relational DB (Strictly R01 Admin only)
@@ -847,20 +1005,14 @@ async fn post_validate_unique(
     })))
 }
 
-/// PUT /api/v1/sync/{collection} — Persists frontend reactive store collection updates (Authenticated & RBAC-enforced)
+/// PUT /api/v1/sync/{collection} — Persists admin reactive store collection updates (Strictly R01 Admin only)
 async fn put_sync_collection(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(collection): Path<String>,
     Json(items): Json<Value>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
-    // Master / privilege-bearing collections are strictly restricted to R01 Admins
-    if matches!(
-        collection.as_str(),
-        "branches" | "vehicles" | "drivers" | "customerProfiles" | "users" | "customers" | "notifReadIds"
-    ) {
-        auth.require_admin()?;
-    }
+    auth.require_admin()?;
     let br_rows = crate::db::query("SELECT id, code FROM branches")
         .fetch_all(&state.db)
         .await?;

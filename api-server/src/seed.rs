@@ -434,7 +434,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          VALUES
          ('NTF-01', 'NEW_BOOKING', 'Đơn nháp mới chờ xếp xe (BK-2612-0005)', '新規配車リクエスト（BK-2612-0005）', 'New draft booking awaiting assignment (BK-2612-0005)', 'OMORI KAISOTEN — Mr. Morita yêu cầu xe 10 chỗ ngày 07/12.', 'OMORI KAISOTENより12/07の10人乗りリクエスト。', 'OMORI KAISOTEN requested a 10-seater for Dec 07.', '/dispatch?view=draft', 'BOOKING:BK-109', 0),
          ('NTF-02', 'SUB_REMINDER', 'Cần bố trí Xe / Tài xế thay thế BU (CT-2612-0002)', '代車・代務運転手（BU）手配要（CT-2612-0002）', 'Substitute vehicle/driver (BU) required (CT-2612-0002)', 'Xe V03 sửa chữa & TX Bảo nghỉ phép ngày 07/12 — cần gán BU cho Sato Hiroshi.', '12/07 車両整備・運転手休暇のため代車手配が必要です。', 'Vehicle V03 under repair & driver on leave Dec 07 — assign BU.', '/dispatch', 'SUB:BK-103', 0),
-         ('NTF-03', 'MONTHLY_OFF', 'Khách báo nghỉ xe tháng ngày 07/12 (29LD-320.00)', '月極車両運休連絡 12/07（29LD-320.00）', 'Monthly-off reported for Dec 07 (29LD-320.00)', 'Xe Ford Transit VIP 29LD-320.00 đã mở vào Quỹ xe trống ngày 07/12.', '29LD-320.00 が12/07の空き車両プールに開放されました。', 'Ford Transit VIP 29LD-320.00 released to Available Pool on Dec 07.', '/dispatch?view=avail', 'MOFF:MO-01', 0)",
+         ('NTF-03', 'MONTHLY_OFF', 'Khách báo nghỉ xe tháng ngày 07/12 (29LD-320.00)', '月極車両運休連絡 12/07（29LD-320.00）', 'Monthly-off reported for Dec 07 (29LD-320.00)', 'Xe Ford Transit VIP 29LD-320.00 đã mở vào Quỹ xe trống ngày 07/12.', '29LD-320.00 が12/07の空き車両プールに開放されました。', 'Ford Transit VIP 29LD-320.00 released to Available Pool on Dec 07.', '/dispatch?view=avail&date=2026-12-07', 'MOFF:V04:2026-12-07', 0)",
     )
     .execute(pool)
     .await?;

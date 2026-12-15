@@ -143,19 +143,38 @@ class CustomerStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  int get pendingMemberRequestsCount =>
-      _memberRequests.where((m) => m.status == 'pending').length;
+  int get pendingMemberRequestsCount {
+    final cc = _currentUser.companyCode.toUpperCase();
+    return _memberRequests
+        .where((m) =>
+            m.status == 'pending' &&
+            (_currentUser.role == 'R05' || cc.isEmpty || m.companyCode.toUpperCase() == cc))
+        .length;
+  }
 
-  int get pendingSharedBookingsCount =>
-      _bookings.where((b) => b.status == 'pending_corp').length;
+  int get pendingSharedBookingsCount {
+    if (_currentUser.role == 'R05') return 0;
+    final myContractIds = _contracts
+        .where((c) => c.code.toUpperCase() == _currentUser.companyCode.toUpperCase())
+        .map((c) => c.id)
+        .toSet();
+    return _bookings
+        .where((b) =>
+            b.status == 'pending_corp' &&
+            (myContractIds.isEmpty || b.cusId.isEmpty || myContractIds.contains(b.cusId)))
+        .length;
+  }
 
   int get pendingApprovalsBadgeCount =>
-      pendingMemberRequestsCount + pendingSharedBookingsCount;
+      _currentUser.role == 'R05'
+          ? 0
+          : pendingMemberRequestsCount + pendingSharedBookingsCount;
 
   void _applySnapshot(
     CustomerDataSnapshot snap, {
     bool preserveSession = false,
   }) {
+    final prevUser = preserveSession ? _currentUser : null;
     final prevUserId = preserveSession ? _currentUser.id : 'U-C01';
     final prevBookingId = preserveSession ? _activeHomeBookingId : 'BK-101';
     final prevResetEmail = preserveSession ? _resetTargetEmail : '';
@@ -175,14 +194,25 @@ class CustomerStore extends ChangeNotifier {
     _chatMessages = List<ChatMessage>.from(snap.chatMessages);
     _subReminders = List<SubReminder>.from(snap.subReminders);
 
-    _currentUser = _users.firstWhere(
-      (u) => u.id == prevUserId,
-      orElse: () => _users.firstWhere(
-        (u) => u.id == 'U-C01',
-        orElse: () => _users.firstWhere((u) => u.group != 'staff'),
-      ),
-    );
-    _activeHomeBookingId = prevBookingId;
+    final nonStaff = _users.where((u) => u.group != 'staff').toList();
+    if (nonStaff.isNotEmpty) {
+      _currentUser = nonStaff.firstWhere(
+        (u) =>
+            u.id == prevUserId ||
+            (prevUser != null &&
+                (normEmail(u.email) == normEmail(prevUser.email) ||
+                    normPhone(u.phone) == normPhone(prevUser.phone))),
+        orElse: () => nonStaff.firstWhere(
+          (u) => u.id == 'U-C01',
+          orElse: () => nonStaff.first,
+        ),
+      );
+    }
+    if (_bookings.any((b) => b.id == prevBookingId)) {
+      _activeHomeBookingId = prevBookingId;
+    } else if (_bookings.isNotEmpty) {
+      _activeHomeBookingId = _bookings.first.id;
+    }
     if (!preserveSession) {
       _gpsPosStep = 0;
     }
@@ -226,6 +256,9 @@ class CustomerStore extends ChangeNotifier {
     if (idx != -1) {
       _users[idx] = _currentUser;
     }
+    if (!NoriCustomerApiClient.isTestEnv) {
+      unawaited(_api.updateSettings(uiLang: newLang.code));
+    }
     if (!silent) {
       emitToast('MSG-COM-S02', forceType: NoriMsgType.success);
     } else {
@@ -257,7 +290,7 @@ class CustomerStore extends ChangeNotifier {
 
   void resetDemoData() {
     _applySnapshot(_repository.resetDemoData());
-    if (!NoriCustomerApiClient.isTestEnv) {
+    if (!NoriCustomerApiClient.isTestEnv && _currentUser.role == 'R01') {
       unawaited(
         _api.resetDemoRemote().then((remoteSnap) {
           if (!_disposed && remoteSnap != null) {
@@ -313,8 +346,24 @@ class CustomerStore extends ChangeNotifier {
     _resetTargetEmail = _currentUser.email;
     if (_currentUser.companyCode == 'KEIHIN-VN') {
       _activeHomeBookingId = 'BK-103';
+    } else if (_currentUser.companyCode == 'FJF-HP') {
+      _activeHomeBookingId = 'BK-106';
     } else {
       _activeHomeBookingId = 'BK-101';
+    }
+    if (!NoriCustomerApiClient.isTestEnv) {
+      unawaited(
+        _api
+            .loginCustomer(
+              identifier: _currentUser.phone,
+              password: _currentUser.password ?? 'Nori@2026',
+            )
+            .then((res) {
+          if (res.ok) {
+            unawaited(refreshFromRemote());
+          }
+        }),
+      );
     }
     notifyListeners();
   }
@@ -700,9 +749,14 @@ class CustomerStore extends ChangeNotifier {
     emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
   }
 
-  bool verifyOtp(String otp) =>
-      isValidOtp(otp.trim()) ||
-      (_api.lastOtpPreview != null && otp.trim() == _api.lastOtpPreview);
+  bool verifyOtp(String otp) {
+    final clean = otp.trim();
+    if (!NoriCustomerApiClient.isTestEnv) {
+      return RegExp(r'^\d{6}$').hasMatch(clean);
+    }
+    return isValidOtp(clean) ||
+        (_api.lastOtpPreview != null && clean == _api.lastOtpPreview);
+  }
 
   AuthOutcome confirmPasswordReset({
     required String otp,
@@ -818,12 +872,6 @@ class CustomerStore extends ChangeNotifier {
     );
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(_api.remindSubstituteRemote(booking.id));
-      unawaited(
-        _api.syncCollection(
-          'subReminders',
-          _subReminders.map((e) => e.toJson()).toList(),
-        ),
-      );
     }
     emitToast('MSG-CUS-S03', forceType: NoriMsgType.success);
   }
@@ -839,15 +887,21 @@ class CustomerStore extends ChangeNotifier {
   }
 
   void saveMonthlyOffDates(Booking booking, List<String> selectedDates) {
+    final prevFutureItems = _monthlyOffPool
+        .where((p) => p.vehicleId == booking.vehicleId && p.date.compareTo(_today) >= 0)
+        .toList();
     _monthlyOffPool.removeWhere(
       (p) =>
           p.vehicleId == booking.vehicleId && p.date.compareTo(_today) >= 0,
     );
     final sorted = List<String>.from(selectedDates)..sort();
     for (var i = 0; i < sorted.length; i++) {
+      final prevMatch = prevFutureItems.where((x) => x.date == sorted[i]).toList();
       _monthlyOffPool.add(
         MonthlyOffItem(
-          id: 'MO-${DateTime.now().millisecondsSinceEpoch}-$i',
+          id: prevMatch.isNotEmpty
+              ? prevMatch.first.id
+              : 'MO-${DateTime.now().millisecondsSinceEpoch}-$i',
           date: sorted[i],
           cusName: booking.passenger,
           vehicleId: booking.vehicleId,
@@ -865,12 +919,19 @@ class CustomerStore extends ChangeNotifier {
       );
     }
     if (!NoriCustomerApiClient.isTestEnv) {
+      final selectedSet = sorted.toSet();
+      final prevDateSet = prevFutureItems.map((e) => e.date).toSet();
+      final removedItems = prevFutureItems
+          .where((e) => !selectedSet.contains(e.date))
+          .toList();
+      final addedDates = sorted
+          .where((d) => !prevDateSet.contains(d))
+          .toList();
       unawaited(() async {
-        await _api.syncCollection(
-          'monthlyOffPool',
-          _monthlyOffPool.map((e) => e.toJson()).toList(),
-        );
-        for (final offDate in sorted) {
+        for (final rm in removedItems) {
+          await _api.deleteMonthlyOffRemote(rm.id);
+        }
+        for (final offDate in addedDates) {
           await _api.reportMonthlyOffRemote(
             contractId: booking.cusId.isNotEmpty ? booking.cusId : null,
             vehicleId: booking.vehicleId,
@@ -878,6 +939,7 @@ class CustomerStore extends ChangeNotifier {
             noteVi: 'Khách lên lịch không dùng xe qua App',
           );
         }
+        await refreshFromRemote();
       }());
     }
     emitToast('MSG-CUS-S05', forceType: NoriMsgType.success);
@@ -1005,10 +1067,28 @@ class CustomerStore extends ChangeNotifier {
         fieldTri: ['Điểm đón / điểm đến', '乗降地', 'Pickup / Drop-off'],
       );
     }
+    final sharedContracts = _contracts
+        .where((c) =>
+            c.code.toUpperCase() == _currentUser.companyCode.toUpperCase() &&
+            c.model == 'shared')
+        .toList();
+    final activeSharedContract =
+        sharedContracts.isNotEmpty ? sharedContracts.first : null;
+    final resolvedContractId = isSharedCarMode
+        ? (activeSharedContract?.id ??
+            (_currentUser.companyCode.toUpperCase() == 'SAKURA-VN' ? 'C02' : ''))
+        : '';
+    final checkDrvId = driverId.isNotEmpty
+        ? driverId
+        : (isSharedCarMode ? (activeSharedContract?.pairDriver ?? '') : '');
+    final checkVehId = vehicleId.isNotEmpty
+        ? vehicleId
+        : (checkDrvId.isNotEmpty ? (driverById(checkDrvId)?.defaultVeh ?? '') : '');
+
     final conflict = findConflict(
       date: date,
-      vehicleId: vehicleId,
-      driverId: driverId,
+      vehicleId: checkVehId,
+      driverId: checkDrvId,
       start: start,
       end: end,
     );
@@ -1025,7 +1105,7 @@ class CustomerStore extends ChangeNotifier {
       endDate: date,
       start: start,
       end: end,
-      cusId: isSharedCarMode ? 'C02' : '',
+      cusId: resolvedContractId,
       passenger: _currentUser.name,
       deptVi: deptNote.trim().isNotEmpty
           ? deptNote.trim()
@@ -1046,7 +1126,7 @@ class CustomerStore extends ChangeNotifier {
       routeEn: route.trim(),
       flightInfo: flightInfo.trim(),
       colorState: 'yellow',
-      limitKm: isSharedCarMode ? 120 : 100,
+      limitKm: isSharedCarMode ? (activeSharedContract?.limitKm ?? 120) : 100,
       status: isSharedCarMode ? 'pending_corp' : 'draft',
       fromCustomerRequest: !isSharedCarMode,
     );
@@ -1055,7 +1135,7 @@ class CustomerStore extends ChangeNotifier {
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(() async {
         final ok = await _api.requestCustomerBookingRemote(
-          contractId: isSharedCarMode ? 'C02' : null,
+          contractId: resolvedContractId.isNotEmpty ? resolvedContractId : null,
           passengerName: _currentUser.name,
           startDate: date,
           endDate: date,
@@ -1068,11 +1148,6 @@ class CustomerStore extends ChangeNotifier {
         );
         if (ok) {
           await refreshFromRemote();
-        } else {
-          await _api.syncCollection(
-            'bookings',
-            _bookings.map((e) => e.toJson()).toList(),
-          );
         }
       }());
     }
@@ -1122,15 +1197,6 @@ class CustomerStore extends ChangeNotifier {
         );
         if (ok) {
           await refreshFromRemote();
-        } else {
-          await _api.syncCollection(
-            'users',
-            _users.map((e) => e.toJson()).toList(),
-          );
-          await _api.syncCollection(
-            'memberRequests',
-            _memberRequests.map((e) => e.toJson()).toList(),
-          );
         }
       }());
     }
@@ -1157,11 +1223,6 @@ class CustomerStore extends ChangeNotifier {
         );
         if (ok) {
           await refreshFromRemote();
-        } else {
-          await _api.syncCollection(
-            'bookings',
-            _bookings.map((e) => e.toJson()).toList(),
-          );
         }
       }());
     }
@@ -1169,6 +1230,35 @@ class CustomerStore extends ChangeNotifier {
   }
 
   // SCR_CUS_009 3-Party Auto-Translated Chat
+  String get activeSupportChatRoomId {
+    final supportRooms =
+        _chatRooms.where((r) => r.type == 'cus_admin').toList();
+    if (supportRooms.isNotEmpty) {
+      return supportRooms.first.id;
+    }
+    return _currentUser.id == 'U-C01'
+        ? 'ROOM-CUS-ADMIN'
+        : 'ROOM-CUS-ADMIN-${_currentUser.id}';
+  }
+
+  String get activeTripChatRoomId {
+    if (_bookings.isNotEmpty) {
+      final homeBk = activeHomeBooking;
+      final expectedId =
+          'ROOM-TRIP-${homeBk.id.replaceFirst(RegExp(r'^BK-'), '')}';
+      if (_chatRooms.any((r) => r.id == expectedId)) {
+        return expectedId;
+      }
+      final tripRooms =
+          _chatRooms.where((r) => r.type == 'trip_group').toList();
+      if (tripRooms.isNotEmpty) {
+        return tripRooms.first.id;
+      }
+      return expectedId;
+    }
+    return 'ROOM-TRIP-101';
+  }
+
   List<ChatMessage> messagesForRoom(String roomId) =>
       _chatMessages.where((m) => m.roomId == roomId).toList();
 
@@ -1197,19 +1287,13 @@ class CustomerStore extends ChangeNotifier {
       ),
     );
     if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(() async {
-        final ok = await _api.sendChatMessageRemote(
+      unawaited(
+        _api.sendChatMessageRemote(
           roomId: roomId,
           text: clean,
           origLang: trPayload.origLang,
-        );
-        if (!ok) {
-          await _api.syncCollection(
-            'chatMessages',
-            _chatMessages.map((e) => e.toJson()).toList(),
-          );
-        }
-      }());
+        ),
+      );
     }
     emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);
   }
@@ -1243,6 +1327,7 @@ class CustomerStore extends ChangeNotifier {
       }
     }
 
+    final prevAccountEmail = _currentUser.email;
     _lang = chosenLang;
     _currentUser = _currentUser.copyWith(
       email: cleanEmail,
@@ -1255,30 +1340,22 @@ class CustomerStore extends ChangeNotifier {
       _users[idx] = _currentUser;
     }
     if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(
-        _api.updateSettings(
-          email: cleanEmail,
-          uiLang: chosenLang.code,
-          faceIdEnabled: faceIdEnabled,
-        ),
-      );
-      if (newPassword.isNotEmpty) {
-        unawaited(
-          _api.resetPassword(
-            email: cleanEmail,
+      unawaited(() async {
+        if (newPassword.isNotEmpty) {
+          await _api.resetPassword(
+            email: prevAccountEmail.isNotEmpty ? prevAccountEmail : cleanEmail,
             otpCode: otp.trim(),
             newPassword: newPassword,
             confirmPassword: newPassword,
             purpose: 'CHANGE_PW',
-          ),
+          );
+        }
+        await _api.updateSettings(
+          email: cleanEmail,
+          uiLang: chosenLang.code,
+          faceIdEnabled: faceIdEnabled,
         );
-      }
-      unawaited(
-        _api.syncCollection(
-          'users',
-          _users.map((e) => e.toJson()).toList(),
-        ),
-      );
+      }());
     }
 
     emitToast('MSG-COM-S01', forceType: NoriMsgType.success);

@@ -277,7 +277,7 @@
               <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
             </div>
             <div class="field">
-              <label>{{ bi('Email', 'メールアドレス', 'Email') }}</label>
+              <label class="req">{{ bi('Email', 'メールアドレス', 'Email') }}</label>
               <input
                 v-model="drvForm.email"
                 type="email"
@@ -736,9 +736,11 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
       : !/^[0-9]{9,11}$/.test(cleanPhone)
         ? msgText('MSG-COM-E04')
         : '',
-    email: email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-      ? msgText('MSG-COM-E03')
-      : '',
+    email: !email
+      ? msgText('MSG-COM-E02', ['Email tài xế', '運転手メールアドレス', 'Driver Email'])
+      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        ? msgText('MSG-COM-E03')
+        : '',
     password: !curDrvId.value && !pw
       ? msgText('MSG-COM-E02', ['Mật khẩu', 'パスワード', 'Password'])
       : (pw && !/^(?=.*[A-Za-z])(?=.*\d)\S{8,64}$/.test(pw)
@@ -834,7 +836,12 @@ async function saveDrv(): Promise<void> {
       }
     })
     if (status !== 200 || !envelope.ok) {
-      toast(envelope.code || 'MSG-WEB-E04', 'Error')
+      toast(
+        envelope.message
+          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+          : (envelope.code || 'MSG-WEB-E04'),
+        'Error'
+      )
       return
     }
     drvModalOpen.value = false

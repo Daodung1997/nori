@@ -865,6 +865,55 @@ async fn reset_password_with_otp(
     } else {
         "MSG-AUTH-S04"
     };
+
+    if purpose == "CHANGE_PW" {
+        if let Some(acc_row) = crate::db::query(
+            "SELECT a.id, a.role, a.ui_lang, a.customer_profile_id, a.status, d.id AS driver_id
+             FROM accounts a
+             LEFT JOIN driver_profiles d ON d.account_id = a.id
+             WHERE LOWER(a.email) = LOWER(?)",
+        )
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            let status: String = acc_row.get("status");
+            if status == "ACTIVE" {
+                let acc_id: String = acc_row.get("id");
+                let role: String = acc_row.get("role");
+                let ui_lang: String = acc_row.get("ui_lang");
+                let cprof: Option<String> = acc_row.get("customer_profile_id");
+                let drv_id: Option<String> = acc_row.get("driver_id");
+                let fresh_tok = issue_jwt_minutes(
+                    &state.jwt_secret,
+                    state.jwt_access_expires_minutes,
+                    &acc_id,
+                    &role,
+                    &ui_lang,
+                    cprof,
+                    drv_id,
+                )?;
+                let fam = format!("FAM-{}", Uuid::new_v4());
+                let (fresh_rt, _) = create_refresh_token_record(
+                    &state.db,
+                    &acc_id,
+                    &fam,
+                    state.jwt_refresh_expires_days,
+                )
+                .await?;
+                return Ok(api_ok_msg(
+                    msg_code,
+                    serde_json::json!({
+                        "email": email,
+                        "token": fresh_tok,
+                        "refresh_token": fresh_rt,
+                        "expires_in": state.jwt_access_expires_minutes * 60
+                    }),
+                ));
+            }
+        }
+    }
+
     Ok(api_ok_msg(msg_code, serde_json::json!({ "email": email })))
 }
 
@@ -1219,15 +1268,31 @@ async fn update_settings(
             .execute(&state.db)
             .await?;
     }
+    let mut enrolled_biometric_token: Option<String> = None;
     if let Some(face) = req.face_id_enabled {
         crate::db::query("UPDATE accounts SET face_id_enabled = ? WHERE id = ?")
             .bind(if face { 1 } else { 0 })
             .bind(&claims.sub)
             .execute(&state.db)
             .await?;
+        if face {
+            enrolled_biometric_token = issue_jwt(
+                &state.jwt_secret,
+                24 * 30,
+                &claims.sub,
+                &claims.role,
+                &claims.ui_lang,
+                claims.customer_profile_id.clone(),
+                claims.driver_id.clone(),
+            )
+            .ok();
+        }
     }
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "account_id": claims.sub }),
+        serde_json::json!({
+            "account_id": claims.sub,
+            "biometric_token": enrolled_biometric_token,
+        }),
     ))
 }

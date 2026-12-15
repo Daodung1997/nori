@@ -338,19 +338,67 @@ async fn finalize_settlement(
 async fn export_settlements_csv(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(q): Query<MileageQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_admin()?;
+    let ym = q.year_month.unwrap_or_default().trim().to_string();
+    let ym_prefix = if ym.is_empty() {
+        String::new()
+    } else {
+        format!("{}%", ym)
+    };
+    let br_filter = q
+        .branch_id
+        .or(q.branch)
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase();
+    let mode_filter = q.filter.unwrap_or_default().trim().to_lowercase();
+    let kw = q.q.unwrap_or_default().trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+
     let rows = crate::db::query(
         "SELECT m.service_date, v.plate_no, da.full_name AS driver_name,
-                COALESCE(c.name, 'Spot/Walk-in') AS customer_name,
+                COALESCE(c.name, ct.name, 'Spot/Walk-in') AS customer_name,
                 m.gps_km, m.adjusted_km, m.daily_limit_km, m.excess_km, m.excess_fee_vnd, m.is_settled
          FROM daily_mileage_settlements m
          JOIN vehicles v ON v.id = m.vehicle_id
+         LEFT JOIN branches b ON b.id = v.branch_id
          JOIN driver_profiles dp ON dp.id = m.driver_id
          JOIN accounts da ON da.id = dp.account_id
-         LEFT JOIN customer_profiles c ON c.id = m.customer_profile_id
+         LEFT JOIN contracts ct ON ct.id = m.contract_id
+         LEFT JOIN customer_profiles c ON c.id = COALESCE(m.customer_profile_id, ct.customer_profile_id)
+         WHERE (? = '' OR m.service_date LIKE ?)
+           AND (? = '' OR UPPER(COALESCE(b.code, '')) = ? OR UPPER(v.branch_id) = ?)
+           AND (
+               ? = ''
+               OR (? = 'over' AND m.excess_km > 0)
+               OR (? IN ('within', 'ok') AND m.excess_km <= 0)
+               OR (? = 'pending' AND m.is_settled = 0)
+               OR (? IN ('confirmed', 'settled') AND m.is_settled = 1)
+           )
+           AND (
+               ? = ''
+               OR LOWER(v.plate_no) LIKE ?
+               OR LOWER(da.full_name) LIKE ?
+               OR LOWER(COALESCE(c.name, ct.name, '')) LIKE ?
+           )
          ORDER BY m.service_date DESC",
     )
+    .bind(&ym_prefix)
+    .bind(&ym_prefix)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&br_filter)
+    .bind(&mode_filter)
+    .bind(&mode_filter)
+    .bind(&mode_filter)
+    .bind(&mode_filter)
+    .bind(&mode_filter)
+    .bind(&kw)
+    .bind(&kw_like)
+    .bind(&kw_like)
+    .bind(&kw_like)
     .fetch_all(&state.db)
     .await?;
 

@@ -305,7 +305,12 @@ async function generateMonthly(contractId: string): Promise<void> {
         'Success'
       )
     } else {
-      toast('MSG-WEB-S12', 'Success')
+      toast(
+        envelope.message
+          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
+          : (envelope.code || 'MSG-CUS-E02'),
+        'Error'
+      )
     }
   } catch {
     toast('MSG-COM-E01', 'Error')

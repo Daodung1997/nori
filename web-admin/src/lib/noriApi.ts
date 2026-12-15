@@ -34,6 +34,7 @@ export interface ApiAuthAccount {
 
 export interface NoriWsEvent {
   event?: string
+  payload?: Record<string, unknown>
   collection?: string
   room_id?: string
   message?: Record<string, unknown>
@@ -467,7 +468,12 @@ export function connectNoriRealtimeWs(): void {
 
     ws.onmessage = (evt) => {
       try {
-        const parsed = JSON.parse(String(evt.data || '{}')) as NoriWsEvent
+        const raw = JSON.parse(String(evt.data || '{}')) as NoriWsEvent
+        const inner = (raw.payload && typeof raw.payload === 'object') ? raw.payload : {}
+        const parsed: NoriWsEvent = {
+          ...inner,
+          ...raw
+        }
         if (parsed.event !== 'ChatMessage' && Date.now() < wsSuppressUntil) {
           return
         }
