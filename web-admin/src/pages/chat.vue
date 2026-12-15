@@ -1,20 +1,23 @@
 <template>
-  <main class="nr-page">
-    <div class="page-head">
-      <div>
+  <main class="nr-page !pt-3.5 !pb-3.5 sm:!pt-4 sm:!pb-4 flex flex-col h-[calc(100dvh-54px)] min-h-[520px]">
+    <div class="page-head !mb-3 shrink-0">
+      <div class="flex items-center gap-2.5 flex-wrap">
         <h1 data-testid="lbl_admin_chat_title">
           {{ bi(`💬 Trung tâm Tin nhắn (${roomsTotal})`, `💬 メッセージセンター (${roomsTotal})`, `💬 Message Center (${roomsTotal})`) }}
         </h1>
+        <span class="badge teal text-[11px]">
+          🌐 {{ bi('Tự động dịch 3 ngôn ngữ VI ⇄ JA ⇄ EN', '3言語自動翻訳 VI ⇄ JA ⇄ EN', '3-Way Auto-Translation VI ⇄ JA ⇄ EN') }}
+        </span>
       </div>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] xl:grid-cols-[400px_1fr] gap-4 items-stretch lg:min-h-[620px]">
+    <div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[360px_1fr] xl:grid-cols-[400px_1fr] gap-3.5">
       <!-- Left Column: Room List -->
       <div
-        class="card flex-col overflow-hidden min-h-[480px] lg:min-h-[620px]"
+        class="card h-full min-h-0 flex-col overflow-hidden"
         :class="mobileShowThread ? 'hidden lg:flex' : 'flex'"
       >
-        <div class="p-3 border-b border-[var(--nr-border)] flex flex-col gap-2">
+        <div class="p-3 border-b border-[var(--nr-border)] flex flex-col gap-2 shrink-0">
           <div class="seg !grid grid-cols-2 sm:grid-cols-4 text-[11.5px]" data-testid="tab_admin_chat_filter">
             <button type="button" :class="{ active: curFilter === 'all' }" @click="setFilter('all')">
               {{ bi('Tất cả', 'すべて', 'All') }}
@@ -39,7 +42,7 @@
           >
         </div>
 
-        <div class="flex-1 overflow-y-auto p-2 flex flex-col gap-1.5" data-testid="lst_admin_chat_rooms">
+        <div class="flex-1 min-h-0 overflow-y-auto p-2 flex flex-col gap-1.5" data-testid="lst_admin_chat_rooms">
           <div v-if="!rooms.length" class="muted text-center py-6 text-[12.5px]">
             {{ msgText('MSG-COM-I01') }}
           </div>
@@ -80,10 +83,10 @@
 
       <!-- Right Column: Active Conversation -->
       <div
-        class="card flex-col overflow-hidden min-h-[500px] lg:min-h-[620px]"
+        class="card h-full min-h-0 flex-col overflow-hidden"
         :class="mobileShowThread ? 'flex' : 'hidden lg:flex'"
       >
-        <div class="px-3 sm:px-4 py-3 border-b border-[var(--nr-border)] flex items-center justify-between gap-2 flex-wrap bg-[#F8FAFC]">
+        <div class="px-3.5 sm:px-4 py-2.5 border-b border-[var(--nr-border)] flex items-center justify-between gap-2 flex-wrap bg-[#F8FAFC] shrink-0">
           <div class="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
@@ -121,7 +124,27 @@
           </div>
         </div>
 
-        <div ref="msgListRef" class="chat-list flex-1 overflow-y-auto !p-3 sm:!p-4 min-h-[300px] max-h-[52dvh] lg:max-h-[460px]" data-testid="lst_admin_chat_msgs">
+        <div
+          ref="msgListRef"
+          class="chat-list flex-1 min-h-0 overflow-y-auto !p-3.5 sm:!p-5 bg-[#F8FAFC]/55"
+          data-testid="lst_admin_chat_msgs"
+        >
+          <div
+            v-if="!activeMessages.length"
+            class="m-auto text-center py-10 px-4 max-w-[380px] text-[#64748B]"
+          >
+            <div class="text-3xl mb-2">💬</div>
+            <div class="font-bold text-[13.5px] text-[#334155] mb-1">
+              {{ bi('Chưa có tin nhắn trong hội thoại này', 'このルームにはまだメッセージがありません', 'No messages in this conversation yet') }}
+            </div>
+            <div class="text-[12px] leading-relaxed">
+              {{ bi(
+                'Nhập tin nhắn hoặc chọn câu nhắc thường dùng bên dưới để bắt đầu trao đổi trực tiếp (tự động dịch VI ⇄ JA ⇄ EN).',
+                '下の入力欄または定型文からメッセージを送信するとリアルタイムで自動翻訳されます。',
+                'Type a message or pick a quick prompt below to start chatting with instant translation.'
+              ) }}
+            </div>
+          </div>
           <div
             v-for="m in activeMessages"
             :key="m.id"
@@ -172,7 +195,7 @@
         <!-- Minimalist Unified Composer (Slack / Intercom / Messenger style) -->
         <form
           ref="composerWrapRef"
-          class="px-3 sm:px-4 py-2.5 border-t border-[var(--nr-border)] bg-white"
+          class="px-3.5 sm:px-4 py-3 border-t border-[var(--nr-border)] bg-white shrink-0"
           @submit.prevent="sendMsg(draftText)"
         >
           <div class="relative flex items-center rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] focus-within:bg-white focus-within:border-[#2563EB] focus-within:shadow-[0_0_0_3px_rgba(37,99,235,0.12)] transition-all">
@@ -610,7 +633,7 @@ async function loadRooms(reloadActiveMsgs = true): Promise<void> {
       room_type: curFilter.value,
       q: searchKw.value.trim(),
       page: 1,
-      per_page: 30
+      per_page: 60
     })
     const { status, envelope } = await apiRequest<{
       items: ChatRoomDto[]

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# NORI Mobility — DeployGate Automated App Distribution Script
+# Uploads both NORI Booking (Customer App) and NORI Partner (Driver App)
+# to DeployGate and creates/updates shareable Tester Distribution Links + QR.
+#
+# Usage:
+#   DEPLOYGATE_OWNER="<username_or_org>" \
+#   DEPLOYGATE_API_KEY="<your_deploygate_api_key>" \
+#   bash scripts/deploy-deploygate.sh [--rebuild]
+# ==============================================================================
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+OWNER="${DEPLOYGATE_OWNER:-}"
+API_KEY="${DEPLOYGATE_API_KEY:-}"
+REBUILD=false
+API_BASE_URL="${NORI_API_BASE:-https://nori-api-server.onrender.com/api/v1}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --rebuild)
+      REBUILD=true
+      ;;
+  esac
+done
+
+if [[ -z "$OWNER" || -z "$API_KEY" ]]; then
+  echo "❌ Thiếu thông tin xác thực DeployGate!"
+  echo ""
+  echo "Vui lòng lấy thông tin từ https://deploygate.com/settings (mục Profile & API Key) và chạy:"
+  echo "  DEPLOYGATE_OWNER=\"<username_hoac_workspace>\" \\"
+  echo "  DEPLOYGATE_API_KEY=\"<api_key_cua_ban>\" \\"
+  echo "  bash scripts/deploy-deploygate.sh"
+  exit 1
+fi
+
+CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v1.0.0.apk"
+DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v1.0.0.apk"
+
+if [[ "$REBUILD" == "true" || ! -f "$CUS_APK" ]]; then
+  echo "🔨 Đang build Release APK cho Customer App (NORI Booking)..."
+  (
+    cd "$ROOT_DIR/customer-app"
+    flutter build apk --release --dart-define="NORI_API_BASE=${API_BASE_URL}"
+    mkdir -p "$(dirname "$CUS_APK")"
+    cp build/app/outputs/flutter-apk/app-release.apk "$CUS_APK"
+  )
+fi
+
+if [[ "$REBUILD" == "true" || ! -f "$DRV_APK" ]]; then
+  echo "🔨 Đang build Release APK cho Driver App (NORI Partner)..."
+  (
+    cd "$ROOT_DIR/driver-app"
+    flutter build apk --release --dart-define="NORI_API_BASE=${API_BASE_URL}"
+    mkdir -p "$(dirname "$DRV_APK")"
+    cp build/app/outputs/flutter-apk/app-release.apk "$DRV_APK"
+  )
+fi
+
+GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'local')"
+BUILD_TIME="$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M ICT')"
+
+upload_to_deploygate() {
+  local label="$1"
+  local file_path="$2"
+  local dist_name="$3"
+  local msg="$4"
+  local note="$5"
+
+  echo ""
+  echo "🚀 Đang tải lên DeployGate: ${label} ($(du -h "$file_path" | cut -f1))..."
+
+  local resp_file
+  resp_file="$(mktemp)"
+
+  local http_code
+  http_code="$(
+    curl -sS -o "$resp_file" -w "%{http_code}" \
+      --url "https://deploygate.com/api/users/${OWNER}/apps" \
+      -H "Authorization: Bearer ${API_KEY}" \
+      -X POST \
+      -F "file=@${file_path}" \
+      --form-string "message=${msg}" \
+      --form-string "distribution_name=${dist_name}" \
+      --form-string "release_note=${note}"
+  )"
+
+  python3 - "$label" "$http_code" "$resp_file" <<'PY'
+import json, sys
+
+label, status, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(path, "r", encoding="utf-8", errors="replace") as f:
+    raw = f.read()
+
+try:
+    data = json.loads(raw)
+except Exception:
+    print(f"❌ [{label}] HTTP {status}: Phản hồi không hợp lệ: {raw[:400]}")
+    sys.exit(1)
+
+if status >= 400 or data.get("error"):
+    print(f"❌ [{label}] Lỗi từ DeployGate (HTTP {status}): {data.get('message') or data}")
+    sys.exit(1)
+
+res = data.get("results") or {}
+app_url = "https://deploygate.com" + str(res.get("path") or "")
+dist = res.get("distribution") or {}
+dist_url = dist.get("url") or "(Mở trang quản trị DeployGate để bật Link Distribution)"
+
+print(f"✅ [{label}] Upload thành công!")
+print(f"   • Package ID       : {res.get('package_name')} (v{res.get('version_name')} · rev #{res.get('revision')})")
+print(f"   • Trang quản trị   : {app_url}")
+print(f"   • Link gửi Tester  : {dist_url}")
+PY
+
+  rm -f "$resp_file"
+}
+
+upload_to_deploygate \
+  "NORI Booking — App Khách hàng (Android)" \
+  "$CUS_APK" \
+  "nori-booking-customer-qa" \
+  "NORI Booking Customer (${GIT_SHA} · ${BUILD_TIME})" \
+  "Bản test QA Khách hàng (${BUILD_TIME}): Đặt lịch xe, Bản đồ lộ trình trực tiếp OSRM, Thông báo điều phối realtime, Chat dịch 3 ngôn ngữ kèm chia sẻ GPS & xác nhận Đã đọc."
+
+upload_to_deploygate \
+  "NORI Partner — App Tài xế (Android)" \
+  "$DRV_APK" \
+  "nori-partner-driver-qa" \
+  "NORI Partner Driver (${GIT_SHA} · ${BUILD_TIME})" \
+  "Bản test QA Tài xế (${BUILD_TIME}): Nhận chuyến realtime, 3 bước đón-trả khách, Đối soát ODO/Km GPS, Chat dịch 3 ngôn ngữ kèm chia sẻ GPS & xác nhận Đã đọc."
+
+echo ""
+echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
