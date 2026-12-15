@@ -28,14 +28,36 @@ for arg in "$@"; do
   esac
 done
 
-if [[ -z "$OWNER" || -z "$API_KEY" ]]; then
-  echo "❌ Thiếu thông tin xác thực DeployGate!"
+if [[ -z "$API_KEY" ]]; then
+  echo "❌ Thiếu DEPLOYGATE_API_KEY!"
   echo ""
-  echo "Vui lòng lấy thông tin từ https://deploygate.com/settings (mục Profile & API Key) và chạy:"
-  echo "  DEPLOYGATE_OWNER=\"<username_hoac_workspace>\" \\"
+  echo "Vui lòng lấy API Key từ https://deploygate.com/settings và chạy:"
+  echo "  DEPLOYGATE_OWNER=\"<project_or_username>\" \\"
   echo "  DEPLOYGATE_API_KEY=\"<api_key_cua_ban>\" \\"
   echo "  bash scripts/deploy-deploygate.sh"
   exit 1
+fi
+
+# Auto-resolve DeployGate Workspace Project ID if OWNER is empty or a personal username in a Workspace-only account
+RESOLVED_PROJECT="$(
+  curl -sS -H "Authorization: Bearer ${API_KEY}" "https://deploygate.com/api/organizations" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    orgs = d.get("organizations") or []
+    if orgs:
+        print(orgs[0].get("name") or "")
+except Exception:
+    pass
+'
+)"
+
+if [[ -z "$OWNER" && -n "$RESOLVED_PROJECT" ]]; then
+  OWNER="$RESOLVED_PROJECT"
+  echo "ℹ️  Tự động nhận diện DeployGate Project: ${OWNER}"
+elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
+  echo "ℹ️  Tài khoản Workspace (${OWNER}) quản lý ứng dụng qua Project — sử dụng Project: ${RESOLVED_PROJECT}"
+  OWNER="$RESOLVED_PROJECT"
 fi
 
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v1.0.0.apk"
