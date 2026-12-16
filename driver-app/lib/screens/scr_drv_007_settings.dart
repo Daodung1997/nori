@@ -184,7 +184,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     final info = await _store.apiClient.checkAppVersion();
     if (!mounted) return;
     final hasUpdate = info?['has_update'] == true;
-    final latest = info?['latest_version']?.toString() ?? '1.0.5';
+    final latest = info?['latest_version']?.toString() ?? '1.0.6';
     setState(() {
       _checkingVersion = false;
       _versionStatusText = hasUpdate
@@ -759,9 +759,9 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                               Expanded(
                                 child: Text(
                                   _store.bi(
-                                    '📱 NORI Partner · v1.0.5 (Build 6)',
-                                    '📱 NORI Partner · v1.0.5 (Build 6)',
-                                    '📱 NORI Partner · v1.0.5 (Build 6)',
+                                    '📱 NORI Partner · v1.0.6 (Build 7)',
+                                    '📱 NORI Partner · v1.0.6 (Build 7)',
+                                    '📱 NORI Partner · v1.0.6 (Build 7)',
                                   ),
                                   style: const TextStyle(
                                     fontSize: 12.5,
