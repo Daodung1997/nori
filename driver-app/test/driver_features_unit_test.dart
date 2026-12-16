@@ -254,4 +254,30 @@ void main() {
     expect(tester.takeException(), isNull);
     store.dispose();
   });
+
+  test('Driver biometric login enforces enabled toggle and supports both Face ID and Fingerprint', () async {
+    final store = DriverStore();
+    expect(store.isBiometricEnabled, isTrue);
+
+    final fpErr = await store.authenticateBiometric(isFingerprint: true);
+    expect(fpErr, isNull);
+    expect(store.currentScreenId, 'SCR_DRV_004');
+    expect(store.latestToast?.message, contains('Vân tay'));
+
+    store.saveAccountSettings(
+      email: store.currentDriver.email,
+      selectedLang: AppLang.vi,
+      faceIdEnabled: false,
+      otp: '',
+      newPassword: '',
+    );
+    store.signOut();
+    expect(store.currentScreenId, 'SCR_DRV_001');
+    expect(store.isBiometricEnabled, isFalse);
+
+    final blockedErr = await store.authenticateBiometric(isFingerprint: false);
+    expect(blockedErr, isNotNull);
+    expect(store.currentScreenId, 'SCR_DRV_001');
+    store.dispose();
+  });
 }

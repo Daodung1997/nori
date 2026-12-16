@@ -1166,7 +1166,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { CalendarClock, CalendarPlus, CheckCheck, CheckCircle2, ClockAlert, FileEdit, Loader2, Plus, Save, X, XCircle } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
-import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -1608,6 +1608,11 @@ onMounted(() => {
     filterDate.value = qd
     availFrom.value = qd
     availTo.value = qd
+  } else {
+    const liveToday = getRealTodayIso()
+    filterDate.value = liveToday
+    availFrom.value = liveToday
+    availTo.value = liveToday
   }
   void loadBranches()
   void loadActiveView()

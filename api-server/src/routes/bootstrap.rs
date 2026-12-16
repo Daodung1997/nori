@@ -352,15 +352,27 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         }));
     }
 
-    // 7. Bookings (exclude CANCELLED rows)
+    // 7. Bookings (exclude CANCELLED rows; prioritize TODAY's active trips first, then upcoming, then recent)
     let bk_rows = crate::db::query(
         "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                 (SELECT COUNT(*) FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date) AS moff_cnt
          FROM bookings b
          LEFT JOIN contracts ct ON ct.id = b.contract_id
          WHERE b.status != 'CANCELLED'
-         ORDER BY b.id ASC",
+         ORDER BY
+           CASE
+             WHEN ? BETWEEN b.start_date AND b.end_date THEN 0
+             WHEN b.start_date > ? THEN 1
+             ELSE 2
+           END ASC,
+           CASE WHEN b.start_date > ? THEN b.start_date END ASC,
+           b.start_date DESC,
+           b.start_time ASC,
+           b.id ASC",
     )
+    .bind(&today_iso)
+    .bind(&today_iso)
+    .bind(&today_iso)
     .fetch_all(&state.db)
     .await?;
     let mut bookings = Vec::new();
@@ -493,10 +505,14 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
-    // 10. Mileage Logs
-    let ml_rows = crate::db::query("SELECT * FROM daily_mileage_settlements ORDER BY service_date DESC")
-        .fetch_all(&state.db)
-        .await?;
+    // 10. Mileage Logs (prioritize TODAY first, then newest service_date)
+    let ml_rows = crate::db::query(
+        "SELECT * FROM daily_mileage_settlements
+         ORDER BY CASE WHEN service_date = ? THEN 0 ELSE 1 END ASC, service_date DESC",
+    )
+    .bind(&today_iso)
+    .fetch_all(&state.db)
+    .await?;
     let mileage_logs: Vec<Value> = ml_rows
         .into_iter()
         .map(|r| {

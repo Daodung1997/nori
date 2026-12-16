@@ -26,6 +26,7 @@ pub fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 pub struct MileageQuery {
     pub filter: Option<String>, // over | within
+    pub date: Option<String>,
     pub year_month: Option<String>,
     pub branch: Option<String>,
     pub branch_id: Option<String>,
@@ -62,12 +63,23 @@ async fn list_settlements(
     auth: AuthUser,
     Query(q): Query<MileageQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let ym_prefix = q
-        .year_month
+    let today_iso = state.active_today_iso().await;
+    let exact_date = q
+        .date
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map(|ym| format!("{}%", ym.trim()))
-        .unwrap_or_default();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let ym_prefix = if !exact_date.is_empty() {
+        exact_date
+    } else {
+        q.year_month
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|ym| format!("{}%", ym.trim()))
+            .unwrap_or_default()
+    };
     let br_filter = q
         .branch
         .or(q.branch_id)
@@ -176,7 +188,7 @@ async fn list_settlements(
         "SELECT m.*, v.plate_no, da.full_name AS driver_name,
                 COALESCE(ct.name, c.name, 'Spot / Walk-in') AS display_customer_name
          {}
-         ORDER BY m.service_date DESC, v.plate_no ASC
+         ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC, v.plate_no ASC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -196,6 +208,7 @@ async fn list_settlements(
     .bind(&kw_like)
     .bind(&kw_like)
     .bind(&kw_like)
+    .bind(&today_iso)
     .bind(per_page)
     .bind(offset)
     .fetch_all(&state.db)

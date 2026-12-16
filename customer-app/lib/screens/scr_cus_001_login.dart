@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../services/nori_api_client.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
@@ -19,6 +21,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
   bool _obscurePw = true;
   bool _identTouched = false;
   bool _pwTouched = false;
+  bool _submitting = false;
   String? _alertText;
   NoriAlertTone _alertTone = NoriAlertTone.error;
 
@@ -55,6 +58,29 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
     return null;
   }
 
+  String _resolveAuthErrorText(CustomerStore store, AuthOutcome res) {
+    if (res.msgId == 'MSG-AUTH-BIO-OFF') {
+      return bi(
+        store.lang,
+        'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
+        '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
+        'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+      );
+    }
+    if (res.msgId == 'MSG-AUTH-BIO-EXPIRED') {
+      return bi(
+        store.lang,
+        'Phiên sinh trắc học đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại bằng mật khẩu.',
+        '生体認証セッションの有効期限が切れています。パスワードで再度ログインしてください。',
+        'Biometric session expired or revoked. Please sign in with your password.',
+      );
+    }
+    return store.msgText(
+      res.msgId ?? 'MSG-AUTH-E02',
+      fieldTri: res.fieldTri,
+    );
+  }
+
   @override
   void dispose() {
     _identCtrl.dispose();
@@ -62,7 +88,8 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
     super.dispose();
   }
 
-  void _handleLogin(CustomerStore store) {
+  Future<void> _handleLogin(CustomerStore store) async {
+    if (_submitting) return;
     setState(() {
       _identTouched = true;
       _pwTouched = true;
@@ -70,18 +97,74 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
     if (_identError(store) != null || _pwError(store) != null) {
       return;
     }
-    final res = store.loginWithCredentials(_identCtrl.text, _pwCtrl.text);
-    if (!res.ok) {
+    setState(() {
+      _submitting = true;
+      _alertText = null;
+    });
+    final res =
+        await store.loginWithCredentialsAsync(_identCtrl.text, _pwCtrl.text);
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      if (!res.ok) {
+        _alertTone = res.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
+        _alertText = _resolveAuthErrorText(store, res);
+      } else {
+        _alertText = null;
+      }
+    });
+  }
+
+  Future<void> _handleBiometric(
+    CustomerStore store, {
+    required bool isFingerprint,
+  }) async {
+    if (_submitting) return;
+    if (!store.isBiometricEnabled) {
       setState(() {
-        _alertTone =
-            res.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
-        _alertText = store.msgText(
-          res.msgId ?? 'MSG-AUTH-E02',
-          fieldTri: res.fieldTri,
+        _alertTone = NoriAlertTone.warn;
+        _alertText = _resolveAuthErrorText(
+          store,
+          const AuthOutcome(
+            ok: false,
+            msgId: 'MSG-AUTH-BIO-OFF',
+            isWarning: true,
+          ),
         );
       });
-    } else {
-      setState(() => _alertText = null);
+      return;
+    }
+
+    if (NoriCustomerApiClient.isTestEnv) {
+      final res =
+          await store.authenticateBiometric(isFingerprint: isFingerprint);
+      if (!res.ok && mounted) {
+        setState(() {
+          _alertTone = res.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
+          _alertText = _resolveAuthErrorText(store, res);
+        });
+      }
+      return;
+    }
+
+    setState(() => _alertText = null);
+    final outcome = await showModalBottomSheet<AuthOutcome?>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _CustomerBiometricScanSheet(
+        store: store,
+        isFingerprint: isFingerprint,
+      ),
+    );
+    if (!mounted || outcome == null) return;
+    if (!outcome.ok) {
+      setState(() {
+        _alertTone =
+            outcome.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
+        _alertText = _resolveAuthErrorText(store, outcome);
+      });
     }
   }
 
@@ -89,7 +172,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
-    final user = store.currentUser;
+    final bioEnabled = store.isBiometricEnabled;
 
     return Container(
       width: double.infinity,
@@ -99,7 +182,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
       ),
       child: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
             child: Container(
@@ -135,7 +218,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                             const Text(
                               'NORI BOOKING',
                               style: TextStyle(
-                                color: NoriTheme.primary,
+                                color: NoriTheme.primaryDark,
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 0.7,
@@ -173,7 +256,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                       lang,
                       'Đăng nhập tài khoản',
                       'アカウントにログイン',
-                      'Sign In to Your Account',
+                      'Customer Sign In',
                     ),
                     style: const TextStyle(
                       fontSize: 18.5,
@@ -219,6 +302,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     key: const Key('inp_phone'),
                     controller: _identCtrl,
                     keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
                     onChanged: (_) => setState(() {
                       _identTouched = true;
                       _alertText = null;
@@ -231,9 +315,9 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                       ),
                       hintText: bi(
                         lang,
-                        'Nhập Số điện thoại hoặc Email',
-                        '電話番号またはメールアドレス',
-                        'Enter phone number or email',
+                        '0901234567 hoặc tanaka@sakura-vn.co.jp',
+                        '0901234567 またはメール',
+                        '0901234567 or customer email',
                       ),
                       errorText: _identError(store),
                     ),
@@ -249,6 +333,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     key: const Key('inp_app_pw'),
                     controller: _pwCtrl,
                     obscureText: _obscurePw,
+                    textInputAction: TextInputAction.done,
                     onChanged: (_) => setState(() {
                       _pwTouched = true;
                       _alertText = null;
@@ -278,7 +363,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Quick Demo Credentials Helper
+                  // Quick Demo Credentials Helper (same crisp pill style as Driver App)
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -338,25 +423,41 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   SizedBox(
                     width: double.infinity,
                     height: 46,
-                    child: ElevatedButton.icon(
+                    child: FilledButton.icon(
                       key: const Key('btn_login_phone'),
-                      onPressed: () => _handleLogin(store),
-                      style: ElevatedButton.styleFrom(
+                      onPressed:
+                          _submitting ? null : () => _handleLogin(store),
+                      style: FilledButton.styleFrom(
                         backgroundColor: NoriTheme.primary,
                         foregroundColor: Colors.white,
-                        elevation: 0,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      icon: const Icon(Icons.login_rounded, size: 18),
+                      icon: _submitting
+                          ? const SizedBox(
+                              width: 17,
+                              height: 17,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.login_rounded, size: 18),
                       label: Text(
-                        bi(
-                          lang,
-                          'Đăng nhập',
-                          'ログイン',
-                          'Sign In',
-                        ),
+                        _submitting
+                            ? bi(
+                                lang,
+                                'Đang đăng nhập...',
+                                'ログイン中...',
+                                'Signing in...',
+                              )
+                            : bi(
+                                lang,
+                                'Đăng nhập',
+                                'ログイン',
+                                'Sign In',
+                              ),
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
@@ -365,7 +466,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     ),
                   ),
 
-                  // Modern Compact Biometric Quick Sign-In Bar directly below Login button
+                  // Modern Compact Biometric Quick Sign-In Bar directly below Login button (1:1 design parity with Driver App)
                   const SizedBox(height: 14),
                   Row(
                     children: [
@@ -405,27 +506,35 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      _CompactBiometricButton(
+                      _CustomerBiometricPill(
                         buttonKey: const Key('btn_face_id'),
-                        icon: const CustomPaint(
-                          size: Size(19, 19),
+                        enabled: bioEnabled,
+                        icon: CustomPaint(
+                          size: const Size(19, 19),
                           painter: _FaceIdVectorPainter(
-                            color: NoriTheme.primary,
+                            color: bioEnabled
+                                ? NoriTheme.primaryDark
+                                : NoriTheme.textSub,
                           ),
                         ),
                         label: 'Face ID',
-                        onTap: () => store.loginWithFaceId(isFingerprint: false),
+                        onTap: () =>
+                            _handleBiometric(store, isFingerprint: false),
                       ),
                       const SizedBox(width: 10),
-                      _CompactBiometricButton(
+                      _CustomerBiometricPill(
                         buttonKey: const Key('btn_fingerprint'),
-                        icon: const Icon(
+                        enabled: bioEnabled,
+                        icon: Icon(
                           Icons.fingerprint_rounded,
                           size: 20,
-                          color: NoriTheme.primary,
+                          color: bioEnabled
+                              ? NoriTheme.primaryDark
+                              : NoriTheme.textSub,
                         ),
                         label: bi(lang, 'Vân tay', '指紋認証', 'Touch ID'),
-                        onTap: () => store.loginWithFaceId(isFingerprint: true),
+                        onTap: () =>
+                            _handleBiometric(store, isFingerprint: true),
                       ),
                     ],
                   ),
@@ -433,15 +542,17 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(
-                        Icons.verified_user_outlined,
+                      Icon(
+                        bioEnabled
+                            ? Icons.verified_user_outlined
+                            : Icons.lock_person_outlined,
                         size: 12.5,
                         color: NoriTheme.textSub,
                       ),
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
-                          '${user.name} · ${user.phone}',
+                          store.enrolledBiometricLabel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -455,7 +566,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   ),
 
                   const SizedBox(height: 12),
-                  const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                  const Divider(height: 1, color: Color(0xFFE2E8F0)),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -482,8 +593,8 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: NoriTheme.primary,
+                                fontWeight: FontWeight.w700,
+                                color: NoriTheme.primaryDark,
                               ),
                             ),
                           ),
@@ -532,23 +643,32 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
   }
 }
 
-class _CompactBiometricButton extends StatelessWidget {
-  const _CompactBiometricButton({
+class _CustomerBiometricPill extends StatelessWidget {
+  const _CustomerBiometricPill({
     required this.buttonKey,
+    required this.enabled,
     required this.icon,
     required this.label,
     required this.onTap,
   });
 
   final Key buttonKey;
+  final bool enabled;
   final Widget icon;
   final String label;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final bgColor = enabled
+        ? const Color(0xFFDBEAFE).withValues(alpha: 0.72)
+        : NoriTheme.pillBg;
+    final borderColor =
+        enabled ? const Color(0xFF93C5FD) : NoriTheme.border;
+    final fgColor = enabled ? NoriTheme.primaryDark : NoriTheme.textSub;
+
     return Material(
-      color: NoriTheme.primaryLight.withValues(alpha: 0.65),
+      color: bgColor,
       borderRadius: BorderRadius.circular(11),
       child: InkWell(
         key: buttonKey,
@@ -559,9 +679,7 @@ class _CompactBiometricButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(11),
-            border: Border.all(
-              color: NoriTheme.primaryBorder.withValues(alpha: 0.85),
-            ),
+            border: Border.all(color: borderColor),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -570,14 +688,212 @@ class _CompactBiometricButton extends StatelessWidget {
               const SizedBox(width: 7),
               Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.8,
                   fontWeight: FontWeight.w700,
-                  color: NoriTheme.primary,
+                  color: fgColor,
                   letterSpacing: -0.1,
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomerBiometricScanSheet extends StatefulWidget {
+  const _CustomerBiometricScanSheet({
+    required this.store,
+    required this.isFingerprint,
+  });
+
+  final CustomerStore store;
+  final bool isFingerprint;
+
+  @override
+  State<_CustomerBiometricScanSheet> createState() =>
+      _CustomerBiometricScanSheetState();
+}
+
+class _CustomerBiometricScanSheetState
+    extends State<_CustomerBiometricScanSheet>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseCtrl;
+  bool _verified = false;
+  bool _cancelled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    )..repeat(reverse: true);
+    unawaited(_runVerification());
+  }
+
+  Future<void> _runVerification() async {
+    final results = await Future.wait<dynamic>([
+      widget.store.authenticateBiometric(isFingerprint: widget.isFingerprint),
+      Future<void>.delayed(const Duration(milliseconds: 520)),
+    ]);
+    if (!mounted || _cancelled) return;
+    final outcome = results.first as AuthOutcome;
+    if (outcome.ok) {
+      setState(() => _verified = true);
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+    }
+    if (!mounted || _cancelled) return;
+    Navigator.of(context).pop(outcome);
+  }
+
+  @override
+  void dispose() {
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lang = widget.store.lang;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x400F172A),
+                    blurRadius: 28,
+                    offset: Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedBuilder(
+                    animation: _pulseCtrl,
+                    builder: (context, _) {
+                      final scale = 0.94 + (_pulseCtrl.value * 0.10);
+                      return Transform.scale(
+                        scale: _verified ? 1.0 : scale,
+                        child: Container(
+                          width: 68,
+                          height: 68,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _verified
+                                ? NoriTheme.successLight
+                                : const Color(0xFFDBEAFE),
+                            border: Border.all(
+                              color: _verified
+                                  ? NoriTheme.successBorder
+                                  : const Color(0xFF93C5FD),
+                              width: 1.6,
+                            ),
+                          ),
+                          child: _verified
+                              ? const Icon(
+                                  Icons.check_rounded,
+                                  size: 34,
+                                  color: NoriTheme.success,
+                                )
+                              : (widget.isFingerprint
+                                  ? const Icon(
+                                      Icons.fingerprint_rounded,
+                                      size: 36,
+                                      color: NoriTheme.primaryDark,
+                                    )
+                                  : const CustomPaint(
+                                      size: Size(34, 34),
+                                      painter: _FaceIdVectorPainter(
+                                        color: NoriTheme.primaryDark,
+                                      ),
+                                    )),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    _verified
+                        ? bi(
+                            lang,
+                            'Xác thực thành công',
+                            '認証が完了しました',
+                            'Authenticated',
+                          )
+                        : (widget.isFingerprint
+                            ? bi(
+                                lang,
+                                'Xác thực Vân tay',
+                                '指紋認証（Touch ID）',
+                                'Touch ID Verification',
+                              )
+                            : bi(
+                                lang,
+                                'Xác thực Face ID',
+                                '顔認証（Face ID）',
+                                'Face ID Verification',
+                              )),
+                    style: const TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                      color: NoriTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.store.enrolledBiometricLabel,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: NoriTheme.primaryDark,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    bi(
+                      lang,
+                      'Đang xác thực & đồng bộ lịch xe ngày hôm nay...',
+                      '生体認証と本日の配車データを同期しています...',
+                      'Verifying & syncing today\'s trip schedule...',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: NoriTheme.textSub,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  TextButton(
+                    onPressed: () {
+                      _cancelled = true;
+                      Navigator.of(context).pop(null);
+                    },
+                    child: Text(
+                      bi(lang, 'Hủy', 'キャンセル', 'Cancel'),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: NoriTheme.textSub,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -605,31 +921,25 @@ class _FaceIdVectorPainter extends CustomPainter {
     final arm = w * 0.25;
     final r = w * 0.14;
 
-    // 4 iOS-style rounded scanner brackets
     final brackets = Path()
-      // Top-left
       ..moveTo(pad, pad + arm)
       ..lineTo(pad, pad + r)
       ..quadraticBezierTo(pad, pad, pad + r, pad)
       ..lineTo(pad + arm, pad)
-      // Top-right
       ..moveTo(w - pad - arm, pad)
       ..lineTo(w - pad - r, pad)
       ..quadraticBezierTo(w - pad, pad, w - pad, pad + r)
       ..lineTo(w - pad, pad + arm)
-      // Bottom-right
       ..moveTo(w - pad, h - pad - arm)
       ..lineTo(w - pad, h - pad - r)
       ..quadraticBezierTo(w - pad, h - pad, w - pad - r, h - pad)
       ..lineTo(w - pad - arm, h - pad)
-      // Bottom-left
       ..moveTo(pad + arm, h - pad)
       ..lineTo(pad + r, h - pad)
       ..quadraticBezierTo(pad, h - pad, pad, h - pad - r)
       ..lineTo(pad, h - pad - arm);
     canvas.drawPath(brackets, stroke);
 
-    // Eyes
     canvas.drawLine(
       Offset(w * 0.35, h * 0.34),
       Offset(w * 0.35, h * 0.43),
@@ -641,14 +951,12 @@ class _FaceIdVectorPainter extends CustomPainter {
       stroke,
     );
 
-    // Nose contour
     final nose = Path()
       ..moveTo(w * 0.50, h * 0.36)
       ..lineTo(w * 0.50, h * 0.52)
       ..lineTo(w * 0.45, h * 0.52);
     canvas.drawPath(nose, stroke);
 
-    // Gentle smile arc
     final smile = Path()
       ..moveTo(w * 0.36, h * 0.64)
       ..quadraticBezierTo(w * 0.50, h * 0.74, w * 0.64, h * 0.64);
@@ -675,18 +983,18 @@ class _DemoAccountChip extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
-          color: NoriTheme.pillBg,
+          color: const Color(0xFFDBEAFE).withValues(alpha: 0.55),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: NoriTheme.border),
+          border: Border.all(color: const Color(0xFF93C5FD)),
         ),
         child: Text(
           '⚡ $label',
           style: const TextStyle(
             fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: NoriTheme.textBody,
+            fontWeight: FontWeight.w700,
+            color: NoriTheme.primaryDark,
           ),
         ),
       ),

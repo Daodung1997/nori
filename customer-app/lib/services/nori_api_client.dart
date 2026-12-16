@@ -27,7 +27,13 @@ class NoriCustomerApiClient {
             const String.fromEnvironment(
               'NORI_API_BASE',
               defaultValue: 'https://nori-api-server.onrender.com/api/v1',
-            );
+            ) {
+    if (!isTestEnv) {
+      authToken = readLocalKV('nori_cus_auth_token');
+      refreshToken = readLocalKV('nori_cus_refresh_token');
+      biometricToken = readLocalKV('nori_cus_bio_token');
+    }
+  }
 
   final String _configuredBaseUrl;
   String? _resolvedBaseUrl;
@@ -151,12 +157,16 @@ class NoriCustomerApiClient {
               newRt.isNotEmpty) {
             authToken = newTok;
             refreshToken = newRt;
+            writeLocalKV('nori_cus_auth_token', newTok);
+            writeLocalKV('nori_cus_refresh_token', newRt);
             return true;
           }
         }
         if (res.statusCode == 401) {
           authToken = null;
           refreshToken = null;
+          writeLocalKV('nori_cus_auth_token', null);
+          writeLocalKV('nori_cus_refresh_token', null);
         }
         return false;
       } finally {
@@ -172,6 +182,11 @@ class NoriCustomerApiClient {
     final prevRt = refreshToken;
     authToken = null;
     refreshToken = null;
+    if (!isTestEnv) {
+      writeLocalKV('nori_cus_auth_token', null);
+      writeLocalKV('nori_cus_refresh_token', null);
+      writeLocalKV('nori_cus_active_session', null);
+    }
     _reconnectTimer?.cancel();
     _ws?.close();
     _ws = null;
@@ -232,6 +247,11 @@ class NoriCustomerApiClient {
   }
 
   Future<CustomerDataSnapshot?> fetchBootstrapSnapshot() async {
+    if ((authToken == null || authToken!.isEmpty) &&
+        refreshToken != null &&
+        refreshToken!.isNotEmpty) {
+      await refreshAccessToken();
+    }
     if (authToken == null || authToken!.isEmpty) return null;
     final res = await requestJson('/bootstrap');
     if (res.ok && res.data != null) {
@@ -268,14 +288,38 @@ class NoriCustomerApiClient {
       final tok = res.data!['token']?.toString();
       if (tok != null && tok.isNotEmpty) {
         authToken = tok;
+        if (!isTestEnv) writeLocalKV('nori_cus_auth_token', tok);
       }
       final rt = res.data!['refresh_token']?.toString();
       if (rt != null && rt.isNotEmpty) {
         refreshToken = rt;
+        if (!isTestEnv) writeLocalKV('nori_cus_refresh_token', rt);
       }
+      final acc = res.data!['account'];
+      final faceEnabledOnServer =
+          acc is Map ? (acc['face_id_enabled'] != false) : true;
       final bio = res.data!['biometric_token']?.toString();
-      if (bio != null && bio.isNotEmpty) {
+      if (faceEnabledOnServer && bio != null && bio.isNotEmpty) {
         biometricToken = bio;
+        if (!isTestEnv) {
+          writeLocalKV('nori_cus_bio_token', bio);
+          writeLocalKV('nori_cus_bio_enabled', '1');
+        }
+      } else if (!faceEnabledOnServer) {
+        biometricToken = null;
+        if (!isTestEnv) {
+          writeLocalKV('nori_cus_bio_token', null);
+          writeLocalKV('nori_cus_bio_enabled', '0');
+        }
+      }
+      if (!isTestEnv && acc is Map) {
+        final accId = acc['id']?.toString() ?? '';
+        final accPhone = acc['phone']?.toString() ?? identifier;
+        final accName = acc['full_name']?.toString() ?? '';
+        if (accId.isNotEmpty) writeLocalKV('nori_cus_account_id', accId);
+        if (accPhone.isNotEmpty) writeLocalKV('nori_cus_bio_ident', accPhone);
+        if (accName.isNotEmpty) writeLocalKV('nori_cus_bio_name', accName);
+        writeLocalKV('nori_cus_active_session', '1');
       }
     }
     return res;
@@ -386,10 +430,20 @@ class NoriCustomerApiClient {
     );
     if (faceIdEnabled == false) {
       biometricToken = null;
+      if (!isTestEnv) {
+        writeLocalKV('nori_cus_bio_token', null);
+        writeLocalKV('nori_cus_bio_enabled', '0');
+      }
     } else if (res.ok && res.data != null) {
+      if (faceIdEnabled == true && !isTestEnv) {
+        writeLocalKV('nori_cus_bio_enabled', '1');
+      }
       final bio = res.data!['biometric_token']?.toString();
       if (bio != null && bio.isNotEmpty) {
         biometricToken = bio;
+        if (!isTestEnv) {
+          writeLocalKV('nori_cus_bio_token', bio);
+        }
       }
     }
   }

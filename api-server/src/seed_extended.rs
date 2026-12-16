@@ -890,7 +890,6 @@ pub async fn ensure_live_today_operational_data(
     };
 
     let ymd = today_dt.format("%Y%m%d").to_string();
-    let yymm = today_dt.format("%y%m").to_string();
     let dm_slash = today_dt.format("%d/%m").to_string();
     let md_slash = today_dt.format("%m/%d").to_string();
     let yesterday_iso = (today_dt - chrono::Duration::days(1))
@@ -1022,26 +1021,27 @@ pub async fn ensure_live_today_operational_data(
     .await?;
 
     // 4. Seed 10 rich operational bookings on today_iso covering all Dispatch tabs, Customer App personas, and Driver App shifts
+    let ymd6 = today_dt.format("%y%m%d").to_string();
     let b01_id = format!("BK-LIVE-{}-01", ymd);
-    let b01_no = format!("CT-{}-9001", yymm);
+    let b01_no = format!("CT-{}-01", ymd6);
     let b02_id = format!("BK-LIVE-{}-02", ymd);
-    let b02_no = format!("BK-{}-9002", yymm);
+    let b02_no = format!("BK-{}-02", ymd6);
     let b03_id = format!("BK-LIVE-{}-03", ymd);
-    let b03_no = format!("BK-{}-9003", yymm);
+    let b03_no = format!("BK-{}-03", ymd6);
     let b04_id = format!("BK-LIVE-{}-04", ymd);
-    let b04_no = format!("BK-{}-9004", yymm);
+    let b04_no = format!("BK-{}-04", ymd6);
     let b05_id = format!("BK-LIVE-{}-05", ymd);
-    let b05_no = format!("CT-{}-9005", yymm);
+    let b05_no = format!("CT-{}-05", ymd6);
     let b06_id = format!("BK-LIVE-{}-06", ymd);
-    let b06_no = format!("BK-{}-9006", yymm);
+    let b06_no = format!("BK-{}-06", ymd6);
     let b07_id = format!("BK-LIVE-{}-07", ymd);
-    let b07_no = format!("BK-{}-9007", yymm);
+    let b07_no = format!("BK-{}-07", ymd6);
     let b08_id = format!("BK-LIVE-{}-08", ymd);
-    let b08_no = format!("CT-{}-9008", yymm);
+    let b08_no = format!("CT-{}-08", ymd6);
     let b09_id = format!("BK-LIVE-{}-09", ymd);
-    let b09_no = format!("BK-{}-9009", yymm);
+    let b09_no = format!("BK-{}-09", ymd6);
     let b10_id = format!("BK-LIVE-{}-10", ymd);
-    let b10_no = format!("BK-{}-9010", yymm);
+    let b10_no = format!("BK-{}-10", ymd6);
 
     let live_bookings: Vec<(
         &str, &str, &str, Option<&str>, Option<&str>, Option<&str>, &str, i64,

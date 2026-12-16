@@ -30,7 +30,27 @@
 
     <div class="card">
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div class="field w-[250px]">
+        <div class="field w-[220px]">
+          <label>{{ bi('Ngày đối soát', '精算日', 'Service Date') }}</label>
+          <div class="flex gap-1.5 items-center">
+            <input
+              v-model="filterDate"
+              type="date"
+              class="input flex-1 min-w-0"
+              data-testid="inp_mileage_date"
+              @change="onFilterChange"
+            >
+            <button
+              type="button"
+              class="btn btn-sm !h-[36px] !px-2.5 shrink-0 font-bold"
+              :class="filterDate === liveToday ? '!bg-blue-50 !border-blue-300 !text-blue-700' : '!bg-white'"
+              @click="filterDate = filterDate === liveToday ? '' : liveToday; onFilterChange()"
+            >
+              {{ bi('Hôm nay', '今日', 'Today') }}
+            </button>
+          </div>
+        </div>
+        <div class="field w-[230px]">
           <label>{{ bi('Lọc các chuyến vượt số Km', '超過ステータス絞り込み', 'Filter Excess Km Status') }}</label>
           <select v-model="filterMode" class="input" data-testid="sel_km_filter" @change="onFilterChange">
             <option value="">{{ bi('Tất cả', 'すべて', 'All') }}</option>
@@ -194,7 +214,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
-import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -229,6 +249,8 @@ const summary = reactive({
   total_excess_fee_vnd: 0
 })
 
+const liveToday = ref(getRealTodayIso())
+const filterDate = ref('')
 const filterMode = ref('')
 const searchKw = ref('')
 const page = ref(1)
@@ -246,6 +268,7 @@ const totalOverKmText = computed(() => `+${roundKm(summary.total_excess_km).toLo
 async function loadSettlements(): Promise<void> {
   try {
     const qs = buildQuery({
+      date: filterDate.value,
       filter: filterMode.value,
       q: searchKw.value.trim(),
       page: page.value,
@@ -290,6 +313,7 @@ watch([page, pageSize], () => {
 })
 
 onMounted(() => {
+  liveToday.value = getRealTodayIso()
   void loadSettlements()
 })
 

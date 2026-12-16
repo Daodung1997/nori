@@ -35,6 +35,49 @@ bool openExternalUrl(String url) {
   return false;
 }
 
+final Map<String, String> _ioMemKv = <String, String>{};
+
+File _kvFile() =>
+    File('${Directory.systemTemp.path}/nori_customer_local_kv.json');
+
+String? readLocalKV(String key) {
+  if (isFlutterTestEnv) return _ioMemKv[key];
+  try {
+    final f = _kvFile();
+    if (!f.existsSync()) return _ioMemKv[key];
+    final decoded = jsonDecode(f.readAsStringSync());
+    if (decoded is Map) {
+      return decoded[key]?.toString();
+    }
+  } catch (_) {}
+  return _ioMemKv[key];
+}
+
+void writeLocalKV(String key, String? value) {
+  if (value == null) {
+    _ioMemKv.remove(key);
+  } else {
+    _ioMemKv[key] = value;
+  }
+  if (isFlutterTestEnv) return;
+  try {
+    final f = _kvFile();
+    Map<String, dynamic> data = <String, dynamic>{};
+    if (f.existsSync()) {
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is Map) {
+        data = Map<String, dynamic>.from(decoded);
+      }
+    }
+    if (value == null) {
+      data.remove(key);
+    } else {
+      data[key] = value;
+    }
+    f.writeAsStringSync(jsonEncode(data), flush: true);
+  } catch (_) {}
+}
+
 void playAlertSound({bool isChat = false}) {
   if (isFlutterTestEnv) return;
   try {

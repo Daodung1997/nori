@@ -11,6 +11,18 @@ Map<String, String>? get mapTileHttpHeaders => null;
 
 bool openExternalUrl(String url) => false;
 
+final Map<String, String> _stubKvStore = <String, String>{};
+
+String? readLocalKV(String key) => _stubKvStore[key];
+
+void writeLocalKV(String key, String? value) {
+  if (value == null) {
+    _stubKvStore.remove(key);
+  } else {
+    _stubKvStore[key] = value;
+  }
+}
+
 void playAlertSound({bool isChat = false}) {}
 
 Future<({double lat, double lng})?> requestBrowserGps() async => null;

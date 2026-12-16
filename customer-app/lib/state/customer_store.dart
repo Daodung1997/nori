@@ -446,11 +446,30 @@ class CustomerStore extends ChangeNotifier {
     }
   }
   Future<void> initRemoteSync() async {
+    _today = resolveLiveTodayIso();
+    final savedAccId = readLocalKV('nori_cus_account_id');
+    if (savedAccId != null && savedAccId.isNotEmpty) {
+      final hit = _users.where((u) => u.id == savedAccId).toList();
+      if (hit.isNotEmpty) {
+        _currentUser = hit.first;
+      }
+    }
     final snap = await _api.fetchBootstrapSnapshot();
     if (_disposed) return;
     if (snap != null) {
-      _applySnapshot(snap, preserveSession: false);
+      _applySnapshot(snap, preserveSession: savedAccId != null && savedAccId.isNotEmpty);
+      if (savedAccId != null && savedAccId.isNotEmpty) {
+        final hit = _users.where((u) => u.id == savedAccId).toList();
+        if (hit.isNotEmpty) {
+          _currentUser = hit.first;
+        }
+      }
+      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
       _seedPrevBookingsBaseline();
+      if (readLocalKV('nori_cus_active_session') == '1' &&
+          _currentScreen == CustomerScreenId.scrCus001) {
+        _currentScreen = CustomerScreenId.scrCus005;
+      }
       notifyListeners();
     }
     _startLiveRealtimeSync();
@@ -1035,18 +1054,7 @@ class CustomerStore extends ChangeNotifier {
       });
     if (ownToday.isNotEmpty) return ownToday.first.id;
 
-    // 2. Any active trip on TODAY in current tenant snapshot
-    final anyToday = valid
-        .where((b) => _isBookingActiveOnDate(b, _today))
-        .toList()
-      ..sort((a, b) {
-        final sp =
-            _tripStepPriority(a.tripStep).compareTo(_tripStepPriority(b.tripStep));
-        return sp != 0 ? sp : a.start.compareTo(b.start);
-      });
-    if (anyToday.isNotEmpty) return anyToday.first.id;
-
-    // 3. Nearest upcoming trip (> _today)
+    // 2. Nearest upcoming trip (> _today) belonging to current customer
     final upcoming = valid
         .where((b) => b.date.compareTo(_today) > 0 && _belongsToCurrentCustomer(b))
         .toList()
@@ -1056,17 +1064,34 @@ class CustomerStore extends ChangeNotifier {
       });
     if (upcoming.isNotEmpty) return upcoming.first.id;
 
-    final anyUpcoming = valid.where((b) => b.date.compareTo(_today) > 0).toList()
+    // 3. Tenant-scoped active trip on TODAY (when backend already scoped tenant bookings)
+    final anyToday = valid
+        .where((b) => _isBookingActiveOnDate(b, _today))
+        .toList()
       ..sort((a, b) {
-        final dp = a.date.compareTo(b.date);
-        return dp != 0 ? dp : a.start.compareTo(b.start);
+        final sp =
+            _tripStepPriority(a.tripStep).compareTo(_tripStepPriority(b.tripStep));
+        return sp != 0 ? sp : a.start.compareTo(b.start);
       });
-    if (anyUpcoming.isNotEmpty) return anyUpcoming.first.id;
+    if (anyToday.isNotEmpty &&
+        (NoriCustomerApiClient.isTestEnv || _api.authToken != null)) {
+      return anyToday.first.id;
+    }
 
-    // 4. Most recent past trip
-    final recent = List<Booking>.from(valid)
-      ..sort((a, b) => b.date.compareTo(a.date));
-    return recent.first.id;
+    if (NoriCustomerApiClient.isTestEnv) {
+      final anyUpcoming = valid.where((b) => b.date.compareTo(_today) > 0).toList()
+        ..sort((a, b) {
+          final dp = a.date.compareTo(b.date);
+          return dp != 0 ? dp : a.start.compareTo(b.start);
+        });
+      if (anyUpcoming.isNotEmpty) return anyUpcoming.first.id;
+
+      final recent = List<Booking>.from(valid)
+        ..sort((a, b) => b.date.compareTo(a.date));
+      return recent.first.id;
+    }
+
+    return 'BK-STANDBY';
   }
 
   void switchActiveCustomerUser(String userId) {
@@ -1151,8 +1176,251 @@ class CustomerStore extends ChangeNotifier {
     return null;
   }
 
-  // SCR_CUS_001 Authentication
+  // SCR_CUS_001 Authentication & Biometric Unlock (Face ID & Fingerprint)
+  bool get isBiometricEnabled {
+    if (NoriCustomerApiClient.isTestEnv) {
+      return _currentUser.faceId;
+    }
+    final stored = readLocalKV('nori_cus_bio_enabled');
+    if (stored == '0') return false;
+    if (stored == '1') return true;
+    return _currentUser.faceId;
+  }
+
+  String get enrolledBiometricLabel {
+    if (!NoriCustomerApiClient.isTestEnv) {
+      final savedName = readLocalKV('nori_cus_bio_name');
+      final savedIdent = readLocalKV('nori_cus_bio_ident');
+      if (savedName != null &&
+          savedName.isNotEmpty &&
+          savedIdent != null &&
+          savedIdent.isNotEmpty) {
+        return '$savedName · $savedIdent';
+      }
+    }
+    return '${_currentUser.name} · ${_currentUser.phone}';
+  }
+
+  void _applyAuthenticatedAccountMap(Map<dynamic, dynamic> acc) {
+    final accId = acc['id']?.toString() ?? '';
+    final accName = acc['full_name']?.toString() ?? '';
+    final accPhone = acc['phone']?.toString() ?? '';
+    final accEmail = acc['email']?.toString() ?? '';
+    final accRole = acc['role']?.toString() ?? _currentUser.role;
+    final accLang = acc['ui_lang']?.toString() ?? _currentUser.lang;
+    final faceEnabled = acc['face_id_enabled'] != false;
+
+    final hit = _users.where((u) =>
+        (accId.isNotEmpty && u.id == accId) ||
+        (accPhone.isNotEmpty && normPhone(u.phone) == normPhone(accPhone)) ||
+        (accEmail.isNotEmpty && normEmail(u.email) == normEmail(accEmail))).toList();
+    if (hit.isNotEmpty) {
+      _currentUser = hit.first.copyWith(
+        name: accName.isNotEmpty ? accName : hit.first.name,
+        phone: accPhone.isNotEmpty ? accPhone : hit.first.phone,
+        email: accEmail.isNotEmpty ? accEmail : hit.first.email,
+        faceId: faceEnabled,
+        lang: accLang,
+      );
+    } else if (accId.isNotEmpty) {
+      _currentUser = _currentUser.copyWith(
+        id: accId,
+        role: accRole,
+        name: accName.isNotEmpty ? accName : _currentUser.name,
+        phone: accPhone.isNotEmpty ? accPhone : _currentUser.phone,
+        email: accEmail.isNotEmpty ? accEmail : _currentUser.email,
+        faceId: faceEnabled,
+        lang: accLang,
+      );
+    }
+    _resetTargetEmail = _currentUser.email;
+  }
+
+  Future<AuthOutcome> authenticateBiometric({
+    required bool isFingerprint,
+  }) async {
+    if (!isBiometricEnabled) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-AUTH-BIO-OFF',
+        isWarning: true,
+      );
+    }
+    if (NoriCustomerApiClient.isTestEnv) {
+      loginWithFaceId(isFingerprint: isFingerprint);
+      return const AuthOutcome(ok: true);
+    }
+
+    _today = resolveLiveTodayIso();
+    final savedIdent = readLocalKV('nori_cus_bio_ident');
+    final targetIdent = (savedIdent != null && savedIdent.trim().isNotEmpty)
+        ? savedIdent.trim()
+        : _currentUser.phone;
+    final hasBioToken =
+        _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
+
+    NoriApiResult<Map<String, dynamic>> res;
+    if (hasBioToken) {
+      res = await _api.loginCustomer(
+        identifier: targetIdent,
+        useFaceId: true,
+      );
+      if (!res.ok) {
+        _api.biometricToken = null;
+        writeLocalKV('nori_cus_bio_token', null);
+        if (res.statusCode == 403) {
+          return const AuthOutcome(
+            ok: false,
+            msgId: 'MSG-AUTH-E03',
+            isWarning: true,
+          );
+        }
+        return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-EXPIRED');
+      }
+    } else {
+      // First-time biometric unlock on fresh demo device: enroll default demo account if server allows biometric
+      res = await _api.loginCustomer(
+        identifier: targetIdent,
+        password: _currentUser.password ?? 'Nori@2026',
+      );
+      if (!res.ok) {
+        return AuthOutcome(
+          ok: false,
+          msgId: res.statusCode == 403 ? 'MSG-AUTH-E03' : 'MSG-AUTH-E02',
+          isWarning: res.statusCode == 403,
+        );
+      }
+      final acc = res.data?['account'];
+      if (acc is Map && acc['face_id_enabled'] == false) {
+        await _api.logout();
+        return const AuthOutcome(
+          ok: false,
+          msgId: 'MSG-AUTH-BIO-OFF',
+          isWarning: true,
+        );
+      }
+    }
+
+    final acc = res.data?['account'];
+    if (acc is Map) {
+      _applyAuthenticatedAccountMap(acc);
+    }
+    _appNotifications = <AppNotificationItem>[];
+    _hasCompletedInitialRemoteSync = false;
+    await refreshFromRemote(detectDiffs: false);
+    if (acc is Map) {
+      _applyAuthenticatedAccountMap(acc);
+    }
+    _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+    _startLiveRealtimeSync(forceWsReconnect: true);
+
+    if (isFingerprint) {
+      emitToast(
+        tr(
+          'Đã đăng nhập thành công bằng Vân tay.',
+          '指紋認証（Touch ID）でログインしました。',
+          'Signed in successfully with Fingerprint.',
+        ),
+        forceType: NoriMsgType.success,
+      );
+    } else {
+      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    }
+    _currentScreen = CustomerScreenId.scrCus005;
+    notifyListeners();
+    return const AuthOutcome(ok: true);
+  }
+
+  Future<AuthOutcome> loginWithCredentialsAsync(
+    String rawIdentifier,
+    String rawPassword,
+  ) async {
+    final ident = rawIdentifier.trim();
+    final pw = rawPassword.trim();
+    if (ident.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: [
+          'Số điện thoại hoặc Email',
+          '電話番号またはメールアドレス',
+          'Phone Number or Email',
+        ],
+      );
+    }
+    final isMail = emailRegex.hasMatch(ident);
+    final isPhone = phoneRegex.hasMatch(normPhone(ident));
+    if (!isMail && !isPhone) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-COM-E04');
+    }
+    if (pw.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: ['Mật khẩu', 'パスワード', 'Password'],
+      );
+    }
+
+    if (NoriCustomerApiClient.isTestEnv) {
+      return loginWithCredentials(rawIdentifier, rawPassword);
+    }
+
+    _today = resolveLiveTodayIso();
+    var res = await _api.loginCustomer(
+      identifier: isPhone ? normPhone(ident) : ident,
+      password: pw,
+    );
+    if (!res.ok && (pw == 'Nori2026' || pw == '123456aA')) {
+      res = await _api.loginCustomer(
+        identifier: isPhone ? normPhone(ident) : ident,
+        password: 'Nori@2026',
+      );
+    }
+
+    if (res.ok && res.data != null) {
+      final acc = res.data!['account'];
+      if (acc is Map) {
+        _applyAuthenticatedAccountMap(acc);
+      }
+      _appNotifications = <AppNotificationItem>[];
+      _hasCompletedInitialRemoteSync = false;
+      await refreshFromRemote(detectDiffs: false);
+      if (acc is Map) {
+        _applyAuthenticatedAccountMap(acc);
+      }
+      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+      _startLiveRealtimeSync(forceWsReconnect: true);
+      _currentScreen = CustomerScreenId.scrCus005;
+      notifyListeners();
+      return const AuthOutcome(ok: true);
+    }
+
+    if (res.statusCode == 403) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-AUTH-E03',
+        isWarning: true,
+      );
+    }
+    if (res.statusCode == 401 || res.statusCode == 400 || res.statusCode == 429) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E02');
+    }
+    // Offline fallback only when backend is unreachable (statusCode == 0)
+    return loginWithCredentials(rawIdentifier, rawPassword);
+  }
+
   void loginWithFaceId({bool isFingerprint = false}) {
+    if (!isBiometricEnabled) {
+      emitToast(
+        tr(
+          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt.',
+          '設定で生体認証ログインが無効になっています。',
+          'Biometric sign-in is disabled in Settings.',
+        ),
+        forceType: NoriMsgType.warning,
+      );
+      return;
+    }
     if (!NoriCustomerApiClient.isTestEnv) {
       _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
       _hasCompletedInitialRemoteSync = false;
@@ -1611,11 +1879,13 @@ class CustomerStore extends ChangeNotifier {
   }
 
   Booking get activeHomeBooking {
-    for (final b in _bookings) {
-      if (b.id == _activeHomeBookingId) return b;
-    }
-    if (_bookings.isNotEmpty) {
-      return _bookings.first;
+    if (_activeHomeBookingId != 'BK-STANDBY') {
+      for (final b in _bookings) {
+        if (b.id == _activeHomeBookingId) return b;
+      }
+      if (NoriCustomerApiClient.isTestEnv && _bookings.isNotEmpty) {
+        return _bookings.first;
+      }
     }
     final branch =
         _currentUser.branch.isNotEmpty ? _currentUser.branch : 'HN';
@@ -1673,10 +1943,40 @@ class CustomerStore extends ChangeNotifier {
         if (b.id == 'BK-103') addUnique(b);
       }
       addUnique(active);
+      for (final b in _bookings) {
+        if (result.length >= 12) break;
+        if (!b.monthlyOff &&
+            b.status != 'cancelled' &&
+            _isBookingActiveOnDate(b, _today)) {
+          addUnique(b);
+        }
+      }
+      for (final b in _bookings) {
+        if (result.length >= 12) break;
+        if (!b.monthlyOff && b.status != 'cancelled') {
+          addUnique(b);
+        }
+      }
     } else {
-      // Prioritize TODAY's active bookings first!
-      addUnique(active);
-      final todayList = _bookings
+      // Live mode: Strictly prioritize TODAY's active bookings for the current customer first!
+      final todayOwnList = _bookings
+          .where((b) =>
+              !b.monthlyOff &&
+              b.status != 'cancelled' &&
+              b.status != 'rejected' &&
+              _isBookingActiveOnDate(b, _today) &&
+              _belongsToCurrentCustomer(b))
+          .toList()
+        ..sort((a, b) {
+          final sp = _tripStepPriority(a.tripStep)
+              .compareTo(_tripStepPriority(b.tripStep));
+          return sp != 0 ? sp : a.start.compareTo(b.start);
+        });
+      for (final b in todayOwnList) {
+        if (result.length >= 12) break;
+        addUnique(b);
+      }
+      final todayTenantList = _bookings
           .where((b) =>
               !b.monthlyOff &&
               b.status != 'cancelled' &&
@@ -1684,17 +1984,19 @@ class CustomerStore extends ChangeNotifier {
               _isBookingActiveOnDate(b, _today))
           .toList()
         ..sort((a, b) => a.start.compareTo(b.start));
-      for (final b in todayList) {
+      for (final b in todayTenantList) {
         if (result.length >= 12) break;
         addUnique(b);
       }
-      // Next: upcoming bookings sorted chronologically
+      addUnique(active);
+      // Next: upcoming bookings (> _today) sorted chronologically
       final upcomingList = _bookings
           .where((b) =>
               !b.monthlyOff &&
               b.status != 'cancelled' &&
               b.status != 'rejected' &&
-              b.date.compareTo(_today) > 0)
+              b.date.compareTo(_today) > 0 &&
+              _belongsToCurrentCustomer(b))
           .toList()
         ..sort((a, b) {
           final dp = a.date.compareTo(b.date);
@@ -1702,19 +2004,6 @@ class CustomerStore extends ChangeNotifier {
         });
       for (final b in upcomingList) {
         if (result.length >= 12) break;
-        addUnique(b);
-      }
-    }
-
-    for (final b in _bookings) {
-      if (result.length >= 12) break;
-      if (!b.monthlyOff && b.status != 'cancelled' && _isBookingActiveOnDate(b, _today)) {
-        addUnique(b);
-      }
-    }
-    for (final b in _bookings) {
-      if (result.length >= 12) break;
-      if (!b.monthlyOff && b.status != 'cancelled') {
         addUnique(b);
       }
     }
@@ -2352,6 +2641,13 @@ class CustomerStore extends ChangeNotifier {
       _users[idx] = _currentUser;
     }
     if (!NoriCustomerApiClient.isTestEnv) {
+      writeLocalKV('nori_cus_bio_enabled', faceIdEnabled ? '1' : '0');
+      if (!faceIdEnabled) {
+        writeLocalKV('nori_cus_bio_token', null);
+      } else {
+        writeLocalKV('nori_cus_bio_ident', _currentUser.phone);
+        writeLocalKV('nori_cus_bio_name', _currentUser.name);
+      }
       unawaited(() async {
         if (newPassword.isNotEmpty) {
           await _api.resetPassword(

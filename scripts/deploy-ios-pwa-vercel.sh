@@ -64,6 +64,7 @@ deploy_app() {
   (
     cd "${ROOT_DIR}/${app_dir}"
     flutter build web --release \
+      --pwa-strategy=none \
       --dart-define="NORI_API_BASE=${API_BASE}" \
       -o "${out_dir}"
   )

@@ -37,6 +37,35 @@ extension type _JSAudioParam._(JSObject _) implements JSObject {
   external void exponentialRampToValueAtTime(double value, double endTime);
 }
 
+@JS('window.localStorage')
+external _JSLocalStorage? get _jsLocalStorage;
+
+extension type _JSLocalStorage._(JSObject _) implements JSObject {
+  external String? getItem(String key);
+  external void setItem(String key, String value);
+  external void removeItem(String key);
+}
+
+String? readLocalKV(String key) {
+  try {
+    return _jsLocalStorage?.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+void writeLocalKV(String key, String? value) {
+  try {
+    final st = _jsLocalStorage;
+    if (st == null) return;
+    if (value == null) {
+      st.removeItem(key);
+    } else {
+      st.setItem(key, value);
+    }
+  } catch (_) {}
+}
+
 @JS('navigator.geolocation')
 external _JSGeolocation? get _jsGeolocation;
 

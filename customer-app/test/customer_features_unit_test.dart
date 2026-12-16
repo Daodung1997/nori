@@ -332,4 +332,32 @@ void main() {
     expect(fallbackPair[1].isOptimal, isFalse);
     expect(fallbackPair[0].viaSummary, isNot(equals(fallbackPair[1].viaSummary)));
   });
+
+  test('Biometric login enforces enabled toggle and supports both Face ID and Fingerprint', () async {
+    final store = CustomerStore();
+    expect(store.isBiometricEnabled, isTrue);
+
+    final fpOk = await store.authenticateBiometric(isFingerprint: true);
+    expect(fpOk.ok, isTrue);
+    expect(store.currentScreen, CustomerScreenId.scrCus005);
+    expect(store.latestToast?.message, contains('Vân tay'));
+
+    // Turn off Face ID / Fingerprint in Settings -> biometric unlock must be blocked
+    store.saveAccountSettings(
+      email: store.currentUser.email,
+      faceIdEnabled: false,
+      chosenLang: AppLang.vi,
+      otp: '',
+      newPassword: '',
+    );
+    store.signOut();
+    expect(store.currentScreen, CustomerScreenId.scrCus001);
+    expect(store.isBiometricEnabled, isFalse);
+
+    final blocked = await store.authenticateBiometric(isFingerprint: false);
+    expect(blocked.ok, isFalse);
+    expect(blocked.msgId, 'MSG-AUTH-BIO-OFF');
+    expect(store.currentScreen, CustomerScreenId.scrCus001);
+    store.dispose();
+  });
 }

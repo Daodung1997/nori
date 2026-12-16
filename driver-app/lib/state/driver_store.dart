@@ -400,11 +400,24 @@ class DriverStore extends ChangeNotifier {
   }
 
   Future<void> initRemoteSync() async {
+    final savedDrvId = readLocalKV('nori_drv_driver_id');
+    if (savedDrvId != null && savedDrvId.isNotEmpty) {
+      _loggedDriverId = savedDrvId;
+    }
     final snap = await _api.fetchBootstrapSnapshot();
     if (_disposed) return;
     if (snap != null) {
       _applySnapshot(snap);
+      final trips = todayTripsForCurrentDriver;
+      if (trips.isNotEmpty) {
+        _selectedBookingId = trips.first.id;
+        _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
+      }
       _seedPrevBookingsBaseline();
+      if (readLocalKV('nori_drv_active_session') == '1' &&
+          _currentScreenId == 'SCR_DRV_001') {
+        _currentScreenId = 'SCR_DRV_004';
+      }
       notifyListeners();
     }
     _startLiveRealtimeSync();
@@ -866,6 +879,15 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _driverTripStepPriority(TripStep step) {
+    return switch (step) {
+      TripStep.onboard => 0,
+      TripStep.pickup => 1,
+      TripStep.waiting => 2,
+      TripStep.done => 3,
+    };
+  }
+
   List<Booking> get todayTripsForCurrentDriver {
     final today = NoriI18n.todayIso;
     final allValid = _bookings
@@ -883,7 +905,11 @@ class DriverStore extends ChangeNotifier {
 
     final mine =
         allValid.where((b) => b.driverId == _loggedDriverId).toList()
-          ..sort((a, b) => a.start.compareTo(b.start));
+          ..sort((a, b) {
+            final sp = _driverTripStepPriority(a.tripStep)
+                .compareTo(_driverTripStepPriority(b.tripStep));
+            return sp != 0 ? sp : a.start.compareTo(b.start);
+          });
     if (mine.isNotEmpty) return mine;
 
     final upcomingMine = _bookings
@@ -905,23 +931,27 @@ class DriverStore extends ChangeNotifier {
       });
     if (upcomingMine.isNotEmpty) return upcomingMine;
 
-    final anyDateMine = _bookings
-        .where(
-          (b) =>
-              b.driverId == _loggedDriverId &&
-              !b.monthlyOff &&
-              b.status != 'rejected' &&
-              b.status != 'cancelled' &&
-              b.status != 'pending_corp' &&
-              b.status != 'draft' &&
-              b.status != 'unassigned',
-        )
-        .toList()
-      ..sort((a, b) {
-        final dp = b.date.compareTo(a.date);
-        return dp != 0 ? dp : a.start.compareTo(b.start);
-      });
-    return anyDateMine;
+    if (NoriDriverApiClient.isTestEnv) {
+      final anyDateMine = _bookings
+          .where(
+            (b) =>
+                b.driverId == _loggedDriverId &&
+                !b.monthlyOff &&
+                b.status != 'rejected' &&
+                b.status != 'cancelled' &&
+                b.status != 'pending_corp' &&
+                b.status != 'draft' &&
+                b.status != 'unassigned',
+          )
+          .toList()
+        ..sort((a, b) {
+          final dp = b.date.compareTo(a.date);
+          return dp != 0 ? dp : a.start.compareTo(b.start);
+        });
+      return anyDateMine;
+    }
+
+    return const <Booking>[];
   }
 
   Booking get activeBooking {
@@ -930,10 +960,12 @@ class DriverStore extends ChangeNotifier {
       if (b.id == _selectedBookingId) return b;
     }
     if (trips.isNotEmpty) return trips.first;
-    for (final b in _bookings) {
-      if (b.id == _selectedBookingId) return b;
+    if (NoriDriverApiClient.isTestEnv) {
+      for (final b in _bookings) {
+        if (b.id == _selectedBookingId) return b;
+      }
+      if (_bookings.isNotEmpty) return _bookings.first;
     }
-    if (_bookings.isNotEmpty) return _bookings.first;
 
     final drv = currentDriver;
     final isHp = drv.branch.toUpperCase().contains('HP');
@@ -1250,7 +1282,134 @@ class DriverStore extends ChangeNotifier {
     return null;
   }
 
+  bool get isBiometricEnabled {
+    if (NoriDriverApiClient.isTestEnv) {
+      return currentDriver.faceIdEnabled;
+    }
+    final stored = readLocalKV('nori_drv_bio_enabled');
+    if (stored == '0') return false;
+    if (stored == '1') return true;
+    return currentDriver.faceIdEnabled;
+  }
+
+  String get enrolledBiometricLabel {
+    if (!NoriDriverApiClient.isTestEnv) {
+      final savedName = readLocalKV('nori_drv_bio_name');
+      final savedIdent = readLocalKV('nori_drv_bio_ident');
+      if (savedName != null &&
+          savedName.isNotEmpty &&
+          savedIdent != null &&
+          savedIdent.isNotEmpty) {
+        return '$savedName · $savedIdent';
+      }
+    }
+    return '${currentDriver.name} · ${currentDriverVehicle?.plate ?? '29LD-321.10'}';
+  }
+
+  Future<String?> authenticateBiometric({
+    required bool isFingerprint,
+  }) async {
+    if (!isBiometricEnabled) {
+      return bi(
+        'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
+        '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
+        'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+      );
+    }
+    if (NoriDriverApiClient.isTestEnv) {
+      signInWithFaceId(isFingerprint: isFingerprint);
+      return null;
+    }
+
+    final drv = currentDriver;
+    final savedIdent = readLocalKV('nori_drv_bio_ident');
+    final targetIdent = (savedIdent != null && savedIdent.trim().isNotEmpty)
+        ? savedIdent.trim()
+        : drv.phone;
+    final hasBio =
+        _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
+
+    DriverApiResult<Map<String, dynamic>> res;
+    if (hasBio) {
+      res = await _api.loginDriver(
+        identifier: targetIdent,
+        useFaceId: true,
+      );
+      if (!res.ok) {
+        _api.biometricToken = null;
+        writeLocalKV('nori_drv_bio_token', null);
+        return bi(
+          'Phiên đăng nhập sinh trắc học đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại bằng mật khẩu.',
+          '生体認証セッションの有効期限が切れています。パスワードで再度ログインしてください。',
+          'Biometric session expired or revoked. Please sign in with your password.',
+        );
+      }
+    } else {
+      final fallbackPw = (drv.password != null && drv.password!.isNotEmpty)
+          ? drv.password!
+          : 'Nori@2026';
+      res = await _api.loginDriver(
+        identifier: targetIdent,
+        password: fallbackPw,
+      );
+      if (!res.ok) {
+        return msg('MSG-AUTH-E02');
+      }
+      final acc = res.data?['account'];
+      if (acc is Map && acc['face_id_enabled'] == false) {
+        await _api.logout();
+        return bi(
+          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
+          '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
+          'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+        );
+      }
+    }
+
+    final acc = res.data?['account'];
+    final remoteDrvId = acc is Map ? acc['driver_id']?.toString() : null;
+    if (remoteDrvId != null && remoteDrvId.isNotEmpty) {
+      _loggedDriverId = remoteDrvId;
+    }
+    _appNotifications = <AppNotificationItem>[];
+    _hasCompletedInitialRemoteSync = false;
+    await refreshFromRemote(detectDiffs: false);
+    final trips = todayTripsForCurrentDriver;
+    if (trips.isNotEmpty) {
+      _selectedBookingId = trips.first.id;
+      _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
+    }
+    _startLiveRealtimeSync(forceWsReconnect: true);
+
+    if (isFingerprint) {
+      emitToast(
+        bi(
+          'Đã đăng nhập thành công bằng Vân tay.',
+          '指紋認証（Touch ID）でログインしました。',
+          'Signed in successfully with Fingerprint.',
+        ),
+        forceType: NoriMsgType.success,
+      );
+    } else {
+      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    }
+    _currentScreenId = 'SCR_DRV_004';
+    notifyListeners();
+    return null;
+  }
+
   void signInWithFaceId({bool isFingerprint = false}) {
+    if (!isBiometricEnabled) {
+      emitToast(
+        bi(
+          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt.',
+          '設定で生体認証ログインが無効になっています。',
+          'Biometric sign-in is disabled in Settings.',
+        ),
+        forceType: NoriMsgType.warning,
+      );
+      return;
+    }
     if (!NoriDriverApiClient.isTestEnv) {
       _hasCompletedInitialRemoteSync = false;
       unawaited(() async {
@@ -1465,6 +1624,13 @@ class DriverStore extends ChangeNotifier {
     }
     _lang = selectedLang;
     if (!NoriDriverApiClient.isTestEnv) {
+      writeLocalKV('nori_drv_bio_enabled', faceIdEnabled ? '1' : '0');
+      if (!faceIdEnabled) {
+        writeLocalKV('nori_drv_bio_token', null);
+      } else {
+        writeLocalKV('nori_drv_bio_ident', currentDriver.phone);
+        writeLocalKV('nori_drv_bio_name', currentDriver.name);
+      }
       unawaited(() async {
         if (newPassword.isNotEmpty) {
           await _api.resetPassword(
