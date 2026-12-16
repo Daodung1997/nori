@@ -22,8 +22,27 @@ void main() {
       expect(find.byKey(const ValueKey('btn_drv_fingerprint')), findsOneWidget);
       expect(find.text('Face ID'), findsOneWidget);
       expect(find.text('Vân tay'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('lbl_drv_bio_unenrolled_hint')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('29LD-321.10'), findsNothing);
       expect(find.byKey(const ValueKey('inp_drv_login')), findsOneWidget);
       expect(find.byKey(const ValueKey('inp_drv_pw')), findsOneWidget);
+
+      // Tapping Face ID on unenrolled device opens setup guide sheet instead of hardcoded sign-in
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('btn_drv_face_id')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('btn_drv_face_id')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_bio_setup_guide')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('btn_drv_bio_guide_close')));
+      await tester.pumpAndSettle();
 
       // 2. Verify trilingual switching VI -> JA -> EN on Auth screen
       store.cycleLang();

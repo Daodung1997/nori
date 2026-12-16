@@ -12,6 +12,7 @@ import 'screens/scr_drv_006_chat.dart';
 import 'screens/scr_drv_007_settings.dart';
 import 'state/driver_store.dart';
 import 'widgets/driver_route_map_widget.dart';
+import 'widgets/nori_driver_biometric_overlay.dart';
 import 'widgets/nori_driver_notifications_overlay.dart';
 
 void main() {
@@ -200,6 +201,10 @@ class _NoriDriverAppState extends State<NoriDriverApp> {
                         right: 0,
                         child: NoriDriverLivePushBanner(store: _store),
                       ),
+                      if (!isAuthScreen && _store.showPostLoginBiometricPrompt)
+                        Positioned.fill(
+                          child: NoriDriverBiometricOverlay(store: _store),
+                        ),
                     ],
                   ),
                 ),

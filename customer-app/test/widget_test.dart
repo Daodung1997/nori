@@ -49,7 +49,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('NORI · App Khách hàng'), findsOneWidget);
 
-      // 4. Sign in via compact Face ID button below Login -> navigates to SCR_CUS_005 Home
+      // 4. Fresh device has NO hardcoded biometric account; tapping Face ID shows setup guide
+      expect(find.byKey(const Key('lbl_bio_unenrolled_hint')), findsOneWidget);
+      expect(find.textContaining('0901234567'), findsNothing);
+      await tester.ensureVisible(find.byKey(const Key('btn_face_id')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_face_id')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_bio_setup_guide')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_bio_guide_close')));
+      await tester.pumpAndSettle();
+
+      // First-time password login -> navigates to Home & prompts for biometric permission
+      await tester.enterText(find.byKey(const Key('inp_phone')), '0901234567');
+      await tester.enterText(find.byKey(const Key('inp_app_pw')), 'Nori2026');
+      await tester.ensureVisible(find.byKey(const Key('btn_login_phone')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_login_phone')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_bio_permission')), findsOneWidget);
+
+      // Authorize & enable biometrics on this device
+      await tester.tap(find.byKey(const Key('btn_bio_prompt_enable')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_bio_permission')), findsNothing);
+      expect(store.hasEnrolledBiometric, isTrue);
+
+      // Sign out -> Login screen now displays masked linked account -> 1-tap Face ID unlocks Home
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('lbl_bio_enrolled_account')), findsOneWidget);
+      expect(find.textContaining('090****567'), findsOneWidget);
       await tester.ensureVisible(find.byKey(const Key('btn_face_id')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_face_id')));

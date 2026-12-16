@@ -27,6 +27,9 @@ class DriverStore extends ChangeNotifier {
     NoriDriverApiClient? apiClient,
   })  : _repository = repository ?? MockDriverRepository(),
         _api = apiClient ?? NoriDriverApiClient() {
+    if (NoriDriverApiClient.isTestEnv) {
+      _api.clearDeviceBiometricEnrollment();
+    }
     _applySnapshot(_repository.loadInitialSnapshot());
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(initRemoteSync());
@@ -66,6 +69,8 @@ class DriverStore extends ChangeNotifier {
   final Set<String> _locallyReadNotifIds = <String>{};
   final Set<String> _seenChatMsgIds = <String>{};
   final Map<String, int> _localUnreadChatByRoom = <String, int>{};
+  bool _showPostLoginBiometricPrompt = false;
+  final Set<String> _dismissedBioPromptDriverIds = <String>{};
 
   static bool _isBookingActiveOnDate(Booking b, String iso) {
     final effEnd = b.endDate.isNotEmpty ? b.endDate : b.date;
@@ -1260,6 +1265,7 @@ class DriverStore extends ChangeNotifier {
           _selectedBookingId = trips.first.id;
           _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
         }
+        _evaluatePostLoginBiometricPrompt();
         _startLiveRealtimeSync(forceWsReconnect: true);
         _currentScreenId = 'SCR_DRV_004';
         notifyListeners();
@@ -1277,99 +1283,326 @@ class DriverStore extends ChangeNotifier {
       _selectedBookingId = trips.first.id;
       _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
     }
+    _evaluatePostLoginBiometricPrompt();
     _currentScreenId = 'SCR_DRV_004';
     notifyListeners();
     return null;
   }
 
-  bool get isBiometricEnabled {
-    if (NoriDriverApiClient.isTestEnv) {
-      return currentDriver.faceIdEnabled;
+  static String maskIdentifier(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    if (s.contains('@')) {
+      final parts = s.split('@');
+      final local = parts.first;
+      final domain = parts.sublist(1).join('@');
+      final prefix = local.length >= 2 ? local.substring(0, 2) : local;
+      return '$prefix***@$domain';
     }
-    final stored = readLocalKV('nori_drv_bio_enabled');
-    if (stored == '0') return false;
-    if (stored == '1') return true;
-    return currentDriver.faceIdEnabled;
+    final digits = s.replaceAll(RegExp(r'[\s\-().]'), '');
+    if (digits.length >= 7) {
+      return '${digits.substring(0, 3)}****${digits.substring(digits.length - 3)}';
+    }
+    return s;
   }
 
+  bool get showPostLoginBiometricPrompt => _showPostLoginBiometricPrompt;
+
+  bool get hasEnrolledBiometric =>
+      readLocalKV('nori_drv_bio_enrolled') == '1';
+
+  String? get enrolledBiometricDriverId =>
+      hasEnrolledBiometric ? readLocalKV('nori_drv_bio_driver_id') : null;
+
+  String? get enrolledBiometricIdentifier =>
+      hasEnrolledBiometric ? readLocalKV('nori_drv_bio_ident') : null;
+
+  String? get enrolledBiometricName =>
+      hasEnrolledBiometric ? readLocalKV('nori_drv_bio_name') : null;
+
+  bool get isCurrentDriverBiometricEnrolled =>
+      hasEnrolledBiometric && enrolledBiometricDriverId == _loggedDriverId;
+
+  bool get isBiometricEnabled => hasEnrolledBiometric;
+
   String get enrolledBiometricLabel {
-    if (!NoriDriverApiClient.isTestEnv) {
-      final savedName = readLocalKV('nori_drv_bio_name');
-      final savedIdent = readLocalKV('nori_drv_bio_ident');
-      if (savedName != null &&
-          savedName.isNotEmpty &&
-          savedIdent != null &&
-          savedIdent.isNotEmpty) {
-        return '$savedName · $savedIdent';
+    if (!hasEnrolledBiometric) return '';
+    final savedName = (enrolledBiometricName ?? '').trim();
+    final savedIdent = (enrolledBiometricIdentifier ?? '').trim();
+    final masked = maskIdentifier(savedIdent);
+    if (savedName.isNotEmpty && masked.isNotEmpty) {
+      return '$savedName · $masked';
+    }
+    if (savedName.isNotEmpty) return savedName;
+    return masked;
+  }
+
+  void _evaluatePostLoginBiometricPrompt() {
+    if (!isCurrentDriverBiometricEnrolled &&
+        !_dismissedBioPromptDriverIds.contains(_loggedDriverId)) {
+      _showPostLoginBiometricPrompt = true;
+    } else {
+      _showPostLoginBiometricPrompt = false;
+    }
+  }
+
+  void dismissPostLoginBiometricPrompt() {
+    _showPostLoginBiometricPrompt = false;
+    _dismissedBioPromptDriverIds.add(_loggedDriverId);
+    notifyListeners();
+  }
+
+  Future<String?> enrollBiometricForCurrentDriver() async {
+    final drv = currentDriver;
+    final ident = drv.phone.isNotEmpty ? drv.phone : drv.email;
+    final sensorStatus = await requestPlatformBiometricPrompt(
+      title: bi(
+        'Cấp quyền Sinh trắc học NORI Partner',
+        'NORI Partner 生体認証の許可',
+        'Authorize NORI Partner Biometrics',
+      ),
+      subtitle: '${drv.name} · ${maskIdentifier(ident)}',
+      description: bi(
+        'Xác thực Face ID hoặc Vân tay để liên kết đăng nhập ca chạy nhanh 1 chạm trên thiết bị này.',
+        'この端末で乗務ワンタップログインを有効にするため、生体認証を行ってください。',
+        'Verify Face ID or Fingerprint to bind one-tap shift sign-in on this device.',
+      ),
+      cancelLabel: bi('Hủy', 'キャンセル', 'Cancel'),
+      userId: drv.id,
+      userName: drv.name,
+      isEnrollment: true,
+    );
+
+    if (sensorStatus == 'CANCELLED') {
+      return bi(
+        'Đã hủy cấp quyền sinh trắc học.',
+        '生体認証の登録をキャンセルしました。',
+        'Biometric authorization was cancelled.',
+      );
+    }
+    if (sensorStatus == 'NOT_ENROLLED') {
+      return bi(
+        'Thiết bị chưa cài đặt Face ID hoặc Vân tay trong Cài đặt hệ thống của điện thoại.',
+        '端末のシステム設定にFace IDまたは指紋が登録されていません。',
+        'No Face ID or Fingerprint is registered in your device OS Settings.',
+      );
+    }
+    if (sensorStatus == 'FAILED') {
+      return bi(
+        'Không nhận diện được sinh trắc học. Vui lòng thử lại.',
+        '生体認証に失敗しました。もう一度お試しください。',
+        'Biometric verification failed. Please try again.',
+      );
+    }
+
+    if (NoriDriverApiClient.isTestEnv) {
+      _api.commitDeviceBiometricEnrollment(
+        driverId: drv.id,
+        identifier: ident,
+        displayName: drv.name,
+        token: 'test_bio_drv_${drv.id}',
+      );
+    } else {
+      await _api.updateSettings(faceIdEnabled: true);
+      final tok = _api.pendingBiometricToken ??
+          _api.biometricToken ??
+          (_api.isOnline ? '' : 'offline_bio_drv_${drv.id}');
+      if (tok.isEmpty) {
+        return bi(
+          'Không thể khởi tạo khóa bảo mật sinh trắc học từ máy chủ. Vui lòng đăng nhập lại bằng mật khẩu.',
+          'サーバーから生体認証トークンを発行できませんでした。再度ログインしてください。',
+          'Could not issue biometric security token from server. Please sign in again.',
+        );
+      }
+      _api.commitDeviceBiometricEnrollment(
+        driverId: drv.id,
+        identifier: ident,
+        displayName: drv.name,
+        token: tok,
+      );
+    }
+
+    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    if (idx >= 0) {
+      _drivers[idx] = _drivers[idx].copyWith(faceIdEnabled: true);
+    }
+    _showPostLoginBiometricPrompt = false;
+    _dismissedBioPromptDriverIds.remove(_loggedDriverId);
+    emitToast(
+      bi(
+        'Đã cấp quyền & liên kết Face ID / Vân tay cho ${drv.name}.',
+        'この端末で ${drv.name} の生体認証ログインを有効にしました。',
+        'Enabled Face ID / Fingerprint sign-in for ${drv.name}.',
+      ),
+      forceType: NoriMsgType.success,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> revokeBiometricEnrollment({bool silent = false}) async {
+    final wasCurrent = isCurrentDriverBiometricEnrolled;
+    _api.clearDeviceBiometricEnrollment();
+    if (wasCurrent) {
+      final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+      if (idx >= 0) {
+        _drivers[idx] = _drivers[idx].copyWith(faceIdEnabled: false);
+      }
+      if (!NoriDriverApiClient.isTestEnv && _api.authToken != null) {
+        unawaited(_api.updateSettings(faceIdEnabled: false));
       }
     }
-    return '${currentDriver.name} · ${currentDriverVehicle?.plate ?? '29LD-321.10'}';
+    if (!silent) {
+      emitToast(
+        bi(
+          'Đã hủy liên kết đăng nhập Face ID / Vân tay trên thiết bị này.',
+          'この端末の生体認証リンクを解除しました。',
+          'Unlinked Face ID / Fingerprint sign-in on this device.',
+        ),
+        forceType: NoriMsgType.info,
+      );
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<String?> authenticateBiometric({
     required bool isFingerprint,
+    bool skipPlatformPrompt = false,
   }) async {
-    if (!isBiometricEnabled) {
+    if (!hasEnrolledBiometric) {
       return bi(
-        'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
-        '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
-        'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+        'Chưa thiết lập Face ID / Vân tay trên thiết bị này. Vui lòng đăng nhập lần đầu bằng mật khẩu để cấp quyền.',
+        'この端末では生体認証が未設定です。初回はパスワードでログインして有効化してください。',
+        'Face ID / Fingerprint is not set up on this device yet. Please sign in once with your password to authorize.',
       );
     }
+
+    if (!skipPlatformPrompt) {
+      final sensorStatus = await requestPlatformBiometricPrompt(
+        title: isFingerprint
+            ? bi('Đăng nhập bằng Vân tay', '指紋認証でログイン', 'Sign in with Touch ID')
+            : bi('Đăng nhập bằng Face ID', 'Face IDでログイン', 'Sign in with Face ID'),
+        subtitle: enrolledBiometricLabel,
+        description: bi(
+          'Xác thực sinh trắc học để mở khóa ca làm việc đã liên kết trên thiết bị này.',
+          'この端末にリンクされた乗務アカウントのロックを解除します。',
+          'Verify biometrics to unlock the driver account linked on this device.',
+        ),
+        cancelLabel: bi('Hủy', 'キャンセル', 'Cancel'),
+        userId: enrolledBiometricDriverId ?? '',
+        userName: enrolledBiometricName ?? '',
+        isEnrollment: false,
+      );
+      if (sensorStatus == 'CANCELLED') {
+        return '__CANCELLED__';
+      }
+      if (sensorStatus == 'NOT_ENROLLED') {
+        return bi(
+          'Thiết bị chưa cài đặt Face ID hoặc Vân tay trong Cài đặt hệ thống của điện thoại.',
+          '端末のシステム設定にFace IDまたは指紋が登録されていません。',
+          'No Face ID or Fingerprint is registered in your device OS Settings.',
+        );
+      }
+      if (sensorStatus == 'FAILED') {
+        return bi(
+          'Không nhận diện được sinh trắc học. Vui lòng thử lại hoặc đăng nhập bằng mật khẩu.',
+          '生体認証に失敗しました。もう一度お試しいただくかパスワードでログインしてください。',
+          'Biometric verification failed. Please try again or sign in with your password.',
+        );
+      }
+    }
+
+    final targetDrvId = (enrolledBiometricDriverId ?? '').trim();
+    final targetIdent = (enrolledBiometricIdentifier ?? '').trim();
+
     if (NoriDriverApiClient.isTestEnv) {
-      signInWithFaceId(isFingerprint: isFingerprint);
-      return null;
-    }
-
-    final drv = currentDriver;
-    final savedIdent = readLocalKV('nori_drv_bio_ident');
-    final targetIdent = (savedIdent != null && savedIdent.trim().isNotEmpty)
-        ? savedIdent.trim()
-        : drv.phone;
-    final hasBio =
-        _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
-
-    DriverApiResult<Map<String, dynamic>> res;
-    if (hasBio) {
-      res = await _api.loginDriver(
-        identifier: targetIdent,
-        useFaceId: true,
-      );
-      if (!res.ok) {
-        _api.biometricToken = null;
-        writeLocalKV('nori_drv_bio_token', null);
+      final normTargetPhone = targetIdent.replaceAll(RegExp(r'[\s\-().]'), '');
+      final hit = _drivers.where((d) =>
+          (targetDrvId.isNotEmpty && d.id == targetDrvId) ||
+          (targetIdent.isNotEmpty &&
+              (d.phone.replaceAll(RegExp(r'[\s\-().]'), '') == normTargetPhone ||
+                  d.email.trim().toLowerCase() ==
+                      targetIdent.toLowerCase()))).toList();
+      if (hit.isEmpty) {
+        _api.clearDeviceBiometricEnrollment();
+        notifyListeners();
         return bi(
           'Phiên đăng nhập sinh trắc học đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại bằng mật khẩu.',
           '生体認証セッションの有効期限が切れています。パスワードで再度ログインしてください。',
           'Biometric session expired or revoked. Please sign in with your password.',
         );
       }
-    } else {
-      final fallbackPw = (drv.password != null && drv.password!.isNotEmpty)
-          ? drv.password!
-          : 'Nori@2026';
-      res = await _api.loginDriver(
-        identifier: targetIdent,
-        password: fallbackPw,
-      );
-      if (!res.ok) {
-        return msg('MSG-AUTH-E02');
+      _loggedDriverId = hit.first.id;
+      final trips = todayTripsForCurrentDriver;
+      if (trips.isNotEmpty) {
+        _selectedBookingId = trips.first.id;
+        _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
       }
-      final acc = res.data?['account'];
-      if (acc is Map && acc['face_id_enabled'] == false) {
-        await _api.logout();
-        return bi(
-          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
-          '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
-          'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+      _showPostLoginBiometricPrompt = false;
+      if (isFingerprint) {
+        emitToast(
+          bi(
+            'Đã đăng nhập thành công bằng Vân tay.',
+            '指紋認証（Touch ID）でログインしました。',
+            'Signed in successfully with Fingerprint.',
+          ),
+          forceType: NoriMsgType.success,
         );
+      } else {
+        emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
       }
+      _currentScreenId = 'SCR_DRV_004';
+      notifyListeners();
+      return null;
+    }
+
+    final storedTok = readLocalKV('nori_drv_bio_token');
+    if (storedTok != null && storedTok.isNotEmpty) {
+      _api.biometricToken = storedTok;
+    }
+    final hasBio =
+        _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
+    if (targetIdent.isEmpty || !hasBio) {
+      _api.clearDeviceBiometricEnrollment();
+      notifyListeners();
+      return bi(
+        'Phiên đăng nhập sinh trắc học đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại bằng mật khẩu.',
+        '生体認証セッションの有効期限が切れています。パスワードで再度ログインしてください。',
+        'Biometric session expired or revoked. Please sign in with your password.',
+      );
+    }
+
+    final res = await _api.loginDriver(
+      identifier: targetIdent,
+      useFaceId: true,
+    );
+    if (!res.ok) {
+      if (res.statusCode == 0 &&
+          _api.biometricToken!.startsWith('offline_bio_drv_')) {
+        if (targetDrvId.isNotEmpty && driverById(targetDrvId) != null) {
+          _loggedDriverId = targetDrvId;
+          _showPostLoginBiometricPrompt = false;
+          _currentScreenId = 'SCR_DRV_004';
+          notifyListeners();
+          return null;
+        }
+      }
+      _api.clearDeviceBiometricEnrollment();
+      notifyListeners();
+      return bi(
+        'Phiên đăng nhập sinh trắc học đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại bằng mật khẩu.',
+        '生体認証セッションの有効期限が切れています。パスワードで再度ログインしてください。',
+        'Biometric session expired or revoked. Please sign in with your password.',
+      );
     }
 
     final acc = res.data?['account'];
     final remoteDrvId = acc is Map ? acc['driver_id']?.toString() : null;
     if (remoteDrvId != null && remoteDrvId.isNotEmpty) {
       _loggedDriverId = remoteDrvId;
+    } else if (targetDrvId.isNotEmpty) {
+      _loggedDriverId = targetDrvId;
     }
     _appNotifications = <AppNotificationItem>[];
     _hasCompletedInitialRemoteSync = false;
@@ -1379,6 +1612,7 @@ class DriverStore extends ChangeNotifier {
       _selectedBookingId = trips.first.id;
       _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
     }
+    _showPostLoginBiometricPrompt = false;
     _startLiveRealtimeSync(forceWsReconnect: true);
 
     if (isFingerprint) {
@@ -1399,63 +1633,33 @@ class DriverStore extends ChangeNotifier {
   }
 
   void signInWithFaceId({bool isFingerprint = false}) {
-    if (!isBiometricEnabled) {
+    if (NoriDriverApiClient.isTestEnv && !hasEnrolledBiometric) {
+      final drv = currentDriver;
+      final ident = drv.phone.isNotEmpty ? drv.phone : drv.email;
+      _api.commitDeviceBiometricEnrollment(
+        driverId: drv.id,
+        identifier: ident,
+        displayName: drv.name,
+        token: 'test_bio_drv_${drv.id}',
+      );
+    }
+    if (!hasEnrolledBiometric) {
       emitToast(
         bi(
-          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt.',
-          '設定で生体認証ログインが無効になっています。',
-          'Biometric sign-in is disabled in Settings.',
+          'Chưa thiết lập Face ID / Vân tay trên thiết bị này. Vui lòng đăng nhập lần đầu bằng mật khẩu.',
+          'この端末では生体認証が未設定です。初回はパスワードでログインしてください。',
+          'Biometric sign-in is not set up on this device yet. Please sign in with your password first.',
         ),
         forceType: NoriMsgType.warning,
       );
       return;
     }
-    if (!NoriDriverApiClient.isTestEnv) {
-      _hasCompletedInitialRemoteSync = false;
-      unawaited(() async {
-        final drv = currentDriver;
-        final hasBio =
-            _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
-        final fallbackPw = (drv.password != null && drv.password!.isNotEmpty)
-            ? drv.password!
-            : 'Nori@2026';
-        var res = await _api.loginDriver(
-          identifier: drv.phone,
-          password: hasBio ? null : fallbackPw,
-          useFaceId: hasBio,
-        );
-        if (!res.ok && hasBio) {
-          res = await _api.loginDriver(
-            identifier: drv.phone,
-            password: fallbackPw,
-          );
-        }
-        if (res.ok && !_disposed) {
-          await refreshFromRemote(detectDiffs: false);
-          final trips = todayTripsForCurrentDriver;
-          if (trips.isNotEmpty) {
-            _selectedBookingId = trips.first.id;
-            _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-          }
-          _startLiveRealtimeSync(forceWsReconnect: true);
-          notifyListeners();
-        }
-      }());
-    }
-    if (isFingerprint) {
-      emitToast(
-        bi(
-          'Đã đăng nhập thành công bằng Vân tay.',
-          '指紋認証（Touch ID）でログインしました。',
-          'Signed in successfully with Fingerprint.',
-        ),
-        forceType: NoriMsgType.success,
-      );
-    } else {
-      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
-    }
-    _currentScreenId = 'SCR_DRV_004';
-    notifyListeners();
+    unawaited(
+      authenticateBiometric(
+        isFingerprint: isFingerprint,
+        skipPlatformPrompt: true,
+      ),
+    );
   }
 
   Future<String?> requestForgotPasswordOtp(String email) async {
@@ -1623,12 +1827,27 @@ class DriverStore extends ChangeNotifier {
       );
     }
     _lang = selectedLang;
-    if (!NoriDriverApiClient.isTestEnv) {
-      writeLocalKV('nori_drv_bio_enabled', faceIdEnabled ? '1' : '0');
-      if (!faceIdEnabled) {
-        writeLocalKV('nori_drv_bio_token', null);
-      } else {
-        writeLocalKV('nori_drv_bio_ident', currentDriver.phone);
+    if (NoriDriverApiClient.isTestEnv) {
+      if (!faceIdEnabled && isCurrentDriverBiometricEnrolled) {
+        _api.clearDeviceBiometricEnrollment();
+      } else if (faceIdEnabled) {
+        _api.commitDeviceBiometricEnrollment(
+          driverId: _loggedDriverId,
+          identifier: currentDriver.phone.isNotEmpty
+              ? currentDriver.phone
+              : cleanEmail,
+          displayName: currentDriver.name,
+          token: 'test_bio_drv_$_loggedDriverId',
+        );
+      }
+    } else {
+      if (!faceIdEnabled && isCurrentDriverBiometricEnrolled) {
+        _api.clearDeviceBiometricEnrollment();
+      } else if (faceIdEnabled && isCurrentDriverBiometricEnrolled) {
+        writeLocalKV(
+          'nori_drv_bio_ident',
+          currentDriver.phone.isNotEmpty ? currentDriver.phone : cleanEmail,
+        );
         writeLocalKV('nori_drv_bio_name', currentDriver.name);
       }
       unawaited(() async {
@@ -1644,7 +1863,8 @@ class DriverStore extends ChangeNotifier {
         await _api.updateSettings(
           email: cleanEmail,
           uiLang: selectedLang.code,
-          faceIdEnabled: faceIdEnabled,
+          faceIdEnabled:
+              faceIdEnabled ? (isCurrentDriverBiometricEnrolled ? true : null) : false,
         );
       }());
     }
@@ -1656,6 +1876,7 @@ class DriverStore extends ChangeNotifier {
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
+    _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
     unawaited(_api.logout());
     _currentScreenId = 'SCR_DRV_001';

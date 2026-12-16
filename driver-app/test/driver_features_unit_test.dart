@@ -255,25 +255,44 @@ void main() {
     store.dispose();
   });
 
-  test('Driver biometric login enforces enabled toggle and supports both Face ID and Fingerprint', () async {
+  test('Driver biometric enrollment lifecycle requires explicit permission, binds exact driver account, and supports revocation', () async {
     final store = DriverStore();
-    expect(store.isBiometricEnabled, isTrue);
+    // 1. Fresh device: zero hardcoded biometric driver account
+    expect(store.hasEnrolledBiometric, isFalse);
+    expect(store.enrolledBiometricLabel, isEmpty);
+    final beforeErr = await store.authenticateBiometric(isFingerprint: true);
+    expect(beforeErr, isNotNull);
 
+    // 2. First password login as D06 Chiến (0917890123) triggers post-login permission prompt
+    final signInErr = await store.signInWithCredentials(
+      identifier: '0917890123',
+      password: 'Nori2026',
+    );
+    expect(signInErr, isNull);
+    expect(store.loggedDriverId, 'D06');
+    expect(store.showPostLoginBiometricPrompt, isTrue);
+
+    // 3. Grant biometric permission -> binds D06 (091****123) to this device
+    final enrollErr = await store.enrollBiometricForCurrentDriver();
+    expect(enrollErr, isNull);
+    expect(store.showPostLoginBiometricPrompt, isFalse);
+    expect(store.hasEnrolledBiometric, isTrue);
+    expect(store.isCurrentDriverBiometricEnrolled, isTrue);
+    expect(store.enrolledBiometricLabel, contains('091****123'));
+
+    // 4. Sign out and switch demo driver in memory -> biometric login restores D06 specifically!
+    store.signOut();
+    store.switchDemoDriver('D01');
     final fpErr = await store.authenticateBiometric(isFingerprint: true);
     expect(fpErr, isNull);
     expect(store.currentScreenId, 'SCR_DRV_004');
+    expect(store.loggedDriverId, 'D06');
     expect(store.latestToast?.message, contains('Vân tay'));
 
-    store.saveAccountSettings(
-      email: store.currentDriver.email,
-      selectedLang: AppLang.vi,
-      faceIdEnabled: false,
-      otp: '',
-      newPassword: '',
-    );
+    // 5. Revoke biometric enrollment -> blocks biometric unlock immediately
+    await store.revokeBiometricEnrollment();
     store.signOut();
-    expect(store.currentScreenId, 'SCR_DRV_001');
-    expect(store.isBiometricEnabled, isFalse);
+    expect(store.hasEnrolledBiometric, isFalse);
 
     final blockedErr = await store.authenticateBiometric(isFingerprint: false);
     expect(blockedErr, isNotNull);

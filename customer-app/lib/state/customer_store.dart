@@ -56,6 +56,9 @@ class CustomerStore extends ChangeNotifier {
     NoriCustomerApiClient? apiClient,
   })  : _repository = repository ?? MockCustomerRepository(),
         _api = apiClient ?? NoriCustomerApiClient() {
+    if (NoriCustomerApiClient.isTestEnv) {
+      _api.clearDeviceBiometricEnrollment();
+    }
     _applySnapshot(_repository.loadInitialData());
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(initRemoteSync());
@@ -102,6 +105,8 @@ class CustomerStore extends ChangeNotifier {
   final Set<String> _seenChatMsgIds = <String>{};
   final Map<String, int> _localUnreadChatByRoom = <String, int>{};
   bool _chatSupportTabSelected = false;
+  bool _showPostLoginBiometricPrompt = false;
+  final Set<String> _dismissedBioPromptUserIds = <String>{};
 
   static String resolveLiveTodayIso() {
     if (NoriCustomerApiClient.isTestEnv) {
@@ -1176,29 +1181,185 @@ class CustomerStore extends ChangeNotifier {
     return null;
   }
 
-  // SCR_CUS_001 Authentication & Biometric Unlock (Face ID & Fingerprint)
-  bool get isBiometricEnabled {
-    if (NoriCustomerApiClient.isTestEnv) {
-      return _currentUser.faceId;
+  // SCR_CUS_001 Authentication & Explicit Biometric Enrollment Lifecycle
+  static String maskIdentifier(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    if (s.contains('@')) {
+      final parts = s.split('@');
+      final local = parts.first;
+      final domain = parts.sublist(1).join('@');
+      final prefix = local.length >= 2 ? local.substring(0, 2) : local;
+      return '$prefix***@$domain';
     }
-    final stored = readLocalKV('nori_cus_bio_enabled');
-    if (stored == '0') return false;
-    if (stored == '1') return true;
-    return _currentUser.faceId;
+    final digits = normPhone(s);
+    if (digits.length >= 7) {
+      return '${digits.substring(0, 3)}****${digits.substring(digits.length - 3)}';
+    }
+    return s;
   }
 
+  bool get showPostLoginBiometricPrompt => _showPostLoginBiometricPrompt;
+
+  bool get hasEnrolledBiometric =>
+      readLocalKV('nori_cus_bio_enrolled') == '1';
+
+  String? get enrolledBiometricAccountId =>
+      hasEnrolledBiometric ? readLocalKV('nori_cus_bio_account_id') : null;
+
+  String? get enrolledBiometricIdentifier =>
+      hasEnrolledBiometric ? readLocalKV('nori_cus_bio_ident') : null;
+
+  String? get enrolledBiometricName =>
+      hasEnrolledBiometric ? readLocalKV('nori_cus_bio_name') : null;
+
+  bool get isCurrentAccountBiometricEnrolled =>
+      hasEnrolledBiometric && enrolledBiometricAccountId == _currentUser.id;
+
+  bool get isBiometricEnabled => hasEnrolledBiometric;
+
   String get enrolledBiometricLabel {
-    if (!NoriCustomerApiClient.isTestEnv) {
-      final savedName = readLocalKV('nori_cus_bio_name');
-      final savedIdent = readLocalKV('nori_cus_bio_ident');
-      if (savedName != null &&
-          savedName.isNotEmpty &&
-          savedIdent != null &&
-          savedIdent.isNotEmpty) {
-        return '$savedName · $savedIdent';
+    if (!hasEnrolledBiometric) return '';
+    final savedName = (enrolledBiometricName ?? '').trim();
+    final savedIdent = (enrolledBiometricIdentifier ?? '').trim();
+    final masked = maskIdentifier(savedIdent);
+    if (savedName.isNotEmpty && masked.isNotEmpty) {
+      return '$savedName · $masked';
+    }
+    if (savedName.isNotEmpty) return savedName;
+    return masked;
+  }
+
+  void _evaluatePostLoginBiometricPrompt() {
+    if (!isCurrentAccountBiometricEnrolled &&
+        !_dismissedBioPromptUserIds.contains(_currentUser.id)) {
+      _showPostLoginBiometricPrompt = true;
+    } else {
+      _showPostLoginBiometricPrompt = false;
+    }
+  }
+
+  void dismissPostLoginBiometricPrompt() {
+    _showPostLoginBiometricPrompt = false;
+    _dismissedBioPromptUserIds.add(_currentUser.id);
+    notifyListeners();
+  }
+
+  Future<String?> enrollBiometricForCurrentUser() async {
+    final ident = _currentUser.phone.isNotEmpty
+        ? _currentUser.phone
+        : _currentUser.email;
+    final sensorStatus = await requestPlatformBiometricPrompt(
+      title: tr(
+        'Cấp quyền Sinh trắc học NORI',
+        'NORI 生体認証の許可',
+        'Authorize NORI Biometrics',
+      ),
+      subtitle: '${_currentUser.name} · ${maskIdentifier(ident)}',
+      description: tr(
+        'Xác thực Face ID hoặc Vân tay để liên kết đăng nhập nhanh 1 chạm với tài khoản này trên thiết bị.',
+        'この端末でワンタップログインを有効にするため、生体認証を行ってください。',
+        'Verify Face ID or Fingerprint to bind one-tap sign-in for this account on this device.',
+      ),
+      cancelLabel: tr('Hủy', 'キャンセル', 'Cancel'),
+      userId: _currentUser.id,
+      userName: _currentUser.name,
+      isEnrollment: true,
+    );
+
+    if (sensorStatus == 'CANCELLED') {
+      return tr(
+        'Đã hủy cấp quyền sinh trắc học.',
+        '生体認証の登録をキャンセルしました。',
+        'Biometric authorization was cancelled.',
+      );
+    }
+    if (sensorStatus == 'NOT_ENROLLED') {
+      return tr(
+        'Thiết bị chưa cài đặt Face ID hoặc Vân tay trong Cài đặt hệ thống của điện thoại.',
+        '端末のシステム設定にFace IDまたは指紋が登録されていません。',
+        'No Face ID or Fingerprint is registered in your device OS Settings.',
+      );
+    }
+    if (sensorStatus == 'FAILED') {
+      return tr(
+        'Không nhận diện được sinh trắc học. Vui lòng thử lại.',
+        '生体認証に失敗しました。もう一度お試しください。',
+        'Biometric verification failed. Please try again.',
+      );
+    }
+
+    if (NoriCustomerApiClient.isTestEnv) {
+      _api.commitDeviceBiometricEnrollment(
+        accountId: _currentUser.id,
+        identifier: ident,
+        displayName: _currentUser.name,
+        token: 'test_bio_${_currentUser.id}',
+      );
+    } else {
+      await _api.updateSettings(faceIdEnabled: true);
+      final tok = _api.pendingBiometricToken ??
+          _api.biometricToken ??
+          (_api.isOnline ? '' : 'offline_bio_${_currentUser.id}');
+      if (tok.isEmpty) {
+        return tr(
+          'Không thể khởi tạo khóa bảo mật sinh trắc học từ máy chủ. Vui lòng đăng nhập lại bằng mật khẩu.',
+          'サーバーから生体認証トークンを発行できませんでした。再度ログインしてください。',
+          'Could not issue biometric security token from server. Please sign in again.',
+        );
+      }
+      _api.commitDeviceBiometricEnrollment(
+        accountId: _currentUser.id,
+        identifier: ident,
+        displayName: _currentUser.name,
+        token: tok,
+      );
+    }
+
+    _currentUser = _currentUser.copyWith(faceId: true);
+    final idx = _users.indexWhere((u) => u.id == _currentUser.id);
+    if (idx != -1) {
+      _users[idx] = _currentUser;
+    }
+    _showPostLoginBiometricPrompt = false;
+    _dismissedBioPromptUserIds.remove(_currentUser.id);
+    emitToast(
+      tr(
+        'Đã cấp quyền & liên kết Face ID / Vân tay cho ${_currentUser.name}.',
+        'この端末で ${_currentUser.name} の生体認証ログインを有効にしました。',
+        'Enabled Face ID / Fingerprint sign-in for ${_currentUser.name}.',
+      ),
+      forceType: NoriMsgType.success,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> revokeBiometricEnrollment({bool silent = false}) async {
+    final wasCurrent = isCurrentAccountBiometricEnrolled;
+    _api.clearDeviceBiometricEnrollment();
+    if (wasCurrent) {
+      _currentUser = _currentUser.copyWith(faceId: false);
+      final idx = _users.indexWhere((u) => u.id == _currentUser.id);
+      if (idx != -1) {
+        _users[idx] = _currentUser;
+      }
+      if (!NoriCustomerApiClient.isTestEnv && _api.authToken != null) {
+        unawaited(_api.updateSettings(faceIdEnabled: false));
       }
     }
-    return '${_currentUser.name} · ${_currentUser.phone}';
+    if (!silent) {
+      emitToast(
+        tr(
+          'Đã hủy liên kết đăng nhập Face ID / Vân tay trên thiết bị này.',
+          'この端末の生体認証リンクを解除しました。',
+          'Unlinked Face ID / Fingerprint sign-in on this device.',
+        ),
+        forceType: NoriMsgType.info,
+      );
+    } else {
+      notifyListeners();
+    }
   }
 
   void _applyAuthenticatedAccountMap(Map<dynamic, dynamic> acc) {
@@ -1238,67 +1399,130 @@ class CustomerStore extends ChangeNotifier {
 
   Future<AuthOutcome> authenticateBiometric({
     required bool isFingerprint,
+    bool skipPlatformPrompt = false,
   }) async {
-    if (!isBiometricEnabled) {
+    if (!hasEnrolledBiometric) {
       return const AuthOutcome(
         ok: false,
-        msgId: 'MSG-AUTH-BIO-OFF',
+        msgId: 'MSG-AUTH-BIO-NOT-SETUP',
         isWarning: true,
       );
     }
+
+    if (!skipPlatformPrompt) {
+      final sensorStatus = await requestPlatformBiometricPrompt(
+        title: isFingerprint
+            ? tr('Đăng nhập bằng Vân tay', '指紋認証でログイン', 'Sign in with Touch ID')
+            : tr('Đăng nhập bằng Face ID', 'Face IDでログイン', 'Sign in with Face ID'),
+        subtitle: enrolledBiometricLabel,
+        description: tr(
+          'Xác thực sinh trắc học để mở khóa tài khoản đã liên kết trên thiết bị này.',
+          'この端末にリンクされたアカウントのロックを解除します。',
+          'Verify biometrics to unlock the account linked on this device.',
+        ),
+        cancelLabel: tr('Hủy', 'キャンセル', 'Cancel'),
+        userId: enrolledBiometricAccountId ?? '',
+        userName: enrolledBiometricName ?? '',
+        isEnrollment: false,
+      );
+      if (sensorStatus == 'CANCELLED') {
+        return const AuthOutcome(
+          ok: false,
+          msgId: 'MSG-AUTH-BIO-CANCELLED',
+          isWarning: true,
+        );
+      }
+      if (sensorStatus == 'NOT_ENROLLED') {
+        return const AuthOutcome(
+          ok: false,
+          msgId: 'MSG-AUTH-BIO-OS-NONE',
+          isWarning: true,
+        );
+      }
+      if (sensorStatus == 'FAILED') {
+        return const AuthOutcome(
+          ok: false,
+          msgId: 'MSG-AUTH-BIO-FAILED',
+        );
+      }
+    }
+
+    final targetAccId = (enrolledBiometricAccountId ?? '').trim();
+    final targetIdent = (enrolledBiometricIdentifier ?? '').trim();
+
     if (NoriCustomerApiClient.isTestEnv) {
-      loginWithFaceId(isFingerprint: isFingerprint);
+      final hit = _users.where((u) =>
+          (targetAccId.isNotEmpty && u.id == targetAccId) ||
+          (targetIdent.isNotEmpty &&
+              (normPhone(u.phone) == normPhone(targetIdent) ||
+                  normEmail(u.email) == normEmail(targetIdent)))).toList();
+      if (hit.isEmpty || hit.first.status != 'active') {
+        _api.clearDeviceBiometricEnrollment();
+        notifyListeners();
+        return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-EXPIRED');
+      }
+      _currentUser = hit.first;
+      _resetTargetEmail = _currentUser.email;
+      _activeHomeBookingId =
+          _currentUser.companyCode == 'KEIHIN-VN' ? 'BK-103' : 'BK-101';
+      _showPostLoginBiometricPrompt = false;
+      if (isFingerprint) {
+        emitToast(
+          tr(
+            'Đã đăng nhập thành công bằng Vân tay.',
+            '指紋認証（Touch ID）でログインしました。',
+            'Signed in successfully with Fingerprint.',
+          ),
+          forceType: NoriMsgType.success,
+        );
+      } else {
+        emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+      }
+      _currentScreen = CustomerScreenId.scrCus005;
+      notifyListeners();
       return const AuthOutcome(ok: true);
     }
 
     _today = resolveLiveTodayIso();
-    final savedIdent = readLocalKV('nori_cus_bio_ident');
-    final targetIdent = (savedIdent != null && savedIdent.trim().isNotEmpty)
-        ? savedIdent.trim()
-        : _currentUser.phone;
+    final storedTok = readLocalKV('nori_cus_bio_token');
+    if (storedTok != null && storedTok.isNotEmpty) {
+      _api.biometricToken = storedTok;
+    }
     final hasBioToken =
         _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
+    if (targetIdent.isEmpty || !hasBioToken) {
+      _api.clearDeviceBiometricEnrollment();
+      notifyListeners();
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-EXPIRED');
+    }
 
-    NoriApiResult<Map<String, dynamic>> res;
-    if (hasBioToken) {
-      res = await _api.loginCustomer(
-        identifier: targetIdent,
-        useFaceId: true,
-      );
-      if (!res.ok) {
-        _api.biometricToken = null;
-        writeLocalKV('nori_cus_bio_token', null);
-        if (res.statusCode == 403) {
-          return const AuthOutcome(
-            ok: false,
-            msgId: 'MSG-AUTH-E03',
-            isWarning: true,
-          );
+    final res = await _api.loginCustomer(
+      identifier: targetIdent,
+      useFaceId: true,
+    );
+    if (!res.ok) {
+      if (res.statusCode == 0 &&
+          _api.biometricToken!.startsWith('offline_bio_')) {
+        final hit = _users.where((u) => u.id == targetAccId).toList();
+        if (hit.isNotEmpty) {
+          _currentUser = hit.first;
+          _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+          _showPostLoginBiometricPrompt = false;
+          _currentScreen = CustomerScreenId.scrCus005;
+          notifyListeners();
+          return const AuthOutcome(ok: true);
         }
-        return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-EXPIRED');
       }
-    } else {
-      // First-time biometric unlock on fresh demo device: enroll default demo account if server allows biometric
-      res = await _api.loginCustomer(
-        identifier: targetIdent,
-        password: _currentUser.password ?? 'Nori@2026',
-      );
-      if (!res.ok) {
-        return AuthOutcome(
-          ok: false,
-          msgId: res.statusCode == 403 ? 'MSG-AUTH-E03' : 'MSG-AUTH-E02',
-          isWarning: res.statusCode == 403,
-        );
-      }
-      final acc = res.data?['account'];
-      if (acc is Map && acc['face_id_enabled'] == false) {
-        await _api.logout();
+      _api.clearDeviceBiometricEnrollment();
+      notifyListeners();
+      if (res.statusCode == 403) {
         return const AuthOutcome(
           ok: false,
-          msgId: 'MSG-AUTH-BIO-OFF',
+          msgId: 'MSG-AUTH-E03',
           isWarning: true,
         );
       }
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-EXPIRED');
     }
 
     final acc = res.data?['account'];
@@ -1312,6 +1536,7 @@ class CustomerStore extends ChangeNotifier {
       _applyAuthenticatedAccountMap(acc);
     }
     _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+    _showPostLoginBiometricPrompt = false;
     _startLiveRealtimeSync(forceWsReconnect: true);
 
     if (isFingerprint) {
@@ -1389,6 +1614,7 @@ class CustomerStore extends ChangeNotifier {
         _applyAuthenticatedAccountMap(acc);
       }
       _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+      _evaluatePostLoginBiometricPrompt();
       _startLiveRealtimeSync(forceWsReconnect: true);
       _currentScreen = CustomerScreenId.scrCus005;
       notifyListeners();
@@ -1410,56 +1636,34 @@ class CustomerStore extends ChangeNotifier {
   }
 
   void loginWithFaceId({bool isFingerprint = false}) {
-    if (!isBiometricEnabled) {
+    if (NoriCustomerApiClient.isTestEnv && !hasEnrolledBiometric) {
+      final ident = _currentUser.phone.isNotEmpty
+          ? _currentUser.phone
+          : _currentUser.email;
+      _api.commitDeviceBiometricEnrollment(
+        accountId: _currentUser.id,
+        identifier: ident,
+        displayName: _currentUser.name,
+        token: 'test_bio_${_currentUser.id}',
+      );
+    }
+    if (!hasEnrolledBiometric) {
       emitToast(
         tr(
-          'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt.',
-          '設定で生体認証ログインが無効になっています。',
-          'Biometric sign-in is disabled in Settings.',
+          'Chưa thiết lập Face ID / Vân tay trên thiết bị này. Vui lòng đăng nhập lần đầu bằng mật khẩu.',
+          'この端末では生体認証が未設定です。初回はパスワードでログインしてください。',
+          'Biometric sign-in is not set up on this device yet. Please sign in with your password first.',
         ),
         forceType: NoriMsgType.warning,
       );
       return;
     }
-    if (!NoriCustomerApiClient.isTestEnv) {
-      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
-      _hasCompletedInitialRemoteSync = false;
-      unawaited(() async {
-        final hasBio =
-            _api.biometricToken != null && _api.biometricToken!.isNotEmpty;
-        var res = await _api.loginCustomer(
-          identifier: _currentUser.phone,
-          password: hasBio ? null : (_currentUser.password ?? 'Nori@2026'),
-          useFaceId: hasBio,
-        );
-        if (!res.ok && hasBio) {
-          res = await _api.loginCustomer(
-            identifier: _currentUser.phone,
-            password: _currentUser.password ?? 'Nori@2026',
-          );
-        }
-        if (res.ok && !_disposed) {
-          await refreshFromRemote(detectDiffs: false);
-          _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
-          _startLiveRealtimeSync(forceWsReconnect: true);
-          notifyListeners();
-        }
-      }());
-    }
-    if (isFingerprint) {
-      emitToast(
-        tr(
-          'Đã đăng nhập thành công bằng Vân tay.',
-          '指紋認証（Touch ID）でログインしました。',
-          'Signed in successfully with Fingerprint.',
-        ),
-        forceType: NoriMsgType.success,
-      );
-    } else {
-      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
-    }
-    _currentScreen = CustomerScreenId.scrCus005;
-    notifyListeners();
+    unawaited(
+      authenticateBiometric(
+        isFingerprint: isFingerprint,
+        skipPlatformPrompt: true,
+      ),
+    );
   }
 
   AuthOutcome loginWithCredentials(String rawIdentifier, String rawPassword) {
@@ -1562,6 +1766,7 @@ class CustomerStore extends ChangeNotifier {
         }
       }());
     }
+    _evaluatePostLoginBiometricPrompt();
     _currentScreen = CustomerScreenId.scrCus005;
     notifyListeners();
     return const AuthOutcome(ok: true);
@@ -2640,12 +2845,27 @@ class CustomerStore extends ChangeNotifier {
     if (idx != -1) {
       _users[idx] = _currentUser;
     }
-    if (!NoriCustomerApiClient.isTestEnv) {
-      writeLocalKV('nori_cus_bio_enabled', faceIdEnabled ? '1' : '0');
-      if (!faceIdEnabled) {
-        writeLocalKV('nori_cus_bio_token', null);
-      } else {
-        writeLocalKV('nori_cus_bio_ident', _currentUser.phone);
+    if (NoriCustomerApiClient.isTestEnv) {
+      if (!faceIdEnabled && isCurrentAccountBiometricEnrolled) {
+        _api.clearDeviceBiometricEnrollment();
+      } else if (faceIdEnabled) {
+        _api.commitDeviceBiometricEnrollment(
+          accountId: _currentUser.id,
+          identifier: _currentUser.phone.isNotEmpty
+              ? _currentUser.phone
+              : cleanEmail,
+          displayName: _currentUser.name,
+          token: 'test_bio_${_currentUser.id}',
+        );
+      }
+    } else {
+      if (!faceIdEnabled && isCurrentAccountBiometricEnrolled) {
+        _api.clearDeviceBiometricEnrollment();
+      } else if (faceIdEnabled && isCurrentAccountBiometricEnrolled) {
+        writeLocalKV(
+          'nori_cus_bio_ident',
+          _currentUser.phone.isNotEmpty ? _currentUser.phone : cleanEmail,
+        );
         writeLocalKV('nori_cus_bio_name', _currentUser.name);
       }
       unawaited(() async {
@@ -2661,7 +2881,8 @@ class CustomerStore extends ChangeNotifier {
         await _api.updateSettings(
           email: cleanEmail,
           uiLang: chosenLang.code,
-          faceIdEnabled: faceIdEnabled,
+          faceIdEnabled:
+              faceIdEnabled ? (isCurrentAccountBiometricEnrolled ? true : null) : false,
         );
       }());
     }
@@ -2674,6 +2895,7 @@ class CustomerStore extends ChangeNotifier {
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
+    _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
     unawaited(_api.logout());
     _currentScreen = CustomerScreenId.scrCus001;

@@ -14,6 +14,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+export PATH="$HOME/snap/flutter/common/flutter/bin:$HOME/flutter/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
 OWNER="${DEPLOYGATE_OWNER:-}"
 API_KEY="${DEPLOYGATE_API_KEY:-}"
@@ -147,14 +148,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Khách hàng (${BUILD_TIME}): Đăng nhập nhanh Face ID & Vân tay mới, Placeholder chuẩn hóa, Ưu tiên lịch xe ngày hiện tại, Bản đồ lộ trình OSRM, Thông báo & Chat dịch 3 ngôn ngữ realtime."
+  "Bản test QA Khách hàng (${BUILD_TIME}): Quy trình cấp quyền & liên kết Face ID / Vân tay chuẩn thực tế (Android BiometricPrompt sau lần đăng nhập đầu hoặc trong Cài đặt, không fix cứng tài khoản, hỗ trợ Hủy liên kết), Bản đồ OSRM & Chat dịch 3 ngôn ngữ realtime."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android)" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Tài xế (${BUILD_TIME}): Đăng nhập nhanh Face ID & Vân tay mới, Placeholder chuẩn hóa, Ưu tiên ca chạy ngày hiện tại, 3 bước đón-trả khách, Đối soát Km GPS & Chat dịch 3 ngôn ngữ realtime."
+  "Bản test QA Tài xế (${BUILD_TIME}): Quy trình cấp quyền & liên kết Face ID / Vân tay chuẩn thực tế (Android BiometricPrompt sau lần đăng nhập đầu hoặc trong Cài đặt, không fix cứng tài khoản, hỗ trợ Hủy liên kết), Nhận ca chạy 3 bước, Đối soát Km GPS & Chat dịch 3 ngôn ngữ realtime."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

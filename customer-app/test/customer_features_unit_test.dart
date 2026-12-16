@@ -333,30 +333,45 @@ void main() {
     expect(fallbackPair[0].viaSummary, isNot(equals(fallbackPair[1].viaSummary)));
   });
 
-  test('Biometric login enforces enabled toggle and supports both Face ID and Fingerprint', () async {
+  test('Biometric enrollment lifecycle requires explicit permission, binds exact logged-in account, and supports revocation', () async {
     final store = CustomerStore();
-    expect(store.isBiometricEnabled, isTrue);
+    // 1. Fresh device: zero hardcoded biometric account
+    expect(store.hasEnrolledBiometric, isFalse);
+    expect(store.enrolledBiometricLabel, isEmpty);
+    final beforeSetup = await store.authenticateBiometric(isFingerprint: true);
+    expect(beforeSetup.ok, isFalse);
+    expect(beforeSetup.msgId, 'MSG-AUTH-BIO-NOT-SETUP');
 
+    // 2. First password login as R03 Phạm Thu Hà (0908889999) triggers post-login permission prompt
+    final loginRes = store.loginWithCredentials('0908889999', 'Nori2026');
+    expect(loginRes.ok, isTrue);
+    expect(store.showPostLoginBiometricPrompt, isTrue);
+
+    // 3. Grant biometric permission -> binds Phạm Thu Hà (090****999) to this device
+    final enrollErr = await store.enrollBiometricForCurrentUser();
+    expect(enrollErr, isNull);
+    expect(store.showPostLoginBiometricPrompt, isFalse);
+    expect(store.hasEnrolledBiometric, isTrue);
+    expect(store.isCurrentAccountBiometricEnrolled, isTrue);
+    expect(store.enrolledBiometricLabel, contains('090****999'));
+
+    // 4. Sign out and switch active in-memory user -> biometric login still restores Phạm Thu Hà!
+    store.signOut();
+    store.switchActiveCustomerUser('U-C01');
     final fpOk = await store.authenticateBiometric(isFingerprint: true);
     expect(fpOk.ok, isTrue);
     expect(store.currentScreen, CustomerScreenId.scrCus005);
+    expect(store.currentUser.phone, '0908889999');
     expect(store.latestToast?.message, contains('Vân tay'));
 
-    // Turn off Face ID / Fingerprint in Settings -> biometric unlock must be blocked
-    store.saveAccountSettings(
-      email: store.currentUser.email,
-      faceIdEnabled: false,
-      chosenLang: AppLang.vi,
-      otp: '',
-      newPassword: '',
-    );
+    // 5. Revoke / disable in Settings -> blocks biometric unlock immediately
+    await store.revokeBiometricEnrollment();
     store.signOut();
-    expect(store.currentScreen, CustomerScreenId.scrCus001);
-    expect(store.isBiometricEnabled, isFalse);
+    expect(store.hasEnrolledBiometric, isFalse);
 
     final blocked = await store.authenticateBiometric(isFingerprint: false);
     expect(blocked.ok, isFalse);
-    expect(blocked.msgId, 'MSG-AUTH-BIO-OFF');
+    expect(blocked.msgId, 'MSG-AUTH-BIO-NOT-SETUP');
     expect(store.currentScreen, CustomerScreenId.scrCus001);
     store.dispose();
   });

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../services/nori_api_client.dart';
+import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
@@ -60,12 +61,29 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
   }
 
   String _resolveAuthErrorText(CustomerStore store, AuthOutcome res) {
-    if (res.msgId == 'MSG-AUTH-BIO-OFF') {
+    if (res.msgId == 'MSG-AUTH-BIO-NOT-SETUP' ||
+        res.msgId == 'MSG-AUTH-BIO-OFF') {
       return bi(
         store.lang,
-        'Đăng nhập Face ID / Vân tay đang tắt trong Cài đặt. Vui lòng đăng nhập bằng mật khẩu.',
-        '設定で生体認証ログインが無効になっています。パスワードでログインしてください。',
-        'Biometric sign-in is disabled in Settings. Please sign in with your password.',
+        'Chưa thiết lập Face ID / Vân tay trên thiết bị này. Vui lòng đăng nhập lần đầu bằng mật khẩu để cấp quyền.',
+        'この端末では生体認証が未設定です。初回はパスワードでログインして有効化してください。',
+        'Face ID / Fingerprint is not set up on this device yet. Please sign in once with your password to authorize.',
+      );
+    }
+    if (res.msgId == 'MSG-AUTH-BIO-OS-NONE') {
+      return bi(
+        store.lang,
+        'Thiết bị chưa cài đặt Face ID hoặc Vân tay trong Cài đặt hệ thống của điện thoại.',
+        '端末のシステム設定にFace IDまたは指紋が登録されていません。',
+        'No Face ID or Fingerprint is registered in your device OS Settings.',
+      );
+    }
+    if (res.msgId == 'MSG-AUTH-BIO-FAILED') {
+      return bi(
+        store.lang,
+        'Không nhận diện được sinh trắc học. Vui lòng thử lại hoặc đăng nhập bằng mật khẩu.',
+        '生体認証に失敗しました。もう一度お試しいただくかパスワードでログインしてください。',
+        'Biometric verification failed. Please try again or sign in with your password.',
       );
     }
     if (res.msgId == 'MSG-AUTH-BIO-EXPIRED') {
@@ -121,25 +139,23 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
     required bool isFingerprint,
   }) async {
     if (_submitting) return;
-    if (!store.isBiometricEnabled) {
-      setState(() {
-        _alertTone = NoriAlertTone.warn;
-        _alertText = _resolveAuthErrorText(
-          store,
-          const AuthOutcome(
-            ok: false,
-            msgId: 'MSG-AUTH-BIO-OFF',
-            isWarning: true,
-          ),
-        );
-      });
+    if (!store.hasEnrolledBiometric) {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetCtx) => _CustomerBiometricSetupGuideSheet(
+          store: store,
+          isFingerprint: isFingerprint,
+        ),
+      );
       return;
     }
 
     if (NoriCustomerApiClient.isTestEnv) {
       final res =
           await store.authenticateBiometric(isFingerprint: isFingerprint);
-      if (!res.ok && mounted) {
+      if (!res.ok && res.msgId != 'MSG-AUTH-BIO-CANCELLED' && mounted) {
         setState(() {
           _alertTone = res.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
           _alertText = _resolveAuthErrorText(store, res);
@@ -149,8 +165,70 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
     }
 
     setState(() => _alertText = null);
+    final sensorStatus = await requestPlatformBiometricPrompt(
+      title: isFingerprint
+          ? bi(store.lang, 'Đăng nhập bằng Vân tay', '指紋認証でログイン', 'Sign in with Touch ID')
+          : bi(store.lang, 'Đăng nhập bằng Face ID', 'Face IDでログイン', 'Sign in with Face ID'),
+      subtitle: store.enrolledBiometricLabel,
+      description: bi(
+        store.lang,
+        'Xác thực sinh trắc học để mở khóa tài khoản đã liên kết trên thiết bị này.',
+        'この端末にリンクされたアカウントのロックを解除します。',
+        'Verify biometrics to unlock the account linked on this device.',
+      ),
+      cancelLabel: bi(store.lang, 'Hủy', 'キャンセル', 'Cancel'),
+      userId: store.enrolledBiometricAccountId ?? '',
+      userName: store.enrolledBiometricName ?? '',
+      isEnrollment: false,
+    );
+    if (!mounted || sensorStatus == 'CANCELLED') return;
+    if (sensorStatus == 'NOT_ENROLLED') {
+      setState(() {
+        _alertTone = NoriAlertTone.warn;
+        _alertText = _resolveAuthErrorText(
+          store,
+          const AuthOutcome(
+            ok: false,
+            msgId: 'MSG-AUTH-BIO-OS-NONE',
+            isWarning: true,
+          ),
+        );
+      });
+      return;
+    }
+    if (sensorStatus == 'FAILED') {
+      setState(() {
+        _alertTone = NoriAlertTone.error;
+        _alertText = _resolveAuthErrorText(
+          store,
+          const AuthOutcome(ok: false, msgId: 'MSG-AUTH-BIO-FAILED'),
+        );
+      });
+      return;
+    }
+
+    if (sensorStatus == 'SUCCESS') {
+      setState(() => _submitting = true);
+      final outcome = await store.authenticateBiometric(
+        isFingerprint: isFingerprint,
+        skipPlatformPrompt: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        if (!outcome.ok && outcome.msgId != 'MSG-AUTH-BIO-CANCELLED') {
+          _alertTone =
+              outcome.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
+          _alertText = _resolveAuthErrorText(store, outcome);
+        }
+      });
+      return;
+    }
+
+    // Desktop browser without hardware biometric authenticator ('SOFT_CONFIRM')
     final outcome = await showModalBottomSheet<AuthOutcome?>(
       context: context,
+      isScrollControlled: true,
       isDismissible: false,
       enableDrag: false,
       backgroundColor: Colors.transparent,
@@ -160,7 +238,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
       ),
     );
     if (!mounted || outcome == null) return;
-    if (!outcome.ok) {
+    if (!outcome.ok && outcome.msgId != 'MSG-AUTH-BIO-CANCELLED') {
       setState(() {
         _alertTone =
             outcome.isWarning ? NoriAlertTone.warn : NoriAlertTone.error;
@@ -564,31 +642,82 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 7),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      CustomPaint(
-                        size: const Size(13, 13),
-                        painter: _ShieldCheckVectorPainter(
-                          color: NoriTheme.textSub,
+                  const SizedBox(height: 8),
+                  if (store.hasEnrolledBiometric)
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CustomPaint(
+                              size: Size(13, 13),
+                              painter: _ShieldCheckVectorPainter(
+                                color: NoriTheme.success,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                store.enrolledBiometricLabel,
+                                key: const Key('lbl_bio_enrolled_account'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.4,
+                                  color: NoriTheme.text,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          store.enrolledBiometricLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11.2,
-                            color: NoriTheme.textSub,
-                            fontWeight: FontWeight.w500,
+                        InkWell(
+                          key: const Key('btn_unlink_bio'),
+                          onTap: () => store.revokeBiometricEnrollment(),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              bi(
+                                lang,
+                                'Hủy liên kết',
+                                '解除',
+                                'Unlink',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: NoriTheme.danger,
+                                fontWeight: FontWeight.w700,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
                           ),
                         ),
+                      ],
+                    )
+                  else
+                    Text(
+                      bi(
+                        lang,
+                        'Chưa kích hoạt trên thiết bị này · Đăng nhập lần đầu để cài đặt',
+                        'この端末では未設定 · 初回ログイン後に有効化できます',
+                        'Not set up on this device · Sign in once to enable',
                       ),
-                    ],
-                  ),
+                      key: const Key('lbl_bio_unenrolled_hint'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 11.1,
+                        color: NoriTheme.textSub,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
 
                   const SizedBox(height: 12),
                   const Divider(height: 1, color: Color(0xFFE2E8F0)),
@@ -761,7 +890,10 @@ class _CustomerBiometricScanSheetState
 
   Future<void> _runVerification() async {
     final results = await Future.wait<dynamic>([
-      widget.store.authenticateBiometric(isFingerprint: widget.isFingerprint),
+      widget.store.authenticateBiometric(
+        isFingerprint: widget.isFingerprint,
+        skipPlatformPrompt: true,
+      ),
       Future<void>.delayed(const Duration(milliseconds: 520)),
     ]);
     if (!mounted || _cancelled) return;
@@ -915,6 +1047,172 @@ class _CustomerBiometricScanSheetState
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
                         color: NoriTheme.textSub,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomerBiometricSetupGuideSheet extends StatelessWidget {
+  const _CustomerBiometricSetupGuideSheet({
+    required this.store,
+    required this.isFingerprint,
+  });
+
+  final CustomerStore store;
+  final bool isFingerprint;
+
+  @override
+  Widget build(BuildContext context) {
+    final lang = store.lang;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 390),
+            child: Container(
+              key: const Key('dlg_cus_bio_setup_guide'),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x400F172A),
+                    blurRadius: 28,
+                    offset: Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 56,
+                      height: 56,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: NoriTheme.primaryLight,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: NoriTheme.primaryBorder),
+                      ),
+                      child: CustomPaint(
+                        size: const Size(28, 28),
+                        painter: isFingerprint
+                            ? const _FingerprintVectorPainter(
+                                color: NoriTheme.primaryDark,
+                              )
+                            : const _FaceIdVectorPainter(
+                                color: NoriTheme.primaryDark,
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    bi(
+                      lang,
+                      'Chưa thiết lập trên thiết bị này',
+                      'この端末では生体認証が未設定です',
+                      'Not Set Up on This Device Yet',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 16.2,
+                      fontWeight: FontWeight.w800,
+                      color: NoriTheme.text,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    bi(
+                      lang,
+                      'Để bảo mật, ứng dụng không mặc định gán tài khoản sinh trắc học trước khi bạn cấp quyền. Vui lòng thực hiện 2 bước chuẩn sau:',
+                      'セキュリティ保護のため、初回許可なしにアカウントは紐付けられません。以下の手順で設定してください：',
+                      'For your security, no account is pre-bound before explicit authorization. Please follow 2 quick steps:',
+                    ),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 12.1,
+                      height: 1.4,
+                      color: NoriTheme.textSub,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          bi(
+                            lang,
+                            '① Đăng nhập lần đầu bằng Số điện thoại / Email & Mật khẩu.',
+                            '① 初回は電話番号／メールとパスワードでログインします。',
+                            '① Sign in once with your Phone / Email & Password.',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12.1,
+                            fontWeight: FontWeight.w700,
+                            color: NoriTheme.text,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          bi(
+                            lang,
+                            '② Bấm «Cấp quyền & Kích hoạt» trên thông báo sau khi vào trang chủ, hoặc bật trong ⚙️ Cài đặt tài khoản.',
+                            '② ログイン直後の許可ポップアップ、または ⚙️ アカウント設定から有効化します。',
+                            '② Tap "Authorize & Enable" on the post-login prompt, or toggle it on anytime in ⚙️ Account Settings.',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            height: 1.38,
+                            color: NoriTheme.textSub,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    height: 42,
+                    child: FilledButton(
+                      key: const Key('btn_bio_guide_close'),
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: NoriTheme.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      child: Text(
+                        bi(
+                          lang,
+                          'Đã hiểu — Đăng nhập bằng mật khẩu',
+                          '了解 · パスワードでログイン',
+                          'Got it — Sign in with password',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),

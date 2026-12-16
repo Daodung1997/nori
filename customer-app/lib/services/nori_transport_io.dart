@@ -37,8 +37,18 @@ bool openExternalUrl(String url) {
 
 final Map<String, String> _ioMemKv = <String, String>{};
 
-File _kvFile() =>
-    File('${Directory.systemTemp.path}/nori_customer_local_kv.json');
+File _kvFile() {
+  if (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS)) {
+    try {
+      final permanentDir = Directory('${Directory.systemTemp.parent.path}/files');
+      if (!permanentDir.existsSync()) {
+        permanentDir.createSync(recursive: true);
+      }
+      return File('${permanentDir.path}/nori_customer_secure_kv.json');
+    } catch (_) {}
+  }
+  return File('${Directory.systemTemp.path}/nori_customer_local_kv.json');
+}
 
 String? readLocalKV(String key) {
   if (isFlutterTestEnv) return _ioMemKv[key];
@@ -94,6 +104,35 @@ void playAlertSound({bool isChat = false}) {
           .catchError((_) => false),
     );
   }
+}
+
+Future<String> requestPlatformBiometricPrompt({
+  required String title,
+  required String subtitle,
+  required String description,
+  required String cancelLabel,
+  required String userId,
+  required String userName,
+  bool isEnrollment = false,
+}) async {
+  if (isFlutterTestEnv) return 'SUCCESS';
+  if (Platform.isAndroid || Platform.isIOS) {
+    try {
+      final res = await _kLauncherChannel.invokeMethod<String>(
+        'authenticateBiometric',
+        <String, dynamic>{
+          'title': title,
+          'subtitle': subtitle,
+          'description': description,
+          'cancelLabel': cancelLabel,
+        },
+      );
+      return res ?? 'SOFT_CONFIRM';
+    } catch (_) {
+      return 'SOFT_CONFIRM';
+    }
+  }
+  return 'SOFT_CONFIRM';
 }
 
 Future<({double lat, double lng})?> requestBrowserGps() async => null;

@@ -17,6 +17,7 @@ import 'screens/scr_cus_009_chat.dart';
 import 'screens/scr_cus_010_settings.dart';
 import 'state/customer_store.dart';
 import 'widgets/live_gps_map_widget.dart';
+import 'widgets/nori_biometric_permission_overlay.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
 import 'widgets/nori_notifications_overlay.dart';
 
@@ -234,6 +235,10 @@ class _NoriCustomerShell extends StatelessWidget {
               right: 0,
               child: NoriLivePushBanner(),
             ),
+            if (!screen.isAuth && store.showPostLoginBiometricPrompt)
+              const Positioned.fill(
+                child: NoriBiometricPermissionOverlay(),
+              ),
           ],
         ),
       ),

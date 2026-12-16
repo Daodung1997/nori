@@ -23,6 +23,17 @@ void writeLocalKV(String key, String? value) {
   }
 }
 
+Future<String> requestPlatformBiometricPrompt({
+  required String title,
+  required String subtitle,
+  required String description,
+  required String cancelLabel,
+  required String userId,
+  required String userName,
+  bool isEnrollment = false,
+}) async =>
+    'SUCCESS';
+
 void playAlertSound({bool isChat = false}) {}
 
 Future<({double lat, double lng})?> requestBrowserGps() async => null;

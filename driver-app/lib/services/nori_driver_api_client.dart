@@ -31,8 +31,36 @@ class NoriDriverApiClient {
     if (!isTestEnv) {
       authToken = readLocalKV('nori_drv_auth_token');
       refreshToken = readLocalKV('nori_drv_refresh_token');
-      biometricToken = readLocalKV('nori_drv_bio_token');
+      biometricToken = readLocalKV('nori_drv_bio_enrolled') == '1'
+          ? readLocalKV('nori_drv_bio_token')
+          : null;
     }
+  }
+
+  String? pendingBiometricToken;
+
+  void commitDeviceBiometricEnrollment({
+    required String driverId,
+    required String identifier,
+    required String displayName,
+    required String token,
+  }) {
+    biometricToken = token;
+    pendingBiometricToken = token;
+    writeLocalKV('nori_drv_bio_enrolled', '1');
+    writeLocalKV('nori_drv_bio_driver_id', driverId);
+    writeLocalKV('nori_drv_bio_ident', identifier);
+    writeLocalKV('nori_drv_bio_name', displayName);
+    writeLocalKV('nori_drv_bio_token', token);
+  }
+
+  void clearDeviceBiometricEnrollment() {
+    biometricToken = null;
+    writeLocalKV('nori_drv_bio_enrolled', null);
+    writeLocalKV('nori_drv_bio_driver_id', null);
+    writeLocalKV('nori_drv_bio_ident', null);
+    writeLocalKV('nori_drv_bio_name', null);
+    writeLocalKV('nori_drv_bio_token', null);
   }
 
   final String _configuredBaseUrl;
@@ -299,27 +327,33 @@ class NoriDriverApiClient {
       final faceEnabledOnServer =
           acc is Map ? (acc['face_id_enabled'] != false) : true;
       final bio = res.data!['biometric_token']?.toString();
-      if (faceEnabledOnServer && bio != null && bio.isNotEmpty) {
-        biometricToken = bio;
-        if (!isTestEnv) {
-          writeLocalKV('nori_drv_bio_token', bio);
-          writeLocalKV('nori_drv_bio_enabled', '1');
-        }
-      } else if (!faceEnabledOnServer) {
-        biometricToken = null;
-        if (!isTestEnv) {
-          writeLocalKV('nori_drv_bio_token', null);
-          writeLocalKV('nori_drv_bio_enabled', '0');
-        }
-      }
-      if (!isTestEnv && acc is Map) {
+      pendingBiometricToken =
+          (faceEnabledOnServer && bio != null && bio.isNotEmpty) ? bio : null;
+
+      if (acc is Map) {
         final drvId = acc['driver_id']?.toString() ?? '';
         final accPhone = acc['phone']?.toString() ?? identifier;
         final accName = acc['full_name']?.toString() ?? '';
-        if (drvId.isNotEmpty) writeLocalKV('nori_drv_driver_id', drvId);
-        if (accPhone.isNotEmpty) writeLocalKV('nori_drv_bio_ident', accPhone);
-        if (accName.isNotEmpty) writeLocalKV('nori_drv_bio_name', accName);
-        writeLocalKV('nori_drv_active_session', '1');
+        if (!isTestEnv) {
+          if (drvId.isNotEmpty) writeLocalKV('nori_drv_driver_id', drvId);
+          writeLocalKV('nori_drv_active_session', '1');
+        }
+        final alreadyEnrolledForThisDriver =
+            readLocalKV('nori_drv_bio_enrolled') == '1' &&
+                readLocalKV('nori_drv_bio_driver_id') == drvId &&
+                drvId.isNotEmpty;
+        if (alreadyEnrolledForThisDriver) {
+          if (faceEnabledOnServer && bio != null && bio.isNotEmpty) {
+            commitDeviceBiometricEnrollment(
+              driverId: drvId,
+              identifier: accPhone,
+              displayName: accName,
+              token: bio,
+            );
+          } else if (!faceEnabledOnServer) {
+            clearDeviceBiometricEnrollment();
+          }
+        }
       }
     }
     return res;
@@ -399,19 +433,13 @@ class NoriDriverApiClient {
       },
     );
     if (faceIdEnabled == false) {
-      biometricToken = null;
-      if (!isTestEnv) {
-        writeLocalKV('nori_drv_bio_token', null);
-        writeLocalKV('nori_drv_bio_enabled', '0');
-      }
+      clearDeviceBiometricEnrollment();
     } else if (res.ok && res.data != null) {
-      if (faceIdEnabled == true && !isTestEnv) {
-        writeLocalKV('nori_drv_bio_enabled', '1');
-      }
       final bio = res.data!['biometric_token']?.toString();
       if (bio != null && bio.isNotEmpty) {
+        pendingBiometricToken = bio;
         biometricToken = bio;
-        if (!isTestEnv) {
+        if (readLocalKV('nori_drv_bio_enrolled') == '1') {
           writeLocalKV('nori_drv_bio_token', bio);
         }
       }

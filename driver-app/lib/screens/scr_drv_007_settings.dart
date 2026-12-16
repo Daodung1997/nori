@@ -26,6 +26,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
   final TextEditingController _newPwCtrl = TextEditingController();
 
   late bool _faceIdEnabled;
+  bool _togglingBiometric = false;
   bool _obscurePw = true;
   bool _emailTouched = false;
   bool _otpTouched = false;
@@ -45,7 +46,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     final drv = _store.currentDriver;
     _syncedDriverId = drv.id;
     _emailCtrl = TextEditingController(text: drv.email);
-    _faceIdEnabled = drv.faceIdEnabled;
+    _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;
     _newPwCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -56,7 +57,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     if (_syncedDriverId == drv.id) return;
     _syncedDriverId = drv.id;
     _emailCtrl.text = drv.email;
-    _faceIdEnabled = drv.faceIdEnabled;
+    _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;
     _emailTouched = false;
     _otpTouched = false;
     _newPwTouched = false;
@@ -200,6 +201,29 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     });
   }
 
+  Future<void> _handleToggleBiometric(bool enable) async {
+    if (_togglingBiometric) return;
+    setState(() => _togglingBiometric = true);
+    if (enable) {
+      final err = await _store.enrollBiometricForCurrentDriver();
+      if (!mounted) return;
+      setState(() {
+        _togglingBiometric = false;
+        _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;
+      });
+      if (err != null) {
+        _store.emitToast(err, forceType: NoriMsgType.warning);
+      }
+    } else {
+      await _store.revokeBiometricEnrollment();
+      if (!mounted) return;
+      setState(() {
+        _togglingBiometric = false;
+        _faceIdEnabled = false;
+      });
+    }
+  }
+
   void _handleSave() {
     setState(() {
       _emailTouched = true;
@@ -213,6 +237,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
         _newPwInlineError() != null) {
       return;
     }
+    _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;
     final err = _store.saveAccountSettings(
       email: _emailCtrl.text,
       selectedLang: _store.lang,
@@ -415,32 +440,70 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                           ),
                           const SizedBox(height: 12),
                           const Divider(color: NoriColors.divider, height: 1),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Expanded(
-                                child: Text(
-                                  _store.bi(
-                                    'Đăng nhập Face ID / Vân tay',
-                                    'Face ID・指紋ログイン',
-                                    'Face ID & Fingerprint Sign-In',
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: NoriColors.text,
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _store.bi(
+                                        'Đăng nhập Face ID / Vân tay',
+                                        'Face ID・指紋ログイン',
+                                        'Face ID & Fingerprint Sign-In',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: NoriColors.text,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      _store.isCurrentDriverBiometricEnrolled
+                                          ? _store.bi(
+                                              '🟢 Đã cấp quyền trên thiết bị này (${_store.enrolledBiometricLabel})',
+                                              '🟢 この端末で許可済み (${_store.enrolledBiometricLabel})',
+                                              '🟢 Authorized on this device (${_store.enrolledBiometricLabel})',
+                                            )
+                                          : (_store.hasEnrolledBiometric
+                                              ? _store.bi(
+                                                  '🟡 Đang liên kết: ${_store.enrolledBiometricLabel} · Bật để chuyển sang tài khoản này',
+                                                  '🟡 現在のリンク先: ${_store.enrolledBiometricLabel} · オンで切り替え',
+                                                  '🟡 Linked to ${_store.enrolledBiometricLabel} · Toggle ON to switch',
+                                                )
+                                              : _store.bi(
+                                                  '⚪ Chưa cấp quyền trên thiết bị này · Bật để xác thực cảm biến',
+                                                  '⚪ この端末では未設定 · オンにしてセンサー認証',
+                                                  '⚪ Not authorized on this device · Toggle ON to verify sensor',
+                                                )),
+                                      key: const ValueKey(
+                                        'lbl_drv_bio_device_status',
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 11.4,
+                                        fontWeight: FontWeight.w600,
+                                        color: _store
+                                                .isCurrentDriverBiometricEnrolled
+                                            ? NoriColors.success
+                                            : (_store.hasEnrolledBiometric
+                                                ? NoriColors.warning
+                                                : NoriColors.textSub),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               Switch(
                                 key: const ValueKey('tgl_face_id'),
-                                value: _faceIdEnabled,
+                                value: _store.isCurrentDriverBiometricEnrolled,
                                 activeThumbColor: Colors.white,
                                 activeTrackColor: NoriColors.teal,
-                                onChanged: (v) {
-                                  setState(() => _faceIdEnabled = v);
-                                },
+                                onChanged: _togglingBiometric
+                                    ? null
+                                    : _handleToggleBiometric,
                               ),
                             ],
                           ),

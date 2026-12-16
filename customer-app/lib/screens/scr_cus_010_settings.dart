@@ -20,7 +20,8 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
   final TextEditingController _otpCtrl = TextEditingController();
   final TextEditingController _newPwCtrl = TextEditingController();
 
-  bool _faceIdEnabled = true;
+  bool _faceIdEnabled = false;
+  bool _togglingBiometric = false;
   bool _obscurePw = true;
   bool _emailTouched = false;
   bool _otpTouched = false;
@@ -40,7 +41,7 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
     if (_loadedUserId != store.currentUser.id) {
       _loadedUserId = store.currentUser.id;
       _emailCtrl.text = store.currentUser.email;
-      _faceIdEnabled = store.currentUser.faceId;
+      _faceIdEnabled = store.isCurrentAccountBiometricEnrolled;
       _otpCtrl.clear();
       _newPwCtrl.clear();
       _emailTouched = false;
@@ -190,6 +191,35 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
     });
   }
 
+  Future<void> _handleToggleBiometric(CustomerStore store, bool enable) async {
+    if (_togglingBiometric) return;
+    setState(() {
+      _togglingBiometric = true;
+      _errorText = null;
+    });
+    if (enable) {
+      final err = await store.enrollBiometricForCurrentUser();
+      if (!mounted) return;
+      setState(() {
+        _togglingBiometric = false;
+        _faceIdEnabled = store.isCurrentAccountBiometricEnrolled;
+        if (err != null) {
+          _errorText = err;
+        }
+      });
+      if (err != null) {
+        store.emitToast(err, forceType: NoriMsgType.warning);
+      }
+    } else {
+      await store.revokeBiometricEnrollment();
+      if (!mounted) return;
+      setState(() {
+        _togglingBiometric = false;
+        _faceIdEnabled = false;
+      });
+    }
+  }
+
   void _saveSettings(CustomerStore store) {
     setState(() {
       _emailTouched = true;
@@ -203,6 +233,7 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
         _newPwInlineError(store) != null) {
       return;
     }
+    _faceIdEnabled = store.isCurrentAccountBiometricEnrolled;
     final res = store.saveAccountSettings(
       email: _emailCtrl.text,
       faceIdEnabled: _faceIdEnabled,
@@ -424,7 +455,7 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                       ),
                       const SizedBox(height: 12),
                       const Divider(height: 1, color: Color(0xFFEEF2F6)),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -444,16 +475,37 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                                const SizedBox(height: 3),
                                 Text(
-                                  bi(
-                                    lang,
-                                    'Mở khóa 1 chạm khi mở ứng dụng',
-                                    'アプリ起動時に顔認証でロック解除',
-                                    'One-tap biometric unlock on startup',
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: NoriTheme.textSub,
+                                  store.isCurrentAccountBiometricEnrolled
+                                      ? bi(
+                                          lang,
+                                          '🟢 Đã cấp quyền trên thiết bị này (${store.enrolledBiometricLabel})',
+                                          '🟢 この端末で許可済み (${store.enrolledBiometricLabel})',
+                                          '🟢 Authorized on this device (${store.enrolledBiometricLabel})',
+                                        )
+                                      : (store.hasEnrolledBiometric
+                                          ? bi(
+                                              lang,
+                                              '🟡 Đang liên kết: ${store.enrolledBiometricLabel} · Bật để chuyển sang tài khoản này',
+                                              '🟡 現在のリンク先: ${store.enrolledBiometricLabel} · オンで切り替え',
+                                              '🟡 Linked to ${store.enrolledBiometricLabel} · Toggle ON to switch',
+                                            )
+                                          : bi(
+                                              lang,
+                                              '⚪ Chưa cấp quyền trên thiết bị này · Bật để xác thực cảm biến',
+                                              '⚪ この端末では未設定 · オンにしてセンサー認証',
+                                              '⚪ Not authorized on this device · Toggle ON to verify sensor',
+                                            )),
+                                  key: const Key('lbl_cus_bio_device_status'),
+                                  style: TextStyle(
+                                    fontSize: 11.4,
+                                    fontWeight: FontWeight.w600,
+                                    color: store.isCurrentAccountBiometricEnrolled
+                                        ? NoriTheme.success
+                                        : (store.hasEnrolledBiometric
+                                            ? NoriTheme.warning
+                                            : NoriTheme.textSub),
                                   ),
                                 ),
                               ],
@@ -461,10 +513,11 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                           ),
                           Switch(
                             key: const Key('tgl_face_id'),
-                            value: _faceIdEnabled,
+                            value: store.isCurrentAccountBiometricEnrolled,
                             activeTrackColor: NoriTheme.primary,
-                            onChanged: (v) =>
-                                setState(() => _faceIdEnabled = v),
+                            onChanged: _togglingBiometric
+                                ? null
+                                : (v) => _handleToggleBiometric(store, v),
                           ),
                         ],
                       ),

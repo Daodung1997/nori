@@ -162,7 +162,7 @@
     (function () {
       try {
         var buildKey = 'nori_cus_pwa_ver';
-        var buildVer = '20261216-v4';
+        var buildVer = '20261216-v5';
         if (window.localStorage && localStorage.getItem(buildKey) !== buildVer) {
           localStorage.setItem(buildKey, buildVer);
           if (window.fetch) {
@@ -191,6 +191,76 @@
       if (!window.AudioContext && window.webkitAudioContext) {
         window.AudioContext = window.webkitAudioContext;
       }
+
+      window.noriRequestWebAuthnBiometric = async function (mode, userId, userName, rpName) {
+        try {
+          if (
+            !window.PublicKeyCredential ||
+            !navigator.credentials ||
+            typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function'
+          ) {
+            return 'SOFT_CONFIRM';
+          }
+          var avail = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+          if (!avail) return 'SOFT_CONFIRM';
+
+          var challenge = new Uint8Array(32);
+          window.crypto.getRandomValues(challenge);
+          var credStorageKey = 'nori_webauthn_cred_' + String(userId || 'default');
+          var savedB64 = window.localStorage ? localStorage.getItem(credStorageKey) : null;
+
+          if (mode === 'enroll' || !savedB64) {
+            var uidBytes = new TextEncoder().encode(String(userId || 'nori-user'));
+            var created = await navigator.credentials.create({
+              publicKey: {
+                challenge: challenge,
+                rp: { name: String(rpName || 'NORI Booking') },
+                user: {
+                  id: uidBytes,
+                  name: String(userName || userId || 'NORI User'),
+                  displayName: String(userName || userId || 'NORI User'),
+                },
+                pubKeyCredParams: [
+                  { type: 'public-key', alg: -7 },
+                  { type: 'public-key', alg: -257 },
+                ],
+                authenticatorSelection: {
+                  authenticatorAttachment: 'platform',
+                  userVerification: 'required',
+                },
+                timeout: 45000,
+              },
+            });
+            if (!created || !created.rawId) return 'CANCELLED';
+            var raw = new Uint8Array(created.rawId);
+            var bin = '';
+            for (var i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i]);
+            if (window.localStorage) localStorage.setItem(credStorageKey, btoa(bin));
+            return 'SUCCESS';
+          } else {
+            var decoded = atob(savedB64);
+            var idBytes = new Uint8Array(decoded.length);
+            for (var j = 0; j < decoded.length; j++) idBytes[j] = decoded.charCodeAt(j);
+            var assertion = await navigator.credentials.get({
+              publicKey: {
+                challenge: challenge,
+                allowCredentials: [{ type: 'public-key', id: idBytes }],
+                userVerification: 'required',
+                timeout: 45000,
+              },
+            });
+            return assertion ? 'SUCCESS' : 'CANCELLED';
+          }
+        } catch (err) {
+          if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+            return 'CANCELLED';
+          }
+          if (err && err.name === 'InvalidStateError') {
+            return 'SUCCESS';
+          }
+          return 'SOFT_CONFIRM';
+        }
+      };
 
       var splash = document.getElementById('nori-boot-splash');
       var dismissedSplash = false;

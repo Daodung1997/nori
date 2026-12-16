@@ -66,6 +66,38 @@ void writeLocalKV(String key, String? value) {
   } catch (_) {}
 }
 
+@JS('window.noriRequestWebAuthnBiometric')
+external JSPromise<JSString>? _jsRequestWebAuthnBiometric(
+  String mode,
+  String userId,
+  String userName,
+  String rpName,
+);
+
+Future<String> requestPlatformBiometricPrompt({
+  required String title,
+  required String subtitle,
+  required String description,
+  required String cancelLabel,
+  required String userId,
+  required String userName,
+  bool isEnrollment = false,
+}) async {
+  try {
+    final p = _jsRequestWebAuthnBiometric(
+      isEnrollment ? 'enroll' : 'verify',
+      userId,
+      userName,
+      'NORI Partner',
+    );
+    if (p == null) return 'SOFT_CONFIRM';
+    final jsRes = await p.toDart;
+    return jsRes.toDart;
+  } catch (_) {
+    return 'SOFT_CONFIRM';
+  }
+}
+
 @JS('navigator.geolocation')
 external _JSGeolocation? get _jsGeolocation;
 
