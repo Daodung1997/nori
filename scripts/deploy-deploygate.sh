@@ -61,7 +61,7 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-APP_VERSION="${APP_VERSION:-1.0.3}"
+APP_VERSION="${APP_VERSION:-1.0.4}"
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
 DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
@@ -149,14 +149,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 4 (${BUILD_TIME}): Chống trùng lặp đặt chuyến & hợp đồng 6 lớp, đồng bộ Realtime màn Duyệt & Badge thông báo đỏ, sắp xếp hội thoại Chat chuẩn UTC không ghi đè nội dung gốc, Bản đồ OSRM & Sinh trắc học Face ID / Vân tay."
+  "Bản phát hành v${APP_VERSION} Build 5 (${BUILD_TIME}): Làm mới Refresh Token chủ động cho cả REST & WebSocket, bảo vệ phiên khi rớt mạng tạm thời và tự động Force Logout về màn Login kèm thông báo MSG-AUTH-E99 khi hết hạn phiên / khóa tài khoản."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 4 (${BUILD_TIME}): Cô lập quyền riêng tư lịch chạy tài xế theo tài khoản đăng nhập, đồng bộ Realtime ca chạy & Badge thông báo đỏ, sắp xếp hội thoại Chat dịch 3 ngôn ngữ chuẩn UTC không toast làm phiền, Đối soát Km GPS & Sinh trắc học."
+  "Bản phát hành v${APP_VERSION} Build 5 (${BUILD_TIME}): Làm mới Refresh Token chủ động cho cả REST & WebSocket, bảo vệ phiên khi rớt mạng tạm thời và tự động Force Logout về màn Login kèm thông báo MSG-AUTH-E99 khi hết hạn phiên / khóa tài khoản."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
