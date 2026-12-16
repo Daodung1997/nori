@@ -2503,14 +2503,16 @@ async fn create_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
-    notify_booking_lifecycle_event(
-        &state,
-        &id,
-        if req.is_substitute_bu { "SUB_ASSIGNED" } else { "NEW_TRIP" },
-        None,
-        false,
-    )
-    .await;
+    if status != "DRAFT" {
+        notify_booking_lifecycle_event(
+            &state,
+            &id,
+            if req.is_substitute_bu { "SUB_ASSIGNED" } else { "NEW_TRIP" },
+            None,
+            false,
+        )
+        .await;
+    }
 
     Ok(api_ok_msg(
         msg_code,
@@ -2623,7 +2625,9 @@ async fn update_booking(
 
     let vid = req.vehicle_id.as_deref().filter(|s| !s.trim().is_empty());
     let did = req.driver_id.as_deref().filter(|s| !s.trim().is_empty());
-    let eff_is_bu = req.is_substitute_bu || (orig_is_bu && orig_status == "SUB_ASSIGNED");
+    let eff_is_bu = req.is_substitute_bu
+        || orig_status == "NEED_SUB"
+        || (orig_is_bu && orig_status == "SUB_ASSIGNED");
 
     let (status, color_state, msg_code) = if req.save_as_draft {
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
@@ -2651,7 +2655,7 @@ async fn update_booking(
             _ => def_color,
         };
         let st = match orig_status.as_str() {
-            "PENDING_CORP" => "PENDING_CORP",
+            "PENDING_CORP" if vid.is_none() || did.is_none() => "PENDING_CORP",
             "COMPLETED" => "COMPLETED",
             "IN_PROGRESS" => "IN_PROGRESS",
             _ => if eff_is_bu { "SUB_ASSIGNED" } else { "CONFIRMED" },
@@ -2736,9 +2740,13 @@ async fn update_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
-    let upd_kind = if status == "SUB_ASSIGNED" && orig_status != "SUB_ASSIGNED" {
+    let upd_kind = if matches!(status, "DRAFT" | "PENDING_CORP") {
+        "DRAFT_SAVED"
+    } else if (status == "SUB_ASSIGNED" && orig_status != "SUB_ASSIGNED") || orig_status == "NEED_SUB" {
         "SUB_ASSIGNED"
-    } else if orig_status == "DRAFT" && matches!(status, "CONFIRMED" | "SUB_ASSIGNED") {
+    } else if matches!(orig_status.as_str(), "DRAFT" | "PENDING_CORP")
+        && matches!(status, "CONFIRMED" | "SUB_ASSIGNED")
+    {
         "NEW_TRIP"
     } else if orig_driver_id.as_deref() != did && did.is_some() {
         "NEW_TRIP"
@@ -2750,7 +2758,9 @@ async fn update_booking(
         (Some(old_d), None) if !old_d.is_empty() => Some(old_d),
         _ => None,
     };
-    notify_booking_lifecycle_event(&state, &id, upd_kind, prev_removed_driver, false).await;
+    if upd_kind != "DRAFT_SAVED" || prev_removed_driver.is_some() {
+        notify_booking_lifecycle_event(&state, &id, upd_kind, prev_removed_driver, false).await;
+    }
 
     Ok(api_ok_msg(
         msg_code,
@@ -2926,6 +2936,85 @@ async fn customer_request_booking(
             notif_type: "NEW_BOOKING".to_string(),
             title_vi,
         });
+    } else {
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!("Đơn xe chung chờ Quản lý KH duyệt ({})", booking_no);
+        crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'CORP_PENDING', ?, ?, ?, ?, ?, ?, '/dispatch', ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("企業内承認待ちリクエスト（{}）", booking_no))
+        .bind(format!("Shared booking awaiting Corp Manager approval ({})", booking_no))
+        .bind(format!("{} — {} ({})", passenger, sd, req.route_vi.trim()))
+        .bind(format!("{} — {}", passenger, sd))
+        .bind(format!("{} — {}", passenger, sd))
+        .bind(format!("CORP_PEND:{}", id))
+        .execute(&state.db)
+        .await?;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "CORP_PENDING".to_string(),
+            title_vi,
+        });
+
+        if let Some(ref corp_id) = cprof {
+            let mgr_rows = crate::db::query(
+                "SELECT id FROM accounts WHERE customer_profile_id = ? AND role = 'R03' AND status = 'ACTIVE'",
+            )
+            .bind(corp_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+
+            for mr in mgr_rows {
+                let mgr_id: String = mr.get("id");
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: Some(&mgr_id),
+                        target_customer_profile_id: None,
+                        target_driver_id: None,
+                        notif_kind: "CORP_APPROVAL_REQ",
+                        severity: "WARNING",
+                        booking_id: Some(&id),
+                        booking_no: &booking_no,
+                        title_vi: format!("📝 Yêu cầu xe chung chờ phê duyệt (#{})", booking_no),
+                        title_ja: format!("📝 共有車両リクエスト承認待ち（#{}）", booking_no),
+                        title_en: format!("📝 Shared car request awaiting approval (#{})", booking_no),
+                        body_vi: format!(
+                            "{} · {} ({}–{}) · {}",
+                            passenger,
+                            sd,
+                            req.start_time.trim(),
+                            req.end_time.trim(),
+                            req.route_vi.trim()
+                        ),
+                        body_ja: format!(
+                            "{} · {}（{}–{}）· {}",
+                            passenger,
+                            sd,
+                            req.start_time.trim(),
+                            req.end_time.trim(),
+                            req.route_vi.trim()
+                        ),
+                        body_en: format!(
+                            "{} · {} ({}–{}) · {}",
+                            passenger,
+                            sd,
+                            req.start_time.trim(),
+                            req.end_time.trim(),
+                            req.route_vi.trim()
+                        ),
+                    },
+                )
+                .await;
+            }
+        }
     }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
@@ -3299,7 +3388,7 @@ async fn report_monthly_off(
     .execute(&state.db)
     .await?;
 
-    let today_iso = state.today_iso();
+    let today_iso = state.active_today_iso().await;
     if req.off_date.trim() >= today_iso.as_str() {
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Xe tháng báo nghỉ {} ({})", req.off_date.trim(), plate);
@@ -3318,10 +3407,68 @@ async fn report_monthly_off(
         .bind(format!("MOFF:{}:{}", eff_vid, req.off_date.trim()))
         .execute(&state.db)
         .await?;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "MONTHLY_OFF".to_string(),
+            title_vi,
+        });
+    }
+
+    let resolved_drv_id: Option<String> = match eff_did.clone().filter(|s| !s.trim().is_empty()) {
+        Some(d) => Some(d),
+        None => crate::db::query_scalar(
+            "SELECT id FROM driver_profiles WHERE COALESCE(today_vehicle_id, default_vehicle_id) = ? LIMIT 1",
+        )
+        .bind(&eff_vid)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten(),
+    };
+    if let Some(ref drv_id) = resolved_drv_id {
+        crate::routes::notifications::push_app_notification(
+            &state,
+            crate::routes::notifications::NewAppNotifParams {
+                custom_id: None,
+                target_role: "DRIVER",
+                target_account_id: None,
+                target_customer_profile_id: None,
+                target_driver_id: Some(drv_id),
+                notif_kind: "MONTHLY_OFF",
+                severity: "INFO",
+                booking_id: None,
+                booking_no: "",
+                title_vi: format!("🏖️ Khách xe tháng báo nghỉ ({})", req.off_date.trim()),
+                title_ja: format!("🏖️ 月極顧客運休連絡（{}）", req.off_date.trim()),
+                title_en: format!("🏖️ Monthly customer day-off ({})", req.off_date.trim()),
+                body_vi: format!(
+                    "Xe {} tạm nghỉ tuyến cố định ngày {} và mở vào Quỹ xe trống • {}",
+                    plate,
+                    req.off_date.trim(),
+                    note
+                ),
+                body_ja: format!(
+                    "車両 {} は {} 固定運行休止となり空き車両プールに開放されました • {}",
+                    plate,
+                    req.off_date.trim(),
+                    note
+                ),
+                body_en: format!(
+                    "Vehicle {} is off fixed duty on {} and added to Available Pool • {}",
+                    plate,
+                    req.off_date.trim(),
+                    note
+                ),
+            },
+        )
+        .await;
     }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "monthlyOffPool".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
     });
 
     let msg_code = if auth.0.role == "R01" {
@@ -3345,19 +3492,21 @@ async fn cancel_monthly_off(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let row = crate::db::query(
+        "SELECT m.reported_by_account_id, m.vehicle_id, m.driver_id, m.off_date,
+                ct.customer_profile_id, COALESCE(v.plate_no, m.vehicle_id) AS plate_no
+         FROM monthly_off_schedules m
+         LEFT JOIN contracts ct ON ct.id = m.contract_id
+         LEFT JOIN vehicles v ON v.id = m.vehicle_id
+         WHERE m.id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Monthly-off schedule not found"))?;
+
     if auth.0.role != "R01" {
         auth.require_customer()?;
-        let row = crate::db::query(
-            "SELECT m.reported_by_account_id, ct.customer_profile_id
-             FROM monthly_off_schedules m
-             LEFT JOIN contracts ct ON ct.id = m.contract_id
-             WHERE m.id = ?",
-        )
-        .bind(&id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::not_found("Monthly-off schedule not found"))?;
-
         let reporter: Option<String> = row.get("reported_by_account_id");
         let cprof: Option<String> = row.get("customer_profile_id");
         let owns = reporter.as_deref() == Some(auth.0.sub.as_str())
@@ -3366,12 +3515,66 @@ async fn cancel_monthly_off(
             return Err(ApiError::forbidden("MSG-AUTH-E99"));
         }
     }
+
+    let vid: String = row.get("vehicle_id");
+    let off_date: String = row.get("off_date");
+    let plate: String = row.get("plate_no");
+    let did_opt: Option<String> = row.get("driver_id");
+
     crate::db::query("DELETE FROM monthly_off_schedules WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
         .await?;
+
+    let resolved_drv_id: Option<String> = match did_opt.filter(|s| !s.trim().is_empty()) {
+        Some(d) => Some(d),
+        None => crate::db::query_scalar(
+            "SELECT id FROM driver_profiles WHERE COALESCE(today_vehicle_id, default_vehicle_id) = ? LIMIT 1",
+        )
+        .bind(&vid)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten(),
+    };
+    if let Some(ref drv_id) = resolved_drv_id {
+        crate::routes::notifications::push_app_notification(
+            &state,
+            crate::routes::notifications::NewAppNotifParams {
+                custom_id: None,
+                target_role: "DRIVER",
+                target_account_id: None,
+                target_customer_profile_id: None,
+                target_driver_id: Some(drv_id),
+                notif_kind: "TRIP_UPDATED",
+                severity: "INFO",
+                booking_id: None,
+                booking_no: "",
+                title_vi: format!("↩️ Khách hủy báo nghỉ ({})", off_date),
+                title_ja: format!("↩️ 月極運休キャンセル（{}）", off_date),
+                title_en: format!("↩️ Monthly day-off cancelled ({})", off_date),
+                body_vi: format!(
+                    "Xe {} khôi phục lịch chạy tuyến cố định ngày {}.",
+                    plate, off_date
+                ),
+                body_ja: format!(
+                    "車両 {} は {} の固定運行スケジュールに戻りました。",
+                    plate, off_date
+                ),
+                body_en: format!(
+                    "Vehicle {} restored to fixed schedule on {}.",
+                    plate, off_date
+                ),
+            },
+        )
+        .await;
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "monthlyOffPool".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-WEB-S09",
@@ -3505,8 +3708,12 @@ async fn advance_driver_trip_step(
     let driver_id = auth.require_driver()?.to_string();
 
     let row = crate::db::query(
-        "SELECT trip_step, driver_id, vehicle_id, contract_id, customer_profile_id, start_date, gps_service_km
-         FROM bookings WHERE id = ?",
+        "SELECT b.booking_no, b.passenger_name, b.trip_step, b.driver_id, b.vehicle_id,
+                b.contract_id, b.customer_profile_id, b.start_date, b.gps_service_km,
+                COALESCE(v.plate_no, '') AS plate_no
+         FROM bookings b
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         WHERE b.id = ?",
     )
     .bind(&booking_id)
     .fetch_optional(&state.db)
@@ -3606,6 +3813,80 @@ async fn advance_driver_trip_step(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    if target_step == "DONE" {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "mileageLogs".to_string(),
+        });
+    }
+
+    if matches!(target_step.as_str(), "PICKUP" | "DONE") {
+        let bno: String = row.get("booking_no");
+        let pname: String = row.get("passenger_name");
+        let plate: String = row.get("plate_no");
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let (ntype, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, troute, rkey) =
+            if target_step == "DONE" && excess_km > 0.0 {
+                (
+                    "OVER_KM",
+                    format!("⚠️ Chuyến #{} hoàn thành — Vượt +{:.1} km", bno, excess_km),
+                    format!("⚠️ 運行 #{} 完了 — 超過 +{:.1} km", bno, excess_km),
+                    format!("⚠️ Trip #{} completed — Over +{:.1} km", bno, excess_km),
+                    format!("Xe {} · Khách {} · Tổng {:.1} km ngày", plate, pname, daily_total_km),
+                    format!("車両 {} · {} · 本日合計 {:.1} km", plate, pname, daily_total_km),
+                    format!("Vehicle {} · {} · Daily total {:.1} km", plate, pname, daily_total_km),
+                    "/mileage",
+                    format!("STEP_DONE_OVER:{}", booking_id),
+                )
+            } else if target_step == "DONE" {
+                (
+                    "TRIP_STATUS",
+                    format!("✅ Tài xế hoàn thành chuyến #{} ({})", bno, plate),
+                    format!("✅ 運行完了 #{}（{}）", bno, plate),
+                    format!("✅ Trip #{} completed ({})", bno, plate),
+                    format!("Khách {} · Quãng đường GPS {:.1} km", pname, km_val),
+                    format!("{} · GPS走行 {:.1} km", pname, km_val),
+                    format!("{} · GPS distance {:.1} km", pname, km_val),
+                    "/dispatch",
+                    format!("STEP_DONE:{}", booking_id),
+                )
+            } else {
+                (
+                    "TRIP_STATUS",
+                    format!("🚘 Tài xế xuất phát đón khách #{} ({})", bno, plate),
+                    format!("🚘 迎車出発 #{}（{}）", bno, plate),
+                    format!("🚘 Driver departed for pickup #{} ({})", bno, plate),
+                    format!("Đang di chuyển tới điểm đón khách {}", pname),
+                    format!("{}様の迎車地点へ向かっています", pname),
+                    format!("Heading to pickup for {}", pname),
+                    "/dispatch",
+                    format!("STEP_PICKUP:{}", booking_id),
+                )
+            };
+
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(ntype)
+        .bind(&title_vi)
+        .bind(&title_ja)
+        .bind(&title_en)
+        .bind(&desc_vi)
+        .bind(&desc_ja)
+        .bind(&desc_en)
+        .bind(troute)
+        .bind(&rkey)
+        .execute(&state.db)
+        .await;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: ntype.to_string(),
+            title_vi,
+        });
+    }
+
     let step_notif_kind = match target_step.as_str() {
         "PICKUP" => Some("DRIVER_APPROACHING"),
         "ONBOARD" => Some("PASSENGER_ONBOARD"),

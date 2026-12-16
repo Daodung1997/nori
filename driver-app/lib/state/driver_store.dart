@@ -71,6 +71,7 @@ class DriverStore extends ChangeNotifier {
   final Map<String, int> _localUnreadChatByRoom = <String, int>{};
   bool _showPostLoginBiometricPrompt = false;
   final Set<String> _dismissedBioPromptDriverIds = <String>{};
+  String? _pendingFocusBookingId;
 
   static bool _isBookingActiveOnDate(Booking b, String iso) {
     final effEnd = b.endDate.isNotEmpty ? b.endDate : b.date;
@@ -221,10 +222,13 @@ class DriverStore extends ChangeNotifier {
 
     if (autoSelectBooking &&
         (item.kind == 'NEW_TRIP' || item.kind == 'SUB_ASSIGNED') &&
-        item.bookingId.isNotEmpty &&
-        _bookings.any((b) => b.id == item.bookingId)) {
-      _selectedBookingId = item.bookingId;
-      _activeChatRoomId = resolveRoomIdForBooking(item.bookingId);
+        item.bookingId.isNotEmpty) {
+      if (_bookings.any((b) => b.id == item.bookingId)) {
+        _selectedBookingId = item.bookingId;
+        _activeChatRoomId = resolveRoomIdForBooking(item.bookingId);
+      } else {
+        _pendingFocusBookingId = item.bookingId;
+      }
     }
 
     _activePushBanner = item;
@@ -439,6 +443,24 @@ class DriverStore extends ChangeNotifier {
 
       _applySnapshot(snap);
 
+      if (_pendingFocusBookingId != null &&
+          _bookings.any((b) =>
+              b.id == _pendingFocusBookingId &&
+              b.driverId == _loggedDriverId &&
+              b.status != 'cancelled' &&
+              b.status != 'rejected')) {
+        _selectedBookingId = _pendingFocusBookingId!;
+        _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+        _pendingFocusBookingId = null;
+      } else {
+        final activeShifts = todayTripsForCurrentDriver;
+        if (activeShifts.isNotEmpty &&
+            !activeShifts.any((b) => b.id == _selectedBookingId)) {
+          _selectedBookingId = activeShifts.first.id;
+          _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+        }
+      }
+
       if (!hadBaseline) {
         _seedPrevBookingsBaseline();
       } else {
@@ -530,7 +552,48 @@ class DriverStore extends ChangeNotifier {
         continue;
       }
 
-      if ((prev.start != b.start ||
+      if (prev.status != 'need_sub' &&
+          b.status == 'need_sub' &&
+          !serverNewKinds.contains('NEED_SUB:${b.id}')) {
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'LOCAL-DRV-NEEDSUB-${b.id}',
+            kind: 'NEED_SUB',
+            severity: 'WARNING',
+            bookingId: b.id,
+            bookingNo: bno,
+            titleVi: '⚠️ Ca #$bno đang chờ đổi xe/tài xế thay thế (BU)',
+            titleJa: '⚠️ シフト #$bno は代替手配（BU）待ちです',
+            titleEn: '⚠️ Shift #$bno awaiting BU substitute assignment',
+            bodyVi: 'Khách: ${b.passenger} · ${b.date} (${b.start}–${b.end})',
+            bodyJa: '乗客: ${b.passenger} · ${b.date} (${b.start}–${b.end})',
+            bodyEn: 'Passenger: ${b.passenger} · ${b.date} (${b.start}–${b.end})',
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: false,
+        );
+      } else if (prev.status == 'need_sub' &&
+          (b.status == 'sub_assigned' || b.status == 'confirmed') &&
+          !serverNewKinds.contains('SUB_ASSIGNED:${b.id}') &&
+          !serverNewKinds.contains('NEW_TRIP:${b.id}')) {
+        _triggerLiveBanner(
+          AppNotificationItem(
+            id: 'LOCAL-DRV-SUBOK-${b.id}',
+            kind: 'SUB_ASSIGNED',
+            severity: 'SUCCESS',
+            bookingId: b.id,
+            bookingNo: bno,
+            titleVi: '🔄 Đã xác nhận ca chạy thay thế BU (#$bno)',
+            titleJa: '🔄 代替運行シフト（BU）確定（#$bno）',
+            titleEn: '🔄 BU substitute shift confirmed (#$bno)',
+            bodyVi: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeVi}',
+            bodyJa: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeJa}',
+            bodyEn: '${b.passenger} · ${b.date} (${b.start}–${b.end}) · ${b.routeEn}',
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          autoSelectBooking: _isBookingActiveOnDate(b, today),
+        );
+      } else if ((prev.start != b.start ||
               prev.end != b.end ||
               prev.routeVi != b.routeVi ||
               prev.vehicleId != b.vehicleId) &&

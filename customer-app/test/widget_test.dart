@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nori_customer/core/i18n/nori_i18n.dart';
 import 'package:nori_customer/main.dart';
+import 'package:nori_customer/models/app_notification_item.dart';
 import 'package:nori_customer/state/customer_store.dart';
 import 'package:nori_customer/widgets/nori_app_header.dart';
 import 'package:nori_customer/widgets/nori_proto_bar.dart';
@@ -180,6 +181,79 @@ void main() {
       await tester.enterText(find.byKey(const Key('inp_phone')), '0901234567');
       await tester.pumpAndSettle();
       expect(find.textContaining('9–11'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Realtime booking request tracker on SCR_CUS_006 and smart notification deep-link routing work end-to-end',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // Sign in as Tanaka (R04) and submit a shared-car booking request
+      final loginOk = store.loginWithCredentials('0901234567', 'Nori2026');
+      expect(loginOk.ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      final submitRes = store.submitSelfBooking(
+        date: '2026-12-20',
+        start: '13:30',
+        end: '16:00',
+        seats: 7,
+        vehicleId: '',
+        driverId: '',
+        route: 'Lotte Center → KCN Thăng Long',
+        deptNote: 'Họp kỹ thuật',
+        isSharedCarMode: true,
+      );
+      expect(submitRes.ok, isTrue);
+      await tester.pumpAndSettle();
+
+      // Live booking request tracker immediately renders below the form
+      expect(find.byKey(const Key('card_cus_recent_requests')), findsOneWidget);
+      expect(find.textContaining('Lotte Center → KCN Thăng Long'), findsWidgets);
+
+      // Smart notification routing: CORP_APPROVAL_REQ -> SCR_CUS_008, CORP_APPROVED -> SCR_CUS_006
+      store.openNotificationBooking(
+        const AppNotificationItem(
+          id: 'AN-TEST-CORP-REQ',
+          kind: 'CORP_APPROVAL_REQ',
+          severity: 'WARNING',
+          bookingId: 'BK-104',
+          bookingNo: 'BK-2612-0004',
+          titleVi: '📝 Yêu cầu xe chung chờ phê duyệt',
+          titleJa: '📝 共有車両リクエスト承認待ち',
+          titleEn: '📝 Shared car request awaiting approval',
+          bodyVi: 'Test',
+          bodyJa: 'Test',
+          bodyEn: 'Test',
+          createdAt: '2026-12-16T03:00:00Z',
+        ),
+      );
+      expect(store.currentScreen, equals(CustomerScreenId.scrCus008));
+
+      store.openNotificationBooking(
+        const AppNotificationItem(
+          id: 'AN-TEST-CORP-APPR',
+          kind: 'CORP_APPROVED',
+          severity: 'SUCCESS',
+          bookingId: 'BK-104',
+          bookingNo: 'BK-2612-0004',
+          titleVi: '✅ Quản lý đã phê duyệt yêu cầu xe',
+          titleJa: '✅ 共有車両リクエスト承認済',
+          titleEn: '✅ Corporate manager approved your request',
+          bodyVi: 'Test',
+          bodyJa: 'Test',
+          bodyEn: 'Test',
+          createdAt: '2026-12-16T03:01:00Z',
+        ),
+      );
+      expect(store.currentScreen, equals(CustomerScreenId.scrCus006));
     },
   );
 }

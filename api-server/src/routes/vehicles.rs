@@ -478,6 +478,22 @@ async fn add_maintenance(
     .execute(&state.db)
     .await?;
 
+    let impacted_rows = crate::db::query(
+        "SELECT b.id, b.booking_no, b.passenger_name, b.start_date, b.start_time, b.end_time,
+                b.route_vi, b.customer_profile_id, b.requester_account_id, b.driver_id,
+                COALESCE(v.plate_no, '') AS plate_no
+         FROM bookings b
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         WHERE b.vehicle_id = ?
+           AND b.status = 'CONFIRMED'
+           AND NOT (b.end_date < ? OR b.start_date > ?)",
+    )
+    .bind(&vehicle_id)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .fetch_all(&state.db)
+    .await?;
+
     let affected = crate::db::query(
         "UPDATE bookings
          SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
@@ -492,9 +508,125 @@ async fn add_maintenance(
     .await?
     .rows_affected();
 
+    if affected > 0 {
+        let plate_lbl: String = impacted_rows
+            .first()
+            .map(|r| r.get::<String, _>("plate_no"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| vehicle_id.clone());
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!(
+            "⚠️ Xe {} bảo dưỡng — {} chuyến cần xe thay thế BU",
+            plate_lbl, affected
+        );
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'VEHICLE_MAINT', ?, ?, ?, ?, ?, ?, '/dispatch', ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("⚠️ 車両 {} 整備ロック — {}件のBU手配が必要", plate_lbl, affected))
+        .bind(format!("⚠️ Vehicle {} maintenance — {} trips need BU", plate_lbl, affected))
+        .bind(format!("{} → {} · Loại {}", req.from_date, req.to_date, mtype))
+        .bind(format!("{} → {} · {}", req.from_date, req.to_date, mtype))
+        .bind(format!("{} -> {} · {}", req.from_date, req.to_date, mtype))
+        .bind(format!("MAINT_BU:{}", id))
+        .execute(&state.db)
+        .await;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "VEHICLE_MAINT".to_string(),
+            title_vi,
+        });
+
+        for r in &impacted_rows {
+            let bid: String = r.get("id");
+            let bno: String = r.get("booking_no");
+            let pname: String = r.get("passenger_name");
+            let sdate: String = r.get("start_date");
+            let st: String = r.get("start_time");
+            let et: String = r.get("end_time");
+            let rvi: String = r.get("route_vi");
+            let cprof: Option<String> = r.get("customer_profile_id");
+            let req_acc: Option<String> = r.get("requester_account_id");
+            let drv_id: Option<String> = r.get("driver_id");
+
+            if cprof.is_some() || req_acc.is_some() {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "NEED_SUB",
+                        severity: "WARNING",
+                        booking_id: Some(&bid),
+                        booking_no: &bno,
+                        title_vi: format!("⚠️ Đang bố trí xe thay thế BU (#{})", bno),
+                        title_ja: format!("⚠️ 代替車両（BU）を手配中です（#{}）", bno),
+                        title_en: format!("⚠️ Arranging substitute vehicle BU (#{})", bno),
+                        body_vi: format!(
+                            "Xe {} vào lịch bảo dưỡng ({}). Điều phối NORI đang xếp xe thay thế cho chuyến {} ({}–{}) · {}.",
+                            plate_lbl, mtype, sdate, st, et, rvi
+                        ),
+                        body_ja: format!(
+                            "車両 {} が整備対象となりました。{}（{}–{}）· {} の代替車両を手配中です。",
+                            plate_lbl, sdate, st, et, rvi
+                        ),
+                        body_en: format!(
+                            "Vehicle {} scheduled for maintenance. NORI Dispatch is assigning a substitute for {} ({}–{}) · {}.",
+                            plate_lbl, sdate, st, et, rvi
+                        ),
+                    },
+                )
+                .await;
+            }
+            if let Some(ref did) = drv_id {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(did),
+                        notif_kind: "NEED_SUB",
+                        severity: "WARNING",
+                        booking_id: Some(&bid),
+                        booking_no: &bno,
+                        title_vi: format!("⚠️ Xe {} khóa bảo dưỡng — Chờ đổi xe BU (#{})", plate_lbl, bno),
+                        title_ja: format!("⚠️ 車両 {} 整備ロック — BU手配待ち（#{}）", plate_lbl, bno),
+                        title_en: format!("⚠️ Vehicle {} in maintenance — Awaiting BU (#{})", plate_lbl, bno),
+                        body_vi: format!(
+                            "Chuyến đón {} ngày {} ({}–{}) đang chờ Điều phối gán xe thay thế.",
+                            pname, sdate, st, et
+                        ),
+                        body_ja: format!(
+                            "{}様 {}（{}–{}）の運行は代替車両割当待ちです。",
+                            pname, sdate, st, et
+                        ),
+                        body_en: format!(
+                            "Trip for {} on {} ({}–{}) is awaiting substitute vehicle assignment.",
+                            pname, sdate, st, et
+                        ),
+                    },
+                )
+                .await;
+            }
+        }
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
     });
+    if affected > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+    }
 
     Ok(api_ok_msg(
         "MSG-COM-S01",

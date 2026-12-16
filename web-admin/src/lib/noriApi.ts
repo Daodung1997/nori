@@ -499,7 +499,13 @@ export function connectNoriRealtimeWs(): void {
           ...inner,
           ...raw
         }
-        if (parsed.event !== 'ChatMessage' && parsed.event !== 'ChatRoomRead' && Date.now() < wsSuppressUntil) {
+        if (
+          parsed.event !== 'ChatMessage'
+          && parsed.event !== 'ChatRoomRead'
+          && parsed.event !== 'NotificationCreated'
+          && parsed.event !== 'DatabaseReset'
+          && Date.now() < wsSuppressUntil
+        ) {
           return
         }
         for (const fn of wsListeners) {

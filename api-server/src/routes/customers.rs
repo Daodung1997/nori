@@ -1675,6 +1675,9 @@ async fn review_member_request(
         let _ = state.ws_tx.send(WsEvent::StateSynced {
             collection: "memberRequests".to_string(),
         });
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "users".to_string(),
+        });
 
         Ok(api_ok_msg(
             "MSG-CUS-S05",
@@ -1716,6 +1719,9 @@ async fn review_member_request(
         let _ = state.ws_tx.send(WsEvent::StateSynced {
             collection: "memberRequests".to_string(),
         });
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "users".to_string(),
+        });
 
         Ok(api_ok_msg(
             "MSG-CUS-S07",
@@ -1734,6 +1740,7 @@ async fn review_booking_request(
 
     let row = crate::db::query(
         "SELECT b.id, b.booking_no, b.passenger_name, b.guest_email, b.guest_lang, b.start_date,
+                b.start_time, b.end_time, b.route_vi, b.requester_account_id,
                 a.email AS req_email, a.ui_lang AS req_lang, cp.email AS profile_email
          FROM bookings b
          LEFT JOIN accounts a ON a.id = b.requester_account_id
@@ -1749,6 +1756,10 @@ async fn review_booking_request(
     let bno: String = row.get("booking_no");
     let pname: String = row.get("passenger_name");
     let sdate: String = row.get("start_date");
+    let stime: String = row.get("start_time");
+    let etime: String = row.get("end_time");
+    let rvi: String = row.get("route_vi");
+    let req_acc_id: Option<String> = row.get("requester_account_id");
     let email = row
         .get::<Option<String>, _>("req_email")
         .filter(|s| !s.trim().is_empty())
@@ -1797,6 +1808,39 @@ async fn review_booking_request(
             title_vi,
         });
 
+        if let Some(ref target_acc) = req_acc_id {
+            crate::routes::notifications::push_app_notification(
+                &state,
+                crate::routes::notifications::NewAppNotifParams {
+                    custom_id: None,
+                    target_role: "CUSTOMER",
+                    target_account_id: Some(target_acc),
+                    target_customer_profile_id: None,
+                    target_driver_id: None,
+                    notif_kind: "CORP_APPROVED",
+                    severity: "SUCCESS",
+                    booking_id: Some(&booking_id),
+                    booking_no: &bno,
+                    title_vi: format!("✅ Quản lý đã phê duyệt yêu cầu xe (#{})", bno),
+                    title_ja: format!("✅ 共有車両リクエストが承認されました（#{}）", bno),
+                    title_en: format!("✅ Corporate manager approved your request (#{})", bno),
+                    body_vi: format!(
+                        "Chuyến {} ({}–{}) · {} đã chuyển tới Điều phối NORI để xếp xe.",
+                        sdate, stime, etime, rvi
+                    ),
+                    body_ja: format!(
+                        "{}（{}–{}）· {} はNORI配車担当へ転送されました。",
+                        sdate, stime, etime, rvi
+                    ),
+                    body_en: format!(
+                        "Trip on {} ({}–{}) · {} has been forwarded to NORI Dispatch.",
+                        sdate, stime, etime, rvi
+                    ),
+                },
+            )
+            .await;
+        }
+
         send_and_log_email(
             &state.db,
             "EML_CORP_002",
@@ -1827,6 +1871,44 @@ async fn review_booking_request(
             .bind(&booking_id)
             .execute(&state.db)
             .await?;
+
+        if let Some(ref target_acc) = req_acc_id {
+            let reason_lbl = if reason.trim().is_empty() {
+                "Không có ghi chú"
+            } else {
+                reason.trim()
+            };
+            crate::routes::notifications::push_app_notification(
+                &state,
+                crate::routes::notifications::NewAppNotifParams {
+                    custom_id: None,
+                    target_role: "CUSTOMER",
+                    target_account_id: Some(target_acc),
+                    target_customer_profile_id: None,
+                    target_driver_id: None,
+                    notif_kind: "TRIP_CANCELLED",
+                    severity: "ERROR",
+                    booking_id: Some(&booking_id),
+                    booking_no: &bno,
+                    title_vi: format!("❌ Quản lý từ chối yêu cầu xe (#{})", bno),
+                    title_ja: format!("❌ 車両リクエストが却下されました（#{}）", bno),
+                    title_en: format!("❌ Corporate manager rejected request (#{})", bno),
+                    body_vi: format!(
+                        "Ngày {} ({}–{}) · {} | Lý do: {}",
+                        sdate, stime, etime, rvi, reason_lbl
+                    ),
+                    body_ja: format!(
+                        "{}（{}–{}）· {} | 理由: {}",
+                        sdate, stime, etime, rvi, reason_lbl
+                    ),
+                    body_en: format!(
+                        "{} ({}–{}) · {} | Reason: {}",
+                        sdate, stime, etime, rvi, reason_lbl
+                    ),
+                },
+            )
+            .await;
+        }
 
         send_and_log_email(
             &state.db,

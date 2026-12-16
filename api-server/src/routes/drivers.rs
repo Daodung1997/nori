@@ -763,6 +763,23 @@ async fn add_driver_leave(
     .execute(&state.db)
     .await?;
 
+    let impacted_rows = crate::db::query(
+        "SELECT b.id, b.booking_no, b.passenger_name, b.start_date, b.start_time, b.end_time,
+                b.route_vi, b.customer_profile_id, b.requester_account_id,
+                COALESCE(da.full_name, '') AS driver_name
+         FROM bookings b
+         LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         WHERE b.driver_id = ?
+           AND b.status = 'CONFIRMED'
+           AND NOT (b.end_date < ? OR b.start_date > ?)",
+    )
+    .bind(&driver_id)
+    .bind(&req.from_date)
+    .bind(&req.to_date)
+    .fetch_all(&state.db)
+    .await?;
+
     let affected = crate::db::query(
         "UPDATE bookings
          SET status = 'NEED_SUB', color_state = 'YELLOW', is_substitute_bu = 1
@@ -777,9 +794,123 @@ async fn add_driver_leave(
     .await?
     .rows_affected();
 
+    if affected > 0 {
+        let dname_lbl: String = impacted_rows
+            .first()
+            .map(|r| r.get::<String, _>("driver_name"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| driver_id.clone());
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!(
+            "⚠️ Tài xế {} nghỉ phép — {} chuyến cần tài xế BU",
+            dname_lbl, affected
+        );
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'DRIVER_LEAVE', ?, ?, ?, ?, ?, ?, '/dispatch', ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("⚠️ 運転手 {} 休暇 — {}件の代替手配が必要", dname_lbl, affected))
+        .bind(format!("⚠️ Driver {} on leave — {} trips need BU", dname_lbl, affected))
+        .bind(format!("{} → {} · Ca {}", req.from_date, req.to_date, session))
+        .bind(format!("{} → {} · {}", req.from_date, req.to_date, session))
+        .bind(format!("{} -> {} · {}", req.from_date, req.to_date, session))
+        .bind(format!("LEAVE_BU:{}", id))
+        .execute(&state.db)
+        .await;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "DRIVER_LEAVE".to_string(),
+            title_vi,
+        });
+
+        for r in &impacted_rows {
+            let bid: String = r.get("id");
+            let bno: String = r.get("booking_no");
+            let pname: String = r.get("passenger_name");
+            let sdate: String = r.get("start_date");
+            let st: String = r.get("start_time");
+            let et: String = r.get("end_time");
+            let rvi: String = r.get("route_vi");
+            let cprof: Option<String> = r.get("customer_profile_id");
+            let req_acc: Option<String> = r.get("requester_account_id");
+
+            if cprof.is_some() || req_acc.is_some() {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "CUSTOMER",
+                        target_account_id: req_acc.as_deref(),
+                        target_customer_profile_id: cprof.as_deref(),
+                        target_driver_id: None,
+                        notif_kind: "NEED_SUB",
+                        severity: "WARNING",
+                        booking_id: Some(&bid),
+                        booking_no: &bno,
+                        title_vi: format!("⚠️ Đang bố trí tài xế thay thế BU (#{})", bno),
+                        title_ja: format!("⚠️ 代替ドライバー（BU）を手配中です（#{}）", bno),
+                        title_en: format!("⚠️ Arranging substitute driver BU (#{})", bno),
+                        body_vi: format!(
+                            "Tài xế {} có lịch nghỉ phép. Điều phối NORI đang bố trí tài xế thay thế cho chuyến {} ({}–{}) · {}.",
+                            dname_lbl, sdate, st, et, rvi
+                        ),
+                        body_ja: format!(
+                            "担当運転手 {} の休暇に伴い、{}（{}–{}）· {} の代替ドライバーを手配中です。",
+                            dname_lbl, sdate, st, et, rvi
+                        ),
+                        body_en: format!(
+                            "Driver {} is on scheduled leave. NORI Dispatch is assigning a substitute for {} ({}–{}) · {}.",
+                            dname_lbl, sdate, st, et, rvi
+                        ),
+                    },
+                )
+                .await;
+            }
+
+            crate::routes::notifications::push_app_notification(
+                &state,
+                crate::routes::notifications::NewAppNotifParams {
+                    custom_id: None,
+                    target_role: "DRIVER",
+                    target_account_id: None,
+                    target_customer_profile_id: None,
+                    target_driver_id: Some(&driver_id),
+                    notif_kind: "NEED_SUB",
+                    severity: "INFO",
+                    booking_id: Some(&bid),
+                    booking_no: &bno,
+                    title_vi: format!("📋 Đã ghi nhận nghỉ phép — Chờ bàn giao ca #{}", bno),
+                    title_ja: format!("📋 休暇登録完了 — シフト引継待ち（#{}）", bno),
+                    title_en: format!("📋 Leave recorded — Awaiting shift handover (#{})", bno),
+                    body_vi: format!(
+                        "Ca đón {} ngày {} ({}–{}) đã chuyển sang danh sách chờ Điều phối gán tài xế BU.",
+                        pname, sdate, st, et
+                    ),
+                    body_ja: format!(
+                        "{}様 {}（{}–{}）の運行は代替ドライバー割当待ちに移行しました。",
+                        pname, sdate, st, et
+                    ),
+                    body_en: format!(
+                        "Shift for {} on {} ({}–{}) is queued for BU substitute assignment.",
+                        pname, sdate, st, et
+                    ),
+                },
+            )
+            .await;
+        }
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "drivers".to_string(),
     });
+    if affected > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "bookings".to_string(),
+        });
+    }
 
     Ok(api_ok_msg(
         "MSG-COM-S01",

@@ -476,9 +476,14 @@ watch(
 function notifIcon(type: string): string {
   switch (type.toUpperCase()) {
     case 'SUB_REMINDER':
+    case 'OVER_KM':
       return '⚠️'
     case 'NEW_BOOKING':
       return '📨'
+    case 'CORP_PENDING':
+      return '🏢'
+    case 'TRIP_STATUS':
+      return '🚘'
     case 'DRIVER_LEAVE':
       return '🟠'
     case 'VEHICLE_MAINT':
@@ -494,10 +499,13 @@ function notifBadgeClass(type: string): string {
   switch (type.toUpperCase()) {
     case 'SUB_REMINDER':
     case 'VEHICLE_MAINT':
+    case 'OVER_KM':
       return 'danger'
     case 'DRIVER_LEAVE':
+    case 'CORP_PENDING':
       return 'orange'
     case 'MONTHLY_OFF':
+    case 'TRIP_STATUS':
       return 'teal'
     default:
       return 'info'
@@ -510,6 +518,12 @@ function notifBadgeLabel(type: string): string {
       return bi('Nhắc xe BU', '代替車催促', 'BU Reminder')
     case 'NEW_BOOKING':
       return bi('Yêu cầu mới', '新規依頼', 'New Request')
+    case 'CORP_PENDING':
+      return bi('Chờ KH duyệt', '企業承認待', 'Corp Approval')
+    case 'TRIP_STATUS':
+      return bi('Tiến độ chuyến', '運行状況', 'Trip Progress')
+    case 'OVER_KM':
+      return bi('Vượt Km', '距離超過', 'Over Km')
     case 'DRIVER_LEAVE':
       return bi('Lịch nghỉ TX', '運転手休暇', 'Driver Leave')
     case 'VEHICLE_MAINT':
@@ -520,6 +534,9 @@ function notifBadgeLabel(type: string): string {
       return bi('Hệ thống', 'システム', 'System')
   }
 }
+
+let lastRealtimeChimeAt = 0
+let headerPollTimer: ReturnType<typeof setInterval> | null = null
 
 async function loadNotifications(): Promise<void> {
   try {
@@ -540,7 +557,12 @@ async function loadNotifications(): Promise<void> {
       totalAllCount.value = envelope.data.total_all
       readCount.value = envelope.data.read_count
       notifItems.value = envelope.data.items
-      if (hasLoadedInitialNotifs && envelope.data.unread_count > prevUnread) {
+      if (
+        hasLoadedInitialNotifs
+        && envelope.data.unread_count > prevUnread
+        && Date.now() - lastRealtimeChimeAt > 2500
+      ) {
+        lastRealtimeChimeAt = Date.now()
         playSystemAlertChime()
       }
       hasLoadedInitialNotifs = true
@@ -653,19 +675,35 @@ onMounted(() => {
   document.addEventListener('keydown', handleEsc)
   void loadNotifications()
   void loadChatUnreadCount()
+  headerPollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void loadNotifications()
+      void loadChatUnreadCount()
+    }
+  }, 10000)
 })
 
 onBeforeUnmount(() => {
+  if (headerPollTimer) {
+    clearInterval(headerPollTimer)
+    headerPollTimer = null
+  }
   syncBodyScrollLock(false)
   document.removeEventListener('click', handleDocClick)
   document.removeEventListener('keydown', handleEsc)
 })
 
 onNoriRealtime(
-  ['notifications', 'notifReadIds', 'bookings', 'drivers', 'vehicles', 'monthlyOffPool', 'subReminders'],
+  ['notifications', 'notifReadIds', 'bookings', 'drivers', 'vehicles', 'monthlyOffPool', 'subReminders', 'mileageLogs'],
   (evt) => {
     if (evt.event === 'NotificationCreated') {
+      lastRealtimeChimeAt = Date.now()
       playSystemAlertChime()
+      if (evt.title_vi) {
+        const ntype = (evt.notif_type || '').toUpperCase()
+        const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
+        toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info')
+      }
     }
     void loadNotifications()
   }

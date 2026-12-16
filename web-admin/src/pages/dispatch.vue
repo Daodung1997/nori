@@ -1408,7 +1408,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowUpRight, Building2, CalendarClock, CalendarPlus, CarFront, CheckCheck, CheckCircle2, ClipboardList, ClockAlert, FileEdit, Gauge, Loader2, Plus, RefreshCw, Save, X, XCircle } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
@@ -1686,6 +1686,7 @@ const pageSize = ref(10)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let modalOptTimer: ReturnType<typeof setTimeout> | null = null
+let liveBoardPollTimer: ReturnType<typeof setInterval> | null = null
 
 const matrixDays = computed(() => {
   if (matrixDates.value.length) {
@@ -2007,11 +2008,36 @@ onMounted(() => {
   }
   void loadBranches()
   void loadActiveView()
+  liveBoardPollTimer = setInterval(() => {
+    if (
+      typeof document !== 'undefined'
+      && document.visibilityState === 'visible'
+      && !modalOpen.value
+      && !overdueModalOpen.value
+      && !savingDispatch.value
+    ) {
+      void loadActiveView()
+    }
+  }, 10000)
 })
 
-onNoriRealtime(['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts'], () => {
-  void loadActiveView()
+onBeforeUnmount(() => {
+  if (liveBoardPollTimer) {
+    clearInterval(liveBoardPollTimer)
+    liveBoardPollTimer = null
+  }
+  if (searchTimer) clearTimeout(searchTimer)
+  if (modalOptTimer) clearTimeout(modalOptTimer)
 })
+
+onNoriRealtime(
+  ['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts', 'mileageLogs', 'notifications'],
+  () => {
+    if (!savingDispatch.value) {
+      void loadActiveView()
+    }
+  }
+)
 
 interface BootstrapCustomerFallback {
   customerProfiles?: Array<{

@@ -9,11 +9,14 @@ Color _notifAccentColor(AppNotificationItem item) {
     case 'TRIP_CANCELLED':
       return NoriTheme.danger;
     case 'DRIVER_APPROACHING':
+    case 'CORP_APPROVAL_REQ':
+    case 'NEED_SUB':
       return NoriTheme.warning;
     case 'NEW_TRIP':
     case 'SUB_ASSIGNED':
     case 'PASSENGER_ONBOARD':
     case 'TRIP_COMPLETED':
+    case 'CORP_APPROVED':
       return NoriTheme.success;
     default:
       switch (item.severity) {
@@ -35,6 +38,12 @@ IconData _notifIcon(AppNotificationItem item) {
       return Icons.cancel_rounded;
     case 'DRIVER_APPROACHING':
       return Icons.near_me_rounded;
+    case 'CORP_APPROVAL_REQ':
+      return Icons.fact_check_rounded;
+    case 'CORP_APPROVED':
+      return Icons.verified_rounded;
+    case 'NEED_SUB':
+      return Icons.published_with_changes_rounded;
     case 'NEW_TRIP':
     case 'SUB_ASSIGNED':
       return Icons.directions_car_filled_rounded;

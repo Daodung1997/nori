@@ -9,7 +9,10 @@ Color _drvNotifAccent(AppNotificationItem item) {
     case 'TRIP_CANCELLED':
       return NoriColors.danger;
     case 'DRIVER_APPROACHING':
+    case 'NEED_SUB':
       return NoriColors.warning;
+    case 'MONTHLY_OFF':
+      return NoriColors.teal;
     case 'NEW_TRIP':
     case 'SUB_ASSIGNED':
     case 'TRIP_COMPLETED':
@@ -34,6 +37,10 @@ IconData _drvNotifIcon(AppNotificationItem item) {
       return Icons.cancel_rounded;
     case 'DRIVER_APPROACHING':
       return Icons.near_me_rounded;
+    case 'NEED_SUB':
+      return Icons.published_with_changes_rounded;
+    case 'MONTHLY_OFF':
+      return Icons.beach_access_rounded;
     case 'NEW_TRIP':
     case 'SUB_ASSIGNED':
       return Icons.assignment_turned_in_rounded;

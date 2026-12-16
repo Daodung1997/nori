@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../models/booking.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
@@ -494,11 +495,239 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                     ],
                   ),
                 ),
+                if (store.recentCustomerBookingRequests.isNotEmpty)
+                  NoriCard(
+                    key: const Key('card_cus_recent_requests'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '📋 Trạng thái yêu cầu đặt xe (Trực tiếp)',
+                                  '📋 配車リクエスト状況（リアルタイム）',
+                                  '📋 Live Booking Request Status',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: NoriTheme.text,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: NoriTheme.primaryLight,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${store.recentCustomerBookingRequests.length}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: NoriTheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        for (final reqBk
+                            in store.recentCustomerBookingRequests) ...[
+                          _LiveBookingRequestTile(
+                            booking: reqBk,
+                            store: store,
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _LiveBookingRequestTile extends StatelessWidget {
+  const _LiveBookingRequestTile({
+    required this.booking,
+    required this.store,
+  });
+
+  final Booking booking;
+  final CustomerStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final lang = store.lang;
+    final st = booking.status.toLowerCase();
+    final veh = store.vehicleById(booking.vehicleId);
+    final drv = store.driverById(booking.driverId);
+
+    late final Color badgeBg;
+    late final Color badgeFg;
+    late final String statusText;
+    if (st == 'pending_corp') {
+      badgeBg = const Color(0xFFFEF3C7);
+      badgeFg = const Color(0xFFB45309);
+      statusText = bi(
+        lang,
+        '🟡 Chờ Quản lý DN duyệt',
+        '🟡 企業管理者承認待ち',
+        '🟡 Awaiting Corp Approval',
+      );
+    } else if (st == 'draft') {
+      badgeBg = const Color(0xFFEDE9FE);
+      badgeFg = const Color(0xFF6D28D9);
+      statusText = bi(
+        lang,
+        '🟣 Đang chờ Điều phối xếp xe',
+        '🟣 配車手配待ち',
+        '🟣 Awaiting Dispatch Assignment',
+      );
+    } else if (st == 'need_sub') {
+      badgeBg = const Color(0xFFFFEDD5);
+      badgeFg = const Color(0xFFC2410C);
+      statusText = bi(
+        lang,
+        '🟠 Đang đổi xe thay thế (BU)',
+        '🟠 代替車（BU）手配中',
+        '🟠 Arranging BU Substitute',
+      );
+    } else if (st == 'rejected' || st == 'cancelled') {
+      badgeBg = const Color(0xFFFEE2E2);
+      badgeFg = const Color(0xFFB91C1C);
+      statusText = st == 'rejected'
+          ? bi(lang, '🔴 Từ chối phê duyệt', '🔴 却下', '🔴 Rejected')
+          : bi(lang, '🔴 Đã hủy', '🔴 キャンセル', '🔴 Cancelled');
+    } else if (st == 'sub_assigned') {
+      badgeBg = const Color(0xFFDCFCE7);
+      badgeFg = const Color(0xFF15803D);
+      statusText = bi(
+        lang,
+        '🟢 Đã xếp xe thay thế (BU)',
+        '🟢 代替車（BU）確定',
+        '🟢 BU Vehicle Assigned',
+      );
+    } else {
+      badgeBg = const Color(0xFFDCFCE7);
+      badgeFg = const Color(0xFF15803D);
+      statusText = bi(
+        lang,
+        '🟢 Đã phân công xe',
+        '🟢 配車確定',
+        '🟢 Vehicle Assigned',
+      );
+    }
+
+    final isDispatched = st == 'confirmed' || st == 'sub_assigned';
+    final bno = booking.bookingNo.isNotEmpty ? booking.bookingNo : booking.id;
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NoriTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '#$bno · ${booking.date} (${booking.start}–${booking.end})',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: NoriTheme.text,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  statusText,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: badgeFg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '📍 ${booking.routeFor(lang)}',
+            style: const TextStyle(
+              fontSize: 12,
+              color: NoriTheme.textBody,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          if (isDispatched) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '🚘 ${veh?.plate ?? '—'} · ${drv?.name ?? '—'}',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: NoriTheme.primary,
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => store.focusDispatchedBookingOnHome(booking.id),
+                  borderRadius: BorderRadius.circular(7),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: NoriTheme.primary,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      bi(
+                        lang,
+                        '📍 Xem GPS',
+                        '📍 GPS確認',
+                        '📍 Track GPS',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
