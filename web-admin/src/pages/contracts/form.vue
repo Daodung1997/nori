@@ -200,12 +200,19 @@
 
         <div v-if="!isSpot" class="field full">
           <label>{{ bi('Tài xế – Xe mặc định', '担当運転手・車両', 'Default Driver & Vehicle') }}</label>
-          <select v-model="form.pairDriver" class="input" data-testid="sel_pair_driver">
+          <select
+            v-model="form.pairDriver"
+            class="input"
+            :class="{ invalid: Boolean(err('pairDriver')) }"
+            data-testid="sel_pair_driver"
+            @change="touch('pairDriver')"
+          >
             <option value="">— {{ bi('Chưa gán tài xế', '運転手未設定', 'No Driver Assigned') }} —</option>
             <option v-for="d in driverList" :key="d.id" :value="d.id">
-              👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}] — 🚘 {{ d.plate || bi('Xe dự phòng', '予備車', 'Spare') }}
+              👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}] — 🚘 {{ d.plate || bi('Xe dự phòng', '予備車', 'Spare') }}{{ driverFixedConflictLabel(d.id) }}
             </option>
           </select>
+          <div v-if="err('pairDriver')" class="field-error">{{ err('pairDriver') }}</div>
         </div>
 
         <div v-if="!isShared" class="field full">
@@ -310,6 +317,18 @@ interface DriverOptionDto {
   defaultVeh: string
   plate: string
   vehicleModel: string
+}
+
+interface FixedContractSlotDto {
+  id: string
+  name: string
+  start_date: string
+  end_date: string
+  weekdays: string[]
+  fixed_start_time: string
+  fixed_end_time: string
+  paired_driver_id: string
+  eff_vehicle_id: string
 }
 
 interface UserOptionDto {
@@ -466,11 +485,13 @@ async function initForm(): Promise<void> {
       profiles: ProfileOptionDto[]
       drivers: DriverOptionDto[]
       users: UserOptionDto[]
+      fixed_contracts?: FixedContractSlotDto[]
     }>('/contracts/form-options')
     if (status === 200 && envelope.ok && envelope.data) {
       profileList.value = envelope.data.profiles
       driverList.value = envelope.data.drivers
       userList.value = envelope.data.users
+      fixedContractList.value = envelope.data.fixed_contracts || []
     }
 
     const srcId = editId.value || cloneId.value
@@ -503,8 +524,9 @@ async function initForm(): Promise<void> {
       : null
     form.cusType = presetProf ? presetProf.type : 'corp'
     form.profileCode = presetProf ? presetProf.code : (matchingProfiles.value[0]?.code || 'SAKURA-VN')
-    form.pairDriver = driverList.value[0]?.id || ''
     onProfileChange()
+    const freeDrv = driverList.value.find(d => !findFixedPairConflict(d.id))
+    form.pairDriver = freeDrv ? freeDrv.id : ''
   } catch {
     // handled by apiRequest
   } finally {
@@ -516,12 +538,47 @@ onMounted(() => {
   void initForm()
 })
 
-type ContractField = 'name' | 'contractStart' | 'contractEnd' | 'weekdays' | 'fixedStart' | 'fixedEnd' | 'approverId' | 'assignedUserIds' | 'limitKm' | 'overRate'
+const fixedContractList = ref<FixedContractSlotDto[]>([])
+
+function findFixedPairConflict(driverId: string): FixedContractSlotDto | null {
+  if (!driverId || form.model !== 'fixed') return null
+  const drv = driverList.value.find(d => d.id === driverId)
+  const vehId = drv?.defaultVeh || ''
+  const sd = form.contractStart || TODAY
+  const ed = form.contractEnd || sd
+  const fst = form.fixedStart || '07:30'
+  const fet = form.fixedEnd || '17:30'
+  if (ed < sd || fet <= fst) return null
+
+  for (const ct of fixedContractList.value) {
+    if (editId.value && ct.id === editId.value) continue
+    const sameDrv = ct.paired_driver_id === driverId
+    const sameVeh = Boolean(vehId && ct.eff_vehicle_id && ct.eff_vehicle_id === vehId)
+    if (!sameDrv && !sameVeh) continue
+    if (ct.end_date < sd || ct.start_date > ed) continue
+    if (!(fst < ct.fixed_end_time && fet > ct.fixed_start_time)) continue
+    const sharedDay = !form.weekdays.length
+      || !ct.weekdays.length
+      || form.weekdays.some(w => ct.weekdays.includes(w))
+    if (!sharedDay) continue
+    return ct
+  }
+  return null
+}
+
+function driverFixedConflictLabel(driverId: string): string {
+  const hit = findFixedPairConflict(driverId)
+  if (!hit) return ''
+  return ` [⛔ ${bi(`Đang gắn HĐ cố định ${hit.id}`, `固定契約 ${hit.id} 割当済`, `Bound to Fixed ${hit.id}`)}]`
+}
+
+type ContractField = 'name' | 'contractStart' | 'contractEnd' | 'weekdays' | 'fixedStart' | 'fixedEnd' | 'approverId' | 'pairDriver' | 'assignedUserIds' | 'limitKm' | 'overRate'
 
 const { touch, err, validateAll } = useFormValidation<ContractField>(() => {
   const nonSpot = form.model !== 'spot'
   const lim = Number(form.limitKm)
   const rate = Number(form.overRate)
+  const pairHit = findFixedPairConflict(form.pairDriver)
   return {
     name: !form.name.trim()
       ? msgText('MSG-COM-E02', ['Tên gói hợp đồng', '契約プラン名', 'Contract Package Name'])
@@ -551,6 +608,13 @@ const { touch, err, validateAll } = useFormValidation<ContractField>(() => {
       : '',
     approverId: form.model === 'shared' && !form.approverId
       ? msgText('MSG-COM-E02', ['Người phê duyệt xe dùng chung', '共用車承認者', 'Shared-Car Approver'])
+      : '',
+    pairDriver: pairHit
+      ? bi(
+          `Tài xế / Xe này đã gắn cố định cho hợp đồng ${pairHit.id} (${pairHit.name}) khung giờ ${pairHit.fixed_start_time}–${pairHit.fixed_end_time}.`,
+          `この運転手・車両は固定契約 ${pairHit.id}（${pairHit.fixed_start_time}–${pairHit.fixed_end_time}）に既に割り当てられています。`,
+          `This driver/vehicle is already bound to fixed contract ${pairHit.id} (${pairHit.fixed_start_time}–${pairHit.fixed_end_time}).`
+        )
       : '',
     assignedUserIds: form.model === 'fixed' && !form.assignedUserIds.length
       ? msgText('MSG-COM-E02', ['Người sử dụng xe cố định', '固定車利用者', 'Assigned User(s)'])
@@ -607,7 +671,8 @@ async function saveContract(): Promise<void> {
       }
     })
     if (status !== 200 || !envelope.ok) {
-      toast(envelope.code || 'MSG-COM-E01', 'Error')
+      touch('pairDriver')
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
       return
     }
 

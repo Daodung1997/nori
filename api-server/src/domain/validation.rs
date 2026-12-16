@@ -287,22 +287,248 @@ pub async fn next_booking_no(
     Ok(format!("{}-{}-{:04}", prefix, yymm, seq))
 }
 
-/// BR-BOOK-01 & Q-02 Comprehensive Conflict Checker:
-/// Verifies vehicle maintenance, driver leave (ALL/AM/PM), and overlapping confirmed bookings
-/// (accounting for dynamic `turnaround_buffer_minutes` and excluding Monthly-Off dates).
-pub async fn check_dispatch_conflicts(
+#[derive(Debug, Clone, Default)]
+pub struct BookingConflictParams<'a> {
+    pub vehicle_id: Option<&'a str>,
+    pub driver_id: Option<&'a str>,
+    pub customer_profile_id: Option<&'a str>,
+    pub requester_account_id: Option<&'a str>,
+    pub passenger_name: Option<&'a str>,
+    pub is_walk_in: bool,
+    pub guest_phone: Option<&'a str>,
+    pub contract_id: Option<&'a str>,
+    pub rental_type: Option<&'a str>,
+    pub start_date: &'a str,
+    pub end_date: &'a str,
+    pub start_time: &'a str,
+    pub end_time: &'a str,
+    pub exclude_booking_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PassengerConflictInfo {
+    pub booking_no: String,
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub passenger_name: String,
+    pub status: String,
+}
+
+pub fn normalize_passenger_key(raw: &str) -> Option<String> {
+    let collapsed = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if collapsed.is_empty()
+        || matches!(
+            collapsed.as_str(),
+            "khách đặt xe" | "khách vãng lai" | "guest" | "walk-in guest"
+        )
+    {
+        None
+    } else {
+        Some(collapsed)
+    }
+}
+
+pub fn digits_only_phone(raw: &str) -> Option<String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 9 {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+async fn is_fixed_trip_monthly_off(
     pool: &PgPool,
+    rental_type: &str,
+    is_substitute_bu: i64,
     vehicle_id: Option<&str>,
     driver_id: Option<&str>,
+    day_str: &str,
+) -> Result<bool, ApiError> {
+    if !rental_type.eq_ignore_ascii_case("FIXED") || is_substitute_bu != 0 {
+        return Ok(false);
+    }
+    let vid = vehicle_id.map(str::trim).filter(|s| !s.is_empty());
+    let did = driver_id.map(str::trim).filter(|s| !s.is_empty());
+    if vid.is_none() && did.is_none() {
+        return Ok(false);
+    }
+    let hit: Option<String> = crate::db::query_scalar(
+        "SELECT id FROM monthly_off_schedules
+         WHERE off_date = ?
+           AND ((? IS NOT NULL AND vehicle_id = ?) OR (? IS NOT NULL AND driver_id = ?))
+         LIMIT 1",
+    )
+    .bind(day_str)
+    .bind(vid)
+    .bind(vid)
+    .bind(did)
+    .bind(did)
+    .fetch_optional(pool)
+    .await?;
+    Ok(hit.is_some())
+}
+
+pub async fn detect_passenger_conflict(
+    pool: &PgPool,
+    customer_profile_id: Option<&str>,
+    requester_account_id: Option<&str>,
+    passenger_name: Option<&str>,
+    is_walk_in: bool,
+    guest_phone: Option<&str>,
     start_date: &str,
     end_date: &str,
     start_time: &str,
     end_time: &str,
     exclude_booking_id: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Result<Option<PassengerConflictInfo>, ApiError> {
     let (sd, ed) = validate_date_range(start_date, end_date)?;
     let req_start_min = parse_hhmm(start_time)?;
     let req_end_min = parse_hhmm(end_time)?;
+    if req_end_min <= req_start_min {
+        return Ok(None);
+    }
+
+    let req_acc = requester_account_id.map(str::trim).filter(|s| !s.is_empty());
+    let cprof = customer_profile_id.map(str::trim).filter(|s| !s.is_empty());
+    let pname_key = passenger_name.and_then(normalize_passenger_key);
+    let gphone_key = guest_phone.and_then(digits_only_phone);
+    let excl = exclude_booking_id.map(str::trim).unwrap_or("");
+
+    if req_acc.is_none() && cprof.is_none() && pname_key.is_none() && gphone_key.is_none() {
+        return Ok(None);
+    }
+
+    let cprof_type: Option<String> = if let Some(pid) = cprof {
+        crate::db::query_scalar("SELECT profile_type FROM customer_profiles WHERE id = ?")
+            .bind(pid)
+            .fetch_optional(pool)
+            .await?
+    } else {
+        None
+    };
+
+    let candidates = crate::db::query(
+        "SELECT b.id, b.booking_no, b.customer_profile_id, b.requester_account_id,
+                b.passenger_name, b.is_walk_in, b.guest_phone, b.rental_type,
+                b.is_substitute_bu, b.vehicle_id, b.driver_id,
+                b.start_date, b.end_date, b.start_time, b.end_time, b.status,
+                cp.profile_type AS cand_profile_type
+         FROM bookings b
+         LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+         WHERE b.id != ?
+           AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'DRAFT', 'PENDING_CORP')
+           AND NOT (b.end_date < ? OR b.start_date > ?)",
+    )
+    .bind(excl)
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(pool)
+    .await?;
+
+    for day in dates_between(sd, ed) {
+        let day_str = day.format("%Y-%m-%d").to_string();
+        for cand in &candidates {
+            let c_sd: String = cand.get("start_date");
+            let c_ed: String = cand.get("end_date");
+            if day_str < c_sd || day_str > c_ed {
+                continue;
+            }
+
+            let c_rtype: String = cand.get("rental_type");
+            let c_is_bu: i64 = cand.get("is_substitute_bu");
+            let c_vid: Option<String> = cand.get("vehicle_id");
+            let c_did: Option<String> = cand.get("driver_id");
+            if is_fixed_trip_monthly_off(
+                pool,
+                &c_rtype,
+                c_is_bu,
+                c_vid.as_deref(),
+                c_did.as_deref(),
+                &day_str,
+            )
+            .await?
+            {
+                continue;
+            }
+
+            let c_st: String = cand.get("start_time");
+            let c_et: String = cand.get("end_time");
+            let c_start_min = parse_hhmm(&c_st).unwrap_or(0);
+            let c_end_min = parse_hhmm(&c_et).unwrap_or(24 * 60);
+            if !(req_start_min < c_end_min && req_end_min > c_start_min) {
+                continue;
+            }
+
+            let c_req_acc = cand
+                .get::<Option<String>, _>("requester_account_id")
+                .and_then(|s| {
+                    let t = s.trim().to_string();
+                    if t.is_empty() { None } else { Some(t) }
+                });
+            let c_cprof = cand
+                .get::<Option<String>, _>("customer_profile_id")
+                .and_then(|s| {
+                    let t = s.trim().to_string();
+                    if t.is_empty() { None } else { Some(t) }
+                });
+            let c_pname_raw: String = cand.get("passenger_name");
+            let c_pname_key = normalize_passenger_key(&c_pname_raw);
+            let c_gphone_raw: String = cand.get("guest_phone");
+            let c_gphone_key = digits_only_phone(&c_gphone_raw);
+            let c_walk_in: i64 = cand.get("is_walk_in");
+            let c_prof_type: Option<String> = cand.get("cand_profile_type");
+
+            let same_account = match (req_acc, c_req_acc.as_deref()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            let same_individual_profile = cprof_type.as_deref() == Some("INDIVIDUAL")
+                && cprof.is_some()
+                && cprof == c_cprof.as_deref();
+            let same_named_corp_passenger = cprof.is_some()
+                && cprof == c_cprof.as_deref()
+                && pname_key.is_some()
+                && pname_key == c_pname_key;
+            let same_walkin = is_walk_in
+                && ((gphone_key.is_some()
+                    && gphone_key == c_gphone_key
+                    && (c_walk_in != 0 || c_prof_type.as_deref() == Some("INDIVIDUAL")))
+                    || (c_walk_in != 0 && pname_key.is_some() && pname_key == c_pname_key));
+
+            if same_account || same_individual_profile || same_named_corp_passenger || same_walkin {
+                return Ok(Some(PassengerConflictInfo {
+                    booking_no: cand.get("booking_no"),
+                    date: day_str,
+                    start_time: c_st,
+                    end_time: c_et,
+                    passenger_name: c_pname_raw,
+                    status: cand.get("status"),
+                }));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Multi-dimensional booking & dispatch conflict validator across:
+/// 1) Vehicle maintenance + active trips (`CONFIRMED`, `SUB_ASSIGNED`, `NEED_SUB`)
+/// 2) Driver license rank + leave (`ALL`/`AM`/`PM`) + active trips
+/// 3) Shared contract (`SHARED`) paired vehicle/driver & concurrent shared slot conflicts
+/// 4) Customer / Passenger person overlap across active & pending trips (`CONFIRMED`..`PENDING_CORP`)
+pub async fn check_booking_conflicts(
+    pool: &PgPool,
+    params: &BookingConflictParams<'_>,
+) -> Result<(), ApiError> {
+    let (sd, ed) = validate_date_range(params.start_date, params.end_date)?;
+    let req_start_min = parse_hhmm(params.start_time)?;
+    let req_end_min = parse_hhmm(params.end_time)?;
     if req_end_min <= req_start_min {
         return Err(ApiError::bad_request_detail(
             "MSG-WEB-E05",
@@ -319,18 +545,20 @@ pub async fn check_dispatch_conflicts(
     .and_then(|v| v.parse::<i32>().ok())
     .unwrap_or(0);
 
-    let excl = exclude_booking_id.unwrap_or("");
+    let vid = params.vehicle_id.map(str::trim).filter(|s| !s.is_empty());
+    let did = params.driver_id.map(str::trim).filter(|s| !s.is_empty());
+    let excl = params.exclude_booking_id.map(str::trim).unwrap_or("");
 
     // 1. Check license compatibility if both vehicle and driver are specified
-    if let (Some(vid), Some(did)) = (vehicle_id, driver_id) {
+    if let (Some(v), Some(d)) = (vid, did) {
         let veh_min: Option<String> =
             crate::db::query_scalar("SELECT min_license FROM vehicles WHERE id = ?")
-                .bind(vid)
+                .bind(v)
                 .fetch_optional(pool)
                 .await?;
         let drv_cls: Option<String> =
             crate::db::query_scalar("SELECT license_class FROM driver_profiles WHERE id = ?")
-                .bind(did)
+                .bind(d)
                 .fetch_optional(pool)
                 .await?;
         if let (Some(vmin), Some(dcls)) = (veh_min, drv_cls) {
@@ -339,33 +567,45 @@ pub async fn check_dispatch_conflicts(
     }
 
     // 2. Check Vehicle Maintenance periods
-    if let Some(vid) = vehicle_id {
-        let maint_hit: Option<String> = crate::db::query_scalar(
-            "SELECT maint_type FROM vehicle_maintenance_periods
-             WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?) LIMIT 1",
+    if let Some(v) = vid {
+        let maint_hit = crate::db::query(
+            "SELECT m.maint_type, m.from_date, m.to_date, COALESCE(v.plate_no, m.vehicle_id) AS plate_no
+             FROM vehicle_maintenance_periods m
+             LEFT JOIN vehicles v ON v.id = m.vehicle_id
+             WHERE m.vehicle_id = ? AND NOT (m.to_date < ? OR m.from_date > ?) LIMIT 1",
         )
-        .bind(vid)
-        .bind(start_date)
-        .bind(end_date)
+        .bind(v)
+        .bind(params.start_date)
+        .bind(params.end_date)
         .fetch_optional(pool)
         .await?;
-        if let Some(mtype) = maint_hit {
+        if let Some(mrow) = maint_hit {
+            let mtype: String = mrow.get("maint_type");
+            let plate: String = mrow.get("plate_no");
+            let fd: String = mrow.get("from_date");
+            let td: String = mrow.get("to_date");
             return Err(ApiError::conflict(
                 "MSG-WEB-E01",
-                format!("Vehicle {} locked for maintenance ({})", vid, mtype),
+                format!(
+                    "Xe {} đang khóa bảo dưỡng ({}: {} → {})",
+                    plate, mtype, fd, td
+                ),
             ));
         }
     }
 
     // 3. Check Driver Leave periods (ALL: 00:00-23:59, AM: 00:00-12:00, PM: 12:00-23:59)
-    if let Some(did) = driver_id {
+    if let Some(d) = did {
         let leaves = crate::db::query(
-            "SELECT session, leave_type FROM driver_leave_periods
-             WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
+            "SELECT l.session, l.from_date, l.to_date, COALESCE(a.full_name, l.driver_id) AS drv_name
+             FROM driver_leave_periods l
+             LEFT JOIN driver_profiles dp ON dp.id = l.driver_id
+             LEFT JOIN accounts a ON a.id = dp.account_id
+             WHERE l.driver_id = ? AND NOT (l.to_date < ? OR l.from_date > ?)",
         )
-        .bind(did)
-        .bind(start_date)
-        .bind(end_date)
+        .bind(d)
+        .bind(params.start_date)
+        .bind(params.end_date)
         .fetch_all(pool)
         .await?;
 
@@ -377,81 +617,413 @@ pub async fn check_dispatch_conflicts(
                 _ => (0, 24 * 60),
             };
             if req_start_min < lv_end && req_end_min > lv_start {
+                let dname: String = row.get("drv_name");
+                let fd: String = row.get("from_date");
+                let td: String = row.get("to_date");
                 return Err(ApiError::conflict(
                     "MSG-WEB-E01",
-                    format!("Driver {} is on leave ({})", did, session),
+                    format!(
+                        "Tài xế {} đang nghỉ phép ca {} ({} → {})",
+                        dname, session, fd, td
+                    ),
                 ));
             }
         }
     }
 
-    // 4. Check overlapping active bookings day by day (excluding Monthly-Off dates & Drafts)
-    if vehicle_id.is_none() && driver_id.is_none() {
+    // 4. Check Vehicle & Driver overlapping active bookings day by day
+    //    (Monthly-Off only suspends FIXED non-BU trips; pool/spot/shared trips on that car are still enforced!)
+    if vid.is_some() || did.is_some() {
+        let candidates = crate::db::query(
+            "SELECT id, booking_no, vehicle_id, driver_id, rental_type, is_substitute_bu,
+                    start_date, end_date, start_time, end_time, passenger_name
+             FROM bookings
+             WHERE id != ?
+               AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB')
+               AND NOT (end_date < ? OR start_date > ?)
+               AND (
+                 (? IS NOT NULL AND vehicle_id = ?)
+                 OR (? IS NOT NULL AND driver_id = ?)
+               )",
+        )
+        .bind(excl)
+        .bind(params.start_date)
+        .bind(params.end_date)
+        .bind(vid)
+        .bind(vid)
+        .bind(did)
+        .bind(did)
+        .fetch_all(pool)
+        .await?;
+
+        let req_rtype = params.rental_type.unwrap_or("SPOT");
+        for day in dates_between(sd, ed) {
+            let day_str = day.format("%Y-%m-%d").to_string();
+            if is_fixed_trip_monthly_off(pool, req_rtype, 0, vid, did, &day_str).await? {
+                continue;
+            }
+            for cand in &candidates {
+                let c_start_date: String = cand.get("start_date");
+                let c_end_date: String = cand.get("end_date");
+                if day_str < c_start_date || day_str > c_end_date {
+                    continue;
+                }
+
+                let c_vid: Option<String> = cand.get("vehicle_id");
+                let c_did: Option<String> = cand.get("driver_id");
+                let c_rtype: String = cand.get("rental_type");
+                let c_is_bu: i64 = cand.get("is_substitute_bu");
+                if is_fixed_trip_monthly_off(
+                    pool,
+                    &c_rtype,
+                    c_is_bu,
+                    c_vid.as_deref(),
+                    c_did.as_deref(),
+                    &day_str,
+                )
+                .await?
+                {
+                    continue;
+                }
+
+                let c_st: String = cand.get("start_time");
+                let c_et: String = cand.get("end_time");
+                let c_start_min = parse_hhmm(&c_st).unwrap_or(0);
+                let c_end_min = parse_hhmm(&c_et).unwrap_or(24 * 60);
+
+                if req_start_min < (c_end_min + buffer_min)
+                    && (req_end_min + buffer_min) > c_start_min
+                {
+                    let bno: String = cand.get("booking_no");
+                    let same_drv = did.is_some() && did == c_did.as_deref();
+                    let target_lbl = if same_drv { "Tài xế" } else { "Xe" };
+                    return Err(ApiError::conflict(
+                        "MSG-WEB-E01",
+                        format!(
+                            "{} đã có chuyến #{} ({}–{}) ngày {}",
+                            target_lbl, bno, c_st, c_et, day_str
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 5. Shared Contract (`SHARED`) concurrent slot & paired car check (even before Admin assigns vehicle_id)
+    if let Some(cid) = params.contract_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let ct_opt = crate::db::query(
+            "SELECT ct.rental_model, ct.paired_driver_id,
+                    COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id
+             FROM contracts ct
+             LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+             WHERE ct.id = ?",
+        )
+        .bind(cid)
+        .fetch_optional(pool)
+        .await?;
+
+        if let Some(ct_row) = ct_opt {
+            let rmodel: String = ct_row.get("rental_model");
+            if rmodel.eq_ignore_ascii_case("SHARED") {
+                let p_vid = ct_row
+                    .get::<Option<String>, _>("eff_vehicle_id")
+                    .filter(|s| !s.trim().is_empty());
+                let p_did = ct_row
+                    .get::<Option<String>, _>("paired_driver_id")
+                    .filter(|s| !s.trim().is_empty());
+
+                // If caller hasn't manually overridden vehicle/driver yet, verify the shared contract's paired car/driver
+                if vid.is_none() {
+                    if let Some(ref pv) = p_vid {
+                        let maint_hit: Option<String> = crate::db::query_scalar(
+                            "SELECT maint_type FROM vehicle_maintenance_periods
+                             WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?) LIMIT 1",
+                        )
+                        .bind(pv)
+                        .bind(params.start_date)
+                        .bind(params.end_date)
+                        .fetch_optional(pool)
+                        .await?;
+                        if let Some(mtype) = maint_hit {
+                            return Err(ApiError::conflict(
+                                "MSG-WEB-E01",
+                                format!("Xe hợp đồng dùng chung {} đang khóa bảo dưỡng ({})", pv, mtype),
+                            ));
+                        }
+                    }
+                }
+                if did.is_none() {
+                    if let Some(ref pd) = p_did {
+                        let leaves = crate::db::query(
+                            "SELECT session FROM driver_leave_periods
+                             WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
+                        )
+                        .bind(pd)
+                        .bind(params.start_date)
+                        .bind(params.end_date)
+                        .fetch_all(pool)
+                        .await?;
+                        for row in leaves {
+                            let session: String = row.get("session");
+                            let (lv_s, lv_e) = match session.as_str() {
+                                "AM" => (0, 12 * 60),
+                                "PM" => (12 * 60, 24 * 60),
+                                _ => (0, 24 * 60),
+                            };
+                            if req_start_min < lv_e && req_end_min > lv_s {
+                                return Err(ApiError::conflict(
+                                    "MSG-WEB-E01",
+                                    format!("Tài xế hợp đồng dùng chung {} đang nghỉ phép ({})", pd, session),
+                                ));
+                            }
+                        }
+                    }
+                }
+
+                let shared_cands = crate::db::query(
+                    "SELECT booking_no, start_date, end_date, start_time, end_time, status
+                     FROM bookings
+                     WHERE id != ?
+                       AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP', 'DRAFT')
+                       AND NOT (end_date < ? OR start_date > ?)
+                       AND (
+                         contract_id = ?
+                         OR (? IS NOT NULL AND vehicle_id = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB'))
+                         OR (? IS NOT NULL AND driver_id = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB'))
+                       )",
+                )
+                .bind(excl)
+                .bind(params.start_date)
+                .bind(params.end_date)
+                .bind(cid)
+                .bind(if vid.is_none() { p_vid.as_deref() } else { None })
+                .bind(if vid.is_none() { p_vid.as_deref() } else { None })
+                .bind(if did.is_none() { p_did.as_deref() } else { None })
+                .bind(if did.is_none() { p_did.as_deref() } else { None })
+                .fetch_all(pool)
+                .await?;
+
+                for day in dates_between(sd, ed) {
+                    let day_str = day.format("%Y-%m-%d").to_string();
+                    for sc in &shared_cands {
+                        let c_sd: String = sc.get("start_date");
+                        let c_ed: String = sc.get("end_date");
+                        if day_str < c_sd || day_str > c_ed {
+                            continue;
+                        }
+                        let c_st: String = sc.get("start_time");
+                        let c_et: String = sc.get("end_time");
+                        let c_smin = parse_hhmm(&c_st).unwrap_or(0);
+                        let c_emin = parse_hhmm(&c_et).unwrap_or(24 * 60);
+                        if req_start_min < (c_emin + buffer_min)
+                            && (req_end_min + buffer_min) > c_smin
+                        {
+                            let bno: String = sc.get("booking_no");
+                            return Err(ApiError::conflict(
+                                "MSG-WEB-E01",
+                                format!(
+                                    "Xe chung hợp đồng {} đã có lịch #{} ({}–{}) ngày {}",
+                                    cid, bno, c_st, c_et, day_str
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Customer / Passenger person overlap check
+    if let Some(pconf) = detect_passenger_conflict(
+        pool,
+        params.customer_profile_id,
+        params.requester_account_id,
+        params.passenger_name,
+        params.is_walk_in,
+        params.guest_phone,
+        params.start_date,
+        params.end_date,
+        params.start_time,
+        params.end_time,
+        params.exclude_booking_id,
+    )
+    .await?
+    {
+        return Err(ApiError::conflict(
+            "MSG-WEB-E01",
+            format!(
+                "Hành khách '{}' đã có chuyến #{} ({}–{}) ngày {}",
+                pconf.passenger_name,
+                pconf.booking_no,
+                pconf.start_time,
+                pconf.end_time,
+                pconf.date
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Prevent two FIXED contracts from pairing the same vehicle or driver on overlapping dates, weekdays, and hours.
+pub async fn check_fixed_contract_pair_conflicts(
+    pool: &PgPool,
+    paired_driver_id: Option<&str>,
+    paired_vehicle_id: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+    operating_weekdays_csv: &str,
+    fixed_start_time: &str,
+    fixed_end_time: &str,
+    exclude_contract_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let (sd, ed) = validate_date_range(start_date, end_date)?;
+    let fst_min = parse_hhmm(fixed_start_time)?;
+    let fet_min = parse_hhmm(fixed_end_time)?;
+    if fet_min <= fst_min {
+        return Err(ApiError::bad_request_detail(
+            "MSG-WEB-E05",
+            "fixed_end_time must be after fixed_start_time",
+        ));
+    }
+
+    let did = paired_driver_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut eff_vid = paired_vehicle_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if eff_vid.is_none() {
+        if let Some(d) = did {
+            eff_vid = crate::db::query_scalar(
+                "SELECT default_vehicle_id FROM driver_profiles WHERE id = ?",
+            )
+            .bind(d)
+            .fetch_optional(pool)
+            .await?
+            .flatten()
+            .filter(|s: &String| !s.trim().is_empty());
+        }
+    }
+    if did.is_none() && eff_vid.is_none() {
         return Ok(());
     }
 
-    let candidates = crate::db::query(
-        "SELECT id, booking_no, vehicle_id, driver_id, start_date, end_date, start_time, end_time
-         FROM bookings
-         WHERE id != ?
-           AND status IN ('CONFIRMED', 'SUB_ASSIGNED')
-           AND NOT (end_date < ? OR start_date > ?)
-           AND (
-             (? IS NOT NULL AND vehicle_id = ?)
-             OR (? IS NOT NULL AND driver_id = ?)
-           )",
+    let req_days: Vec<String> = operating_weekdays_csv
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let excl = exclude_contract_id.map(str::trim).unwrap_or("");
+
+    let existing_fixed = crate::db::query(
+        "SELECT ct.id, ct.name, ct.start_date, ct.end_date, ct.operating_weekdays_csv,
+                ct.fixed_start_time, ct.fixed_end_time, ct.paired_driver_id,
+                COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id
+         FROM contracts ct
+         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+         WHERE ct.rental_model = 'FIXED'
+           AND ct.id != ?
+           AND NOT (ct.end_date < ? OR ct.start_date > ?)",
     )
     .bind(excl)
     .bind(start_date)
     .bind(end_date)
-    .bind(vehicle_id)
-    .bind(vehicle_id)
-    .bind(driver_id)
-    .bind(driver_id)
     .fetch_all(pool)
     .await?;
 
-    for day in dates_between(sd, ed) {
-        let day_str = day.format("%Y-%m-%d").to_string();
-        for cand in &candidates {
-            let c_start_date: String = cand.get("start_date");
-            let c_end_date: String = cand.get("end_date");
-            if day_str < c_start_date || day_str > c_end_date {
-                continue;
-            }
+    for row in existing_fixed {
+        let c_did = row
+            .get::<Option<String>, _>("paired_driver_id")
+            .filter(|s| !s.trim().is_empty());
+        let c_vid = row
+            .get::<Option<String>, _>("eff_vehicle_id")
+            .filter(|s| !s.trim().is_empty());
 
-            // Skip if candidate vehicle was reported Monthly-Off on this day (BR-POOL-01)
-            let c_vid: Option<String> = cand.get("vehicle_id");
-            if let Some(ref cv) = c_vid {
-                let is_off: Option<String> = crate::db::query_scalar(
-                    "SELECT id FROM monthly_off_schedules WHERE vehicle_id = ? AND off_date = ? LIMIT 1",
-                )
-                .bind(cv)
-                .bind(&day_str)
-                .fetch_optional(pool)
-                .await?;
-                if is_off.is_some() {
-                    continue;
-                }
-            }
+        let same_drv = did.is_some() && did == c_did.as_deref();
+        let same_veh = eff_vid.is_some() && eff_vid.as_deref() == c_vid.as_deref();
+        if !same_drv && !same_veh {
+            continue;
+        }
 
-            let c_st: String = cand.get("start_time");
-            let c_et: String = cand.get("end_time");
-            let c_start_min = parse_hhmm(&c_st).unwrap_or(0);
-            let c_end_min = parse_hhmm(&c_et).unwrap_or(24 * 60);
+        let c_fst: String = row.get("fixed_start_time");
+        let c_fet: String = row.get("fixed_end_time");
+        let c_fst_min = parse_hhmm(&c_fst).unwrap_or(0);
+        let c_fet_min = parse_hhmm(&c_fet).unwrap_or(24 * 60);
+        if !(fst_min < c_fet_min && fet_min > c_fst_min) {
+            continue;
+        }
 
-            if req_start_min < (c_end_min + buffer_min) && (req_end_min + buffer_min) > c_start_min
-            {
-                let bno: String = cand.get("booking_no");
-                return Err(ApiError::conflict(
-                    "MSG-WEB-E01",
-                    format!("Time conflict with booking {} on {}", bno, day_str),
-                ));
+        let c_days_csv: String = row.get("operating_weekdays_csv");
+        let c_days: Vec<String> = c_days_csv
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let shared_weekday = req_days.is_empty()
+            || c_days.is_empty()
+            || req_days.iter().any(|w| c_days.contains(w));
+        if !shared_weekday {
+            continue;
+        }
+
+        let c_sd = parse_date(&row.get::<String, _>("start_date")).unwrap_or(sd);
+        let c_ed = parse_date(&row.get::<String, _>("end_date")).unwrap_or(ed);
+        let ov_start = sd.max(c_sd);
+        let ov_end = ed.min(c_ed);
+        let mut has_actual_day = false;
+        let check_end = ov_end.min(ov_start + chrono::Duration::days(13));
+        for d in dates_between(ov_start, check_end) {
+            let wc = weekday_code(d);
+            let in_req = req_days.is_empty() || req_days.iter().any(|x| x == wc);
+            let in_cand = c_days.is_empty() || c_days.iter().any(|x| x == wc);
+            if in_req && in_cand {
+                has_actual_day = true;
+                break;
             }
+        }
+        if !has_actual_day && (ov_end - ov_start).num_days() >= 14 {
+            has_actual_day = true;
+        }
+        if has_actual_day {
+            let cid: String = row.get("id");
+            let cname: String = row.get("name");
+            return Err(ApiError::conflict(
+                "MSG-WEB-E01",
+                format!(
+                    "Xe/Tài xế đã gắn cố định cho hợp đồng {} ({}) khung giờ {}–{}",
+                    cid, cname, c_fst, c_fet
+                ),
+            ));
         }
     }
 
     Ok(())
+}
+
+/// BR-BOOK-01 & Q-02 Vehicle/Driver Conflict Checker wrapper (used by lookup/availability queries)
+pub async fn check_dispatch_conflicts(
+    pool: &PgPool,
+    vehicle_id: Option<&str>,
+    driver_id: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+    start_time: &str,
+    end_time: &str,
+    exclude_booking_id: Option<&str>,
+) -> Result<(), ApiError> {
+    check_booking_conflicts(
+        pool,
+        &BookingConflictParams {
+            vehicle_id,
+            driver_id,
+            start_date,
+            end_date,
+            start_time,
+            end_time,
+            exclude_booking_id,
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

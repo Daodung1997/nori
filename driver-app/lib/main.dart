@@ -28,7 +28,8 @@ class NoriDriverApp extends StatefulWidget {
   State<NoriDriverApp> createState() => _NoriDriverAppState();
 }
 
-class _NoriDriverAppState extends State<NoriDriverApp> {
+class _NoriDriverAppState extends State<NoriDriverApp>
+    with WidgetsBindingObserver {
   late final DriverStore _store;
   late final bool _ownsStore;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
@@ -39,6 +40,7 @@ class _NoriDriverAppState extends State<NoriDriverApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsStore = widget.store == null;
     _store = widget.store ?? DriverStore();
     _lastScreenId = _store.currentScreenId;
@@ -46,7 +48,15 @@ class _NoriDriverAppState extends State<NoriDriverApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _store.onAppResumed();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_onStoreChanged);
     if (_ownsStore) {
       _store.dispose();

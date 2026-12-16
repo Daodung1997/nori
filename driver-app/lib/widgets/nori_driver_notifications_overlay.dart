@@ -65,7 +65,10 @@ class NoriDriverNotifBell extends StatelessWidget {
       child: InkWell(
         key: const ValueKey('btn_drv_header_notifications'),
         borderRadius: BorderRadius.circular(14),
-        onTap: () => showDriverNotificationsSheet(context, store),
+        onTap: () {
+          store.syncNotificationsFromRemote();
+          showDriverNotificationsSheet(context, store);
+        },
         child: Container(
           height: 30,
           padding: const EdgeInsets.symmetric(horizontal: 8),

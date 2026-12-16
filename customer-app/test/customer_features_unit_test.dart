@@ -201,6 +201,35 @@ void main() {
       final createdId = store.bookings.first.id;
       store.updateSharedBookingStatus(createdId, 'confirmed');
       expect(store.pendingSharedBookingsCount, beforeShared);
+
+      // Individual R05 customer (Takahashi Mio, U-SP01) cannot submit two overlapping Spot requests even with empty vehicleId/driverId!
+      expect(store.loginWithCredentials('0988123456', 'Nori2026').ok, isTrue);
+      final r05First = store.submitSelfBooking(
+        date: '2026-12-22',
+        start: '09:00',
+        end: '12:00',
+        seats: 7,
+        vehicleId: '',
+        driverId: '',
+        route: 'Đào Tấn -> Sân bay Nội Bài',
+        deptNote: 'Chuyến cá nhân 1',
+        isSharedCarMode: false,
+      );
+      expect(r05First.ok, isTrue);
+
+      final r05Overlap = store.submitSelfBooking(
+        date: '2026-12-22',
+        start: '10:30',
+        end: '13:30',
+        seats: 7,
+        vehicleId: '',
+        driverId: '',
+        route: 'Trùng giờ khách cá nhân',
+        deptNote: 'Chuyến cá nhân 2 trùng giờ',
+        isSharedCarMode: false,
+      );
+      expect(r05Overlap.ok, isFalse);
+      expect(r05Overlap.msgId, 'MSG-CUS-E01');
       store.dispose();
     });
 
@@ -216,6 +245,25 @@ void main() {
       expect(afterMsgs.length, roomMsgsBefore + 1);
       expect(afterMsgs.last.ja, isNotEmpty);
       expect(afterMsgs.last.en, isNotEmpty);
+
+      // Custom free-form text & emoticons must NEVER be overwritten with canned suggestions
+      store.sendChatMessage(
+        roomId: 'ROOM-TRIP-101',
+        rawText: 'Dạ anh đang tới đoạn nào rồi ạ?',
+      );
+      final customVi = store.messagesForRoom('ROOM-TRIP-101').last;
+      expect(customVi.originalText, 'Dạ anh đang tới đoạn nào rồi ạ?');
+      expect(customVi.en, contains('Dạ anh đang tới đoạn nào rồi ạ?'));
+
+      store.sendChatMessage(
+        roomId: 'ROOM-TRIP-101',
+        rawText: ':))',
+      );
+      final emojiMsg = store.messagesForRoom('ROOM-TRIP-101').last;
+      expect(emojiMsg.originalText, ':))');
+      expect(emojiMsg.vi, ':))');
+      expect(emojiMsg.ja, ':))');
+      expect(emojiMsg.en, ':))');
 
       // Save settings with dynamic OTP
       store.apiClient.lastOtpPreview = '554433';

@@ -1148,7 +1148,7 @@
                 data-testid="inp_disp_passenger"
                 :placeholder="bi('VD: Mr. Morita (OMORI)', '例: Mr. Morita (OMORI)', 'e.g. Mr. Morita (OMORI)')"
                 maxlength="120"
-                @input="touch('passenger')"
+                @input="onModalSubjectChange('passenger')"
                 @blur="touch('passenger')"
               >
               <div v-if="err('passenger')" class="field-error">{{ err('passenger') }}</div>
@@ -1159,6 +1159,7 @@
               <select
                 v-model="form.userId"
                 class="input"
+                :class="{ invalid: Boolean(passengerConflictMsg && form.userId) }"
                 data-testid="sel_disp_user"
                 :disabled="form.lockedContract"
                 @change="onFormUserSelect"
@@ -1168,6 +1169,7 @@
                   👤 {{ u.name }} ({{ u.phone }}) · {{ tri(u, 'dept') }}
                 </option>
               </select>
+              <div v-if="passengerConflictMsg && form.userId" class="field-error">{{ passengerConflictMsg }}</div>
             </div>
 
             <div v-if="form.lockedContract" class="field full">
@@ -1190,7 +1192,7 @@
                   data-testid="inp_disp_guest_phone"
                   placeholder="090xxxxxxx"
                   maxlength="11"
-                  @input="touch('guestPhone')"
+                  @input="onModalSubjectChange('guestPhone')"
                   @blur="touch('guestPhone')"
                 >
                 <div v-if="err('guestPhone')" class="field-error">{{ err('guestPhone') }}</div>
@@ -1283,8 +1285,13 @@
                 @change="onFormDriverChange(); touch('driverId'); touch('vehicleId')"
               >
                 <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
-                <option v-for="d in formOptions.available_drivers" :key="d.id" :value="d.id">
-                  👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}]{{ d.langs.length ? ` (${d.langs.join('/')})` : '' }} — 🚘 {{ d.defaultPlate || bi('Xe dự phòng', '予備車', 'Spare') }} · {{ d.branch }}
+                <option
+                  v-for="d in formOptions.available_drivers"
+                  :key="d.id"
+                  :value="d.id"
+                  :disabled="d.hasConflict && form.driverId !== d.id"
+                >
+                  👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}]{{ d.langs.length ? ` (${d.langs.join('/')})` : '' }} — 🚘 {{ d.defaultPlate || bi('Xe dự phòng', '予備車', 'Spare') }} · {{ d.branch }}{{ d.hasConflict ? ` [⛔ ${bi('Trùng lịch / Nghỉ phép', '予定重複・休暇中', 'Busy / On Leave')}]` : '' }}
                 </option>
               </select>
               <div v-if="err('driverId')" class="field-error">{{ err('driverId') }}</div>
@@ -1301,7 +1308,7 @@
               >
                 <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
                 <option v-for="v in formOptions.available_vehicles" :key="v.id" :value="v.id">
-                  🚘 {{ v.plate }} · {{ v.model }} ({{ v.seats }}c · ≥{{ v.minLicense }}) · {{ v.branch }}{{ v.hasMonthlyOff ? ` [🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}]` : '' }}
+                  🚘 {{ v.plate }} · {{ v.model }} ({{ v.seats }}c · ≥{{ v.minLicense }}) · {{ v.branch }}{{ v.hasMonthlyOff ? ` [🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}]` : '' }}{{ v.hasConflict ? ` [⛔ ${bi('Trùng lịch / Bảo dưỡng', '予定重複・整備中', 'Busy / Maintenance')}]` : '' }}
                 </option>
               </select>
               <div v-if="err('vehicleId')" class="field-error">{{ err('vehicleId') }}</div>
@@ -1574,6 +1581,7 @@ interface FormDriverOption {
   defaultVeh: string
   defaultPlate: string
   hasConflict: boolean
+  conflictReason?: string
 }
 
 interface FormVehicleOption {
@@ -1585,6 +1593,16 @@ interface FormVehicleOption {
   branch: string
   hasMonthlyOff: boolean
   hasConflict: boolean
+  conflictReason?: string
+}
+
+interface PassengerConflictDto {
+  booking_no: string
+  date: string
+  start_time: string
+  end_time: string
+  passenger_name: string
+  status: string
 }
 
 interface BookingDetailDto {
@@ -2386,23 +2404,27 @@ async function toggleMonthlyOff(b: BookingRowDto): Promise<void> {
   savingDispatch.value = true
   try {
     markLocalSyncActivity()
-    if (b.is_monthly_off && b.monthly_off_id) {
-      await apiRequest(`/monthly-off/${encodeURIComponent(b.monthly_off_id)}`, { method: 'DELETE' })
-    } else {
-      await apiRequest('/monthly-off', {
-        method: 'POST',
-        body: {
-          contract_id: b.contract_id || undefined,
-          vehicle_id: b.vehicleId,
-          off_date: d,
-          note_vi: 'Admin ghi nhận khách báo nghỉ dùng xe'
-        }
-      })
-    }
+    const res = b.is_monthly_off && b.monthly_off_id
+      ? await apiRequest(`/monthly-off/${encodeURIComponent(b.monthly_off_id)}`, { method: 'DELETE' })
+      : await apiRequest('/monthly-off', {
+          method: 'POST',
+          body: {
+            contract_id: b.contract_id || undefined,
+            vehicle_id: b.vehicleId,
+            off_date: d,
+            note_vi: 'Admin ghi nhận khách báo nghỉ dùng xe'
+          }
+        })
     await loadActiveView()
-    toast('MSG-COM-S01', 'Success')
+    if (res.status === 200 && res.envelope.ok) {
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(res.envelope.detail || res.envelope.code || 'MSG-WEB-E01', 'Error')
+    }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDispatch.value = false
   }
 }
 
@@ -2456,7 +2478,8 @@ const formOptions = reactive({
   ind_profiles: [] as FormProfileOption[],
   corp_members: [] as FormMemberOption[],
   available_drivers: [] as FormDriverOption[],
-  available_vehicles: [] as FormVehicleOption[]
+  available_vehicles: [] as FormVehicleOption[],
+  passenger_conflict: null as PassengerConflictDto | null
 })
 
 const form = reactive({
@@ -2498,8 +2521,32 @@ const selectedCorpMembers = computed(() => {
   return formOptions.corp_members.filter(m => m.customerProfileId === p.id || m.companyCode === p.code)
 })
 
+const passengerConflictMsg = computed<string>(() => {
+  const pc = formOptions.passenger_conflict
+  if (!pc) return ''
+  return bi(
+    `Trùng lịch khách hàng: "${pc.passenger_name}" đã có chuyến #${pc.booking_no} (${pc.start_time}–${pc.end_time}) ngày ${pc.date}.`,
+    `乗客スケジュール重複：「${pc.passenger_name}」様は ${pc.date} ${pc.start_time}–${pc.end_time} に別便 #${pc.booking_no} があります。`,
+    `Passenger overlap: "${pc.passenger_name}" already has trip #${pc.booking_no} (${pc.start_time}–${pc.end_time}) on ${pc.date}.`
+  )
+})
+
 async function loadFormOptions(): Promise<void> {
   try {
+    const existing = editingBooking.value
+    const isWalkIn = !form.lockedContract && form.cusSelect === 'WALKIN'
+    const cusProfileId = isWalkIn
+      ? ''
+      : form.cusSelect.startsWith('PROF:')
+        ? form.cusSelect.slice(5)
+        : (existing?.customer_profile_id || '')
+    const profObj = selectedFormProfile.value
+    const resolvedUserId = isWalkIn
+      ? ''
+      : profObj && profObj.type === 'individual'
+        ? (profObj.primaryUserId || '')
+        : (form.userId || (form.lockedContract && existing ? (existing.requester_account_id || '') : ''))
+
     const qs = buildQuery({
       start_date: form.date || TODAY,
       end_date: form.endDate || form.date || TODAY,
@@ -2507,7 +2554,12 @@ async function loadFormOptions(): Promise<void> {
       end_time: form.end || '17:00',
       exclude_booking_id: editId.value || undefined,
       include_driver_id: form.driverId || undefined,
-      include_vehicle_id: form.vehicleId || undefined
+      include_vehicle_id: form.vehicleId || undefined,
+      customer_profile_id: cusProfileId || undefined,
+      requester_account_id: resolvedUserId || undefined,
+      passenger_name: form.passenger.trim() || undefined,
+      is_walk_in: isWalkIn ? 'true' : 'false',
+      guest_phone: isWalkIn ? (form.guestPhone.trim() || undefined) : undefined
     })
     const { status, envelope } = await apiRequest<{
       corp_profiles: FormProfileOption[]
@@ -2515,6 +2567,7 @@ async function loadFormOptions(): Promise<void> {
       corp_members: FormMemberOption[]
       available_drivers: FormDriverOption[]
       available_vehicles: FormVehicleOption[]
+      passenger_conflict?: PassengerConflictDto | null
     }>(`/dispatch/form-options${qs}`)
     if (status === 200 && envelope.ok && envelope.data) {
       formOptions.corp_profiles = envelope.data.corp_profiles
@@ -2522,6 +2575,13 @@ async function loadFormOptions(): Promise<void> {
       formOptions.corp_members = envelope.data.corp_members
       formOptions.available_drivers = envelope.data.available_drivers
       formOptions.available_vehicles = envelope.data.available_vehicles
+      formOptions.passenger_conflict = envelope.data.passenger_conflict || null
+      if (formOptions.passenger_conflict) {
+        touch('passenger')
+        if (isWalkIn) touch('guestPhone')
+      }
+      if (form.driverId) touch('driverId')
+      if (form.vehicleId) touch('vehicleId')
     }
   } catch {
     // handled by apiRequest
@@ -2545,21 +2605,28 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispField
   const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
   const maps = form.mapsUrl.trim()
 
+  let drvConflictErr = ''
+  if (!isDraft && dObj?.hasConflict) {
+    drvConflictErr = dObj.conflictReason || msgText('MSG-WEB-E01')
+  }
+
   let vehConflictErr = ''
   if (dObj && vObj && !canDrive(dObj.license, vObj.minLicense)) {
     vehConflictErr = `${msgText('MSG-WEB-E02')} (${dObj.name}: ${dObj.license} < ${vObj.plate}: ≥${vObj.minLicense})`
-  } else if (!isDraft && (vObj?.hasConflict || dObj?.hasConflict)) {
-    vehConflictErr = msgText('MSG-WEB-E01')
+  } else if (!isDraft && vObj?.hasConflict) {
+    vehConflictErr = vObj.conflictReason || msgText('MSG-WEB-E01')
   }
 
   return {
     passenger: !isDraft && !form.passenger.trim()
       ? msgText('MSG-COM-E02', ['Tên hành khách', '乗客名', 'Passenger Name'])
-      : '',
+      : passengerConflictMsg.value,
     guestPhone: isWalkIn
       ? (!isDraft && !gPhone
           ? msgText('MSG-COM-E02', ['Số điện thoại khách', '顧客電話番号', 'Guest Phone Number'])
-          : (gPhone && !/^[0-9]{9,11}$/.test(cleanGPhone) ? msgText('MSG-COM-E04') : ''))
+          : (gPhone && !/^[0-9]{9,11}$/.test(cleanGPhone)
+              ? msgText('MSG-COM-E04')
+              : passengerConflictMsg.value))
       : '',
     guestEmail: isWalkIn && gEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gEmail)
       ? msgText('MSG-COM-E03')
@@ -2573,12 +2640,12 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispField
     start: !isDraft && !form.start
       ? msgText('MSG-COM-E02', ['Giờ đón', '開始時刻', 'Pickup Time'])
       : '',
-    end: !isDraft && (!form.end || (form.start && form.end <= form.start))
+    end: (!form.end || (form.start && form.end <= form.start))
       ? bi('Giờ kết thúc phải lớn hơn giờ đón.', '終了時刻は開始時刻より後にしてください。', 'End time must be after pickup time.')
       : '',
     driverId: !isDraft && !form.driverId
       ? msgText('MSG-COM-E02', ['Tài xế', '運転手', 'Driver'])
-      : '',
+      : drvConflictErr,
     vehicleId: !isDraft && !form.vehicleId
       ? msgText('MSG-COM-E02', ['Xe sử dụng', '車両', 'Vehicle'])
       : vehConflictErr,
@@ -2596,27 +2663,41 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispField
   }
 })
 
-function onModalWindowChange(field: 'date' | 'endDate' | 'start' | 'end'): void {
-  touch(field)
-  if (field === 'date' || field === 'start') touch(field === 'date' ? 'endDate' : 'end')
-  touch('vehicleId')
+function scheduleFormOptionsReload(): void {
   if (modalOptTimer) clearTimeout(modalOptTimer)
   modalOptTimer = setTimeout(() => {
     void loadFormOptions()
   }, 220)
 }
 
+function onModalWindowChange(field: 'date' | 'endDate' | 'start' | 'end'): void {
+  touch(field)
+  if (field === 'date' || field === 'start') touch(field === 'date' ? 'endDate' : 'end')
+  touch('driverId')
+  touch('vehicleId')
+  scheduleFormOptionsReload()
+}
+
+function onModalSubjectChange(field: 'passenger' | 'guestPhone'): void {
+  touch(field)
+  scheduleFormOptionsReload()
+}
+
 function onFormCustomerChange(): void {
   form.userId = ''
+  formOptions.passenger_conflict = null
   if (!editId.value) {
     const p = selectedFormProfile.value
     form.passenger = p && p.type === 'individual' ? p.name : ''
   }
+  scheduleFormOptionsReload()
 }
 
 function onFormUserSelect(): void {
   const u = formOptions.corp_members.find(m => m.id === form.userId)
   if (u) form.passenger = u.name
+  touch('passenger')
+  scheduleFormOptionsReload()
 }
 
 function onFormDriverChange(): void {
@@ -2673,6 +2754,7 @@ async function openModal(id: string | null): Promise<void> {
       form.cashAmount = b.payment_type === 'cash' && b.cash_amount_vnd > 0 ? String(b.cash_amount_vnd) : ''
       form.route = tri(b, 'route')
       form.mapsUrl = b.maps_url || ''
+      await loadFormOptions()
     } else {
       const defDate = filterDate.value || TODAY
       form.date = defDate
@@ -2791,9 +2873,11 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
     })
     if (status !== 200 || !envelope.ok) {
       const code = envelope.code || 'MSG-WEB-E01'
-      formErr.value = envelope.message
+      const baseMsg = envelope.message
         ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
         : msgText(code)
+      formErr.value = envelope.detail ? `${baseMsg} (${envelope.detail})` : baseMsg
+      await loadFormOptions()
       return
     }
     modalOpen.value = false

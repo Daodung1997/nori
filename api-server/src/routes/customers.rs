@@ -13,8 +13,9 @@ use crate::{
     domain::{
         email_templates::send_and_log_email,
         validation::{
-            ensure_account_unique, hash_password, normalize_email, normalize_phone, parse_date,
-            resolve_branch_id, validate_password_level1,
+            check_booking_conflicts, ensure_account_unique, hash_password, normalize_email,
+            normalize_phone, parse_date, resolve_branch_id, validate_password_level1,
+            BookingConflictParams,
         },
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
@@ -1161,7 +1162,7 @@ async fn update_customer_account(
     }
     if let Some(ref st) = req.status {
         let norm_st = match st.trim().to_uppercase().as_str() {
-            "PENDING" => "PENDING",
+            "PENDING" | "PENDING_CORP" => "PENDING",
             "LOCKED" => "LOCKED",
             _ => "ACTIVE",
         };
@@ -1170,6 +1171,29 @@ async fn update_customer_account(
             .bind(&id)
             .execute(&state.db)
             .await?;
+
+        // Keep corporate_member_requests in sync when Web Admin activates or locks a pending employee account
+        if norm_st == "ACTIVE" || norm_st == "LOCKED" {
+            let mr_status = if norm_st == "ACTIVE" { "APPROVED" } else { "REJECTED" };
+            let now_iso = Utc::now().to_rfc3339();
+            let affected = crate::db::query(
+                "UPDATE corporate_member_requests
+                 SET status = ?, reviewed_by_account_id = ?, reviewed_at = ?
+                 WHERE account_id = ? AND status = 'PENDING'",
+            )
+            .bind(mr_status)
+            .bind(&auth.0.sub)
+            .bind(&now_iso)
+            .bind(&id)
+            .execute(&state.db)
+            .await?
+            .rows_affected();
+            if affected > 0 {
+                let _ = state.ws_tx.send(WsEvent::StateSynced {
+                    collection: "memberRequests".to_string(),
+                });
+            }
+        }
     }
     if let Some(ref r) = req.role {
         if matches!(r.as_str(), "R03" | "R04" | "R05") {
@@ -1739,8 +1763,9 @@ async fn review_booking_request(
     let manager_corp_id = auth.require_corp_manager()?.to_string();
 
     let row = crate::db::query(
-        "SELECT b.id, b.booking_no, b.passenger_name, b.guest_email, b.guest_lang, b.start_date,
-                b.start_time, b.end_time, b.route_vi, b.requester_account_id,
+        "SELECT b.id, b.booking_no, b.passenger_name, b.guest_phone, b.guest_email, b.guest_lang,
+                b.start_date, b.end_date, b.start_time, b.end_time, b.route_vi,
+                b.requester_account_id, b.contract_id, b.rental_type, b.vehicle_id, b.driver_id,
                 a.email AS req_email, a.ui_lang AS req_lang, cp.email AS profile_email
          FROM bookings b
          LEFT JOIN accounts a ON a.id = b.requester_account_id
@@ -1755,11 +1780,17 @@ async fn review_booking_request(
 
     let bno: String = row.get("booking_no");
     let pname: String = row.get("passenger_name");
+    let gphone: String = row.get("guest_phone");
     let sdate: String = row.get("start_date");
+    let edate: String = row.get("end_date");
     let stime: String = row.get("start_time");
     let etime: String = row.get("end_time");
     let rvi: String = row.get("route_vi");
     let req_acc_id: Option<String> = row.get("requester_account_id");
+    let contract_id: Option<String> = row.get("contract_id");
+    let rental_type: String = row.get("rental_type");
+    let vid: Option<String> = row.get("vehicle_id");
+    let did: Option<String> = row.get("driver_id");
     let email = row
         .get::<Option<String>, _>("req_email")
         .filter(|s| !s.trim().is_empty())
@@ -1780,6 +1811,27 @@ async fn review_booking_request(
     let reason = body.reason.as_deref().unwrap_or("");
 
     if approve {
+        check_booking_conflicts(
+            &state.db,
+            &BookingConflictParams {
+                vehicle_id: vid.as_deref(),
+                driver_id: did.as_deref(),
+                customer_profile_id: Some(&manager_corp_id),
+                requester_account_id: req_acc_id.as_deref(),
+                passenger_name: Some(&pname),
+                is_walk_in: false,
+                guest_phone: Some(&gphone),
+                contract_id: contract_id.as_deref(),
+                rental_type: Some(&rental_type),
+                start_date: &sdate,
+                end_date: &edate,
+                start_time: &stime,
+                end_time: &etime,
+                exclude_booking_id: Some(&booking_id),
+            },
+        )
+        .await?;
+
         crate::db::query("UPDATE bookings SET status = 'DRAFT' WHERE id = ?")
             .bind(&booking_id)
             .execute(&state.db)

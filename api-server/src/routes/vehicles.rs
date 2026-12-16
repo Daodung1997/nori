@@ -156,9 +156,18 @@ async fn hydrate_vehicle_item(
 
 async fn list_vehicles(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(query): Query<VehicleQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let scoped_driver_id = if auth.0.role == "R02" {
+        auth.0
+            .driver_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "__NONE__".to_string())
+    } else {
+        String::new()
+    };
     let idle_threshold: i64 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'vehicle_idle_threshold_days'",
     )
@@ -184,7 +193,17 @@ async fn list_vehicles(
         LEFT JOIN branches b ON b.id = v.branch_id
         LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
         LEFT JOIN accounts a ON a.id = d.account_id
-        WHERE (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
+        WHERE (
+               ? = ''
+               OR v.id IN (
+                   SELECT COALESCE(dp_s.default_vehicle_id, '') FROM driver_profiles dp_s WHERE dp_s.id = ?
+                   UNION
+                   SELECT COALESCE(dp_s.today_vehicle_id, '') FROM driver_profiles dp_s WHERE dp_s.id = ?
+                   UNION
+                   SELECT COALESCE(bk_s.vehicle_id, '') FROM bookings bk_s WHERE bk_s.driver_id = ?
+               )
+          )
+          AND (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
           AND (? = ''
                OR LOWER(v.plate_no) LIKE ?
                OR LOWER(v.model_name) LIKE ?
@@ -205,6 +224,10 @@ async fn list_vehicles(
     ";
 
     let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
+        .bind(&scoped_driver_id)
+        .bind(&scoped_driver_id)
+        .bind(&scoped_driver_id)
+        .bind(&scoped_driver_id)
         .bind(&br_filter)
         .bind(&br_filter)
         .bind(&br_filter)
@@ -235,6 +258,10 @@ async fn list_vehicles(
          LIMIT ? OFFSET ?",
         where_sql
     ))
+    .bind(&scoped_driver_id)
+    .bind(&scoped_driver_id)
+    .bind(&scoped_driver_id)
+    .bind(&scoped_driver_id)
     .bind(&br_filter)
     .bind(&br_filter)
     .bind(&br_filter)
@@ -260,33 +287,36 @@ async fn list_vehicles(
         items.push(hydrate_vehicle_item(&state, r, idle_threshold).await?);
     }
 
-    // Separate lightweight query for top Idle Alert Banner on SCR_WEB_006
-    let idle_rows = crate::db::query(
-        "SELECT v.id, v.plate_no, v.model_name, v.idle_days
-         FROM vehicles v
-         WHERE v.idle_days >= ?
-           AND NOT EXISTS (
-               SELECT 1 FROM vehicle_maintenance_periods mp
-               WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
-           )
-         ORDER BY v.idle_days DESC",
-    )
-    .bind(idle_threshold)
-    .bind(today)
-    .fetch_all(&state.db)
-    .await?;
+    let idle_vehicles: Vec<serde_json::Value> = if auth.0.role == "R01" {
+        let idle_rows = crate::db::query(
+            "SELECT v.id, v.plate_no, v.model_name, v.idle_days
+             FROM vehicles v
+             WHERE v.idle_days >= ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM vehicle_maintenance_periods mp
+                   WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
+               )
+             ORDER BY v.idle_days DESC",
+        )
+        .bind(idle_threshold)
+        .bind(today)
+        .fetch_all(&state.db)
+        .await?;
 
-    let idle_vehicles: Vec<serde_json::Value> = idle_rows
-        .into_iter()
-        .map(|ir| {
-            serde_json::json!({
-                "id": ir.get::<String, _>("id"),
-                "plate": ir.get::<String, _>("plate_no"),
-                "model": ir.get::<String, _>("model_name"),
-                "idleDays": ir.get::<i64, _>("idle_days"),
+        idle_rows
+            .into_iter()
+            .map(|ir| {
+                serde_json::json!({
+                    "id": ir.get::<String, _>("id"),
+                    "plate": ir.get::<String, _>("plate_no"),
+                    "model": ir.get::<String, _>("model_name"),
+                    "idleDays": ir.get::<i64, _>("idle_days"),
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(api_ok(serde_json::json!({
         "items": items,
@@ -299,9 +329,28 @@ async fn list_vehicles(
 
 async fn get_vehicle(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<VehicleItemDto>>, ApiError> {
+    if auth.0.role == "R02" {
+        let did = auth.0.driver_id.as_deref().unwrap_or("");
+        let owns: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM vehicles v
+             WHERE v.id = ?
+               AND (
+                   EXISTS (SELECT 1 FROM driver_profiles dp WHERE dp.id = ? AND (dp.default_vehicle_id = v.id OR dp.today_vehicle_id = v.id))
+                   OR EXISTS (SELECT 1 FROM bookings bk WHERE bk.driver_id = ? AND bk.vehicle_id = v.id)
+               )",
+        )
+        .bind(&id)
+        .bind(did)
+        .bind(did)
+        .fetch_one(&state.db)
+        .await?;
+        if owns == 0 {
+            return Err(ApiError::forbidden("MSG-AUTH-E99"));
+        }
+    }
     let row = crate::db::query(
         "SELECT v.*, b.code AS branch_code,
                 d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone

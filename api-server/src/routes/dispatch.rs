@@ -14,8 +14,9 @@ use crate::{
     domain::{
         email_templates::send_and_log_email,
         validation::{
-            check_dispatch_conflicts, dates_between, next_booking_no, parse_date,
-            resolve_branch_id, validate_date_range, validate_within_contract,
+            check_booking_conflicts, check_dispatch_conflicts, dates_between,
+            detect_passenger_conflict, next_booking_no, parse_date, parse_hhmm, resolve_branch_id,
+            validate_date_range, validate_within_contract, BookingConflictParams,
         },
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
@@ -47,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .route("/monthly-off", get(list_monthly_off).post(report_monthly_off))
         .route("/monthly-off/{id}", delete(cancel_monthly_off))
         .route("/customer/live-schedule", get(get_customer_live_schedule))
+        .route("/driver/trips", get(get_driver_schedule_and_history))
         .route("/driver/trips/today", get(get_driver_today_trips))
         .route("/driver/trips/{id}/step", post(advance_driver_trip_step))
         .route("/driver/gps", post(push_driver_gps))
@@ -1915,6 +1917,11 @@ pub struct DispatchFormOptionsQuery {
     pub exclude_booking_id: Option<String>,
     pub include_driver_id: Option<String>,
     pub include_vehicle_id: Option<String>,
+    pub customer_profile_id: Option<String>,
+    pub requester_account_id: Option<String>,
+    pub passenger_name: Option<String>,
+    pub is_walk_in: Option<bool>,
+    pub guest_phone: Option<String>,
 }
 
 /// SCR_WEB_004 Modal — Lightweight lookup options dynamically computed for the modal's date/time slot
@@ -2026,7 +2033,11 @@ async fn get_dispatch_form_options(
     .fetch_all(&state.db)
     .await?;
 
-    let valid_window = ed >= sd && et > st;
+    let valid_window = ed >= sd
+        && match (parse_hhmm(st), parse_hhmm(et)) {
+            (Ok(s), Ok(e)) => e > s,
+            _ => false,
+        };
     let mut available_drivers = Vec::new();
     for dr in driver_rows {
         let did: String = dr.get("id");
@@ -2047,13 +2058,15 @@ async fn get_dispatch_form_options(
         if leave_cnt > 0 && !is_included {
             continue;
         }
-        let has_conflict = if valid_window {
+        let conflict_detail = if valid_window {
             check_dispatch_conflicts(&state.db, None, Some(&did), sd, ed, st, et, excl)
                 .await
-                .is_err()
+                .err()
+                .and_then(|e| e.detail)
         } else {
-            false
+            None
         };
+        let has_conflict = conflict_detail.is_some();
         let csv: String = dr.get("spoken_langs_csv");
         let langs: Vec<String> = csv
             .split(',')
@@ -2069,6 +2082,7 @@ async fn get_dispatch_form_options(
             "defaultVeh": dr.get::<Option<String>, _>("default_vehicle_id").unwrap_or_default(),
             "defaultPlate": dr.get::<Option<String>, _>("default_plate").unwrap_or_default(),
             "hasConflict": has_conflict,
+            "conflictReason": conflict_detail.unwrap_or_default(),
         }));
     }
 
@@ -2086,13 +2100,15 @@ async fn get_dispatch_form_options(
     for vr in vehicle_rows {
         let vid: String = vr.get("id");
         let is_included = inc_veh == Some(vid.as_str());
-        let ok = if valid_window {
+        let conflict_detail = if valid_window {
             check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, excl)
                 .await
-                .is_ok()
+                .err()
+                .and_then(|e| e.detail)
         } else {
-            true
+            None
         };
+        let ok = conflict_detail.is_none();
         if !ok && !is_included {
             continue;
         }
@@ -2118,15 +2134,48 @@ async fn get_dispatch_form_options(
             "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
             "hasMonthlyOff": moff_cnt > 0,
             "hasConflict": !ok,
+            "conflictReason": conflict_detail.unwrap_or_default(),
         }));
     }
+
+    let passenger_conflict = if valid_window {
+        detect_passenger_conflict(
+            &state.db,
+            q.customer_profile_id.as_deref(),
+            q.requester_account_id.as_deref(),
+            q.passenger_name.as_deref(),
+            q.is_walk_in.unwrap_or(false),
+            q.guest_phone.as_deref(),
+            sd,
+            ed,
+            st,
+            et,
+            excl,
+        )
+        .await
+        .ok()
+        .flatten()
+        .map(|pc| {
+            serde_json::json!({
+                "booking_no": pc.booking_no,
+                "date": pc.date,
+                "start_time": pc.start_time,
+                "end_time": pc.end_time,
+                "passenger_name": pc.passenger_name,
+                "status": pc.status,
+            })
+        })
+    } else {
+        None
+    };
 
     Ok(api_ok(serde_json::json!({
         "corp_profiles": corp_profiles,
         "ind_profiles": ind_profiles,
         "corp_members": corp_members,
         "available_drivers": available_drivers,
-        "available_vehicles": available_vehicles
+        "available_vehicles": available_vehicles,
+        "passenger_conflict": passenger_conflict
     })))
 }
 
@@ -2402,17 +2451,52 @@ async fn create_booking(
     };
 
     let (status, color_state, msg_code) = if req.save_as_draft {
+        check_booking_conflicts(
+            &state.db,
+            &BookingConflictParams {
+                vehicle_id: None,
+                driver_id: None,
+                customer_profile_id: req.customer_profile_id.as_deref(),
+                requester_account_id: req_acc,
+                passenger_name: Some(req.passenger_name.trim()),
+                is_walk_in: req.is_walk_in,
+                guest_phone: req.guest_phone.as_deref(),
+                contract_id: req.contract_id.as_deref(),
+                rental_type: Some(rtype_norm),
+                start_date: sd,
+                end_date: ed,
+                start_time: req.start_time.trim(),
+                end_time: req.end_time.trim(),
+                exclude_booking_id: None,
+            },
+        )
+        .await?;
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
     } else {
-        check_dispatch_conflicts(
+        if vid.is_none() || did.is_none() {
+            return Err(ApiError::bad_request_detail(
+                "MSG-COM-E01",
+                "driver_id and vehicle_id are required to confirm dispatch",
+            ));
+        }
+        check_booking_conflicts(
             &state.db,
-            vid,
-            did,
-            sd,
-            ed,
-            &req.start_time,
-            &req.end_time,
-            None,
+            &BookingConflictParams {
+                vehicle_id: vid,
+                driver_id: did,
+                customer_profile_id: req.customer_profile_id.as_deref(),
+                requester_account_id: req_acc,
+                passenger_name: Some(req.passenger_name.trim()),
+                is_walk_in: req.is_walk_in,
+                guest_phone: req.guest_phone.as_deref(),
+                contract_id: req.contract_id.as_deref(),
+                rental_type: Some(rtype_norm),
+                start_date: sd,
+                end_date: ed,
+                start_time: req.start_time.trim(),
+                end_time: req.end_time.trim(),
+                exclude_booking_id: None,
+            },
         )
         .await?;
         let def_color = if vid.is_some() && did.is_some() {
@@ -2534,7 +2618,8 @@ async fn update_booking(
     auth.require_admin()?;
     let existing = crate::db::query(
         "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
-                rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang, driver_id
+                rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang,
+                guest_phone, driver_id
          FROM bookings WHERE id = ?",
     )
     .bind(&id)
@@ -2555,6 +2640,7 @@ async fn update_booking(
     let orig_route_ja: String = existing.get("route_ja");
     let orig_route_en: String = existing.get("route_en");
     let orig_guest_lang: String = existing.get("guest_lang");
+    let orig_guest_phone: String = existing.get("guest_phone");
 
     let eff_contract_id = if req.is_walk_in {
         None
@@ -2629,18 +2715,58 @@ async fn update_booking(
         || orig_status == "NEED_SUB"
         || (orig_is_bu && orig_status == "SUB_ASSIGNED");
 
+    let eff_guest_phone_ref = req
+        .guest_phone
+        .as_deref()
+        .unwrap_or(orig_guest_phone.as_str());
+
     let (status, color_state, msg_code) = if req.save_as_draft {
+        check_booking_conflicts(
+            &state.db,
+            &BookingConflictParams {
+                vehicle_id: None,
+                driver_id: None,
+                customer_profile_id: eff_customer_id.as_deref(),
+                requester_account_id: eff_req_acc_id.as_deref(),
+                passenger_name: Some(req.passenger_name.trim()),
+                is_walk_in: req.is_walk_in,
+                guest_phone: Some(eff_guest_phone_ref),
+                contract_id: eff_contract_id.as_deref(),
+                rental_type: Some(eff_rental_type),
+                start_date: sd,
+                end_date: ed,
+                start_time: req.start_time.trim(),
+                end_time: req.end_time.trim(),
+                exclude_booking_id: Some(&id),
+            },
+        )
+        .await?;
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
     } else {
-        check_dispatch_conflicts(
+        if orig_status != "PENDING_CORP" && (vid.is_none() || did.is_none()) {
+            return Err(ApiError::bad_request_detail(
+                "MSG-COM-E01",
+                "driver_id and vehicle_id are required to confirm dispatch",
+            ));
+        }
+        check_booking_conflicts(
             &state.db,
-            vid,
-            did,
-            sd,
-            ed,
-            &req.start_time,
-            &req.end_time,
-            Some(&id),
+            &BookingConflictParams {
+                vehicle_id: vid,
+                driver_id: did,
+                customer_profile_id: eff_customer_id.as_deref(),
+                requester_account_id: eff_req_acc_id.as_deref(),
+                passenger_name: Some(req.passenger_name.trim()),
+                is_walk_in: req.is_walk_in,
+                guest_phone: Some(eff_guest_phone_ref),
+                contract_id: eff_contract_id.as_deref(),
+                rental_type: Some(eff_rental_type),
+                start_date: sd,
+                end_date: ed,
+                start_time: req.start_time.trim(),
+                end_time: req.end_time.trim(),
+                exclude_booking_id: Some(&id),
+            },
         )
         .await?;
         let def_color = if vid.is_some() && did.is_some() {
@@ -2869,9 +2995,6 @@ async fn customer_request_booking(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&fname);
 
-    let booking_no = next_booking_no(&state.db, "BK", sd).await?;
-    let id = format!("BK-{}", Uuid::new_v4());
-    let branch_id = resolve_branch_id(&state.db, None).await?;
     let is_r04 = auth.0.role == "R04";
     let status = if is_r04 { "PENDING_CORP" } else { "DRAFT" };
     let rtype = if auth.0.role == "R05" {
@@ -2879,6 +3002,31 @@ async fn customer_request_booking(
     } else {
         "SHARED"
     };
+
+    check_booking_conflicts(
+        &state.db,
+        &BookingConflictParams {
+            vehicle_id: None,
+            driver_id: None,
+            customer_profile_id: cprof.as_deref(),
+            requester_account_id: Some(&auth.0.sub),
+            passenger_name: Some(passenger),
+            is_walk_in: false,
+            guest_phone: Some(&phone),
+            contract_id: req.contract_id.as_deref().filter(|s| !s.is_empty()),
+            rental_type: Some(rtype),
+            start_date: sd,
+            end_date: ed,
+            start_time: req.start_time.trim(),
+            end_time: req.end_time.trim(),
+            exclude_booking_id: None,
+        },
+    )
+    .await?;
+
+    let booking_no = next_booking_no(&state.db, "BK", sd).await?;
+    let id = format!("BK-{}", Uuid::new_v4());
+    let branch_id = resolve_branch_id(&state.db, None).await?;
 
     crate::db::query(
         "INSERT INTO bookings (
@@ -3251,16 +3399,58 @@ async fn remind_substitute(
 
 async fn list_monthly_off(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
-    let rows = crate::db::query(
-        "SELECT m.*, v.plate_no, v.model_name
-         FROM monthly_off_schedules m
-         JOIN vehicles v ON v.id = m.vehicle_id
-         ORDER BY m.off_date ASC",
-    )
-    .fetch_all(&state.db)
-    .await?
+    let rows = match auth.0.role.as_str() {
+        "R01" => {
+            crate::db::query(
+                "SELECT m.*, v.plate_no, v.model_name
+                 FROM monthly_off_schedules m
+                 JOIN vehicles v ON v.id = m.vehicle_id
+                 ORDER BY m.off_date ASC",
+            )
+            .fetch_all(&state.db)
+            .await?
+        }
+        "R02" => {
+            let did = auth.0.driver_id.clone().unwrap_or_default();
+            crate::db::query(
+                "SELECT m.*, v.plate_no, v.model_name
+                 FROM monthly_off_schedules m
+                 JOIN vehicles v ON v.id = m.vehicle_id
+                 WHERE m.driver_id = ?
+                    OR m.vehicle_id IN (
+                        SELECT COALESCE(default_vehicle_id, '') FROM driver_profiles WHERE id = ?
+                        UNION
+                        SELECT COALESCE(today_vehicle_id, '') FROM driver_profiles WHERE id = ?
+                    )
+                 ORDER BY m.off_date ASC",
+            )
+            .bind(&did)
+            .bind(&did)
+            .bind(&did)
+            .fetch_all(&state.db)
+            .await?
+        }
+        "R03" | "R04" | "R05" => {
+            let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
+            crate::db::query(
+                "SELECT m.*, v.plate_no, v.model_name
+                 FROM monthly_off_schedules m
+                 JOIN vehicles v ON v.id = m.vehicle_id
+                 LEFT JOIN contracts ct ON ct.id = m.contract_id
+                 WHERE (? != '' AND ct.customer_profile_id = ?)
+                    OR m.reported_by_account_id = ?
+                 ORDER BY m.off_date ASC",
+            )
+            .bind(&cprof)
+            .bind(&cprof)
+            .bind(&auth.0.sub)
+            .fetch_all(&state.db)
+            .await?
+        }
+        _ => return Err(ApiError::forbidden("MSG-AUTH-E99")),
+    }
     .into_iter()
     .map(|r| {
         serde_json::json!({
@@ -3521,11 +3711,6 @@ async fn cancel_monthly_off(
     let plate: String = row.get("plate_no");
     let did_opt: Option<String> = row.get("driver_id");
 
-    crate::db::query("DELETE FROM monthly_off_schedules WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-
     let resolved_drv_id: Option<String> = match did_opt.filter(|s| !s.trim().is_empty()) {
         Some(d) => Some(d),
         None => crate::db::query_scalar(
@@ -3537,6 +3722,41 @@ async fn cancel_monthly_off(
         .ok()
         .flatten(),
     };
+
+    // Guard against restoring a fixed car on an off_date where it has already been dispatched as a pool/spot/BU car
+    let pool_busy = crate::db::query(
+        "SELECT booking_no, start_time, end_time
+         FROM bookings
+         WHERE status IN ('CONFIRMED', 'SUB_ASSIGNED')
+           AND (rental_type != 'FIXED' OR is_substitute_bu != 0)
+           AND start_date <= ? AND end_date >= ?
+           AND (vehicle_id = ? OR (? IS NOT NULL AND driver_id = ?))
+         LIMIT 1",
+    )
+    .bind(&off_date)
+    .bind(&off_date)
+    .bind(&vid)
+    .bind(resolved_drv_id.as_deref())
+    .bind(resolved_drv_id.as_deref())
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(busy) = pool_busy {
+        let bno: String = busy.get("booking_no");
+        let bst: String = busy.get("start_time");
+        let bet: String = busy.get("end_time");
+        return Err(ApiError::conflict(
+            "MSG-WEB-E01",
+            format!(
+                "Không thể hủy báo nghỉ: Xe {} đã được điều phối cho chuyến #{} ({}–{}) ngày {}",
+                plate, bno, bst, bet, off_date
+            ),
+        ));
+    }
+
+    crate::db::query("DELETE FROM monthly_off_schedules WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     if let Some(ref drv_id) = resolved_drv_id {
         crate::routes::notifications::push_app_notification(
             &state,
@@ -3662,6 +3882,158 @@ async fn get_customer_live_schedule(
 #[derive(Deserialize)]
 pub struct DriverTodayQuery {
     pub date: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DriverScheduleQuery {
+    pub scope: Option<String>, // all | today | upcoming | history
+    pub date: Option<String>,
+}
+
+async fn ensure_driver_assigned_vehicle(
+    pool: &sqlx::PgPool,
+    driver_id: &str,
+    vehicle_id: &str,
+) -> Result<(), ApiError> {
+    let owns: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM vehicles v
+         WHERE v.id = ?
+           AND (
+               EXISTS (
+                   SELECT 1 FROM driver_profiles dp
+                   WHERE dp.id = ? AND (dp.default_vehicle_id = v.id OR dp.today_vehicle_id = v.id)
+               )
+               OR EXISTS (
+                   SELECT 1 FROM bookings bk
+                   WHERE bk.driver_id = ? AND bk.vehicle_id = v.id AND bk.status NOT IN ('CANCELLED', 'REJECTED')
+               )
+           )",
+    )
+    .bind(vehicle_id)
+    .bind(driver_id)
+    .bind(driver_id)
+    .fetch_one(pool)
+    .await?;
+    if owns == 0 {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
+    Ok(())
+}
+
+/// SCR_DRV_004 & SCR_DRV_005 — Strictly Isolated Driver Schedule & History (`today` / `upcoming` / `history` / `all`)
+async fn get_driver_schedule_and_history(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<DriverScheduleQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let driver_id = auth.require_driver()?.to_string();
+    let today_iso = q
+        .date
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(state.active_today_iso().await);
+    let scope = q
+        .scope
+        .unwrap_or_else(|| "all".to_string())
+        .trim()
+        .to_lowercase();
+
+    let rows = crate::db::query(
+        "SELECT b.id, b.booking_no, b.start_date, b.end_date, b.start_time, b.end_time,
+                b.passenger_name, b.is_walk_in, b.guest_phone, b.rental_type,
+                b.status, b.trip_step, b.payment_type, b.cash_amount_vnd,
+                b.route_vi, b.route_ja, b.route_en, b.gps_service_km,
+                b.vehicle_id, COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS model_name,
+                COALESCE(c.name, ct.name, '') AS customer_name,
+                COALESCE(ct.daily_km_limit, 100) AS limit_km
+         FROM bookings b
+         LEFT JOIN vehicles v ON v.id = b.vehicle_id
+         LEFT JOIN contracts ct ON ct.id = b.contract_id
+         LEFT JOIN customer_profiles c ON c.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
+         WHERE b.driver_id = ?
+           AND b.status NOT IN ('DRAFT', 'PENDING_CORP', 'REJECTED', 'CANCELLED')
+           AND NOT (
+               b.rental_type = 'FIXED'
+               AND EXISTS (
+                   SELECT 1 FROM monthly_off_schedules mo
+                   WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date
+               )
+           )
+         ORDER BY b.start_date DESC, b.start_time ASC",
+    )
+    .bind(&driver_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut today_items = Vec::new();
+    let mut upcoming_items = Vec::new();
+    let mut history_items = Vec::new();
+
+    for r in rows {
+        let sdate: String = r.get("start_date");
+        let edate: String = r.get("end_date");
+        let tstep = r.get::<String, _>("trip_step").to_lowercase();
+        let item = serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "booking_no": r.get::<String, _>("booking_no"),
+            "start_date": sdate,
+            "end_date": edate,
+            "start_time": r.get::<String, _>("start_time"),
+            "end_time": r.get::<String, _>("end_time"),
+            "passenger_name": r.get::<String, _>("passenger_name"),
+            "customer_name": r.get::<String, _>("customer_name"),
+            "is_walk_in": r.get::<i64, _>("is_walk_in") != 0,
+            "guest_phone": r.get::<String, _>("guest_phone"),
+            "rental_type": r.get::<String, _>("rental_type").to_lowercase(),
+            "status": r.get::<String, _>("status").to_lowercase(),
+            "trip_step": tstep,
+            "payment_type": r.get::<String, _>("payment_type").to_lowercase(),
+            "cash_amount_vnd": r.get::<i64, _>("cash_amount_vnd"),
+            "route_vi": r.get::<String, _>("route_vi"),
+            "route_ja": r.get::<String, _>("route_ja"),
+            "route_en": r.get::<String, _>("route_en"),
+            "gps_service_km": r.get::<f64, _>("gps_service_km"),
+            "limit_km": r.get::<i64, _>("limit_km"),
+            "vehicle_id": r.get::<Option<String>, _>("vehicle_id"),
+            "plate_no": r.get::<String, _>("plate_no"),
+            "model_name": r.get::<String, _>("model_name"),
+        });
+
+        let is_today = sdate <= today_iso && edate >= today_iso;
+        if is_today {
+            today_items.push(item.clone());
+            if tstep == "done" {
+                history_items.push(item);
+            }
+        } else if sdate > today_iso {
+            upcoming_items.push(item);
+        } else {
+            history_items.push(item);
+        }
+    }
+
+    upcoming_items.sort_by(|a, b| {
+        let da = a["start_date"].as_str().unwrap_or("");
+        let db = b["start_date"].as_str().unwrap_or("");
+        da.cmp(db).then_with(|| {
+            a["start_time"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["start_time"].as_str().unwrap_or(""))
+        })
+    });
+
+    Ok(api_ok(match scope.as_str() {
+        "today" => serde_json::json!({ "driver_id": driver_id, "today": today_iso, "items": today_items }),
+        "upcoming" => serde_json::json!({ "driver_id": driver_id, "today": today_iso, "items": upcoming_items }),
+        "history" => serde_json::json!({ "driver_id": driver_id, "today": today_iso, "items": history_items }),
+        _ => serde_json::json!({
+            "driver_id": driver_id,
+            "today": today_iso,
+            "today_trips": today_items,
+            "upcoming_trips": upcoming_items,
+            "history_trips": history_items,
+        }),
+    }))
 }
 
 /// SCR_DRV_004 — Driver Today's Shifts & Multi-leg `+` Trips with Customer Driver Notes
@@ -3921,7 +4293,8 @@ async fn push_driver_gps(
     auth: AuthUser,
     Json(req): Json<GpsTelemetryReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let _ = auth.require_driver()?;
+    let driver_id = auth.require_driver()?.to_string();
+    ensure_driver_assigned_vehicle(&state.db, &driver_id, req.vehicle_id.trim()).await?;
     let spd = req.speed_kmh.unwrap_or(0.0);
 
     crate::db::query("UPDATE vehicles SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ? WHERE id = ?")
@@ -4005,7 +4378,8 @@ async fn driver_confirm_odo(
     auth: AuthUser,
     Json(req): Json<DriverConfirmOdoReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let _driver_id = auth.require_driver()?;
+    let driver_id = auth.require_driver()?.to_string();
+    ensure_driver_assigned_vehicle(&state.db, &driver_id, req.vehicle_id.trim()).await?;
     let cur_odo: i64 = crate::db::query_scalar("SELECT current_odo_km FROM vehicles WHERE id = ?")
         .bind(req.vehicle_id.trim())
         .fetch_optional(&state.db)
@@ -5330,6 +5704,10 @@ async fn report_vehicle_gps(
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     if auth.0.role != "R01" && auth.0.role != "R02" {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
+    if auth.0.role == "R02" {
+        let driver_id = auth.require_driver()?;
+        ensure_driver_assigned_vehicle(&state.db, driver_id, &vehicle_id).await?;
     }
     if !(-90.0..=90.0).contains(&req.lat) || !(-180.0..=180.0).contains(&req.lng) {
         return Err(ApiError::bad_request("MSG-COM-E01"));

@@ -257,9 +257,18 @@ async fn hydrate_driver_item(
 
 async fn list_drivers(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(q): Query<DriverQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let scoped_driver_id = if auth.0.role == "R02" {
+        auth.0
+            .driver_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "__NONE__".to_string())
+    } else {
+        String::new()
+    };
     let br_filter = q
         .branch
         .or(q.branch_id)
@@ -280,7 +289,8 @@ async fn list_drivers(
         JOIN accounts a ON a.id = d.account_id
         LEFT JOIN branches b ON b.id = d.branch_id
         LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
-        WHERE (? = '' OR UPPER(b.code) = ? OR UPPER(d.branch_id) = ?)
+        WHERE (? = '' OR d.id = ?)
+          AND (? = '' OR UPPER(b.code) = ? OR UPPER(d.branch_id) = ?)
           AND (? = '' OR UPPER(d.license_class) = ?)
           AND (? = '' OR UPPER(d.spoken_langs_csv) LIKE ?)
           AND (? = ''
@@ -303,6 +313,8 @@ async fn list_drivers(
     ";
 
     let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
+        .bind(&scoped_driver_id)
+        .bind(&scoped_driver_id)
         .bind(&br_filter)
         .bind(&br_filter)
         .bind(&br_filter)
@@ -341,6 +353,8 @@ async fn list_drivers(
          LIMIT ? OFFSET ?",
         where_sql
     ))
+    .bind(&scoped_driver_id)
+    .bind(&scoped_driver_id)
     .bind(&br_filter)
     .bind(&br_filter)
     .bind(&br_filter)
@@ -379,9 +393,12 @@ async fn list_drivers(
 
 async fn get_driver(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<DriverItemDto>>, ApiError> {
+    if auth.0.role == "R02" && auth.0.driver_id.as_deref() != Some(id.as_str()) {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
     let r = crate::db::query(
         "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
                 d.default_vehicle_id, d.rating,
@@ -416,9 +433,20 @@ pub struct LeaveMonthQuery {
 
 async fn list_monthly_leaves(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(q): Query<LeaveMonthQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let scoped_driver_id = if auth.0.role == "R01" {
+        String::new()
+    } else if auth.0.role == "R02" {
+        auth.0
+            .driver_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "__NONE__".to_string())
+    } else {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    };
     let today_iso = state.active_today_iso().await;
     let ym = q.year_month.unwrap_or_else(|| today_iso[..7].to_string());
     let from_prefix = format!("{}-01", ym);
@@ -437,7 +465,8 @@ async fn list_monthly_leaves(
         JOIN driver_profiles d ON d.id = l.driver_id
         JOIN accounts a ON a.id = d.account_id
         LEFT JOIN branches b ON b.id = d.branch_id
-        WHERE NOT (l.to_date < ? OR l.from_date > ?)
+        WHERE (? = '' OR l.driver_id = ?)
+          AND NOT (l.to_date < ? OR l.from_date > ?)
           AND (? = '' OR UPPER(b.code) = ? OR UPPER(d.branch_id) = ?)
           AND (? = ''
                OR LOWER(a.full_name) LIKE ?
@@ -446,6 +475,8 @@ async fn list_monthly_leaves(
     ";
 
     let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+        .bind(&scoped_driver_id)
+        .bind(&scoped_driver_id)
         .bind(&from_prefix)
         .bind(&to_prefix)
         .bind(&br_filter)
@@ -471,6 +502,8 @@ async fn list_monthly_leaves(
          LIMIT ? OFFSET ?",
         where_sql
     ))
+    .bind(&scoped_driver_id)
+    .bind(&scoped_driver_id)
     .bind(&from_prefix)
     .bind(&to_prefix)
     .bind(&br_filter)

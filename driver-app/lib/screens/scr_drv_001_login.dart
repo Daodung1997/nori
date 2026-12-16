@@ -70,16 +70,6 @@ class _ScrDrv001LoginState extends State<ScrDrv001Login> {
     super.dispose();
   }
 
-  void _quickFillDemo(String phone, String pw) {
-    setState(() {
-      _loginCtrl.text = phone;
-      _pwCtrl.text = pw;
-      _loginTouched = false;
-      _pwTouched = false;
-      _errorMsg = null;
-    });
-  }
-
   Future<void> _handleSignIn() async {
     if (_submitting) return;
     setState(() {
@@ -401,37 +391,6 @@ class _ScrDrv001LoginState extends State<ScrDrv001Login> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
-
-                  // Demo Quick-Fill Chips
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      _DemoFillChip(
-                        label: 'D01 Hùng (HN · B2)',
-                        onTap: () => _quickFillDemo(
-                          '0912345678',
-                          'Nori2026',
-                        ),
-                      ),
-                      _DemoFillChip(
-                        label: 'D06 Chiến (HP · D2)',
-                        onTap: () => _quickFillDemo(
-                          '0917890123',
-                          'Nori2026',
-                        ),
-                      ),
-                      _DemoFillChip(
-                        label: 'D07 Tưởng (JS · E)',
-                        onTap: () => _quickFillDemo(
-                          '0918901234',
-                          'Nori2026',
-                        ),
-                      ),
-                    ],
-                  ),
-
                   const SizedBox(height: 16),
                   SizedBox(
                     height: 46,
@@ -1457,36 +1416,6 @@ class _RequiredLabel extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _DemoFillChip extends StatelessWidget {
-  const _DemoFillChip({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: NoriColors.tealLight,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: NoriColors.tealBorder),
-        ),
-        child: Text(
-          '⚡ $label',
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: NoriColors.tealDark,
-          ),
-        ),
       ),
     );
   }

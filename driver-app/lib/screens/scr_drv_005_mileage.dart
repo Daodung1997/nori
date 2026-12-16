@@ -359,6 +359,149 @@ class ScrDrv005Mileage extends StatelessWidget {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 12),
+
+                    // 4. Personal Mileage & Completed Trip History (Strictly Logged-In Driver Only)
+                    NoriCard(
+                      key: const ValueKey('crd_drv_mileage_history'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _store.bi(
+                              '📜 Lịch sử chuyến chạy & Km của tôi',
+                              '📜 マイ運行・GPS走行距離履歴',
+                              '📜 My Trip & GPS Mileage History',
+                            ),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: NoriColors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_store.driverMileageHistory.isEmpty &&
+                              _store.historyTripsForCurrentDriver.isEmpty)
+                            Text(
+                              _store.bi(
+                                'Chưa có dữ liệu lịch sử Km cho tài khoản của bạn.',
+                                'あなたのアカウントの走行距離履歴はまだありません。',
+                                'No mileage history recorded for your account yet.',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: NoriColors.textSub,
+                              ),
+                            )
+                          else ...[
+                            for (final log
+                                in _store.driverMileageHistory.take(8))
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 7),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: NoriColors.phoneBg,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: NoriColors.border),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '📅 ${log.date} · 🚘 ${_store.vehicleById(log.vehicleId)?.plate ?? log.vehicleId}',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                              color: NoriColors.text,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${_store.bi('Định mức', '上限', 'Limit')}: ${log.limitKm} km/ngày',
+                                            style: const TextStyle(
+                                              fontSize: 11.2,
+                                              color: NoriColors.textSub,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.end,
+                                      children: [
+                                        Text(
+                                          '${log.gpsKm.toStringAsFixed(1)} km',
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: NoriColors.tealDark,
+                                          ),
+                                        ),
+                                        if (log.gpsKm > log.limitKm)
+                                          Text(
+                                            '+${(log.gpsKm - log.limitKm).toStringAsFixed(1)} km',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: NoriColors.danger,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (_store.driverMileageHistory.isEmpty)
+                              for (final hTrip
+                                  in _store.historyTripsForCurrentDriver
+                                      .take(8))
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 7),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriColors.phoneBg,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border:
+                                        Border.all(color: NoriColors.border),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${hTrip.date} · ${hTrip.bookingNo} · ${hTrip.passenger}',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: NoriColors.text,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        '${hTrip.kmToday.toStringAsFixed(1)} km',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: NoriColors.tealDark,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),

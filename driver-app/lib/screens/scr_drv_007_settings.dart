@@ -804,36 +804,8 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                       ),
                     ),
                     const SizedBox(height: 10),
-
                     SizedBox(
-                      height: 36,
-                      child: OutlinedButton(
-                        key: const ValueKey('btn_reset_demo_settings'),
-                        onPressed: _store.resetDemoData,
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: NoriColors.textSecondary,
-                          side: const BorderSide(color: NoriColors.border),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        child: Text(
-                          _store.bi(
-                            '🔄 Reset dữ liệu mẫu',
-                            '🔄 デモデータを初期化',
-                            '🔄 Reset Demo Data',
-                          ),
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 36,
+                      height: 40,
                       child: OutlinedButton(
                         key: const ValueKey('btn_logout_drv'),
                         onPressed: _store.signOut,

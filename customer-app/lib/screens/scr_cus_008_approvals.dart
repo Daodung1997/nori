@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../models/models.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
@@ -22,22 +23,30 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
     final lang = store.lang;
     final isManagerR03 = store.currentUser.role == 'R03';
     final isIndR05 = store.currentUser.role == 'R05';
-    final userComp = store.currentUser.companyCode.toUpperCase();
+    final userComp = store.currentUser.companyCode.trim().toUpperCase();
     final myContractIds = store.contracts
-        .where((c) => c.code.toUpperCase() == userComp)
+        .where((c) => userComp.isEmpty || c.code.toUpperCase() == userComp)
         .map((c) => c.id)
         .toSet();
     final memberReqs = isIndR05
-        ? const []
+        ? const <MemberRequest>[]
         : store.memberRequests
-            .where((m) => m.companyCode.toUpperCase() == userComp)
+            .where(
+              (m) => userComp.isEmpty || m.companyCode.toUpperCase() == userComp,
+            )
             .toList();
-    final sharedBookings = store.bookings
-        .where((b) =>
-            b.type == 'shared' &&
-            (myContractIds.isEmpty || b.cusId.isEmpty || myContractIds.contains(b.cusId)) &&
-            (isManagerR03 || b.passenger == store.currentUser.name))
-        .toList();
+    final sharedBookings = isIndR05
+        ? const <Booking>[]
+        : store.bookings
+            .where((b) =>
+                b.type == 'shared' &&
+                (myContractIds.isEmpty ||
+                    b.cusId.isEmpty ||
+                    myContractIds.contains(b.cusId)) &&
+                (isManagerR03 ||
+                    (b.userId.isNotEmpty && b.userId == store.currentUser.id) ||
+                    b.passenger == store.currentUser.name))
+            .toList();
 
     final pendMem = store.pendingMemberRequestsCount;
     final pendBk = store.pendingSharedBookingsCount;
@@ -130,7 +139,47 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: _activeTab == 'mem'
-                  ? memberReqs.map((m) {
+                  ? (memberReqs.isEmpty
+                      ? [
+                          NoriCard(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 18,
+                                horizontal: 8,
+                              ),
+                              child: Column(
+                                children: [
+                                  const Text(
+                                    '👤',
+                                    style: TextStyle(fontSize: 28),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    isIndR05
+                                        ? bi(
+                                            lang,
+                                            'Tài khoản Khách lẻ (R05) không có danh sách duyệt thành viên doanh nghiệp.',
+                                            '個人顧客（R05）には法人メンバー承認リストはありません。',
+                                            'Individual accounts (R05) do not have corporate member approvals.',
+                                          )
+                                        : bi(
+                                            lang,
+                                            'Chưa có yêu cầu đăng ký tài khoản nhân viên nào.',
+                                            '社員アカウント登録申請はまだありません。',
+                                            'No corporate member registration requests yet.',
+                                          ),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: NoriTheme.textSub,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ]
+                      : memberReqs.map((m) {
                       final isPending = m.status == 'pending';
                       final isApproved = m.status == 'approved';
 
@@ -267,8 +316,48 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
                           ),
                         ),
                       );
-                    }).toList()
-                  : sharedBookings.map((b) {
+                    }).toList())
+                  : (sharedBookings.isEmpty
+                      ? [
+                          NoriCard(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 18,
+                                horizontal: 8,
+                              ),
+                              child: Column(
+                                children: [
+                                  const Text(
+                                    '📅',
+                                    style: TextStyle(fontSize: 28),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    isIndR05
+                                        ? bi(
+                                            lang,
+                                            'Tài khoản Khách lẻ (R05) không sử dụng hợp đồng Xe chung phòng ban.',
+                                            '個人顧客（R05）には部署共有車両の承認対象はありません。',
+                                            'Individual accounts (R05) do not use corporate shared-car approvals.',
+                                          )
+                                        : bi(
+                                            lang,
+                                            'Chưa có yêu cầu đặt xe chung phòng ban nào.',
+                                            '共有車両の利用予約申請はまだありません。',
+                                            'No shared-car booking requests yet.',
+                                          ),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: NoriTheme.textSub,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ]
+                      : sharedBookings.map((b) {
                       final isPending = b.status == 'pending_corp';
                       final isConfirmed =
                           b.status == 'confirmed' || b.status == 'draft';
@@ -407,7 +496,7 @@ class _ScrCus008ApprovalsState extends State<ScrCus008Approvals> {
                           ),
                         ),
                       );
-                    }).toList(),
+                    }).toList()),
             ),
           ),
         ),

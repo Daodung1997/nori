@@ -324,6 +324,7 @@ interface ChatMessageDto {
   display_text: string
   translations: Record<string, string>
   time: string
+  created_at?: string
   read_by_admin_at?: string | null
   read_by_admin_time?: string | null
   read_by_cus_at?: string | null
@@ -352,16 +353,54 @@ const composerWrapRef = ref<HTMLElement | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let chatPollTimer: ReturnType<typeof setInterval> | null = null
+const recentSentCache = new Map<string, { msg: ChatMessageDto, expiresAt: number }>()
+
+function parseMsgEpochMs(rawTs?: string): number | null {
+  const s = String(rawTs || '').trim()
+  if (!s) return null
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
+    ? `${s.replace(' ', 'T')}Z`
+    : s
+  const ms = Date.parse(normalized)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function sortChatMessages(list: ChatMessageDto[]): ChatMessageDto[] {
+  return list
+    .map((m, idx) => ({ m, idx, ts: parseMsgEpochMs(m.created_at) }))
+    .sort((a, b) => {
+      if (a.ts !== null && b.ts !== null && a.ts !== b.ts) {
+        return a.ts - b.ts
+      }
+      return a.idx - b.idx
+    })
+    .map(item => item.m)
+}
 
 function formatNowVnHhMm(isoTs?: string): string {
   try {
     const dt = isoTs ? new Date(isoTs) : new Date()
-    return new Intl.DateTimeFormat('en-GB', {
+    const vnFmt = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false
-    }).format(dt)
+    })
+    const todayParts = vnFmt.formatToParts(new Date())
+    const msgParts = vnFmt.formatToParts(dt)
+    const getPart = (parts: Intl.DateTimeFormatPart[], type: string) =>
+      parts.find(p => p.type === type)?.value || ''
+    const sameDay =
+      getPart(todayParts, 'year') === getPart(msgParts, 'year')
+      && getPart(todayParts, 'month') === getPart(msgParts, 'month')
+      && getPart(todayParts, 'day') === getPart(msgParts, 'day')
+    const hhmm = `${getPart(msgParts, 'hour')}:${getPart(msgParts, 'minute')}`
+    return sameDay
+      ? hhmm
+      : `${getPart(msgParts, 'day')}/${getPart(msgParts, 'month')} ${hhmm}`
   } catch {
     return ''
   }
@@ -608,19 +647,37 @@ async function scrollToBottom(): Promise<void> {
   }
 }
 
-async function loadRoomMessages(roomId: string): Promise<void> {
+async function loadRoomMessages(roomId: string, forceScroll = false): Promise<void> {
   if (!roomId) {
     activeMessages.value = []
     return
   }
+  const prevLastId = activeMessages.value[activeMessages.value.length - 1]?.id || ''
+  const prevLen = activeMessages.value.length
   try {
-    const qs = buildQuery({ lang: lang.value, limit: 50 })
+    const qs = buildQuery({ lang: lang.value, limit: 80 })
     const { status, envelope } = await apiRequest<ChatMessageDto[]>(
       `/chat/rooms/${encodeURIComponent(roomId)}/messages${qs}`
     )
     if (status === 200 && envelope.ok && envelope.data) {
-      activeMessages.value = envelope.data
-      await scrollToBottom()
+      if (activeRoom.value && activeRoom.value.id !== roomId) return
+      const nowMs = Date.now()
+      const merged = [...envelope.data]
+      for (const [mid, entry] of recentSentCache.entries()) {
+        if (entry.expiresAt < nowMs) {
+          recentSentCache.delete(mid)
+          continue
+        }
+        if (entry.msg.room_id === roomId && !merged.some(m => m.id === mid)) {
+          merged.push(entry.msg)
+        }
+      }
+      const sorted = sortChatMessages(merged)
+      activeMessages.value = sorted
+      const nextLastId = sorted[sorted.length - 1]?.id || ''
+      if (forceScroll || nextLastId !== prevLastId || sorted.length !== prevLen) {
+        await scrollToBottom()
+      }
     }
   } catch {
     // handled by apiRequest
@@ -660,7 +717,7 @@ async function loadRooms(reloadActiveMsgs = true): Promise<void> {
         }
       }
       if (reloadActiveMsgs && curRoomId.value) {
-        await loadRoomMessages(curRoomId.value)
+        await loadRoomMessages(curRoomId.value, true)
       }
     }
   } catch {
@@ -687,12 +744,12 @@ function selectRoom(roomId: string): void {
   if (idx >= 0 && rooms.value[idx]) {
     rooms.value[idx] = { ...rooms.value[idx], unread_count: 0 }
   }
-  void loadRoomMessages(roomId)
+  void loadRoomMessages(roomId, true)
 }
 
 watch(lang, () => {
   if (activeRoom.value) {
-    void loadRoomMessages(activeRoom.value.id)
+    void loadRoomMessages(activeRoom.value.id, false)
   }
 })
 
@@ -744,7 +801,7 @@ onNoriRealtime(['chat', 'bookings'], (evt) => {
         const origLang = String(evt.orig_lang || 'vi')
         const sRole = String(evt.sender_role || 'CUS')
         const isOwn = sRole === 'ADMIN'
-        activeMessages.value.push({
+        const incoming: ChatMessageDto = {
           id: evt.message_id,
           room_id: evt.room_id,
           sender_role: sRole,
@@ -755,10 +812,12 @@ onNoriRealtime(['chat', 'bookings'], (evt) => {
           display_text: isOwn ? origText : (trMap[lang.value] || origText),
           translations: trMap,
           time: nowTime,
+          created_at: evt.created_at,
           read_by_admin_time: nowTime,
           read_by_cus_time: sRole === 'CUS' ? nowTime : null,
           read_by_drv_time: sRole === 'DRV' ? nowTime : null
-        })
+        }
+        activeMessages.value = sortChatMessages([...activeMessages.value, incoming])
         void scrollToBottom()
       }
       void apiRequest(`/chat/rooms/${encodeURIComponent(evt.room_id)}/read`, { method: 'POST' }).catch(() => {})
@@ -791,10 +850,13 @@ async function sendMsg(txt: string): Promise<void> {
     )
     if (status === 200 && envelope.ok && envelope.data) {
       draftText.value = ''
+      recentSentCache.set(envelope.data.id, {
+        msg: envelope.data,
+        expiresAt: Date.now() + 15000
+      })
       if (!activeMessages.value.some(m => m.id === envelope.data!.id)) {
-        activeMessages.value.push(envelope.data)
+        activeMessages.value = sortChatMessages([...activeMessages.value, envelope.data])
       }
-      toast('MSG-CHT-S01', 'Info')
       await scrollToBottom()
       await loadRooms(false)
     }

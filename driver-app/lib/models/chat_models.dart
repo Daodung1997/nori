@@ -74,6 +74,8 @@ class ChatMessage {
     required this.vi,
     required this.ja,
     required this.en,
+    this.origText = '',
+    this.createdAt = '',
     this.senderName = '',
     this.readByAdminTime,
     this.readByCusTime,
@@ -88,6 +90,8 @@ class ChatMessage {
   final String vi;
   final String ja;
   final String en;
+  final String origText;
+  final String createdAt;
   final String senderName;
   final String? readByAdminTime;
   final String? readByCusTime;
@@ -107,6 +111,8 @@ class ChatMessage {
       vi: vi,
       ja: ja,
       en: en,
+      origText: origText,
+      createdAt: createdAt,
       senderName: senderName,
       readByAdminTime: readByAdminTime ?? this.readByAdminTime,
       readByCusTime: readByCusTime ?? this.readByCusTime,
@@ -124,11 +130,21 @@ class ChatMessage {
         AppLang.en => en,
       };
 
-  String get originalText => switch (origLang) {
-        'ja' => ja,
-        'en' => en,
-        _ => vi,
-      };
+  String get originalText {
+    if (origText.isNotEmpty) return origText;
+    return switch (origLang) {
+      'ja' => ja,
+      'en' => en,
+      _ => vi,
+    };
+  }
+
+  int? get createdAtEpochMs {
+    final s = createdAt.trim();
+    if (s.isEmpty) return null;
+    final normalized = s.length == 19 && s[10] == ' ' ? '${s.replaceFirst(' ', 'T')}Z' : s;
+    return DateTime.tryParse(normalized)?.millisecondsSinceEpoch;
+  }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
     String? nonEmptyStr(dynamic v) {
@@ -145,6 +161,8 @@ class ChatMessage {
           .toLowerCase(),
       senderName: (json['senderName'] ?? json['sender_name'] ?? '').toString(),
       origLang: (json['origLang'] ?? json['orig_lang'] ?? 'vi').toString(),
+      origText: (json['origText'] ?? json['orig_text'] ?? '').toString(),
+      createdAt: (json['createdAt'] ?? json['created_at'] ?? '').toString(),
       time: (json['time'] ?? '').toString(),
       vi: (json['vi'] ?? '').toString(),
       ja: (json['ja'] ?? '').toString(),
@@ -186,6 +204,8 @@ class ChatMessage {
       sender: sRole,
       senderName: (payload['sender_name'] ?? '').toString(),
       origLang: origLang,
+      origText: origText,
+      createdAt: rawCreated,
       time: hhmm,
       vi: (tr['vi'] ?? origText).toString(),
       ja: (tr['ja'] ?? origText).toString(),

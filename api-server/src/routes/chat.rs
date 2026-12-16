@@ -31,13 +31,34 @@ pub fn router() -> Router<AppState> {
         .route("/ws/chat", get(ws_chat_handler))
 }
 
-fn format_vn_hhmm(iso_ts: &str) -> String {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso_ts) {
-        return (dt.with_timezone(&Utc) + chrono::Duration::hours(7))
-            .format("%H:%M")
-            .to_string();
+pub fn parse_chat_utc(iso_ts: &str) -> Option<chrono::DateTime<Utc>> {
+    let s = iso_ts.trim();
+    if s.is_empty() {
+        return None;
     }
-    if iso_ts.len() >= 16 && iso_ts.contains('T') {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Some(ndt.and_utc());
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S") {
+        return Some(ndt.and_utc());
+    }
+    None
+}
+
+pub fn format_vn_hhmm(iso_ts: &str) -> String {
+    if let Some(utc_dt) = parse_chat_utc(iso_ts) {
+        let vn = utc_dt + chrono::Duration::hours(7);
+        let vn_date = vn.format("%Y-%m-%d").to_string();
+        let today_vn = crate::state::live_vietnam_today_iso();
+        if vn_date == today_vn {
+            return vn.format("%H:%M").to_string();
+        }
+        return vn.format("%d/%m %H:%M").to_string();
+    }
+    if iso_ts.len() >= 16 && (iso_ts.contains('T') || iso_ts.as_bytes().get(10) == Some(&b' ')) {
         iso_ts[11..16].to_string()
     } else {
         iso_ts.to_string()
@@ -375,14 +396,26 @@ async fn list_chat_rooms(
                     m.created_at,
                     t_vi.translated_text AS tr_vi,
                     t_ja.translated_text AS tr_ja,
-                    t_en.translated_text AS tr_en
+                    t_en.translated_text AS tr_en,
+                    CASE
+                      WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN m.created_at::timestamptz
+                      WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (m.created_at || 'Z')::timestamptz
+                      ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
+                    END AS sort_ts
              FROM chat_messages m
              LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
              LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
              LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
-             ORDER BY m.room_id, m.created_at DESC, m.id DESC
+             ORDER BY m.room_id, sort_ts DESC, m.id DESC
          ) lm ON lm.room_id = r.id
-         ORDER BY r.updated_at DESC, r.id ASC",
+         ORDER BY COALESCE(
+             lm.sort_ts,
+             CASE
+               WHEN r.updated_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN r.updated_at::timestamptz
+               WHEN r.updated_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (r.updated_at || 'Z')::timestamptz
+               ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
+             END
+         ) DESC, r.id ASC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -778,10 +811,15 @@ async fn get_room_messages(
                 read_by_admin_at, read_by_cus_at, read_by_drv_at
          FROM (
             SELECT id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at,
-                   read_by_admin_at, read_by_cus_at, read_by_drv_at
-            FROM chat_messages WHERE room_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+                   read_by_admin_at, read_by_cus_at, read_by_drv_at,
+                   CASE
+                     WHEN created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN created_at::timestamptz
+                     WHEN created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (created_at || 'Z')::timestamptz
+                     ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
+                   END AS sort_ts
+            FROM chat_messages WHERE room_id = ? ORDER BY sort_ts DESC, id DESC LIMIT ?
          ) sub
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY sub.sort_ts ASC, sub.id ASC",
     )
     .bind(&room_id)
     .bind(limit)

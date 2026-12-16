@@ -8,12 +8,21 @@ import '../widgets/driver_route_map_widget.dart';
 import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
 
-/// SCR_DRV_004 — Driver Home: Multi-Leg Trips (+), 3-Step Progress,
-/// Payment Instructions, Google Maps, and Customer Special Notes.
-class ScrDrv004Home extends StatelessWidget {
+/// SCR_DRV_004 — Driver Home: Personal Identity Strip, Active Trip 3-Step Progress,
+/// Payment Instructions, Google Maps, Customer Notes, and Personal Schedule & History Tabs.
+class ScrDrv004Home extends StatefulWidget {
   const ScrDrv004Home({super.key, required this.store});
 
   final DriverStore store;
+
+  @override
+  State<ScrDrv004Home> createState() => _ScrDrv004HomeState();
+}
+
+class _ScrDrv004HomeState extends State<ScrDrv004Home> {
+  String _scheduleTab = 'today'; // 'today' | 'upcoming' | 'history'
+
+  DriverStore get store => widget.store;
 
   NoriBadge _buildTripStepBadge(TripStep step) {
     final label = step.badgeLabel(store.lang);
@@ -90,16 +99,24 @@ class ScrDrv004Home extends StatelessWidget {
   Widget build(BuildContext context) {
     final drv = store.currentDriver;
     final cur = store.activeBooking;
-    final trips = store.todayTripsForCurrentDriver;
-    final vehId = drv.todayVeh.isNotEmpty ? drv.todayVeh : cur.vehicleId;
+    final todayOnly = store.todayOnlyTripsForCurrentDriver;
+    final todayFallback = store.todayTripsForCurrentDriver;
+    final todayTabTrips = todayOnly.isNotEmpty ? todayOnly : todayFallback;
+    final upcomingTrips = store.upcomingTripsForCurrentDriver;
+    final historyTrips = store.historyTripsForCurrentDriver;
+    final visibleScheduleTrips = switch (_scheduleTab) {
+      'upcoming' => upcomingTrips,
+      'history' => historyTrips,
+      _ => todayTabTrips,
+    };
+    final vehId = cur.vehicleId.isNotEmpty
+        ? cur.vehicleId
+        : (drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh);
     final veh = store.vehicleById(vehId);
     final contract = store.contractById(cur.cusId);
     final sameVehLegs = store.sameDayLegsForVehicle(cur.vehicleId);
-    final swapSuffix = drv.isTempVehicleSwapped
-        ? store.bi(' (Đổi xe)', ' (一時変更)', ' (Swapped)')
-        : '';
     final headerTitle =
-        '${drv.name} (${drv.license}) · ${veh?.plate ?? ''}$swapSuffix';
+        '${drv.name} (${drv.license})${veh != null ? ' · ${veh.plate}' : ''}';
 
     final rawContractNotes = contract?.specialNotes(store.lang).trim() ?? '';
     final notesText = rawContractNotes.isNotEmpty
@@ -125,101 +142,48 @@ class ScrDrv004Home extends StatelessWidget {
           showSettingsButton: true,
         ),
 
-        // Demo Driver Switcher & Temp Vehicle Swap Bar
+        // Personal Logged-In Driver Identity & Assigned Vehicle Strip (Strictly Own Account Only)
         Container(
+          key: const ValueKey('bar_drv_identity'),
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: const BoxDecoration(
             color: NoriColors.tealLight,
             border: Border(bottom: BorderSide(color: NoriColors.tealBorder)),
           ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                Text(
-                  store.bi('Tài xế:', '運転手:', 'Driver:'),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Text(
+                '🪪 ${drv.name} (${drv.id}) · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${drv.branch}',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: NoriColors.tealDark,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: NoriColors.tealBorder),
+                ),
+                child: Text(
+                  veh != null
+                      ? '🚘 ${veh.plate} (${veh.seats}c)'
+                      : store.bi('🚘 Chưa gán xe', '🚘 車両未割当', '🚘 Unassigned'),
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: NoriColors.tealDark,
                   ),
                 ),
-                const SizedBox(width: 6),
-                for (final demo in const [
-                  ('D01', 'D01 Hùng (HN)'),
-                  ('D06', 'D06 Chiến (HP)'),
-                  ('D07', 'D07 Tưởng (JS)'),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 5),
-                    child: InkWell(
-                      key: ValueKey('demo_drv_${demo.$1}'),
-                      onTap: () => store.switchDemoDriver(demo.$1),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: drv.id == demo.$1
-                              ? NoriColors.teal
-                              : Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: drv.id == demo.$1
-                                ? NoriColors.teal
-                                : NoriColors.tealBorder,
-                          ),
-                        ),
-                        child: Text(
-                          demo.$2,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: drv.id == demo.$1
-                                ? Colors.white
-                                : NoriColors.tealDark,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                InkWell(
-                  key: const ValueKey('btn_toggle_temp_veh'),
-                  onTap: store.toggleTempVehicleSwap,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: drv.isTempVehicleSwapped
-                          ? NoriColors.warningLight
-                          : Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: drv.isTempVehicleSwapped
-                            ? NoriColors.amberNoteBorder
-                            : NoriColors.inputBorder,
-                      ),
-                    ),
-                    child: Text(
-                      store.bi('🔄 Đổi xe tạm', '🔄 車両一時変更', '🔄 Temp Swap'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: drv.isTempVehicleSwapped
-                            ? NoriColors.warningDark
-                            : NoriColors.textMuted,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
 
@@ -593,15 +557,15 @@ class ScrDrv004Home extends StatelessWidget {
                     ),
                     const SizedBox(height: 14),
 
-                    // 7. Today's Trips List (Multi-Leg +)
+                    // 7. Personal Dispatch Schedule & Trip History (Strictly Logged-In Driver Only)
                     Row(
                       children: [
                         Expanded(
                           child: Text(
                             store.bi(
-                              '📋 Lịch trình trong ngày',
-                              '📋 本日の運行予定',
-                              "📋 Today's Trips",
+                              '📋 Lịch điều phối & Lịch sử của tôi',
+                              '📋 マイ配車予定・運行履歴',
+                              '📋 My Dispatch Schedule & History',
                             ),
                             style: const TextStyle(
                               fontSize: 13,
@@ -610,79 +574,175 @@ class ScrDrv004Home extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (trips.length > 1)
+                        if (todayTabTrips.length > 1 && _scheduleTab == 'today')
                           NoriBadge(
                             label:
-                                '+ ${trips.length} ${store.bi('chặng nối chuyến', '連続運行便', 'multi-leg trips')}',
+                                '+ ${todayTabTrips.length} ${store.bi('chặng nối chuyến', '連続運行便', 'multi-leg trips')}',
                             tone: NoriBadgeTone.teal,
                             fontSize: 10.5,
                           ),
                       ],
                     ),
                     const SizedBox(height: 8),
-
-                    Column(
-                      key: const ValueKey('lst_drv_today_trips'),
-                      children: List.generate(trips.length, (idx) {
-                        final b = trips[idx];
-                        final isSelected = b.id == cur.id;
-                        final legPrefix = idx > 0 ? '+ ' : '';
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: NoriCard(
-                            key: ValueKey('trip_item_${b.id}'),
-                            onTap: () => store.selectBooking(b.id),
-                            backgroundColor: isSelected
-                                ? NoriColors.tealLight
-                                : NoriColors.surface,
-                            borderColor: isSelected
-                                ? NoriColors.teal
-                                : NoriColors.border,
-                            borderWidth: isSelected ? 1.6 : 1.0,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: NoriColors.phoneBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: NoriColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          for (final tab in [
+                            (
+                              'today',
+                              '${store.bi('Hôm nay', '本日', 'Today')} (${todayTabTrips.length})',
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '$legPrefix${b.bookingNo} · ${b.start}–${b.end} · ${b.passenger}',
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: NoriColors.text,
-                                        ),
-                                      ),
+                            (
+                              'upcoming',
+                              '${store.bi('Sắp tới', '今後の予定', 'Upcoming')} (${upcomingTrips.length})',
+                            ),
+                            (
+                              'history',
+                              '${store.bi('Lịch sử', '運行履歴', 'History')} (${historyTrips.length})',
+                            ),
+                          ])
+                            Expanded(
+                              child: InkWell(
+                                key: ValueKey('tab_drv_sched_${tab.$1}'),
+                                onTap: () {
+                                  setState(() => _scheduleTab = tab.$1);
+                                  store.syncScreenFromRemote(
+                                    screenId: 'SCR_DRV_004',
+                                  );
+                                },
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 7,
+                                    horizontal: 4,
+                                  ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: _scheduleTab == tab.$1
+                                        ? NoriColors.teal
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    tab.$2,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: _scheduleTab == tab.$1
+                                          ? Colors.white
+                                          : NoriColors.textSecondary,
                                     ),
-                                    const SizedBox(width: 6),
-                                    Wrap(
-                                      spacing: 4,
-                                      runSpacing: 4,
-                                      children: [
-                                        _buildTripStepBadge(b.tripStep),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${b.route(store.lang)} · ${b.kmToday.toStringAsFixed(0)} km',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: NoriColors.textSub,
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                        );
-                      }),
+                        ],
+                      ),
                     ),
+                    const SizedBox(height: 8),
+
+                    if (visibleScheduleTrips.isEmpty)
+                      NoriCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Text(
+                          _scheduleTab == 'upcoming'
+                              ? store.bi(
+                                  'Chưa có lịch điều phối sắp tới cho tài khoản của bạn.',
+                                  '今後の割当予定はありません。',
+                                  'No upcoming dispatch schedule assigned to your account.',
+                                )
+                              : _scheduleTab == 'history'
+                                  ? store.bi(
+                                      'Chưa có lịch sử chuyến chạy hoàn thành.',
+                                      '完了済みの運行履歴はありません。',
+                                      'No completed trip history yet.',
+                                    )
+                                  : store.bi(
+                                      'Hôm nay chưa có chuyến điều phối được gán cho bạn.',
+                                      '本日の配車割当はありません。',
+                                      'No trips dispatched to you today.',
+                                    ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: NoriColors.textSub,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      )
+                    else
+                      Column(
+                        key: const ValueKey('lst_drv_today_trips'),
+                        children: List.generate(visibleScheduleTrips.length, (idx) {
+                          final b = visibleScheduleTrips[idx];
+                          final isSelected = b.id == cur.id;
+                          final legPrefix =
+                              (_scheduleTab == 'today' && idx > 0) ? '+ ' : '';
+                          final bVeh = store.vehicleById(b.vehicleId);
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: NoriCard(
+                              key: ValueKey('trip_item_${b.id}'),
+                              onTap: () => store.selectBooking(b.id),
+                              backgroundColor: isSelected
+                                  ? NoriColors.tealLight
+                                  : NoriColors.surface,
+                              borderColor: isSelected
+                                  ? NoriColors.teal
+                                  : NoriColors.border,
+                              borderWidth: isSelected ? 1.6 : 1.0,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '$legPrefix${b.bookingNo} · ${b.date} (${b.start}–${b.end}) · ${b.passenger}',
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: NoriColors.text,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Wrap(
+                                        spacing: 4,
+                                        runSpacing: 4,
+                                        children: [
+                                          _buildTripStepBadge(b.tripStep),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '📍 ${b.route(store.lang)} · ${b.kmToday.toStringAsFixed(1)} km${bVeh != null ? ' · 🚘 ${bVeh.plate}' : ''}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: NoriColors.textSub,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
                   ],
                 ),
               ),

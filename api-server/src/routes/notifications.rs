@@ -586,18 +586,53 @@ async fn list_app_notifications(
 
 async fn mark_app_notification_read(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let now_str = chrono::Utc::now().to_rfc3339();
     let read_time_vn = format_notif_vn_time(&now_str);
-    crate::db::query(
-        "UPDATE app_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ?",
-    )
-    .bind(&now_str)
-    .bind(&id)
-    .execute(&state.db)
-    .await?;
+    match auth.0.role.as_str() {
+        "R02" => {
+            let did = auth.0.driver_id.unwrap_or_default();
+            crate::db::query(
+                "UPDATE app_notifications
+                 SET is_read = 1, read_at = COALESCE(read_at, ?)
+                 WHERE id = ? AND target_role = 'DRIVER' AND target_driver_id = ?",
+            )
+            .bind(&now_str)
+            .bind(&id)
+            .bind(&did)
+            .execute(&state.db)
+            .await?;
+        }
+        "R03" | "R04" | "R05" => {
+            let acc_id = auth.0.sub;
+            let cprof = auth.0.customer_profile_id.unwrap_or_default();
+            crate::db::query(
+                "UPDATE app_notifications
+                 SET is_read = 1, read_at = COALESCE(read_at, ?)
+                 WHERE id = ? AND target_role = 'CUSTOMER'
+                   AND (target_account_id = ? OR (? != '' AND target_customer_profile_id = ?))",
+            )
+            .bind(&now_str)
+            .bind(&id)
+            .bind(&acc_id)
+            .bind(&cprof)
+            .bind(&cprof)
+            .execute(&state.db)
+            .await?;
+        }
+        "R01" => {
+            crate::db::query(
+                "UPDATE app_notifications SET is_read = 1, read_at = COALESCE(read_at, ?) WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+        }
+        _ => return Err(ApiError::forbidden("MSG-AUTH-E99")),
+    }
     Ok(api_ok(serde_json::json!({
         "id": id,
         "is_read": true,

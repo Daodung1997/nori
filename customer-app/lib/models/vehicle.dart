@@ -49,6 +49,9 @@ class Vehicle {
     this.colorVi = '',
     this.colorJa = '',
     this.colorEn = '',
+    this.gpsLat,
+    this.gpsLng,
+    this.gpsSpeedKmh,
   });
 
   final String id;
@@ -64,6 +67,37 @@ class Vehicle {
   final String colorVi;
   final String colorJa;
   final String colorEn;
+  final double? gpsLat;
+  final double? gpsLng;
+  final double? gpsSpeedKmh;
+
+  Vehicle copyWith({
+    int? odo,
+    int? idleDays,
+    String? maint,
+    double? gpsLat,
+    double? gpsLng,
+    double? gpsSpeedKmh,
+  }) {
+    return Vehicle(
+      id: id,
+      plate: plate,
+      model: model,
+      seats: seats,
+      minLicense: minLicense,
+      branch: branch,
+      odo: odo ?? this.odo,
+      idleDays: idleDays ?? this.idleDays,
+      maint: maint ?? this.maint,
+      maintPeriods: maintPeriods,
+      colorVi: colorVi,
+      colorJa: colorJa,
+      colorEn: colorEn,
+      gpsLat: gpsLat ?? this.gpsLat,
+      gpsLng: gpsLng ?? this.gpsLng,
+      gpsSpeedKmh: gpsSpeedKmh ?? this.gpsSpeedKmh,
+    );
+  }
 
   String colorFor(AppLang lang) => bi(lang, colorVi, colorJa, colorEn);
 
@@ -103,6 +137,9 @@ class Vehicle {
       colorVi: (json['color_vi'] ?? '').toString(),
       colorJa: (json['color_ja'] ?? '').toString(),
       colorEn: (json['color_en'] ?? '').toString(),
+      gpsLat: (json['gpsLat'] as num?)?.toDouble(),
+      gpsLng: (json['gpsLng'] as num?)?.toDouble(),
+      gpsSpeedKmh: (json['gpsSpeedKmh'] as num?)?.toDouble(),
     );
   }
 
@@ -120,5 +157,8 @@ class Vehicle {
         'color_vi': colorVi,
         'color_ja': colorJa,
         'color_en': colorEn,
+        if (gpsLat != null) 'gpsLat': gpsLat,
+        if (gpsLng != null) 'gpsLng': gpsLng,
+        if (gpsSpeedKmh != null) 'gpsSpeedKmh': gpsSpeedKmh,
       };
 }

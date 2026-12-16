@@ -170,9 +170,9 @@ pub fn lookup_message(code: &str) -> SpecMessage {
             code: "MSG-WEB-E01",
             msg_type: "Error",
             text: LocalizedText {
-                vi: "Xung đột lịch: Xe hoặc Tài xế đã có chuyến khác, đang nghỉ phép hoặc khóa bảo dưỡng trong khung giờ này.",
-                ja: "スケジュール競合：指定時間帯に車両または運転手が別便・休暇・整備ロック中です。",
-                en: "Schedule conflict: Vehicle or Driver is busy, on leave, or under maintenance in this time slot.",
+                vi: "Xung đột lịch: Xe, Tài xế hoặc Hành khách đã có chuyến trùng giờ, đang nghỉ phép hoặc khóa bảo dưỡng.",
+                ja: "スケジュール競合：指定時間帯に車両・運転手・または乗客が別便・休暇・整備ロック中です。",
+                en: "Schedule conflict: Vehicle, Driver, or Passenger already has an overlapping trip, leave, or maintenance lock.",
             },
         },
         "MSG-WEB-E02" => SpecMessage {

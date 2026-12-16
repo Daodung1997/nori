@@ -166,6 +166,19 @@ void main() {
       expect(msgs.last.sender, 'drv');
       expect(msgs.last.ja, isNotEmpty);
       expect(msgs.last.en, isNotEmpty);
+
+      // Free-form driver message & symbols stay verbatim and never get replaced by canned suggestions
+      store.sendDriverChatMessage('ROOM-TRIP-101', 'Dạ em đang chờ ở cổng phụ tòa B nhé');
+      final customDrv = store.messagesForRoom('ROOM-TRIP-101').last;
+      expect(customDrv.originalText, 'Dạ em đang chờ ở cổng phụ tòa B nhé');
+      expect(customDrv.en, contains('Dạ em đang chờ ở cổng phụ tòa B nhé'));
+
+      store.sendDriverChatMessage('ROOM-TRIP-101', '::0');
+      final symDrv = store.messagesForRoom('ROOM-TRIP-101').last;
+      expect(symDrv.originalText, '::0');
+      expect(symDrv.vi, '::0');
+      expect(symDrv.ja, '::0');
+      expect(symDrv.en, '::0');
       store.dispose();
     });
 
@@ -207,9 +220,12 @@ void main() {
     expect(mapTileHttpHeaders!['User-Agent'], contains('NoriMobility/'));
 
     final store = DriverStore();
-    store.signInWithFaceId();
-    // Switch to a driver with no assigned bookings today (e.g. D04)
-    store.switchDemoDriver('D04');
+    // Sign in as a driver with no assigned bookings today (D04: 0915678901)
+    await store.signInWithCredentials(
+      identifier: '0915678901',
+      password: 'Nori2026',
+    );
+    store.dismissPostLoginBiometricPrompt();
 
     await tester.pumpWidget(NoriDriverApp(store: store));
     await tester.pumpAndSettle();
@@ -280,9 +296,13 @@ void main() {
     expect(store.isCurrentDriverBiometricEnrolled, isTrue);
     expect(store.enrolledBiometricLabel, contains('091****123'));
 
-    // 4. Sign out and switch demo driver in memory -> biometric login restores D06 specifically!
+    // 4. Sign out and sign in temporarily as D01 -> sign out -> biometric login restores D06 specifically!
     store.signOut();
-    store.switchDemoDriver('D01');
+    await store.signInWithCredentials(
+      identifier: '0912345678',
+      password: 'Nori2026',
+    );
+    store.signOut();
     final fpErr = await store.authenticateBiometric(isFingerprint: true);
     expect(fpErr, isNull);
     expect(store.currentScreenId, 'SCR_DRV_004');
@@ -299,4 +319,57 @@ void main() {
     expect(store.currentScreenId, 'SCR_DRV_001');
     store.dispose();
   });
+
+  testWidgets(
+    'Single-driver isolation: logged-in driver sees ONLY own profile, schedule & history and zero cross-driver switchers',
+    (tester) async {
+      final store = DriverStore();
+      final err = await store.signInWithCredentials(
+        identifier: '0917890123', // D06 Chiến (HP)
+        password: 'Nori2026',
+      );
+      expect(err, isNull);
+      store.dismissPostLoginBiometricPrompt();
+
+      // Store exposes ONLY D06's profile, bookings, and mileage logs
+      expect(store.loggedDriverId, 'D06');
+      expect(store.drivers.map((d) => d.id).toList(), equals(['D06']));
+      expect(store.driverById('D01'), isNull);
+      expect(store.driverById('D07'), isNull);
+      expect(store.bookings.every((b) => b.driverId == 'D06'), isTrue);
+      expect(store.mileageLogs.every((m) => m.driverId == 'D06'), isTrue);
+
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      // No cross-driver switcher buttons exist anywhere on SCR_DRV_004
+      expect(find.byKey(const ValueKey('demo_drv_D01')), findsNothing);
+      expect(find.byKey(const ValueKey('demo_drv_D06')), findsNothing);
+      expect(find.byKey(const ValueKey('demo_drv_D07')), findsNothing);
+      expect(find.byKey(const ValueKey('btn_toggle_temp_veh')), findsNothing);
+      expect(find.byKey(const ValueKey('bar_drv_identity')), findsOneWidget);
+
+      // Personal schedule & history tabs render and switch cleanly
+      expect(find.byKey(const ValueKey('tab_drv_sched_today')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tab_drv_sched_upcoming')), findsOneWidget);
+      expect(find.byKey(const ValueKey('tab_drv_sched_history')), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const ValueKey('tab_drv_sched_history')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('tab_drv_sched_history')));
+      await tester.pumpAndSettle();
+
+      // SCR_DRV_005 renders personal mileage & trip history card
+      store.navigateTo('SCR_DRV_005');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('crd_drv_mileage_history')), findsOneWidget);
+
+      // SCR_DRV_007 Settings has no global demo reset button
+      store.navigateTo('SCR_DRV_007');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('btn_reset_demo_settings')), findsNothing);
+
+      store.dispose();
+    },
+  );
 }

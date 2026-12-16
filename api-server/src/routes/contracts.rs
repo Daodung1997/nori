@@ -11,8 +11,9 @@ use uuid::Uuid;
 use crate::{
     auth_guard::AuthUser,
     domain::validation::{
-        dates_between, ensure_driver_license, next_booking_no, parse_date, resolve_branch_id,
-        validate_date_range, weekday_code,
+        check_booking_conflicts, check_fixed_contract_pair_conflicts, dates_between,
+        detect_passenger_conflict, ensure_driver_license, next_booking_no, parse_date, parse_hhmm,
+        resolve_branch_id, validate_date_range, weekday_code, BookingConflictParams,
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
@@ -429,12 +430,47 @@ async fn get_contract_form_options(
     })
     .collect();
 
+    let fixed_contracts: Vec<serde_json::Value> = crate::db::query(
+        "SELECT ct.id, ct.name, ct.start_date, ct.end_date, ct.operating_weekdays_csv,
+                ct.fixed_start_time, ct.fixed_end_time,
+                COALESCE(ct.paired_driver_id, '') AS paired_driver_id,
+                COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id, '') AS eff_vehicle_id
+         FROM contracts ct
+         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+         WHERE ct.rental_model = 'FIXED'
+         ORDER BY ct.id ASC",
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        let days: Vec<String> = r
+            .get::<String, _>("operating_weekdays_csv")
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        serde_json::json!({
+            "id": r.get::<String, _>("id"),
+            "name": r.get::<String, _>("name"),
+            "start_date": r.get::<String, _>("start_date"),
+            "end_date": r.get::<String, _>("end_date"),
+            "weekdays": days,
+            "fixed_start_time": r.get::<String, _>("fixed_start_time"),
+            "fixed_end_time": r.get::<String, _>("fixed_end_time"),
+            "paired_driver_id": r.get::<String, _>("paired_driver_id"),
+            "eff_vehicle_id": r.get::<String, _>("eff_vehicle_id"),
+        })
+    })
+    .collect();
+
     let today_iso = state.active_today_iso().await;
     Ok(api_ok(serde_json::json!({
         "today": today_iso,
         "profiles": profiles,
         "drivers": drivers,
-        "users": users
+        "users": users,
+        "fixed_contracts": fixed_contracts
     })))
 }
 
@@ -525,6 +561,28 @@ async fn create_contract(
         })
         .join(",")
         .to_lowercase();
+    let fst = req.fixed_start_time.as_deref().unwrap_or("07:30");
+    let fet = req.fixed_end_time.as_deref().unwrap_or("17:30");
+    if parse_hhmm(fet)? <= parse_hhmm(fst)? {
+        return Err(ApiError::bad_request_detail(
+            "MSG-WEB-E05",
+            "fixed_end_time must be after fixed_start_time",
+        ));
+    }
+    if model == "FIXED" {
+        check_fixed_contract_pair_conflicts(
+            &state.db,
+            req.paired_driver_id.as_deref(),
+            req.paired_vehicle_id.as_deref(),
+            &req.start_date,
+            &req.end_date,
+            &days_csv,
+            fst,
+            fet,
+            None,
+        )
+        .await?;
+    }
 
     crate::db::query(
         "INSERT INTO contracts (
@@ -541,8 +599,8 @@ async fn create_contract(
     .bind(&req.start_date)
     .bind(&req.end_date)
     .bind(&days_csv)
-    .bind(req.fixed_start_time.as_deref().unwrap_or("07:30"))
-    .bind(req.fixed_end_time.as_deref().unwrap_or("17:30"))
+    .bind(fst)
+    .bind(fet)
     .bind(req.target_dept.as_deref().unwrap_or(""))
     .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
     .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
@@ -636,6 +694,28 @@ async fn update_contract(
         })
         .join(",")
         .to_lowercase();
+    let fst = req.fixed_start_time.as_deref().unwrap_or("07:30");
+    let fet = req.fixed_end_time.as_deref().unwrap_or("17:30");
+    if parse_hhmm(fet)? <= parse_hhmm(fst)? {
+        return Err(ApiError::bad_request_detail(
+            "MSG-WEB-E05",
+            "fixed_end_time must be after fixed_start_time",
+        ));
+    }
+    if model == "FIXED" {
+        check_fixed_contract_pair_conflicts(
+            &state.db,
+            req.paired_driver_id.as_deref(),
+            req.paired_vehicle_id.as_deref(),
+            &req.start_date,
+            &req.end_date,
+            &days_csv,
+            fst,
+            fet,
+            Some(&id),
+        )
+        .await?;
+    }
 
     crate::db::query(
         "UPDATE contracts
@@ -651,8 +731,8 @@ async fn update_contract(
     .bind(&req.start_date)
     .bind(&req.end_date)
     .bind(&days_csv)
-    .bind(req.fixed_start_time.as_deref().unwrap_or("07:30"))
-    .bind(req.fixed_end_time.as_deref().unwrap_or("17:30"))
+    .bind(fst)
+    .bind(fet)
     .bind(req.target_dept.as_deref().unwrap_or(""))
     .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
     .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
@@ -722,6 +802,31 @@ async fn clone_contract(
     let sd = req.start_date.unwrap_or_else(|| src.get("start_date"));
     let ed = req.end_date.unwrap_or_else(|| src.get("end_date"));
     validate_date_range(&sd, &ed)?;
+    validate_contract_pair(
+        &state,
+        req.paired_driver_id.as_deref(),
+        req.paired_vehicle_id.as_deref(),
+    )
+    .await?;
+
+    let src_model: String = src.get("rental_model");
+    let src_days_csv: String = src.get("operating_weekdays_csv");
+    let src_fst: String = src.get("fixed_start_time");
+    let src_fet: String = src.get("fixed_end_time");
+    if src_model.eq_ignore_ascii_case("FIXED") {
+        check_fixed_contract_pair_conflicts(
+            &state.db,
+            req.paired_driver_id.as_deref(),
+            req.paired_vehicle_id.as_deref(),
+            &sd,
+            &ed,
+            &src_days_csv,
+            &src_fst,
+            &src_fet,
+            None,
+        )
+        .await?;
+    }
 
     crate::db::query(
         "INSERT INTO contracts (
@@ -734,12 +839,12 @@ async fn clone_contract(
     .bind(&new_id)
     .bind(src.get::<String, _>("customer_profile_id"))
     .bind(&new_name)
-    .bind(src.get::<String, _>("rental_model"))
+    .bind(&src_model)
     .bind(&sd)
     .bind(&ed)
-    .bind(src.get::<String, _>("operating_weekdays_csv"))
-    .bind(src.get::<String, _>("fixed_start_time"))
-    .bind(src.get::<String, _>("fixed_end_time"))
+    .bind(&src_days_csv)
+    .bind(&src_fst)
+    .bind(&src_fet)
     .bind(src.get::<String, _>("target_dept"))
     .bind(src.get::<Option<String>, _>("approver_account_id"))
     .bind(req.paired_driver_id)
@@ -752,7 +857,6 @@ async fn clone_contract(
     .execute(&state.db)
     .await?;
 
-    let src_model: String = src.get("rental_model");
     let mut generated_nos: Vec<String> = Vec::new();
     let mut target_ym = String::new();
     if src_model.eq_ignore_ascii_case("FIXED") {
@@ -866,7 +970,53 @@ async fn generate_monthly_bookings_internal(
     let cphone: String = ct.get("customer_phone");
     let cemail: String = ct.get("customer_email");
     let rmodel: String = ct.get("rental_model");
-    let route = route_vi.unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
+    let fixed_route_vi: String = ct.get("fixed_schedule_vi");
+    let route = route_vi
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            if fixed_route_vi.trim().is_empty() {
+                None
+            } else {
+                Some(fixed_route_vi)
+            }
+        })
+        .unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
+
+    // Resolve primary assigned account for this contract (if any) so generated trips bind accurately
+    let primary_acc = crate::db::query(
+        "SELECT a.id, a.full_name, a.phone, a.email, a.ui_lang
+         FROM contract_assigned_accounts ca
+         JOIN accounts a ON a.id = ca.account_id
+         WHERE ca.contract_id = ?
+         ORDER BY a.role DESC, a.id ASC
+         LIMIT 1",
+    )
+    .bind(contract_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let assigned_acc_id = primary_acc
+        .as_ref()
+        .map(|r| r.get::<String, _>("id"));
+    let eff_passenger = primary_acc
+        .as_ref()
+        .map(|r| r.get::<String, _>("full_name"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cname.clone());
+    let eff_phone = primary_acc
+        .as_ref()
+        .map(|r| r.get::<String, _>("phone"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cphone.clone());
+    let eff_email = primary_acc
+        .as_ref()
+        .map(|r| r.get::<String, _>("email"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cemail.clone());
+    let eff_lang = primary_acc
+        .as_ref()
+        .map(|r| r.get::<String, _>("ui_lang"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "vi".to_string());
 
     let mut generated_nos = Vec::new();
     for day in dates_between(eff_start, eff_end) {
@@ -875,10 +1025,16 @@ async fn generate_monthly_bookings_internal(
         }
         let day_str = day.format("%Y-%m-%d").to_string();
 
+        // 1. Skip if this contract already has an active/pending booking covering day_str
         let exists: Option<String> = crate::db::query_scalar(
-            "SELECT id FROM bookings WHERE contract_id = ? AND start_date = ? AND status != 'CANCELLED' LIMIT 1",
+            "SELECT id FROM bookings
+             WHERE contract_id = ?
+               AND start_date <= ? AND end_date >= ?
+               AND status NOT IN ('CANCELLED', 'REJECTED')
+             LIMIT 1",
         )
         .bind(contract_id)
+        .bind(&day_str)
         .bind(&day_str)
         .fetch_optional(&state.db)
         .await?;
@@ -886,32 +1042,90 @@ async fn generate_monthly_bookings_internal(
             continue;
         }
 
+        // 2. Skip if the passenger/assigned account already has an overlapping trip on day_str
+        let p_conflict = detect_passenger_conflict(
+            &state.db,
+            Some(&cprof_id),
+            assigned_acc_id.as_deref(),
+            Some(&eff_passenger),
+            false,
+            Some(&eff_phone),
+            &day_str,
+            &day_str,
+            &st_time,
+            &et_time,
+            None,
+        )
+        .await?;
+        if p_conflict.is_some() {
+            continue;
+        }
+
+        // 3. Determine whether vehicle/driver already has an overlapping trip vs maintenance/leave
+        let (status, color) = if vid.is_some() && did.is_some() {
+            let full_chk = check_booking_conflicts(
+                &state.db,
+                &BookingConflictParams {
+                    vehicle_id: vid.as_deref(),
+                    driver_id: did.as_deref(),
+                    customer_profile_id: None,
+                    requester_account_id: None,
+                    passenger_name: None,
+                    is_walk_in: false,
+                    guest_phone: None,
+                    contract_id: None,
+                    rental_type: Some(&rmodel),
+                    start_date: &day_str,
+                    end_date: &day_str,
+                    start_time: &st_time,
+                    end_time: &et_time,
+                    exclude_booking_id: None,
+                },
+            )
+            .await;
+
+            match full_chk {
+                Ok(()) => ("CONFIRMED", "GREEN"),
+                Err(ref e)
+                    if e.detail
+                        .as_deref()
+                        .map(|d| d.contains("bảo dưỡng") || d.contains("nghỉ phép"))
+                        .unwrap_or(false) =>
+                {
+                    ("NEED_SUB", "YELLOW")
+                }
+                Err(_) => {
+                    // Vehicle or driver already has an overlapping trip on this date/time -> skip duplicate!
+                    continue;
+                }
+            }
+        } else {
+            ("DRAFT", "YELLOW")
+        };
+
         let bno = next_booking_no(&state.db, "CT", &day_str).await?;
         let bid = format!("BK-{}", Uuid::new_v4());
-        let color = if vid.is_some() && did.is_some() {
-            "GREEN"
-        } else {
-            "YELLOW"
-        };
 
         crate::db::query(
             "INSERT INTO bookings (
-                id, booking_no, branch_id, contract_id, customer_profile_id,
+                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
                 rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
                 start_date, end_date, start_time, end_time, requested_seats,
                 driver_id, vehicle_id, color_state, status, trip_step, payment_type,
                 route_vi, route_ja, route_en
-             ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'vi', ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', 'WAITING', 'INVOICE', ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', 'INVOICE', ?, ?, ?)",
         )
         .bind(&bid)
         .bind(&bno)
         .bind(&branch_id)
         .bind(contract_id)
         .bind(&cprof_id)
+        .bind(&assigned_acc_id)
         .bind(&rmodel)
-        .bind(&cname)
-        .bind(&cphone)
-        .bind(&cemail)
+        .bind(&eff_passenger)
+        .bind(&eff_phone)
+        .bind(&eff_email)
+        .bind(&eff_lang)
         .bind(&day_str)
         .bind(&day_str)
         .bind(&st_time)
@@ -920,6 +1134,7 @@ async fn generate_monthly_bookings_internal(
         .bind(&did)
         .bind(&vid)
         .bind(color)
+        .bind(status)
         .bind(&route)
         .bind(&route)
         .bind(&route)

@@ -45,7 +45,8 @@ class NoriCustomerApp extends StatefulWidget {
   State<NoriCustomerApp> createState() => _NoriCustomerAppState();
 }
 
-class _NoriCustomerAppState extends State<NoriCustomerApp> {
+class _NoriCustomerAppState extends State<NoriCustomerApp>
+    with WidgetsBindingObserver {
   late final CustomerStore _store;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -54,8 +55,16 @@ class _NoriCustomerAppState extends State<NoriCustomerApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _store = CustomerStore(repository: widget.repository);
     _store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _store.onAppResumed();
+    }
   }
 
   void _onStoreChanged() {
@@ -126,6 +135,7 @@ class _NoriCustomerAppState extends State<NoriCustomerApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_onStoreChanged);
     _store.dispose();
     super.dispose();

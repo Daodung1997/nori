@@ -288,6 +288,29 @@ class NoriDriverApiClient {
     return null;
   }
 
+  Future<Map<String, dynamic>?> fetchScreenSync({
+    required String screen,
+    String? collection,
+  }) async {
+    if ((authToken == null || authToken!.isEmpty) &&
+        refreshToken != null &&
+        refreshToken!.isNotEmpty) {
+      await refreshAccessToken();
+    }
+    if (authToken == null || authToken!.isEmpty) return null;
+    final qp = <String>[
+      if (screen.isNotEmpty) 'screen=${Uri.encodeQueryComponent(screen)}',
+      if (collection != null && collection.isNotEmpty)
+        'collection=${Uri.encodeQueryComponent(collection)}',
+    ].join('&');
+    final path = qp.isEmpty ? '/mobile/screen-sync' : '/mobile/screen-sync?$qp';
+    final res = await requestJson(path, timeout: const Duration(seconds: 20));
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
   Future<DriverSeedSnapshot?> resetDemoRemote() async {
     markLocalMutation();
     final res = await requestJson('/demo/reset', method: 'POST');
@@ -634,6 +657,8 @@ class NoriDriverApiClient {
   void connectRealtimeWs(
     void Function() onExternalChange, {
     bool forceReconnect = false,
+    void Function(String? collection)? onStateSynced,
+    void Function(Map<String, dynamic> payload)? onGpsUpdated,
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
@@ -658,13 +683,25 @@ class NoriDriverApiClient {
           final parsed = jsonDecode(raw);
           if (parsed is Map && parsed['event'] != null) {
             final evtName = parsed['event'].toString();
+            if (evtName == 'GpsUpdated' &&
+                parsed['payload'] is Map &&
+                onGpsUpdated != null) {
+              onGpsUpdated(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              return;
+            }
             if (evtName == 'AppNotification' &&
                 parsed['payload'] is Map &&
                 onAppNotification != null) {
               onAppNotification(
                 Map<String, dynamic>.from(parsed['payload'] as Map),
               );
-              onExternalChange();
+              if (onStateSynced != null) {
+                onStateSynced('bookings');
+              } else {
+                onExternalChange();
+              }
               return;
             }
             if (evtName == 'ChatMessage' &&
@@ -689,6 +726,13 @@ class NoriDriverApiClient {
                 evtName != 'ChatRoomRead') {
               return;
             }
+            if (evtName == 'StateSynced' && onStateSynced != null) {
+              final col = parsed['payload'] is Map
+                  ? (parsed['payload'] as Map)['collection']?.toString()
+                  : parsed['collection']?.toString();
+              onStateSynced(col);
+              return;
+            }
             onExternalChange();
           }
         } catch (_) {}
@@ -697,6 +741,8 @@ class NoriDriverApiClient {
         _ws = null;
         _scheduleReconnect(
           onExternalChange,
+          onStateSynced: onStateSynced,
+          onGpsUpdated: onGpsUpdated,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
           onChatRoomRead: onChatRoomRead,
@@ -713,6 +759,8 @@ class NoriDriverApiClient {
       _ws = null;
       _scheduleReconnect(
         onExternalChange,
+        onStateSynced: onStateSynced,
+        onGpsUpdated: onGpsUpdated,
         onAppNotification: onAppNotification,
         onChatMessage: onChatMessage,
         onChatRoomRead: onChatRoomRead,
@@ -722,6 +770,8 @@ class NoriDriverApiClient {
 
   void _scheduleReconnect(
     void Function() onExternalChange, {
+    void Function(String? collection)? onStateSynced,
+    void Function(Map<String, dynamic> payload)? onGpsUpdated,
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
@@ -732,6 +782,8 @@ class NoriDriverApiClient {
       if (!_disposed) {
         connectRealtimeWs(
           onExternalChange,
+          onStateSynced: onStateSynced,
+          onGpsUpdated: onGpsUpdated,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
           onChatRoomRead: onChatRoomRead,

@@ -51,6 +51,27 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     return null;
   }
 
+  ConflictSlot? _realtimeOverlap(CustomerStore store) {
+    if (_timeRangeError(store) != null) return null;
+    final isR04Staff = store.currentUser.role == 'R04';
+    return store.findSelfBookingConflict(
+      date: _dateIso,
+      start: _startTime,
+      end: _endTime,
+      isSharedCarMode: isR04Staff,
+    );
+  }
+
+  String? _overlapInlineError(CustomerStore store) {
+    final hit = _realtimeOverlap(store);
+    if (hit == null) return null;
+    return store.tr(
+      'Trùng giờ với lịch đã có (${hit.start}–${hit.end} · ${hit.label}). Vui lòng chọn khung giờ khác.',
+      '既存スケジュールと重複しています（${hit.start}–${hit.end} · ${hit.label}）。別の時間帯を選択してください。',
+      'Overlaps an existing schedule (${hit.start}–${hit.end} · ${hit.label}). Please choose another time slot.',
+    );
+  }
+
   String? _routeInlineError(CustomerStore store) {
     if (!_routeTouched) return null;
     final clean = _routeCtrl.text.trim();
@@ -128,7 +149,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     setState(() {
       _routeTouched = true;
     });
-    if (_timeRangeError(store) != null || _routeInlineError(store) != null) {
+    final overlapErr = _overlapInlineError(store);
+    if (_timeRangeError(store) != null ||
+        _routeInlineError(store) != null ||
+        overlapErr != null) {
+      if (overlapErr != null) {
+        setState(() {
+          _validationError = overlapErr;
+        });
+      }
       return;
     }
 
@@ -166,6 +195,11 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
     final isR04Staff = store.currentUser.role == 'R04';
+    final dayOccupiedSlots = store.bookedSlotsForSelfBooking(
+      date: _dateIso,
+      isSharedCarMode: isR04Staff,
+    );
+    final liveOverlapErr = _overlapInlineError(store);
 
     return Column(
       children: [
@@ -320,6 +354,79 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                           ),
                         ],
                       ),
+                      if (liveOverlapErr != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          liveOverlapErr,
+                          key: const Key('lbl_inline_overlap_error'),
+                          style: const TextStyle(
+                            color: Color(0xFFDC2626),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (dayOccupiedSlots.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                bi(
+                                  lang,
+                                  '📌 Khung giờ đã có lịch trong ngày $_dateIso:',
+                                  '📌 $_dateIso の既存予約時間帯:',
+                                  '📌 Occupied slots on $_dateIso:',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF475569),
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                children: [
+                                  for (final slot in dayOccupiedSlots)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFEF2F2),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: const Color(0xFFFECACA),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '⏰ ${slot.start}–${slot.end} (${slot.label})',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFFB91C1C),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
 
                       // Quick Time Preset Chips to easily test overlap vs available slots
@@ -336,9 +443,9 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                             }),
                           ),
                           _TimePresetChip(
-                            label: '11:15–13:15 (Free)',
+                            label: '11:30–13:15 (Free)',
                             onTap: () => setState(() {
-                              _startTime = '11:15';
+                              _startTime = '11:30';
                               _endTime = '13:15';
                               _validationError = null;
                             }),

@@ -9,12 +9,14 @@ class NoriApiResult<T> {
     required this.statusCode,
     required this.ok,
     this.code,
+    this.detail,
     this.data,
   });
 
   final int statusCode;
   final bool ok;
   final String? code;
+  final String? detail;
   final T? data;
 }
 
@@ -142,11 +144,13 @@ class NoriCustomerApiClient {
         if (decoded is Map<String, dynamic>) {
           final ok = decoded['ok'] == true;
           final code = decoded['code']?.toString();
+          final detail = decoded['detail']?.toString();
           final dataField = decoded['data'];
           return NoriApiResult<Map<String, dynamic>>(
             statusCode: resp.statusCode,
             ok: ok,
             code: code,
+            detail: detail,
             data: dataField is Map<String, dynamic>
                 ? dataField
                 : <String, dynamic>{'value': dataField},
@@ -284,6 +288,29 @@ class NoriCustomerApiClient {
     final res = await requestJson('/bootstrap');
     if (res.ok && res.data != null) {
       return CustomerDataSnapshot.fromBootstrapJson(res.data!);
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> fetchScreenSync({
+    required String screen,
+    String? collection,
+  }) async {
+    if ((authToken == null || authToken!.isEmpty) &&
+        refreshToken != null &&
+        refreshToken!.isNotEmpty) {
+      await refreshAccessToken();
+    }
+    if (authToken == null || authToken!.isEmpty) return null;
+    final qp = <String>[
+      if (screen.isNotEmpty) 'screen=${Uri.encodeQueryComponent(screen)}',
+      if (collection != null && collection.isNotEmpty)
+        'collection=${Uri.encodeQueryComponent(collection)}',
+    ].join('&');
+    final path = qp.isEmpty ? '/mobile/screen-sync' : '/mobile/screen-sync?$qp';
+    final res = await requestJson(path, timeout: const Duration(seconds: 20));
+    if (res.ok && res.data != null) {
+      return res.data;
     }
     return null;
   }
@@ -559,7 +586,7 @@ class NoriCustomerApiClient {
     );
   }
 
-  Future<bool> requestCustomerBookingRemote({
+  Future<NoriApiResult<Map<String, dynamic>>> requestCustomerBookingRemote({
     String? contractId,
     String? passengerName,
     required String startDate,
@@ -571,9 +598,11 @@ class NoriCustomerApiClient {
     required String routeVi,
     String? purpose,
   }) async {
-    if (authToken == null) return false;
+    if (authToken == null) {
+      return const NoriApiResult(statusCode: 401, ok: false);
+    }
     markLocalMutation();
-    final res = await requestJson(
+    return requestJson(
       '/bookings/customer-request',
       method: 'POST',
       body: {
@@ -589,7 +618,6 @@ class NoriCustomerApiClient {
         'purpose': ?purpose,
       },
     );
-    return res.ok;
   }
 
   Future<bool> remindSubstituteRemote(String bookingId) async {
@@ -688,6 +716,8 @@ class NoriCustomerApiClient {
   void connectRealtimeWs(
     void Function() onExternalChange, {
     bool forceReconnect = false,
+    void Function(String? collection)? onStateSynced,
+    void Function(Map<String, dynamic> payload)? onGpsUpdated,
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
@@ -712,13 +742,25 @@ class NoriCustomerApiClient {
           final parsed = jsonDecode(raw);
           if (parsed is Map && parsed['event'] != null) {
             final evtName = parsed['event'].toString();
+            if (evtName == 'GpsUpdated' &&
+                parsed['payload'] is Map &&
+                onGpsUpdated != null) {
+              onGpsUpdated(
+                Map<String, dynamic>.from(parsed['payload'] as Map),
+              );
+              return;
+            }
             if (evtName == 'AppNotification' &&
                 parsed['payload'] is Map &&
                 onAppNotification != null) {
               onAppNotification(
                 Map<String, dynamic>.from(parsed['payload'] as Map),
               );
-              onExternalChange();
+              if (onStateSynced != null) {
+                onStateSynced('bookings');
+              } else {
+                onExternalChange();
+              }
               return;
             }
             if (evtName == 'ChatMessage' &&
@@ -743,6 +785,13 @@ class NoriCustomerApiClient {
                 evtName != 'ChatRoomRead') {
               return;
             }
+            if (evtName == 'StateSynced' && onStateSynced != null) {
+              final col = parsed['payload'] is Map
+                  ? (parsed['payload'] as Map)['collection']?.toString()
+                  : parsed['collection']?.toString();
+              onStateSynced(col);
+              return;
+            }
             onExternalChange();
           }
         } catch (_) {}
@@ -751,6 +800,8 @@ class NoriCustomerApiClient {
         _ws = null;
         _scheduleReconnect(
           onExternalChange,
+          onStateSynced: onStateSynced,
+          onGpsUpdated: onGpsUpdated,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
           onChatRoomRead: onChatRoomRead,
@@ -767,6 +818,8 @@ class NoriCustomerApiClient {
       _ws = null;
       _scheduleReconnect(
         onExternalChange,
+        onStateSynced: onStateSynced,
+        onGpsUpdated: onGpsUpdated,
         onAppNotification: onAppNotification,
         onChatMessage: onChatMessage,
         onChatRoomRead: onChatRoomRead,
@@ -776,6 +829,8 @@ class NoriCustomerApiClient {
 
   void _scheduleReconnect(
     void Function() onExternalChange, {
+    void Function(String? collection)? onStateSynced,
+    void Function(Map<String, dynamic> payload)? onGpsUpdated,
     void Function(Map<String, dynamic> payload)? onAppNotification,
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
@@ -786,6 +841,8 @@ class NoriCustomerApiClient {
       if (!_disposed) {
         connectRealtimeWs(
           onExternalChange,
+          onStateSynced: onStateSynced,
+          onGpsUpdated: onGpsUpdated,
           onAppNotification: onAppNotification,
           onChatMessage: onChatMessage,
           onChatRoomRead: onChatRoomRead,

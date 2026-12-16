@@ -116,6 +116,41 @@ impl NoriDictionaryTranslator {
                 "Driver, please check the shared GPS location from the passenger.",
             ),
             (
+                "Xe đang di chuyển tới điểm đón, dự kiến khoảng 5 phút nữa sẽ tới.",
+                "現在車両が迎車場所へ向かっており、約5分で到着予定です。",
+                "The vehicle is heading to the pickup point and will arrive in about 5 minutes.",
+            ),
+            (
+                "Nhờ quý khách xác nhận lại giờ đón và điểm đón cụ thể giúp Điều phối ạ.",
+                "お迎え時刻および迎車場所のご確認をお願いできますでしょうか。",
+                "Could you please confirm your exact pickup time and pickup location for Dispatch?",
+            ),
+            (
+                "Nhờ Admin báo tài xế đón sớm hơn 10 phút giúp tôi.",
+                "お迎え時間を10分早めていただけますでしょうか。",
+                "Could you ask the driver to pick me up 10 minutes earlier?",
+            ),
+            (
+                "Cuộc họp kéo dài thêm khoảng 15 phút, nhờ tài xế chờ giúp tôi tại sảnh nhé.",
+                "会議が15分ほど長引いております。運転手さんはロビーでお待ちください。",
+                "My meeting is running 15 minutes late, please ask the driver to wait at the lobby.",
+            ),
+            (
+                "Cảm ơn Admin đã hỗ trợ nhanh nhé!",
+                "迅速なご対応ありがとうございます！",
+                "Thank you for the quick support, Admin!",
+            ),
+            (
+                "Admin ơi, nhờ hỗ trợ xác nhận thông tin chuyến tiếp theo giúp em ạ.",
+                "管理者様、次の便の詳細確認をお願いできますでしょうか。",
+                "Hi Admin, please help confirm the details for my next trip.",
+            ),
+            (
+                "Em đã thu đủ tiền mặt của khách và đang về bãi ạ.",
+                "現金回収を完了し、車庫へ戻っております。",
+                "Cash collected and heading back to the depot.",
+            ),
+            (
                 "Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!",
                 "ありがとうございます。本日もよろしくお願いいたします！",
                 "Thank you, have a great day!",
@@ -129,7 +164,7 @@ impl TranslationAdapter for NoriDictionaryTranslator {
         let from = from_lang.trim().to_lowercase();
         let to = to_lang.trim().to_lowercase();
         let trimmed = text.trim();
-        if from == to || trimmed.is_empty() {
+        if from == to || trimmed.is_empty() || !trimmed.chars().any(char::is_alphabetic) {
             return trimmed.to_string();
         }
 

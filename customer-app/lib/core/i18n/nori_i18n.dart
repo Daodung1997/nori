@@ -412,8 +412,38 @@ class NoriTranslator {
       'Hi Admin, please help confirm the details for my next trip.',
     ],
     [
+      'Nhờ Admin báo tài xế đón sớm hơn 10 phút giúp tôi.',
+      'お迎え時間を10分早めていただけますでしょうか。',
+      'Could you ask the driver to pick me up 10 minutes earlier?',
+    ],
+    [
+      'Cuộc họp kéo dài thêm khoảng 15 phút, nhờ tài xế chờ giúp tôi tại sảnh nhé.',
+      '会議が15分ほど長引いております。運転手さんはロビーでお待ちください。',
+      'My meeting is running 15 minutes late, please ask the driver to wait at the lobby.',
+    ],
+    [
+      'Vâng, khoảng 5 phút nữa tôi xuống tới sảnh.',
+      'はい、あと5分ほどでロビーに降ります。',
+      'Okay, I will come down to the lobby in about 5 minutes.',
+    ],
+    [
+      'Vui lòng đón tôi tại cổng chính tòa nhà.',
+      'ビルの正面玄関までお迎えをお願いします。',
+      "Please pick me up at the building's main entrance.",
+    ],
+    [
+      'Tôi có thêm 1 kiện hành lý lớn, nhờ tài xế hỗ trợ cốp xe.',
+      '大型スーツケースが1つあります。トランクをお願いします。',
+      'I have 1 large suitcase, please help with the trunk.',
+    ],
+    [
+      'Cảm ơn tài xế rất nhiều!',
+      '運転手さん、どうもありがとうございます！',
+      'Thank you very much, driver!',
+    ],
+    [
       'Cảm ơn Admin đã hỗ trợ nhanh nhé!',
-      'ありがとうございます。',
+      '迅速なご対応ありがとうございます！',
       'Thank you for the quick support, Admin!',
     ],
   ];
@@ -428,13 +458,32 @@ class NoriTranslator {
   static bool isJapanese(String txt) => _jaRegex.hasMatch(txt);
   static bool isVietnamese(String txt) => _viRegex.hasMatch(txt);
 
-  static TranslatedPayload translateMessage(String rawText) {
+  static final RegExp _hasLetterRegex = RegExp(
+    r'[A-Za-zÀ-ỹ\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]',
+  );
+
+  static TranslatedPayload translateMessage(
+    String rawText, {
+    String? fallbackLang,
+  }) {
     final clean = rawText.trim();
+    final defLang = (fallbackLang == 'ja' || fallbackLang == 'en' || fallbackLang == 'vi')
+        ? fallbackLang!
+        : 'vi';
+    if (clean.isEmpty || !_hasLetterRegex.hasMatch(clean)) {
+      return TranslatedPayload(
+        origLang: defLang,
+        vi: clean,
+        ja: clean,
+        en: clean,
+      );
+    }
+
     for (final pair in dictPairs) {
       final vi = pair[0];
       final ja = pair[1];
       final en = pair[2];
-      if (clean == vi) {
+      if (clean.toLowerCase() == vi.toLowerCase()) {
         return TranslatedPayload(origLang: 'vi', vi: vi, ja: ja, en: en);
       }
       if (clean == ja) {
@@ -443,6 +492,23 @@ class NoriTranslator {
       if (clean.toLowerCase() == en.toLowerCase()) {
         return TranslatedPayload(origLang: 'en', vi: vi, ja: ja, en: en);
       }
+    }
+
+    final gpsIdx = clean.indexOf('https://maps.google.com/?q=');
+    final gmapIdx = gpsIdx >= 0 ? gpsIdx : clean.indexOf('https://www.google.com/maps');
+    if (gmapIdx >= 0) {
+      final after = clean.substring(gmapIdx);
+      final wsMatch = RegExp(r'\s').firstMatch(after);
+      final gpsUrl = wsMatch != null ? after.substring(0, wsMatch.start) : after;
+      final note = wsMatch != null ? after.substring(wsMatch.start).trim() : '';
+      final suffix = note.isEmpty ? '' : ' $note';
+      final oLang = isJapanese(clean) ? 'ja' : (isVietnamese(clean) ? 'vi' : defLang);
+      return TranslatedPayload(
+        origLang: oLang,
+        vi: oLang == 'vi' ? clean : '📍 Vị trí GPS chia sẻ: $gpsUrl$suffix',
+        ja: oLang == 'ja' ? clean : '📍 共有されたGPS現在地: $gpsUrl$suffix',
+        en: oLang == 'en' ? clean : '📍 Shared GPS Location: $gpsUrl$suffix',
+      );
     }
 
     if (isJapanese(clean)) {
@@ -455,47 +521,45 @@ class NoriTranslator {
           .replaceAll('遅れます', 'sẽ đến trễ một chút')
           .replaceAll('お願いします', 'nhờ anh hỗ trợ nhé');
       if (vi == clean) {
-        vi = '[Dịch từ tiếng Nhật] $clean';
+        vi = '[Dịch tự động JA→VI] $clean';
       }
-      final en = clean.contains('ありがとう')
-          ? 'Thank you very much.'
-          : '[Translated from JA] $clean';
+      final en = '[Auto JA→EN] $clean';
       return TranslatedPayload(origLang: 'ja', vi: vi, ja: clean, en: en);
     }
 
     if (isVietnamese(clean)) {
-      final lower = clean.toLowerCase();
-      var ja = '【自動翻訳】$clean';
-      var en = '[Translated from VI] $clean';
-      if (lower.contains('đến') || lower.contains('tới')) {
-        ja = '迎車場所へ到着しました。';
-        en = 'I have arrived at the pickup location.';
-      } else if (lower.contains('kẹt xe') || lower.contains('trễ')) {
-        ja = '交通渋滞のため少し遅れております。';
-        en = 'I am slightly delayed due to traffic.';
-      } else if (lower.contains('cảm ơn') || lower.contains('dạ')) {
-        ja = 'かしこまりました。ありがとうございます！';
-        en = 'Understood, thank you!';
-      }
-      return TranslatedPayload(origLang: 'vi', vi: clean, ja: ja, en: en);
+      return TranslatedPayload(
+        origLang: 'vi',
+        vi: clean,
+        ja: '【自動翻訳 VI→JA】$clean',
+        en: '[Auto VI→EN] $clean',
+      );
     }
 
-    final lower = clean.toLowerCase();
-    var vi = '[Dịch từ tiếng Anh] $clean';
-    var ja = '【英語より翻訳】$clean';
-    if (lower.contains('lobby') || lower.contains('down')) {
-      vi = 'Tôi đang xuống sảnh ngay bây giờ.';
-      ja = '今からロビーへ降ります。';
-    } else if (lower.contains('late') || lower.contains('traffic')) {
-      vi = 'Đang kẹt xe, sẽ đến trễ vài phút.';
-      ja = '渋滞のため数分遅れます。';
-    } else if (lower.contains('thank')) {
-      vi = 'Cảm ơn rất nhiều!';
-      ja = 'ありがとうございます！';
-    } else if (lower.contains('highway') || lower.contains('expressway')) {
-      vi = 'Nhờ anh đi đường cao tốc nhé.';
-      ja = '高速道路ルートでお願いします。';
+    final resolvedLang = fallbackLang != null && fallbackLang.isNotEmpty
+        ? defLang
+        : 'en';
+    if (resolvedLang == 'vi') {
+      return TranslatedPayload(
+        origLang: 'vi',
+        vi: clean,
+        ja: '【自動翻訳 VI→JA】$clean',
+        en: '[Auto VI→EN] $clean',
+      );
     }
-    return TranslatedPayload(origLang: 'en', vi: vi, ja: ja, en: clean);
+    if (resolvedLang == 'ja') {
+      return TranslatedPayload(
+        origLang: 'ja',
+        vi: '[Dịch tự động JA→VI] $clean',
+        ja: clean,
+        en: '[Auto JA→EN] $clean',
+      );
+    }
+    return TranslatedPayload(
+      origLang: 'en',
+      vi: '[Dịch tự động EN→VI] $clean',
+      ja: '【自動翻訳 EN→JA】$clean',
+      en: clean,
+    );
   }
 }

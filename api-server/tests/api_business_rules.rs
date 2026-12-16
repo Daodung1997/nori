@@ -994,14 +994,15 @@ async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
     assert!(cloned_ct["data"]["generated_count"].as_i64().unwrap_or(0) > 0);
     assert_eq!(cloned_ct["data"]["generated_month"], "2027-01");
 
-    let (st, created_ct) = send_json(
+    // Attempting to create another FIXED contract overlapping 2027-01..2027-06 on the same vehicle must fail -> 409 MSG-WEB-E01
+    let (st_ov_ct, ov_ct_err) = send_json(
         app,
         Method::POST,
         "/api/v1/contracts",
         Some(&admin_jwt),
         Some(json!({
             "customer_profile_id": "CP-01",
-            "name": "Hợp đồng cố định tự sinh lịch tháng",
+            "name": "Hợp đồng cố định trùng xe",
             "rental_model": "FIXED",
             "start_date": "2027-02-01",
             "end_date": "2027-12-31",
@@ -1015,9 +1016,34 @@ async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
         })),
     )
     .await;
+    assert_eq!(st_ov_ct, StatusCode::CONFLICT);
+    assert_eq!(ov_ct_err["code"], "MSG-WEB-E01");
+
+    // Non-overlapping FIXED contract period (2027-07-01..2027-12-31) succeeds & auto-generates 2027-07 trips
+    let (st, created_ct) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/contracts",
+        Some(&admin_jwt),
+        Some(json!({
+            "customer_profile_id": "CP-01",
+            "name": "Hợp đồng cố định tự sinh lịch tháng",
+            "rental_model": "FIXED",
+            "start_date": "2027-07-01",
+            "end_date": "2027-12-31",
+            "operating_weekdays": ["mon", "wed", "fri"],
+            "fixed_start_time": "08:00",
+            "fixed_end_time": "17:00",
+            "paired_driver_id": "D01",
+            "paired_vehicle_id": veh_id,
+            "daily_km_limit": 100,
+            "excess_km_rate_vnd": 15000
+        })),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(created_ct["data"]["generated_count"].as_i64().unwrap_or(0) >= 12);
-    assert_eq!(created_ct["data"]["generated_month"], "2027-02");
+    assert_eq!(created_ct["data"]["generated_month"], "2027-07");
 
     // 5. Mileage GPS Adjustment, Post-Settlement Lock & CSV Export
     let (st, adj_ok) = send_json(
@@ -1129,6 +1155,243 @@ async fn test_master_crud_mileage_csv_configs_and_app_versions_lifecycle() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+
+    harness.cleanup().await;
+}
+
+#[tokio::test]
+async fn test_strict_anti_overlap_across_driver_vehicle_customer_pool_and_seed_dataset() {
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
+
+    let (_, admin_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = admin_login["data"]["token"].as_str().unwrap().to_string();
+
+    // 1. Audit seeded dataset: ZERO driver overlaps, ZERO vehicle overlaps, ZERO customer/passenger overlaps!
+    let (st_boot, boot) =
+        send_json(app, Method::GET, "/api/v1/bootstrap", Some(&admin_jwt), None).await;
+    assert_eq!(st_boot, StatusCode::OK);
+    let bks = boot["data"]["bookings"].as_array().unwrap();
+    let to_min = |t: &str| -> i32 {
+        let mut sp = t.split(':');
+        let h: i32 = sp.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let m: i32 = sp.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        h * 60 + m
+    };
+    for i in 0..bks.len() {
+        for j in (i + 1)..bks.len() {
+            let a = &bks[i];
+            let b = &bks[j];
+            let a_st_code = a["status"].as_str().unwrap_or("");
+            let b_st_code = b["status"].as_str().unwrap_or("");
+            if matches!(a_st_code, "cancelled" | "rejected")
+                || matches!(b_st_code, "cancelled" | "rejected")
+                || a["monthlyOff"].as_bool().unwrap_or(false)
+                || b["monthlyOff"].as_bool().unwrap_or(false)
+            {
+                continue;
+            }
+            let a_sd = a["date"].as_str().unwrap_or("");
+            let a_ed = a["endDate"].as_str().filter(|s| !s.is_empty()).unwrap_or(a_sd);
+            let b_sd = b["date"].as_str().unwrap_or("");
+            let b_ed = b["endDate"].as_str().filter(|s| !s.is_empty()).unwrap_or(b_sd);
+            if a_ed < b_sd || b_ed < a_sd {
+                continue;
+            }
+            let a_s = to_min(a["start"].as_str().unwrap_or("00:00"));
+            let a_e = to_min(a["end"].as_str().unwrap_or("00:00"));
+            let b_s = to_min(b["start"].as_str().unwrap_or("00:00"));
+            let b_e = to_min(b["end"].as_str().unwrap_or("00:00"));
+            if !(a_s < b_e && a_e > b_s) {
+                continue;
+            }
+
+            let a_active = matches!(a_st_code, "confirmed" | "sub_assigned" | "need_sub");
+            let b_active = matches!(b_st_code, "confirmed" | "sub_assigned" | "need_sub");
+            let a_drv = a["driverId"].as_str().unwrap_or("");
+            let b_drv = b["driverId"].as_str().unwrap_or("");
+            if a_active && b_active && !a_drv.is_empty() {
+                assert_ne!(
+                    a_drv, b_drv,
+                    "Seed driver overlap between {} and {} on {}",
+                    a["id"], b["id"], a_sd
+                );
+            }
+            let a_veh = a["vehicleId"].as_str().unwrap_or("");
+            let b_veh = b["vehicleId"].as_str().unwrap_or("");
+            if a_active && b_active && !a_veh.is_empty() {
+                assert_ne!(
+                    a_veh, b_veh,
+                    "Seed vehicle overlap between {} and {} on {}",
+                    a["id"], b["id"], a_sd
+                );
+            }
+            let a_uid = a["userId"].as_str().unwrap_or("");
+            let b_uid = b["userId"].as_str().unwrap_or("");
+            if !a_uid.is_empty() {
+                assert_ne!(
+                    a_uid, b_uid,
+                    "Seed customer account overlap between {} and {} for user {}",
+                    a["id"], b["id"], a_uid
+                );
+            }
+        }
+    }
+
+    // 2. Customer Tanaka (U-C01) already has BK-101 (07:30-11:30 on 2026-12-07) -> self-booking at 09:00-10:30 fails with 409!
+    let (_, tanaka_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0901234567", "password": "Nori@2026" })),
+    )
+    .await;
+    let tanaka_jwt = tanaka_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (st_cus_ov, cus_ov_res) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings/customer-request",
+        Some(&tanaka_jwt),
+        Some(json!({
+            "start_date": "2026-12-07",
+            "start_time": "09:00",
+            "end_time": "10:30",
+            "requested_seats": 5,
+            "route_vi": "Đào Tấn → Lotte Center"
+        })),
+    )
+    .await;
+    assert_eq!(st_cus_ov, StatusCode::CONFLICT);
+    assert_eq!(cus_ov_res["code"], "MSG-WEB-E01");
+
+    // 3. Individual R05 Customer (Takahashi Mio, U-SP01) books 1st request OK, 2nd overlapping request is rejected!
+    let (_, mio_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0988123456", "password": "Nori@2026" })),
+    )
+    .await;
+    let mio_jwt = mio_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (st_mio_1, _) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings/customer-request",
+        Some(&mio_jwt),
+        Some(json!({
+            "start_date": "2026-12-20",
+            "start_time": "09:00",
+            "end_time": "12:00",
+            "requested_seats": 7,
+            "route_vi": "Đào Tấn → Sân bay Nội Bài"
+        })),
+    )
+    .await;
+    assert_eq!(st_mio_1, StatusCode::OK);
+
+    let (st_mio_2, mio_2_err) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings/customer-request",
+        Some(&mio_jwt),
+        Some(json!({
+            "start_date": "2026-12-20",
+            "start_time": "10:00",
+            "end_time": "14:00",
+            "requested_seats": 7,
+            "route_vi": "Trùng giờ khách lẻ R05"
+        })),
+    )
+    .await;
+    assert_eq!(st_mio_2, StatusCode::CONFLICT);
+    assert_eq!(mio_2_err["code"], "MSG-WEB-E01");
+
+    // Admin trying to create another overlapping booking (even as DRAFT!) for Individual CP-04 on 2026-12-20 10:30-11:30 also fails!
+    let (st_adm_ind_ov, _) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(&admin_jwt),
+        Some(json!({
+            "customer_profile_id": "CP-04",
+            "requester_account_id": "U-SP01",
+            "passenger_name": "Takahashi Mio",
+            "start_date": "2026-12-20",
+            "start_time": "10:30",
+            "end_time": "11:30",
+            "save_as_draft": true,
+            "route_vi": "Trùng nháp khách lẻ"
+        })),
+    )
+    .await;
+    assert_eq!(st_adm_ind_ov, StatusCode::CONFLICT);
+
+    // 4. Monthly-Off Pool vehicle (V01 on 2026-12-16 via MO-02):
+    //    - 1st pool spot booking (09:00-12:00) succeeds!
+    //    - 2nd overlapping pool spot booking (10:00-13:00) MUST fail with 409!
+    //    - Deleting MO-02 while V01 is actively serving that pool trip MUST fail with 409!
+    let (st_pool_1, _) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(&admin_jwt),
+        Some(json!({
+            "is_walk_in": true,
+            "passenger_name": "Khách Pool Ca Sáng",
+            "guest_phone": "0909998877",
+            "start_date": "2026-12-16",
+            "start_time": "09:00",
+            "end_time": "12:00",
+            "driver_id": "D01",
+            "vehicle_id": "V01",
+            "save_as_draft": false,
+            "route_vi": "Khách sạn Melia → KCN Thăng Long"
+        })),
+    )
+    .await;
+    assert_eq!(st_pool_1, StatusCode::OK);
+
+    let (st_pool_2, _) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(&admin_jwt),
+        Some(json!({
+            "is_walk_in": true,
+            "passenger_name": "Khách Pool Đè Giờ",
+            "guest_phone": "0909998866",
+            "start_date": "2026-12-16",
+            "start_time": "10:00",
+            "end_time": "13:00",
+            "driver_id": "D01",
+            "vehicle_id": "V01",
+            "save_as_draft": false,
+            "route_vi": "Lotte → Nội Bài"
+        })),
+    )
+    .await;
+    assert_eq!(st_pool_2, StatusCode::CONFLICT);
+
+    let (st_del_mo, _) = send_json(
+        app,
+        Method::DELETE,
+        "/api/v1/monthly-off/MO-02",
+        Some(&admin_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_mo, StatusCode::CONFLICT);
 
     harness.cleanup().await;
 }

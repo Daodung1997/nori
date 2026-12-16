@@ -29,9 +29,12 @@ class DriverStore extends ChangeNotifier {
         _api = apiClient ?? NoriDriverApiClient() {
     if (NoriDriverApiClient.isTestEnv) {
       _api.clearDeviceBiometricEnrollment();
-    }
-    _applySnapshot(_repository.loadInitialSnapshot());
-    if (!NoriDriverApiClient.isTestEnv) {
+      _applySnapshot(_repository.loadInitialSnapshot());
+    } else {
+      _loggedDriverId = readLocalKV('nori_drv_driver_id') ?? '';
+      _selectedBookingId = '';
+      _activeChatRoomId = '';
+      _pendingResetEmail = '';
       unawaited(initRemoteSync());
     }
   }
@@ -204,6 +207,9 @@ class DriverStore extends ChangeNotifier {
       _currentScreenId = 'SCR_DRV_004';
     }
     notifyListeners();
+    if (!NoriDriverApiClient.isTestEnv && !isAuthScreen) {
+      unawaited(syncScreenFromRemote(screenId: _currentScreenId));
+    }
   }
 
   void _triggerLiveBanner(
@@ -250,13 +256,69 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  static String _screenSyncCode(String screenId) {
+    switch (screenId) {
+      case 'SCR_DRV_004':
+        return 'drv_home';
+      case 'SCR_DRV_005':
+        return 'drv_mileage';
+      case 'SCR_DRV_006':
+        return 'drv_chat';
+      case 'SCR_DRV_007':
+        return 'drv_settings';
+      default:
+        return 'drv_home';
+    }
+  }
+
+  void _handleIncomingWsGpsUpdated(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final vid = (payload['vehicle_id'] ?? '').toString();
+    final lat = (payload['lat'] as num?)?.toDouble();
+    final lng = (payload['lng'] as num?)?.toDouble();
+    final spd = (payload['speed_kmh'] as num?)?.toDouble();
+    if (vid.isEmpty || lat == null || lng == null) return;
+    final idx = _vehicles.indexWhere((v) => v.id == vid);
+    if (idx >= 0) {
+      _vehicles[idx] = _vehicles[idx].copyWith(
+        gpsLat: lat,
+        gpsLng: lng,
+        gpsSpeedKmh: spd,
+      );
+      notifyListeners();
+    }
+  }
+
+  void onAppResumed() {
+    if (NoriDriverApiClient.isTestEnv || _disposed || isAuthScreen) return;
+    if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+      _startLiveRealtimeSync();
+      unawaited(syncScreenFromRemote(screenId: _currentScreenId));
+    }
+  }
+
+  Future<void> syncNotificationsFromRemote() async {
+    if (NoriDriverApiClient.isTestEnv || _disposed) return;
+    await syncScreenFromRemote(collection: 'appNotifications');
+  }
+
   void _startLiveRealtimeSync({bool forceWsReconnect = false}) {
     if (NoriDriverApiClient.isTestEnv || _disposed) return;
     _api.connectRealtimeWs(
       () {
-        unawaited(refreshFromRemote(detectDiffs: true));
+        unawaited(syncScreenFromRemote(screenId: _currentScreenId));
       },
       forceReconnect: forceWsReconnect,
+      onStateSynced: (collection) {
+        if (_disposed) return;
+        unawaited(
+          syncScreenFromRemote(
+            screenId: _currentScreenId,
+            collection: collection,
+          ),
+        );
+      },
+      onGpsUpdated: _handleIncomingWsGpsUpdated,
       onAppNotification: (payload) {
         if (_disposed) return;
         final item = AppNotificationItem.fromJson(payload);
@@ -266,10 +328,10 @@ class DriverStore extends ChangeNotifier {
       onChatRoomRead: _handleIncomingWsChatRoomRead,
     );
     _livePollTimer?.cancel();
-    _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+    _livePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (_disposed || isAuthScreen) return;
       if (_api.authToken != null && _api.authToken!.isNotEmpty) {
-        unawaited(refreshFromRemote(detectDiffs: true));
+        unawaited(syncScreenFromRemote(screenId: _currentScreenId));
       }
     });
   }
@@ -284,7 +346,7 @@ class DriverStore extends ChangeNotifier {
       if (msg.sender == 'drv') {
         final optIdx = _chatMessages.lastIndexWhere(
           (m) =>
-              m.id.startsWith('CM-') &&
+              m.id.startsWith('OPT-CM-') &&
               m.roomId == msg.roomId &&
               m.sender == 'drv' &&
               m.originalText == msg.originalText,
@@ -430,6 +492,150 @@ class DriverStore extends ChangeNotifier {
       notifyListeners();
     }
     _startLiveRealtimeSync();
+  }
+
+  bool _screenDeltaInFlight = false;
+
+  /// Fast per-page & WebSocket delta sync (`GET /api/v1/mobile/screen-sync`):
+  /// Fetches ONLY the SQL-scoped records belonging to `_loggedDriverId` for [screenId] or [collection].
+  Future<void> syncScreenFromRemote({
+    String? screenId,
+    String? collection,
+    bool detectDiffs = true,
+  }) async {
+    if (NoriDriverApiClient.isTestEnv || _disposed) return;
+    if (_syncInFlight || _screenDeltaInFlight || _loggedDriverId.isEmpty) {
+      return;
+    }
+    if (_api.authToken == null || _api.authToken!.isEmpty) return;
+
+    _screenDeltaInFlight = true;
+    try {
+      final targetScr = screenId ?? _currentScreenId;
+      final delta = await _api.fetchScreenSync(
+        screen: _screenSyncCode(targetScr),
+        collection: collection,
+      );
+      if (_disposed || delta == null) return;
+
+      final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
+      final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
+      final parsedPart = DriverSeedSnapshot.fromBootstrapJson(delta);
+
+      if (delta.containsKey('drivers')) {
+        _drivers =
+            parsedPart.drivers.where((d) => d.id == _loggedDriverId).toList();
+      }
+      if (delta.containsKey('bookings')) {
+        _bookings = parsedPart.bookings
+            .where((b) => b.driverId == _loggedDriverId)
+            .toList();
+      }
+      if (delta.containsKey('mileageLogs')) {
+        _mileageLogs = parsedPart.mileageLogs
+            .where((m) => m.driverId == _loggedDriverId)
+            .toList();
+      }
+      if (delta.containsKey('vehicles')) {
+        _vehicles = List<Vehicle>.from(parsedPart.vehicles);
+      }
+      if (delta.containsKey('contracts')) {
+        _contracts = List<CustomerContract>.from(parsedPart.contracts);
+      }
+      if (delta.containsKey('chatRooms')) {
+        _chatRooms = List<ChatRoom>.from(parsedPart.chatRooms);
+        for (final r in _chatRooms) {
+          if (r.unreadDrv > 0) {
+            _localUnreadChatByRoom[r.id] = r.unreadDrv;
+          } else {
+            _localUnreadChatByRoom.remove(r.id);
+          }
+        }
+      }
+      if (delta.containsKey('chatMessages')) {
+        final roomIds = _chatRooms.map((r) => r.id).toSet();
+        final filteredRemote = parsedPart.chatMessages
+            .where((m) => roomIds.isEmpty || roomIds.contains(m.roomId))
+            .toList();
+        _chatMessages = _mergeRemoteChatMessages(filteredRemote);
+      }
+      if (delta.containsKey('appNotifications') &&
+          parsedPart.appNotifications.isNotEmpty) {
+        final merged = <AppNotificationItem>[];
+        final seenIds = <String>{};
+        for (final n in parsedPart.appNotifications) {
+          if (seenIds.add(n.id)) {
+            merged.add(
+              _locallyReadNotifIds.contains(n.id)
+                  ? n.copyWith(isRead: true)
+                  : n,
+            );
+          }
+        }
+        for (final local in _appNotifications) {
+          if (local.id.startsWith('LOCAL-') && seenIds.add(local.id)) {
+            merged.add(local);
+          }
+        }
+        _appNotifications = merged;
+      }
+
+      if (delta.containsKey('bookings')) {
+        if (_pendingFocusBookingId != null &&
+            _bookings.any((b) =>
+                b.id == _pendingFocusBookingId &&
+                b.driverId == _loggedDriverId &&
+                b.status != 'cancelled' &&
+                b.status != 'rejected')) {
+          _selectedBookingId = _pendingFocusBookingId!;
+          _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+          _pendingFocusBookingId = null;
+        } else {
+          final activeShifts = todayTripsForCurrentDriver;
+          if (activeShifts.isNotEmpty &&
+              !activeShifts.any((b) => b.id == _selectedBookingId)) {
+            _selectedBookingId = activeShifts.first.id;
+            _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+          }
+        }
+      }
+
+      if (!hadBaseline) {
+        if (delta.containsKey('bookings')) {
+          _seedPrevBookingsBaseline();
+        }
+      } else {
+        if (delta.containsKey('bookings') ||
+            delta.containsKey('appNotifications')) {
+          final syntheticSnap = DriverSeedSnapshot(
+            vehicles: _vehicles,
+            drivers: _drivers,
+            contracts: _contracts,
+            bookings: _bookings,
+            mileageLogs: _mileageLogs,
+            chatRooms: _chatRooms,
+            chatMessages: _chatMessages,
+            appNotifications: delta.containsKey('appNotifications')
+                ? parsedPart.appNotifications
+                : const <AppNotificationItem>[],
+          );
+          _detectRealtimeDriverDiffs(oldMap, syntheticSnap);
+          if (delta.containsKey('bookings')) {
+            _prevRemoteBookings = <String, Booking>{
+              for (final b in _bookings)
+                if (b.driverId == _loggedDriverId) b.id: b,
+            };
+          }
+        }
+        if (delta.containsKey('chatMessages')) {
+          _detectNewPolledChatMessages(_chatMessages);
+        }
+      }
+
+      notifyListeners();
+    } finally {
+      _screenDeltaInFlight = false;
+    }
   }
 
   Future<void> refreshFromRemote({bool detectDiffs = true}) async {
@@ -692,11 +898,35 @@ class DriverStore extends ChangeNotifier {
     return null;
   }
 
-  List<Vehicle> get vehicles => List.unmodifiable(_vehicles);
-  List<Driver> get drivers => List.unmodifiable(_drivers);
+  List<Vehicle> get vehicles {
+    if (_loggedDriverId.isEmpty) return const <Vehicle>[];
+    final allowedIds = <String>{
+      if (currentDriver.defaultVeh.isNotEmpty) currentDriver.defaultVeh,
+      if (currentDriver.todayVeh.isNotEmpty) currentDriver.todayVeh,
+      for (final b in bookings)
+        if (b.vehicleId.isNotEmpty) b.vehicleId,
+      for (final m in mileageLogs)
+        if (m.vehicleId.isNotEmpty) m.vehicleId,
+    };
+    return List.unmodifiable(
+      _vehicles.where((v) => allowedIds.contains(v.id)),
+    );
+  }
+
+  List<Driver> get drivers => _loggedDriverId.isEmpty
+      ? const <Driver>[]
+      : List.unmodifiable(_drivers.where((d) => d.id == _loggedDriverId));
   List<CustomerContract> get contracts => List.unmodifiable(_contracts);
-  List<Booking> get bookings => List.unmodifiable(_bookings);
-  List<MileageLog> get mileageLogs => List.unmodifiable(_mileageLogs);
+  List<Booking> get bookings => _loggedDriverId.isEmpty
+      ? const <Booking>[]
+      : List.unmodifiable(
+          _bookings.where((b) => b.driverId == _loggedDriverId),
+        );
+  List<MileageLog> get mileageLogs => _loggedDriverId.isEmpty
+      ? const <MileageLog>[]
+      : List.unmodifiable(
+          _mileageLogs.where((m) => m.driverId == _loggedDriverId),
+        );
   List<ChatRoom> get chatRooms => List.unmodifiable(_chatRooms);
 
   String bi(String vi, String ja, [String? en]) =>
@@ -718,13 +948,51 @@ class DriverStore extends ChangeNotifier {
   }
 
   void _applySnapshot(DriverSeedSnapshot snap) {
-    _vehicles = List<Vehicle>.from(snap.vehicles);
-    _drivers = List<Driver>.from(snap.drivers);
-    _contracts = List<CustomerContract>.from(snap.contracts);
-    _bookings = List<Booking>.from(snap.bookings);
-    _mileageLogs = List<MileageLog>.from(snap.mileageLogs);
-    _chatRooms = List<ChatRoom>.from(snap.chatRooms);
-    _chatMessages = List<ChatMessage>.from(snap.chatMessages);
+    final scopedLive = !NoriDriverApiClient.isTestEnv && _loggedDriverId.isNotEmpty;
+    if (scopedLive) {
+      _drivers = snap.drivers.where((d) => d.id == _loggedDriverId).toList();
+      _bookings =
+          snap.bookings.where((b) => b.driverId == _loggedDriverId).toList();
+      _mileageLogs =
+          snap.mileageLogs.where((m) => m.driverId == _loggedDriverId).toList();
+      final allowedVehIds = <String>{
+        for (final d in _drivers) ...[
+          if (d.defaultVeh.isNotEmpty) d.defaultVeh,
+          if (d.todayVeh.isNotEmpty) d.todayVeh,
+        ],
+        for (final b in _bookings)
+          if (b.vehicleId.isNotEmpty) b.vehicleId,
+        for (final m in _mileageLogs)
+          if (m.vehicleId.isNotEmpty) m.vehicleId,
+      };
+      _vehicles =
+          snap.vehicles.where((v) => allowedVehIds.contains(v.id)).toList();
+      final allowedCusIds = <String>{
+        for (final b in _bookings)
+          if (b.cusId.isNotEmpty) b.cusId,
+        for (final m in _mileageLogs)
+          if (m.cusId.isNotEmpty) m.cusId,
+      };
+      _contracts = snap.contracts
+          .where((c) =>
+              c.pairDriver == _loggedDriverId || allowedCusIds.contains(c.id))
+          .toList();
+      _chatRooms = List<ChatRoom>.from(snap.chatRooms);
+      final roomIds = _chatRooms.map((r) => r.id).toSet();
+      _chatMessages = _mergeRemoteChatMessages(
+        snap.chatMessages
+            .where((m) => roomIds.isEmpty || roomIds.contains(m.roomId))
+            .toList(),
+      );
+    } else {
+      _vehicles = List<Vehicle>.from(snap.vehicles);
+      _drivers = List<Driver>.from(snap.drivers);
+      _contracts = List<CustomerContract>.from(snap.contracts);
+      _bookings = List<Booking>.from(snap.bookings);
+      _mileageLogs = List<MileageLog>.from(snap.mileageLogs);
+      _chatRooms = List<ChatRoom>.from(snap.chatRooms);
+      _chatMessages = _mergeRemoteChatMessages(snap.chatMessages);
+    }
 
     if (snap.appNotifications.isNotEmpty) {
       final merged = <AppNotificationItem>[];
@@ -822,6 +1090,9 @@ class DriverStore extends ChangeNotifier {
     _resetOtpSentBanner = otpSent;
     _currentScreenId = screenId;
     notifyListeners();
+    if (!NoriDriverApiClient.isTestEnv && !isAuthScreen) {
+      unawaited(syncScreenFromRemote(screenId: screenId));
+    }
   }
 
   void resetDemoData() {
@@ -855,9 +1126,8 @@ class DriverStore extends ChangeNotifier {
     for (final d in _drivers) {
       if (d.id == _loggedDriverId) return d;
     }
-    if (_drivers.isNotEmpty) return _drivers.first;
     return Driver(
-      id: _loggedDriverId.isNotEmpty ? _loggedDriverId : 'D01',
+      id: _loggedDriverId,
       name: 'NORI Driver',
       license: 'D',
       langs: const ['VI'],
@@ -868,6 +1138,7 @@ class DriverStore extends ChangeNotifier {
   }
 
   Driver? driverById(String id) {
+    if (id != _loggedDriverId) return null;
     for (final d in _drivers) {
       if (d.id == id) return d;
     }
@@ -896,55 +1167,62 @@ class DriverStore extends ChangeNotifier {
     return vehicleById(vehId);
   }
 
-  /// Switch active demo driver (`D01` Hùng / `D06` Chiến / `D07` Tưởng) on SCR_DRV_004.
-  void switchDemoDriver(String driverId) {
-    final target = driverById(driverId);
-    if (target == null) return;
-    _loggedDriverId = target.id;
-    _appNotifications = <AppNotificationItem>[];
-    _hasCompletedInitialRemoteSync = false;
-    final trips = todayTripsForCurrentDriver;
-    if (trips.isNotEmpty) {
-      _selectedBookingId = trips.first.id;
-      _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-    }
-    if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(
-        _api
-            .loginDriver(
-              identifier: target.phone,
-              password: (target.password != null && target.password!.isNotEmpty)
-                  ? target.password!
-                  : 'Nori@2026',
-            )
-            .then((res) async {
-          if (res.ok && !_disposed) {
-            await refreshFromRemote(detectDiffs: false);
-            final freshTrips = todayTripsForCurrentDriver;
-            if (freshTrips.isNotEmpty) {
-              _selectedBookingId = freshTrips.first.id;
-              _activeChatRoomId = resolveRoomIdForBooking(freshTrips.first.id);
-            }
-            _startLiveRealtimeSync(forceWsReconnect: true);
-            notifyListeners();
-          }
-        }),
-      );
-    }
-    notifyListeners();
+  bool _isOwnAssignedShift(Booking b) {
+    return _loggedDriverId.isNotEmpty &&
+        b.driverId == _loggedDriverId &&
+        !b.monthlyOff &&
+        b.status != 'rejected' &&
+        b.status != 'cancelled' &&
+        b.status != 'pending_corp' &&
+        b.status != 'unassigned' &&
+        b.status != 'draft';
   }
 
-  /// Toggle temporary vehicle swap indicator for demonstration (e.g. V01 <-> V08).
-  void toggleTempVehicleSwap() {
-    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
-    if (idx < 0) return;
-    final drv = _drivers[idx];
-    final nextVeh = drv.isTempVehicleSwapped ? drv.defaultVeh : 'V08';
-    _drivers[idx] = drv.copyWith(todayVeh: nextVeh);
-    if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(_api.swapTodayVehicleRemote(nextVeh));
-    }
-    notifyListeners();
+  List<Booking> get todayOnlyTripsForCurrentDriver {
+    final today = NoriI18n.todayIso;
+    final mine = _bookings
+        .where((b) => _isOwnAssignedShift(b) && _isBookingActiveOnDate(b, today))
+        .toList()
+      ..sort((a, b) {
+        final sp = _driverTripStepPriority(a.tripStep)
+            .compareTo(_driverTripStepPriority(b.tripStep));
+        return sp != 0 ? sp : a.start.compareTo(b.start);
+      });
+    return mine;
+  }
+
+  List<Booking> get upcomingTripsForCurrentDriver {
+    final today = NoriI18n.todayIso;
+    final list = _bookings
+        .where((b) => _isOwnAssignedShift(b) && b.date.compareTo(today) > 0)
+        .toList()
+      ..sort((a, b) {
+        final dp = a.date.compareTo(b.date);
+        return dp != 0 ? dp : a.start.compareTo(b.start);
+      });
+    return list;
+  }
+
+  List<Booking> get historyTripsForCurrentDriver {
+    final today = NoriI18n.todayIso;
+    final list = _bookings
+        .where((b) =>
+            _isOwnAssignedShift(b) &&
+            (b.date.compareTo(today) < 0 || b.tripStep == TripStep.done))
+        .toList()
+      ..sort((a, b) {
+        final dp = b.date.compareTo(a.date);
+        return dp != 0 ? dp : b.start.compareTo(a.start);
+      });
+    return list;
+  }
+
+  List<MileageLog> get driverMileageHistory {
+    if (_loggedDriverId.isEmpty) return const <MileageLog>[];
+    final list =
+        _mileageLogs.where((m) => m.driverId == _loggedDriverId).toList()
+          ..sort((a, b) => b.date.compareTo(a.date));
+    return list;
   }
 
   int _driverTripStepPriority(TripStep step) {
@@ -1023,17 +1301,16 @@ class DriverStore extends ChangeNotifier {
   }
 
   Booking get activeBooking {
+    for (final b in _bookings) {
+      if (b.id == _selectedBookingId && _isOwnAssignedShift(b)) return b;
+    }
     final trips = todayTripsForCurrentDriver;
     for (final b in trips) {
       if (b.id == _selectedBookingId) return b;
     }
     if (trips.isNotEmpty) return trips.first;
-    if (NoriDriverApiClient.isTestEnv) {
-      for (final b in _bookings) {
-        if (b.id == _selectedBookingId) return b;
-      }
-      if (_bookings.isNotEmpty) return _bookings.first;
-    }
+    final ownHistory = historyTripsForCurrentDriver;
+    if (ownHistory.isNotEmpty) return ownHistory.first;
 
     final drv = currentDriver;
     final isHp = drv.branch.toUpperCase().contains('HP');
@@ -1078,6 +1355,7 @@ class DriverStore extends ChangeNotifier {
     final legs = _bookings
         .where(
           (b) =>
+              b.driverId == _loggedDriverId &&
               _isBookingActiveOnDate(b, today) &&
               b.vehicleId == vehicleId &&
               !b.monthlyOff &&
@@ -1257,7 +1535,9 @@ class DriverStore extends ChangeNotifier {
 
   MileageLog? todayMileageLogForVehicle(String vehicleId) {
     for (final m in _mileageLogs) {
-      if (m.date == NoriI18n.todayIso && m.vehicleId == vehicleId) {
+      if (m.driverId == _loggedDriverId &&
+          m.date == NoriI18n.todayIso &&
+          m.vehicleId == vehicleId) {
         return m;
       }
     }
@@ -1941,6 +2221,21 @@ class DriverStore extends ChangeNotifier {
     _activePushBanner = null;
     _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
+    if (!NoriDriverApiClient.isTestEnv) {
+      _loggedDriverId = '';
+      _selectedBookingId = '';
+      _activeChatRoomId = '';
+      _vehicles = [];
+      _drivers = [];
+      _contracts = [];
+      _bookings = [];
+      _mileageLogs = [];
+      _chatRooms = [];
+      _chatMessages = [];
+      _appNotifications = [];
+      _prevRemoteBookings = {};
+      _localUnreadChatByRoom.clear();
+    }
     unawaited(_api.logout());
     _currentScreenId = 'SCR_DRV_001';
     notifyListeners();
@@ -2046,22 +2341,57 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<ChatMessage> _mergeRemoteChatMessages(List<ChatMessage> remoteMsgs) {
+    final pendingOpts = _chatMessages
+        .where((m) => m.id.startsWith('OPT-CM-'))
+        .where(
+          (opt) => !remoteMsgs.any(
+            (r) =>
+                r.roomId == opt.roomId &&
+                r.sender == opt.sender &&
+                r.originalText == opt.originalText,
+          ),
+        )
+        .toList();
+    return <ChatMessage>[...remoteMsgs, ...pendingOpts];
+  }
+
   List<ChatMessage> messagesForRoom(String roomId) {
-    return _chatMessages.where((m) => m.roomId == roomId).toList();
+    final indexed = <(int, ChatMessage)>[];
+    var i = 0;
+    for (final m in _chatMessages) {
+      if (m.roomId == roomId) {
+        indexed.add((i, m));
+      }
+      i++;
+    }
+    indexed.sort((a, b) {
+      final ta = a.$2.createdAtEpochMs;
+      final tb = b.$2.createdAtEpochMs;
+      if (ta != null && tb != null && ta != tb) {
+        return ta.compareTo(tb);
+      }
+      return a.$1.compareTo(b.$1);
+    });
+    return indexed.map((e) => e.$2).toList();
   }
 
   void sendDriverChatMessage(String roomId, String rawText) {
     final clean = rawText.trim();
     if (clean.isEmpty) return;
 
-    final translated = NoriI18n.translateMessage(clean);
+    final translated = NoriI18n.translateMessage(
+      clean,
+      fallbackLang: _lang.code,
+    );
+    final utcNow = DateTime.now().toUtc();
     final now = NoriDriverApiClient.isTestEnv
         ? DateTime.now()
-        : DateTime.now().toUtc().add(const Duration(hours: 7));
+        : utcNow.add(const Duration(hours: 7));
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
     final hhmm = '$hh:$mm';
-    final tempId = 'CM-${DateTime.now().microsecondsSinceEpoch}';
+    final tempId = 'OPT-CM-${DateTime.now().microsecondsSinceEpoch}';
 
     _chatMessages.add(
       ChatMessage(
@@ -2070,6 +2400,8 @@ class DriverStore extends ChangeNotifier {
         sender: 'drv',
         senderName: currentDriver.name,
         origLang: translated.origLang,
+        origText: clean,
+        createdAt: NoriDriverApiClient.isTestEnv ? '' : utcNow.toIso8601String(),
         time: hhmm,
         vi: translated.vi,
         ja: translated.ja,
@@ -2087,7 +2419,12 @@ class DriverStore extends ChangeNotifier {
               origLang: translated.origLang,
             )
             .then((dto) {
-          if (_disposed || dto == null) return;
+          if (_disposed) return;
+          if (dto == null) {
+            _chatMessages.removeWhere((m) => m.id == tempId);
+            notifyListeners();
+            return;
+          }
           final serverId = (dto['id'] ?? '').toString();
           final serverRoomId = (dto['room_id'] ?? roomId).toString();
           final tr = dto['translations'] is Map
@@ -2103,6 +2440,9 @@ class DriverStore extends ChangeNotifier {
               sender: 'drv',
               senderName: (dto['sender_name'] ?? currentDriver.name).toString(),
               origLang: (dto['orig_lang'] ?? translated.origLang).toString(),
+              origText: (dto['orig_text'] ?? clean).toString(),
+              createdAt:
+                  (dto['created_at'] ?? utcNow.toIso8601String()).toString(),
               time: (dto['time'] ?? hhmm).toString(),
               vi: (tr['vi'] ?? translated.vi).toString(),
               ja: (tr['ja'] ?? translated.ja).toString(),
@@ -2125,6 +2465,6 @@ class DriverStore extends ChangeNotifier {
         }),
       );
     }
-    emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);
+    notifyListeners();
   }
 }

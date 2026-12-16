@@ -84,7 +84,7 @@ class CustomerStore extends ChangeNotifier {
   late List<MemberRequest> _memberRequests;
   late List<MileageLog> _mileageLogs;
   late List<ChatRoom> _chatRooms;
-  late List<ChatMessage> _chatMessages;
+  List<ChatMessage> _chatMessages = <ChatMessage>[];
   late List<SubReminder> _subReminders;
   List<AppNotificationItem> _appNotifications = <AppNotificationItem>[];
 
@@ -300,6 +300,9 @@ class CustomerStore extends ChangeNotifier {
       _currentScreen = CustomerScreenId.scrCus005;
     }
     notifyListeners();
+    if (!NoriCustomerApiClient.isTestEnv && !_currentScreen.isAuth) {
+      unawaited(syncScreenFromRemote(screen: _currentScreen));
+    }
   }
 
   void focusDispatchedBookingOnHome(String bookingId) {
@@ -308,6 +311,9 @@ class CustomerStore extends ChangeNotifier {
     _gpsPosStep = 0;
     if (!_currentScreen.isAuth) {
       _currentScreen = CustomerScreenId.scrCus005;
+      if (!NoriCustomerApiClient.isTestEnv) {
+        unawaited(syncScreenFromRemote(screen: CustomerScreenId.scrCus005));
+      }
     }
     notifyListeners();
   }
@@ -361,13 +367,75 @@ class CustomerStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  static String _screenSyncCode(CustomerScreenId scr) {
+    switch (scr) {
+      case CustomerScreenId.scrCus005:
+        return 'cus_home';
+      case CustomerScreenId.scrCus006:
+        return 'cus_booking';
+      case CustomerScreenId.scrCus007:
+        return 'cus_history';
+      case CustomerScreenId.scrCus008:
+        return 'cus_approvals';
+      case CustomerScreenId.scrCus009:
+        return 'cus_chat';
+      case CustomerScreenId.scrCus010:
+        return 'cus_settings';
+      default:
+        return 'cus_home';
+    }
+  }
+
+  void _handleIncomingWsGpsUpdated(Map<String, dynamic> payload) {
+    if (_disposed) return;
+    final vid = (payload['vehicle_id'] ?? '').toString();
+    final lat = (payload['lat'] as num?)?.toDouble();
+    final lng = (payload['lng'] as num?)?.toDouble();
+    final spd = (payload['speed_kmh'] as num?)?.toDouble();
+    if (vid.isEmpty || lat == null || lng == null) return;
+    final idx = _vehicles.indexWhere((v) => v.id == vid);
+    if (idx >= 0) {
+      _vehicles[idx] = _vehicles[idx].copyWith(
+        gpsLat: lat,
+        gpsLng: lng,
+        gpsSpeedKmh: spd,
+      );
+      notifyListeners();
+    }
+  }
+
+  void onAppResumed() {
+    if (NoriCustomerApiClient.isTestEnv || _disposed || _currentScreen.isAuth) {
+      return;
+    }
+    if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+      _startLiveRealtimeSync();
+      unawaited(syncScreenFromRemote(screen: _currentScreen));
+    }
+  }
+
+  Future<void> syncNotificationsFromRemote() async {
+    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    await syncScreenFromRemote(collection: 'appNotifications');
+  }
+
   void _startLiveRealtimeSync({bool forceWsReconnect = false}) {
     if (NoriCustomerApiClient.isTestEnv || _disposed) return;
     _api.connectRealtimeWs(
       () {
-        unawaited(refreshFromRemote(detectDiffs: true));
+        unawaited(syncScreenFromRemote(screen: _currentScreen));
       },
       forceReconnect: forceWsReconnect,
+      onStateSynced: (collection) {
+        if (_disposed) return;
+        unawaited(
+          syncScreenFromRemote(
+            screen: _currentScreen,
+            collection: collection,
+          ),
+        );
+      },
+      onGpsUpdated: _handleIncomingWsGpsUpdated,
       onAppNotification: (payload) {
         if (_disposed) return;
         final item = AppNotificationItem.fromJson(payload);
@@ -377,10 +445,10 @@ class CustomerStore extends ChangeNotifier {
       onChatRoomRead: _handleIncomingWsChatRoomRead,
     );
     _livePollTimer?.cancel();
-    _livePollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+    _livePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (_disposed || _currentScreen.isAuth) return;
       if (_api.authToken != null && _api.authToken!.isNotEmpty) {
-        unawaited(refreshFromRemote(detectDiffs: true));
+        unawaited(syncScreenFromRemote(screen: _currentScreen));
       }
     });
   }
@@ -392,11 +460,11 @@ class CustomerStore extends ChangeNotifier {
 
     final alreadyHad = _chatMessages.any((m) => m.id == msg.id);
     if (!alreadyHad) {
-      // Remove any matching optimistic CM- bubble if this echo is our own message
+      // Remove any matching optimistic OPT-CM- bubble if this echo is our own message
       if (msg.sender == 'cus') {
         final optIdx = _chatMessages.lastIndexWhere(
           (m) =>
-              m.id.startsWith('CM-') &&
+              m.id.startsWith('OPT-CM-') &&
               m.roomId == msg.roomId &&
               m.sender == 'cus' &&
               m.originalText == msg.originalText,
@@ -550,6 +618,186 @@ class CustomerStore extends ChangeNotifier {
       }
     }
     _hasCompletedInitialRemoteSync = true;
+  }
+
+  bool _screenDeltaInFlight = false;
+
+  /// Fast per-page & WebSocket delta sync (`GET /api/v1/mobile/screen-sync`):
+  /// Fetches ONLY the SQL-scoped collections needed for [screen] or [collection]
+  /// and merges them in-place without querying unrelated tables.
+  Future<void> syncScreenFromRemote({
+    CustomerScreenId? screen,
+    String? collection,
+    bool detectDiffs = true,
+  }) async {
+    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    if (_syncInFlight || _screenDeltaInFlight) return;
+    if (_api.authToken == null || _api.authToken!.isEmpty) return;
+
+    _screenDeltaInFlight = true;
+    try {
+      final targetScreen = screen ?? _currentScreen;
+      final delta = await _api.fetchScreenSync(
+        screen: _screenSyncCode(targetScreen),
+        collection: collection,
+      );
+      if (_disposed) return;
+      if (delta == null) {
+        return;
+      }
+
+      final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
+      final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
+
+      final parsedPart = CustomerDataSnapshot.fromBootstrapJson(delta);
+      final serverToday = delta['today']?.toString() ?? '';
+      if (serverToday.isNotEmpty &&
+          serverToday != MockCustomerRepository.seedToday) {
+        _today = serverToday;
+      } else {
+        _today = resolveLiveTodayIso();
+      }
+
+      if (delta.containsKey('vehicles')) {
+        _vehicles = List<Vehicle>.from(parsedPart.vehicles);
+      }
+      if (delta.containsKey('drivers')) {
+        _drivers = List<Driver>.from(parsedPart.drivers);
+      }
+      if (delta.containsKey('customerProfiles')) {
+        _companyProfiles =
+            List<CustomerCompanyProfile>.from(parsedPart.companyProfiles);
+      }
+      if (delta.containsKey('users') && parsedPart.users.isNotEmpty) {
+        _users = List<UserProfile>.from(parsedPart.users);
+        final hit = _users.where((u) => u.id == _currentUser.id).toList();
+        if (hit.isNotEmpty) {
+          _currentUser = hit.first;
+        }
+      }
+      if (delta.containsKey('contracts')) {
+        _contracts = List<CustomerContract>.from(parsedPart.contracts);
+      }
+      if (delta.containsKey('bookings')) {
+        final optLocals =
+            _bookings.where((b) => b.id.startsWith('OPT-BK-')).toList();
+        _bookings = <Booking>[...optLocals, ...parsedPart.bookings];
+      }
+      if (delta.containsKey('monthlyOffPool')) {
+        _monthlyOffPool = List<MonthlyOffItem>.from(parsedPart.monthlyOffPool);
+      }
+      if (delta.containsKey('memberRequests')) {
+        _memberRequests = List<MemberRequest>.from(parsedPart.memberRequests);
+      }
+      if (delta.containsKey('mileageLogs')) {
+        _mileageLogs = List<MileageLog>.from(parsedPart.mileageLogs);
+      }
+      if (delta.containsKey('subReminders')) {
+        _subReminders = List<SubReminder>.from(parsedPart.subReminders);
+      }
+      if (delta.containsKey('chatRooms')) {
+        _chatRooms = List<ChatRoom>.from(parsedPart.chatRooms);
+        for (final r in _chatRooms) {
+          if (r.unreadCus > 0) {
+            _localUnreadChatByRoom[r.id] = r.unreadCus;
+          } else {
+            _localUnreadChatByRoom.remove(r.id);
+          }
+        }
+      }
+      if (delta.containsKey('chatMessages')) {
+        _chatMessages = _mergeRemoteChatMessages(parsedPart.chatMessages);
+      }
+      if (delta.containsKey('appNotifications') &&
+          parsedPart.appNotifications.isNotEmpty) {
+        final merged = <AppNotificationItem>[];
+        final seenIds = <String>{};
+        for (final n in parsedPart.appNotifications) {
+          if (seenIds.add(n.id)) {
+            merged.add(
+              _locallyReadNotifIds.contains(n.id)
+                  ? n.copyWith(isRead: true)
+                  : n,
+            );
+          }
+        }
+        for (final local in _appNotifications) {
+          if (local.id.startsWith('LOCAL-') && seenIds.add(local.id)) {
+            merged.add(local);
+          }
+        }
+        _appNotifications = merged;
+      }
+
+      if (delta.containsKey('bookings')) {
+        if (_pendingFocusBookingId != null &&
+            _bookings.any((b) =>
+                b.id == _pendingFocusBookingId &&
+                b.status != 'draft' &&
+                b.status != 'pending_corp' &&
+                b.status != 'cancelled' &&
+                b.status != 'rejected')) {
+          _activeHomeBookingId = _pendingFocusBookingId!;
+          _gpsPosStep = 0;
+          _pendingFocusBookingId = null;
+        } else if (_activeHomeBookingId == 'BK-STANDBY' ||
+            !_bookings.any((b) =>
+                b.id == _activeHomeBookingId &&
+                !b.monthlyOff &&
+                b.status != 'cancelled' &&
+                b.status != 'rejected' &&
+                b.status != 'draft' &&
+                b.status != 'pending_corp')) {
+          final bestId = _pickBestBookingIdForCurrentUser();
+          if (bestId != _activeHomeBookingId) {
+            _activeHomeBookingId = bestId;
+            _gpsPosStep = 0;
+          }
+        }
+      }
+
+      if (!hadBaseline) {
+        if (delta.containsKey('bookings')) {
+          _seedPrevBookingsBaseline();
+        }
+      } else {
+        if (delta.containsKey('bookings') ||
+            delta.containsKey('appNotifications')) {
+          final syntheticSnap = CustomerDataSnapshot(
+            today: _today,
+            vehicles: _vehicles,
+            drivers: _drivers,
+            companyProfiles: _companyProfiles,
+            users: _users,
+            contracts: _contracts,
+            bookings: _bookings,
+            monthlyOffPool: _monthlyOffPool,
+            memberRequests: _memberRequests,
+            mileageLogs: _mileageLogs,
+            chatRooms: _chatRooms,
+            chatMessages: _chatMessages,
+            subReminders: _subReminders,
+            appNotifications: delta.containsKey('appNotifications')
+                ? parsedPart.appNotifications
+                : const <AppNotificationItem>[],
+          );
+          _detectRealtimeBookingDiffs(oldMap, syntheticSnap);
+          if (delta.containsKey('bookings')) {
+            _prevRemoteBookings = <String, Booking>{
+              for (final b in _bookings)
+                if (!b.id.startsWith('OPT-BK-')) b.id: b,
+            };
+          }
+        }
+        if (delta.containsKey('chatMessages')) {
+          _detectNewPolledChatMessages(_chatMessages);
+        }
+      }
+
+      notifyListeners();
+    } finally {
+      _screenDeltaInFlight = false;
+    }
   }
 
   Future<void> refreshFromRemote({bool detectDiffs = true}) async {
@@ -986,7 +1234,7 @@ class CustomerStore extends ChangeNotifier {
     _memberRequests = List<MemberRequest>.from(snap.memberRequests);
     _mileageLogs = List<MileageLog>.from(snap.mileageLogs);
     _chatRooms = List<ChatRoom>.from(snap.chatRooms);
-    _chatMessages = List<ChatMessage>.from(snap.chatMessages);
+    _chatMessages = _mergeRemoteChatMessages(snap.chatMessages);
     _subReminders = List<SubReminder>.from(snap.subReminders);
 
     if (snap.appNotifications.isNotEmpty) {
@@ -1108,17 +1356,21 @@ class CustomerStore extends ChangeNotifier {
   }
 
   void navigate(CustomerScreenId target) {
-    if (_currentScreen != target &&
+    final screenChanged = _currentScreen != target;
+    if (screenChanged &&
         !_currentScreen.isAuth &&
         target == CustomerScreenId.scrCus010) {
       _previousScreen = _currentScreen;
-    } else if (_currentScreen != target &&
+    } else if (screenChanged &&
         target == CustomerScreenId.scrCus007 &&
         !_currentScreen.isAuth) {
       _previousScreen = _currentScreen;
     }
     _currentScreen = target;
     notifyListeners();
+    if (!NoriCustomerApiClient.isTestEnv && !target.isAuth) {
+      unawaited(syncScreenFromRemote(screen: target));
+    }
   }
 
   void goBackFromSubScreen() {
@@ -1127,6 +1379,9 @@ class CustomerStore extends ChangeNotifier {
         : _previousScreen;
     _currentScreen = target;
     notifyListeners();
+    if (!NoriCustomerApiClient.isTestEnv && !target.isAuth) {
+      unawaited(syncScreenFromRemote(screen: target));
+    }
   }
 
   void resetDemoData() {
@@ -1552,11 +1807,22 @@ class CustomerStore extends ChangeNotifier {
         (accId.isNotEmpty && u.id == accId) ||
         (accPhone.isNotEmpty && normPhone(u.phone) == normPhone(accPhone)) ||
         (accEmail.isNotEmpty && normEmail(u.email) == normEmail(accEmail))).toList();
+    final accCprof = acc['customer_profile_id']?.toString() ?? '';
+    var resolvedCompCode = '';
+    if (accCprof.isNotEmpty) {
+      final cpHit = _companyProfiles.where((cp) => cp.id == accCprof).toList();
+      if (cpHit.isNotEmpty && cpHit.first.type == 'corp') {
+        resolvedCompCode = cpHit.first.code;
+      }
+    }
     if (hit.isNotEmpty) {
       _currentUser = hit.first.copyWith(
+        role: accRole.isNotEmpty ? accRole : hit.first.role,
         name: accName.isNotEmpty ? accName : hit.first.name,
         phone: accPhone.isNotEmpty ? accPhone : hit.first.phone,
         email: accEmail.isNotEmpty ? accEmail : hit.first.email,
+        companyCode:
+            resolvedCompCode.isNotEmpty ? resolvedCompCode : hit.first.companyCode,
         faceId: faceEnabled,
         lang: accLang,
       );
@@ -1564,6 +1830,8 @@ class CustomerStore extends ChangeNotifier {
       _currentUser = _currentUser.copyWith(
         id: accId,
         role: accRole,
+        group: accRole == 'R05' ? 'spot' : 'corp',
+        companyCode: accRole == 'R05' ? '' : resolvedCompCode,
         name: accName.isNotEmpty ? accName : _currentUser.name,
         phone: accPhone.isNotEmpty ? accPhone : _currentUser.phone,
         email: accEmail.isNotEmpty ? accEmail : _currentUser.email,
@@ -2258,6 +2526,9 @@ class CustomerStore extends ChangeNotifier {
   void cycleGpsPosition() {
     _gpsPosStep = (_gpsPosStep + 1) % 5;
     notifyListeners();
+    if (!NoriCustomerApiClient.isTestEnv) {
+      unawaited(syncScreenFromRemote(screen: CustomerScreenId.scrCus005));
+    }
   }
 
   Booking get activeHomeBooking {
@@ -2580,6 +2851,108 @@ class CustomerStore extends ChangeNotifier {
     return null;
   }
 
+  /// Computes all occupied slots on [date] that would conflict with the current customer's
+  /// self-booking request:
+  /// 1) Vehicle/driver slots (when specified or paired via shared contract)
+  /// 2) Shared contract pending/draft/confirmed slots
+  /// 3) The current customer/passenger's OWN active or pending bookings (across R03, R04, and R05!)
+  List<ConflictSlot> bookedSlotsForSelfBooking({
+    required String date,
+    required bool isSharedCarMode,
+    String vehicleId = '',
+    String driverId = '',
+  }) {
+    final sharedContracts = _contracts
+        .where((c) =>
+            c.code.toUpperCase() == _currentUser.companyCode.toUpperCase() &&
+            c.model == 'shared')
+        .toList();
+    final activeSharedContract =
+        sharedContracts.isNotEmpty ? sharedContracts.first : null;
+    final resolvedContractId = isSharedCarMode
+        ? (activeSharedContract?.id ??
+            (_currentUser.companyCode.toUpperCase() == 'SAKURA-VN' ? 'C02' : ''))
+        : '';
+    final checkDrvId = driverId.isNotEmpty
+        ? driverId
+        : (isSharedCarMode ? (activeSharedContract?.pairDriver ?? '') : '');
+    final checkVehId = vehicleId.isNotEmpty
+        ? vehicleId
+        : (checkDrvId.isNotEmpty ? (driverById(checkDrvId)?.defaultVeh ?? '') : '');
+
+    final slots = <ConflictSlot>[
+      ...bookedSlotsFor(
+        date: date,
+        vehicleId: checkVehId,
+        driverId: checkDrvId,
+      ),
+    ];
+    final seenKeys = <String>{
+      for (final s in slots) '${s.start}|${s.end}|${s.label}',
+    };
+
+    final myNameLower = _currentUser.name.trim().toLowerCase();
+    for (final b in _bookings) {
+      if (b.monthlyOff) continue;
+      if (const {'rejected', 'cancelled', 'unassigned'}.contains(b.status)) {
+        continue;
+      }
+      final dEnd = b.endDate.isNotEmpty ? b.endDate : b.date;
+      if (date.compareTo(b.date) < 0 || date.compareTo(dEnd) > 0) continue;
+
+      final sameSharedContract = isSharedCarMode &&
+          resolvedContractId.isNotEmpty &&
+          b.cusId == resolvedContractId;
+      final isOwnUser = b.userId.isNotEmpty && b.userId == _currentUser.id;
+      final isOwnIndividual =
+          _currentUser.role == 'R05' && _belongsToCurrentCustomer(b);
+      final isOwnPassengerName = myNameLower.isNotEmpty &&
+          b.passenger.trim().toLowerCase() == myNameLower;
+
+      if (!sameSharedContract &&
+          !isOwnUser &&
+          !isOwnIndividual &&
+          !isOwnPassengerName) {
+        continue;
+      }
+
+      final bCode = b.bookingNo.isNotEmpty ? '#${b.bookingNo}' : b.id;
+      final lbl = (isOwnUser || isOwnIndividual || isOwnPassengerName)
+          ? '$bCode · ${b.passenger}'
+          : '$bCode · ${b.passenger} (${tr('Xe chung', '共有車', 'Shared car')})';
+      final key = '${b.start}|${b.end}|$lbl';
+      if (seenKeys.add(key)) {
+        slots.add(ConflictSlot(start: b.start, end: b.end, label: lbl));
+      }
+    }
+
+    slots.sort((a, b) => a.start.compareTo(b.start));
+    return slots;
+  }
+
+  ConflictSlot? findSelfBookingConflict({
+    required String date,
+    required String start,
+    required String end,
+    required bool isSharedCarMode,
+    String vehicleId = '',
+    String driverId = '',
+  }) {
+    if (start.compareTo(end) >= 0) return null;
+    final slots = bookedSlotsForSelfBooking(
+      date: date,
+      isSharedCarMode: isSharedCarMode,
+      vehicleId: vehicleId,
+      driverId: driverId,
+    );
+    for (final s in slots) {
+      if (start.compareTo(s.end) < 0 && end.compareTo(s.start) > 0) {
+        return s;
+      }
+    }
+    return null;
+  }
+
   String _nextBookingNo(String dateIso) {
     final d = dateIso.isNotEmpty ? dateIso : _today;
     final yymm = d.length >= 7 ? '${d.substring(2, 4)}${d.substring(5, 7)}' : '2612';
@@ -2666,6 +3039,9 @@ class CustomerStore extends ChangeNotifier {
         fieldTri: ['Điểm đón / điểm đến', '乗降地', 'Pickup / Drop-off'],
       );
     }
+    if (start.trim().compareTo(end.trim()) >= 0) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-WEB-E05');
+    }
     final sharedContracts = _contracts
         .where((c) =>
             c.code.toUpperCase() == _currentUser.companyCode.toUpperCase() &&
@@ -2677,19 +3053,14 @@ class CustomerStore extends ChangeNotifier {
         ? (activeSharedContract?.id ??
             (_currentUser.companyCode.toUpperCase() == 'SAKURA-VN' ? 'C02' : ''))
         : '';
-    final checkDrvId = driverId.isNotEmpty
-        ? driverId
-        : (isSharedCarMode ? (activeSharedContract?.pairDriver ?? '') : '');
-    final checkVehId = vehicleId.isNotEmpty
-        ? vehicleId
-        : (checkDrvId.isNotEmpty ? (driverById(checkDrvId)?.defaultVeh ?? '') : '');
 
-    final conflict = findConflict(
+    final conflict = findSelfBookingConflict(
       date: date,
-      vehicleId: checkVehId,
-      driverId: checkDrvId,
       start: start,
       end: end,
+      isSharedCarMode: isSharedCarMode,
+      vehicleId: vehicleId,
+      driverId: driverId,
     );
     if (conflict != null) {
       emitToast('MSG-CUS-E01', forceType: NoriMsgType.error);
@@ -2738,7 +3109,7 @@ class CustomerStore extends ChangeNotifier {
     notifyListeners();
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(() async {
-        final ok = await _api.requestCustomerBookingRemote(
+        final res = await _api.requestCustomerBookingRemote(
           contractId: resolvedContractId.isNotEmpty ? resolvedContractId : null,
           passengerName: _currentUser.name,
           startDate: date,
@@ -2750,9 +3121,18 @@ class CustomerStore extends ChangeNotifier {
           routeVi: route.trim(),
           purpose: deptNote.trim().isNotEmpty ? deptNote.trim() : null,
         );
-        if (ok) {
+        if (res.ok) {
           _bookings.removeWhere((b) => b.id == optId);
           await refreshFromRemote();
+        } else if (res.statusCode >= 400) {
+          _bookings.removeWhere((b) => b.id == optId);
+          await refreshFromRemote();
+          emitToast(
+            res.detail != null && res.detail!.isNotEmpty
+                ? res.detail!
+                : 'MSG-CUS-E01',
+            forceType: NoriMsgType.error,
+          );
         }
       }());
     }
@@ -2796,13 +3176,11 @@ class CustomerStore extends ChangeNotifier {
     }
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(() async {
-        final ok = await _api.reviewMemberRequestRemote(
+        await _api.reviewMemberRequestRemote(
           reqId: reqId,
           approve: newStatus == 'approved',
         );
-        if (ok) {
-          await refreshFromRemote();
-        }
+        await syncScreenFromRemote(screen: CustomerScreenId.scrCus008);
       }());
     }
     emitToast('MSG-CUS-S04', forceType: NoriMsgType.success);
@@ -2822,13 +3200,11 @@ class CustomerStore extends ChangeNotifier {
     }
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(() async {
-        final ok = await _api.reviewBookingRequestRemote(
+        await _api.reviewBookingRequestRemote(
           bookingId: bookingId,
           approve: decision != 'rejected',
         );
-        if (ok) {
-          await refreshFromRemote();
-        }
+        await syncScreenFromRemote(screen: CustomerScreenId.scrCus008);
       }());
     }
     emitToast('MSG-CUS-S06', forceType: NoriMsgType.success);
@@ -2959,8 +3335,40 @@ class CustomerStore extends ChangeNotifier {
     return 'ROOM-TRIP-101';
   }
 
-  List<ChatMessage> messagesForRoom(String roomId) =>
-      _chatMessages.where((m) => m.roomId == roomId).toList();
+  List<ChatMessage> _mergeRemoteChatMessages(List<ChatMessage> remoteMsgs) {
+    final pendingOpts = _chatMessages
+        .where((m) => m.id.startsWith('OPT-CM-'))
+        .where(
+          (opt) => !remoteMsgs.any(
+            (r) =>
+                r.roomId == opt.roomId &&
+                r.sender == opt.sender &&
+                r.originalText == opt.originalText,
+          ),
+        )
+        .toList();
+    return <ChatMessage>[...remoteMsgs, ...pendingOpts];
+  }
+
+  List<ChatMessage> messagesForRoom(String roomId) {
+    final indexed = <(int, ChatMessage)>[];
+    var i = 0;
+    for (final m in _chatMessages) {
+      if (m.roomId == roomId) {
+        indexed.add((i, m));
+      }
+      i++;
+    }
+    indexed.sort((a, b) {
+      final ta = a.$2.createdAtEpochMs;
+      final tb = b.$2.createdAtEpochMs;
+      if (ta != null && tb != null && ta != tb) {
+        return ta.compareTo(tb);
+      }
+      return a.$1.compareTo(b.$1);
+    });
+    return indexed.map((e) => e.$2).toList();
+  }
 
   void sendChatMessage({
     required String roomId,
@@ -2969,13 +3377,17 @@ class CustomerStore extends ChangeNotifier {
   }) {
     final clean = rawText.trim();
     if (clean.isEmpty) return;
-    final trPayload = NoriTranslator.translateMessage(clean);
-    final vnNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+    final trPayload = NoriTranslator.translateMessage(
+      clean,
+      fallbackLang: _lang.code,
+    );
+    final utcNow = DateTime.now().toUtc();
+    final vnNow = utcNow.add(const Duration(hours: 7));
     final hhmm = NoriCustomerApiClient.isTestEnv
         ? '${TimeOfDay.now().hour.toString().padLeft(2, '0')}:${TimeOfDay.now().minute.toString().padLeft(2, '0')}'
         : '${vnNow.hour.toString().padLeft(2, '0')}:${vnNow.minute.toString().padLeft(2, '0')}';
 
-    final tempId = 'CM-${DateTime.now().microsecondsSinceEpoch}';
+    final tempId = 'OPT-CM-${DateTime.now().microsecondsSinceEpoch}';
     _chatMessages.add(
       ChatMessage(
         id: tempId,
@@ -2983,6 +3395,8 @@ class CustomerStore extends ChangeNotifier {
         sender: sender,
         senderName: _currentUser.name,
         origLang: trPayload.origLang,
+        origText: clean,
+        createdAt: NoriCustomerApiClient.isTestEnv ? '' : utcNow.toIso8601String(),
         time: hhmm,
         vi: trPayload.vi,
         ja: trPayload.ja,
@@ -3000,7 +3414,12 @@ class CustomerStore extends ChangeNotifier {
               origLang: trPayload.origLang,
             )
             .then((dto) {
-          if (_disposed || dto == null) return;
+          if (_disposed) return;
+          if (dto == null) {
+            _chatMessages.removeWhere((m) => m.id == tempId);
+            notifyListeners();
+            return;
+          }
           final serverId = (dto['id'] ?? '').toString();
           final serverRoomId = (dto['room_id'] ?? roomId).toString();
           final tr = dto['translations'] is Map
@@ -3016,6 +3435,9 @@ class CustomerStore extends ChangeNotifier {
               sender: 'cus',
               senderName: (dto['sender_name'] ?? _currentUser.name).toString(),
               origLang: (dto['orig_lang'] ?? trPayload.origLang).toString(),
+              origText: (dto['orig_text'] ?? clean).toString(),
+              createdAt:
+                  (dto['created_at'] ?? utcNow.toIso8601String()).toString(),
               time: (dto['time'] ?? hhmm).toString(),
               vi: (tr['vi'] ?? trPayload.vi).toString(),
               ja: (tr['ja'] ?? trPayload.ja).toString(),
@@ -3039,7 +3461,7 @@ class CustomerStore extends ChangeNotifier {
         }),
       );
     }
-    emitToast('MSG-CHT-S01', forceType: NoriMsgType.info);
+    notifyListeners();
   }
 
   // SCR_CUS_010 Settings

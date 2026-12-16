@@ -3,36 +3,37 @@ use sqlx::PgPool;
 use crate::{domain::validation::hash_password, error::ApiError};
 
 pub async fn reset_and_reseed(pool: &PgPool) -> Result<(), ApiError> {
-    let tables = [
-        "refresh_tokens",
-        "sub_reminders",
-        "email_outbox_logs",
-        "web_notifications",
-        "otp_verifications",
-        "chat_message_translations",
-        "chat_messages",
-        "chat_rooms",
-        "daily_mileage_settlements",
-        "monthly_off_schedules",
-        "bookings",
-        "booking_sequences",
-        "contract_assigned_accounts",
-        "contracts",
-        "driver_leave_periods",
-        "driver_profiles",
-        "vehicle_warmup_schedules",
-        "vehicle_maintenance_periods",
-        "vehicles",
-        "corporate_member_requests",
-        "accounts",
-        "customer_profiles",
-        "branches",
-        "system_configs",
-    ];
-    for tbl in tables {
-        let sql = format!("DELETE FROM {}", tbl);
-        crate::db::query(&sql).execute(pool).await?;
-    }
+    crate::db::query(
+        "TRUNCATE TABLE
+            app_notifications,
+            refresh_tokens,
+            sub_reminders,
+            email_outbox_logs,
+            web_notifications,
+            otp_verifications,
+            chat_message_translations,
+            chat_messages,
+            chat_rooms,
+            daily_mileage_settlements,
+            monthly_off_schedules,
+            bookings,
+            booking_sequences,
+            contract_assigned_accounts,
+            contracts,
+            driver_leave_periods,
+            driver_profiles,
+            vehicle_warmup_schedules,
+            vehicle_maintenance_periods,
+            vehicles,
+            corporate_member_requests,
+            accounts,
+            customer_profiles,
+            branches,
+            system_configs
+         CASCADE",
+    )
+    .execute(pool)
+    .await?;
     seed_demo_data_if_empty(pool).await?;
     crate::seed_extended::ensure_extended_test_dataset(pool).await
 }
@@ -55,7 +56,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
         ("otp_max_attempts", "5", "BR-AUTH-01: Max failed attempts before OTP auto-invalidation"),
     ];
     for (k, v, desc) in configs {
-        crate::db::query("INSERT INTO system_configs (config_key, config_value, description) VALUES (?, ?, ?)")
+        crate::db::query("INSERT INTO system_configs (config_key, config_value, description) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
             .bind(k)
             .bind(v)
             .bind(desc)
@@ -72,7 +73,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, code, nvi, nja, nen, rvi, rja, ren, addr, mgr, phone, st) in branches {
         crate::db::query(
             "INSERT INTO branches (id, code, name_vi, name_ja, name_en, region_vi, region_ja, region_en, address, manager_name, phone, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(code).bind(nvi).bind(nja).bind(nen)
         .bind(rvi).bind(rja).bind(ren).bind(addr).bind(mgr).bind(phone).bind(st)
@@ -127,7 +128,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, ptype, code, name, contact, phone, email, addr, gnote, dn_vi, dn_ja, dn_en) in profiles {
         crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(ptype).bind(code).bind(name).bind(contact).bind(phone).bind(email).bind(addr)
         .bind(gnote).bind(dn_vi).bind(dn_ja).bind(dn_en)
@@ -169,7 +170,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, role, lid, phone, email, fname, br, cprof, title, dvi, dja, den, lang, st) in accounts {
         crate::db::query(
             "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, face_id_enabled, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(role).bind(lid).bind(phone).bind(email).bind(&pw_hash).bind(fname)
         .bind(br).bind(cprof).bind(title).bind(dvi).bind(dja).bind(den).bind(lang).bind(st)
@@ -184,7 +185,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          ('MR-01', 'CP-01', 'U-P01', 'SAKURA-VN', 'Đỗ Minh Khôi', '0977112233', 'khoi.do@sakura-vn.co.jp', 'Phòng Kỹ thuật', 'PENDING', '2026/12/07 09:15'),
          ('MR-02', 'CP-01', 'U-P02', 'SAKURA-VN', 'Suzuki Rina', '0977445566', 'suzuki@sakura-vn.co.jp', 'Phòng Kinh doanh', 'PENDING', '2026/12/07 10:05'),
          ('MR-03', 'CP-01', 'U-C02', 'SAKURA-VN', 'Nguyễn Hoàng Nam', '0905556677', 'nam.nguyen@sakura-vn.co.jp', 'Phòng Kinh doanh', 'APPROVED', '2026/12/01 14:20'),
-         ('MR-04', 'CP-01', 'U-P03', 'SAKURA-VN', 'Phạm Gia Bảo', '0987654321', 'bao.pending@sakura-vn.co.jp', 'Phòng Mua hàng', 'PENDING', '2026/12/07 10:30')",
+         ('MR-04', 'CP-01', 'U-P03', 'SAKURA-VN', 'Phạm Gia Bảo', '0987654321', 'bao.pending@sakura-vn.co.jp', 'Phòng Mua hàng', 'PENDING', '2026/12/07 10:30')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -203,7 +205,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, br, plate, model, seats, min_lic, cvi, cja, cen, odo, idle, last_dt, lat, lng) in vehicles {
         crate::db::query(
             "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, idle_days, last_active_date, gps_lat, gps_lng)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(br).bind(plate).bind(model).bind(seats).bind(min_lic)
         .bind(cvi).bind(cja).bind(cen).bind(odo).bind(idle).bind(last_dt).bind(lat).bind(lng)
@@ -215,7 +217,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
         "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
          VALUES
          ('MT-01', 'V03', 'REPAIR', '2026-12-07', '2026-12-09', 'Brake & oil service'),
-         ('MT-02', 'V05', 'REGISTRY', '2026-12-15', '2026-12-15', 'Periodic inspection')",
+         ('MT-02', 'V05', 'REGISTRY', '2026-12-15', '2026-12-15', 'Periodic inspection')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -234,7 +237,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, acc, br, lic, langs, def_veh, rating, evi, eja, een) in drivers {
         crate::db::query(
             "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, today_vehicle_id, exp_vi, exp_ja, exp_en, rating)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(acc).bind(br).bind(lic).bind(langs).bind(def_veh).bind(def_veh)
         .bind(evi).bind(eja).bind(een).bind(rating)
@@ -246,7 +249,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
         "INSERT INTO driver_leave_periods (id, driver_id, from_date, to_date, session, leave_type, note)
          VALUES
          ('LV-01', 'D03', '2026-12-07', '2026-12-10', 'ALL', 'ANNUAL', 'Nghỉ phép năm 4 ngày / 4-day Annual Leave'),
-         ('LV-02', 'D02', '2026-12-12', '2026-12-13', 'ALL', 'PERSONAL', 'Việc gia đình / Family')",
+         ('LV-02', 'D02', '2026-12-12', '2026-12-13', 'ALL', 'PERSONAL', 'Việc gia đình / Family')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -261,7 +265,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     for (id, cprof, name, model, sd, ed, days, fst, fet, fsvi, fsja, fsen, appr, pdrv, pveh, dlim, rate, note) in contracts {
         crate::db::query(
             "INSERT INTO contracts (id, customer_profile_id, name, rental_model, start_date, end_date, operating_weekdays_csv, fixed_start_time, fixed_end_time, fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, approver_account_id, paired_driver_id, paired_vehicle_id, daily_km_limit, excess_km_rate_vnd, contract_note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(cprof).bind(name).bind(model).bind(sd).bind(ed).bind(days)
         .bind(fst).bind(fet).bind(fsvi).bind(fsja).bind(fsen).bind(appr).bind(pdrv).bind(pveh)
@@ -272,29 +276,30 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
 
     crate::db::query(
         "INSERT INTO contract_assigned_accounts (contract_id, account_id)
-         VALUES ('C01', 'U-C01'), ('C03', 'U-C03'), ('C04', 'U-C04')",
+         VALUES ('C01', 'U-C01'), ('C03', 'U-C03'), ('C04', 'U-C04')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
 
     crate::db::query(
-        "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES ('CT', '2612', 4), ('BK', '2612', 6)",
+        "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES ('CT', '2612', 4), ('BK', '2612', 6) ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
 
-    // 8. Bookings (BK-101..BK-110 matching all 3 apps)
-    let bookings: &[(&str, &str, &str, Option<&str>, Option<&str>, Option<&str>, &str, &str, &str, &str, &str, &str, i64, Option<&str>, Option<&str>, &str, &str, &str, &str, i64, &str, &str, &str, &str, &str, i64, f64)] = &[
-        ("BK-101", "CT-2612-0001", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", "Tanaka Kenji", "2026-12-07", "2026-12-07", "07:30", "11:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 62.0),
-        ("BK-105", "BK-2612-0003", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "SPOT", "Mr. Arino", "2026-12-07", "2026-12-07", "13:30", "16:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 0, 66.0),
-        ("BK-102", "BK-2612-0001", "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", "Nguyễn Hoàng Nam", "2026-12-07", "2026-12-07", "08:30", "11:00", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "DONE", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 34.0),
-        ("BK-103", "CT-2612-0002", "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", "Sato Hiroshi", "2026-12-07", "2026-12-07", "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
-        ("BK-104", "BK-2612-0002", "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", "Lê Thu Trang", "2026-12-07", "2026-12-07", "14:00", "16:30", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
-        ("BK-106", "BK-2612-0004", "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", "Đoàn FJF (3 khách)", "2026-12-07", "2026-12-07", "13:00", "18:00", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "✈️ VN311 · 13:45 · Bảng đón: ARAI / MURAKAMI / TANIGUCHI", "Nội Bài T2 → Khách sạn AVANI Hải Phòng", "ノイバイ空港 → AVANIハイフォンホテル", "Noi Bai T2 → AVANI Hai Phong Hotel", "https://maps.google.com/?q=AVANI+Hai+Phong+Harbour+View", 1, 118.0),
-        ("BK-107", "CT-2612-0003", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", "Tanaka Kenji", "2026-12-08", "2026-12-09", "08:00", "17:00", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "", 1, 0.0),
-        ("BK-108", "CT-2612-0004", "BR-03", Some("C04"), Some("CP-03"), None, "FIXED", "Trường Quốc tế Nhật Bản", "2026-12-08", "2026-12-08", "07:00", "16:30", 29, Some("D07"), Some("V07"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Tuyến K — Mỹ Đình ↔ Trường Quốc tế Nhật Bản", "Kルート — ミーディン ↔ 日本人学校", "Route K — My Dinh ↔ Japanese International School", "", 1, 0.0),
-        ("BK-109", "BK-2612-0005", "BR-01", Some("C04"), Some("CP-03"), None, "SPOT", "OMORI KAISOTEN — Mr. Morita", "2026-12-07", "2026-12-08", "09:00", "18:00", 10, None, None, "YELLOW", "DRAFT", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:30 · Bảng đón: Mr. MORITA", "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long", "ノイバイ空港T2 → アズマヤ → タンロン工業団地", "Noi Bai T2 → Azumaya Linh Lang → Thang Long IP", "https://maps.google.com/?q=Azumaya+Hotel+Linh+Lang", 0, 0.0),
-        ("BK-110", "BK-2612-0006", "BR-03", Some("C04"), Some("CP-03"), None, "SPOT", "DNP Vietnam — Đoàn 25 khách", "2026-12-09", "2026-12-10", "07:30", "17:30", 29, None, None, "KEEP", "DRAFT", "WAITING", "INVOICE", 0, "", "Đặt trước xe 29 chỗ — Lịch trình chi tiết cập nhật sau", "29人乗りバス事前予約（詳細行程は後日確定）", "29-seat bus reservation — Detailed itinerary to follow", "", 0, 0.0),
+    // 8. Bookings (BK-101..BK-110 matching all 3 apps — 100% distinct contacts & zero schedule overlaps)
+    let bookings: &[(&str, &str, &str, Option<&str>, Option<&str>, Option<&str>, &str, &str, &str, &str, &str, &str, &str, &str, &str, i64, Option<&str>, Option<&str>, &str, &str, &str, &str, i64, &str, &str, &str, &str, &str, i64, f64)] = &[
+        ("BK-101", "CT-2612-0001", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", "2026-12-07", "2026-12-07", "07:30", "11:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 62.0),
+        ("BK-105", "BK-2612-0003", "BR-01", Some("C01"), Some("CP-01"), None, "SPOT", "Mr. Arino", "0901234599", "arino.vip@sakura-jp.co.jp", "ja", "2026-12-07", "2026-12-07", "13:30", "16:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 0, 66.0),
+        ("BK-102", "BK-2612-0001", "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", "Nguyễn Hoàng Nam", "0905556677", "nam.nguyen@sakura-vn.co.jp", "vi", "2026-12-07", "2026-12-07", "08:30", "11:00", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "DONE", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 34.0),
+        ("BK-103", "CT-2612-0002", "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", "Sato Hiroshi", "0906667777", "sato@keihin-vn.co.jp", "ja", "2026-12-07", "2026-12-07", "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
+        ("BK-104", "BK-2612-0002", "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", "Lê Thu Trang", "0901234567", "tanaka@sakura-vn.co.jp", "vi", "2026-12-07", "2026-12-07", "14:00", "16:30", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
+        ("BK-106", "BK-2612-0004", "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", "Đoàn FJF (3 khách)", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-07", "2026-12-07", "13:00", "18:00", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "✈️ VN311 · 13:45 · Bảng đón: ARAI / MURAKAMI / TANIGUCHI", "Nội Bài T2 → Khách sạn AVANI Hải Phòng", "ノイバイ空港 → AVANIハイフォンホテル", "Noi Bai T2 → AVANI Hai Phong Hotel", "https://maps.google.com/?q=AVANI+Hai+Phong+Harbour+View", 1, 118.0),
+        ("BK-107", "CT-2612-0003", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", "2026-12-08", "2026-12-09", "08:00", "17:00", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "", 1, 0.0),
+        ("BK-108", "CT-2612-0004", "BR-03", Some("C04"), Some("CP-03"), None, "FIXED", "Trường Quốc tế Nhật Bản", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-08", "2026-12-08", "07:00", "16:30", 29, Some("D07"), Some("V07"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Tuyến K — Mỹ Đình ↔ Trường Quốc tế Nhật Bản", "Kルート — ミーディン ↔ 日本人学校", "Route K — My Dinh ↔ Japanese International School", "", 1, 0.0),
+        ("BK-109", "BK-2612-0005", "BR-01", Some("C04"), Some("CP-03"), None, "SPOT", "OMORI KAISOTEN — Mr. Morita", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-07", "2026-12-08", "09:00", "18:00", 10, None, None, "YELLOW", "DRAFT", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:30 · Bảng đón: Mr. MORITA", "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long", "ノイバイ空港T2 → アズマヤ → タンロン工業団地", "Noi Bai T2 → Azumaya Linh Lang → Thang Long IP", "https://maps.google.com/?q=Azumaya+Hotel+Linh+Lang", 0, 0.0),
+        ("BK-110", "BK-2612-0006", "BR-03", Some("C04"), Some("CP-03"), None, "SPOT", "DNP Vietnam — Đoàn 25 khách", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-09", "2026-12-10", "07:30", "17:30", 29, None, None, "KEEP", "DRAFT", "WAITING", "INVOICE", 0, "", "Đặt trước xe 29 chỗ — Lịch trình chi tiết cập nhật sau", "29人乗りバス事前予約（詳細行程は後日確定）", "29-seat bus reservation — Detailed itinerary to follow", "", 0, 0.0),
     ];
 
     for b in bookings {
@@ -305,12 +310,13 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
                 start_date, end_date, start_time, end_time, requested_seats,
                 driver_id, vehicle_id, color_state, status, trip_step,
                 payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '0901234567', 'tanaka@sakura-vn.co.jp', 'ja', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(b.0).bind(b.1).bind(b.2).bind(b.3).bind(b.4).bind(b.5)
         .bind(b.6).bind(b.7).bind(b.8).bind(b.9).bind(b.10).bind(b.11).bind(b.12)
         .bind(b.13).bind(b.14).bind(b.15).bind(b.16).bind(b.17).bind(b.18).bind(b.19)
         .bind(b.20).bind(b.21).bind(b.22).bind(b.23).bind(b.24).bind(b.25).bind(b.26)
+        .bind(b.27).bind(b.28).bind(b.29)
         .execute(pool)
         .await?;
     }
@@ -326,7 +332,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          ('MO-02', 'C01', 'V01', 'D01', '2026-12-16', 'U-C01',
           'TGĐ Tanaka đi công tác Tokyo — không dùng xe tháng ngày 16/12',
           '田中社長東京出張のため12/16は月極車両運休',
-          'MD Tanaka on Tokyo business trip — monthly car unused on Dec 16')",
+          'MD Tanaka on Tokyo business trip — monthly car unused on Dec 16')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -338,7 +345,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          ('ML-01', '2026-12-07', 'V01', 'D01', 'C01', 'CP-01', 128.0, NULL, '', 100, 15000, 28.0, 420000, 0, NULL),
          ('ML-02', '2026-12-07', 'V02', 'D02', 'C02', 'CP-01', 76.0, NULL, '', 120, 14000, 0.0, 0, 0, NULL),
          ('ML-03', '2026-12-07', 'V06', 'D06', 'C04', 'CP-03', 118.0, NULL, '', 150, 16000, 0.0, 0, 1, '2026-12-07T19:00:00Z'),
-         ('ML-04', '2026-12-06', 'V01', 'D01', 'C01', 'CP-01', 110.0, NULL, '', 100, 15000, 10.0, 150000, 1, '2026-12-06T19:30:00Z')",
+         ('ML-04', '2026-12-06', 'V01', 'D01', 'C01', 'CP-01', 110.0, NULL, '', 100, 15000, 10.0, 150000, 1, '2026-12-06T19:30:00Z')
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -358,7 +366,11 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
           'Sakura Electronics VN', 'Sakura Electronics VN', 'Sakura Electronics VN', 0),
          ('ROOM-DRV-ADMIN', 'DRV_ADMIN', 'BK-101', NULL, 'D01', '', 'Nguyễn Văn Hùng', 'CT-2612-0001', '29LD-321.10',
           'Nguyễn Văn Hùng (29LD-321.10)', 'グエン・バン・フン（29LD-321.10）', 'Nguyen Van Hung (29LD-321.10)',
-          'Hà Nội · Bằng B2', 'ハノイ · 免許 B2', 'Hanoi · License B2', 0)",
+          'Hà Nội · Bằng B2', 'ハノイ · 免許 B2', 'Hanoi · License B2', 0)
+         ON CONFLICT (id) DO UPDATE SET
+          booking_id = EXCLUDED.booking_id,
+          customer_account_id = EXCLUDED.customer_account_id,
+          driver_id = EXCLUDED.driver_id",
     )
     .execute(pool)
     .await?;
@@ -368,48 +380,48 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          "おはようございます。今日は少し荷物が多いので、正面ロビーの前までお願いできますか？",
          "Chào buổi sáng. Hôm nay tôi có hơi nhiều hành lý nên nhờ anh chạy vào sát trước sảnh chính giúp nhé?",
          "Good morning. I have extra luggage today — could you pull up right in front of the main lobby?",
-         "2026-12-07T07:18:00Z"),
+         "2026-12-07T00:18:00+00:00"),
         ("CM-02", "ROOM-TRIP-101", Some("DRV-ACC-01"), "DRV", "Nguyễn Văn Hùng", "vi",
          "Dạ vâng anh Tanaka! Em đã mở sẵn cốp sau, còn khoảng 4 phút nữa xe tới sảnh chính ạ.",
          "かしこまりました、田中様！トランクを空けて準備しております。あと約4分で正面ロビーに到着いたします。",
          "Sure thing, Mr. Tanaka! I have the trunk ready and will arrive at the main lobby in about 4 minutes.",
-         "2026-12-07T07:19:00Z"),
+         "2026-12-07T00:19:00+00:00"),
         ("CM-03", "ROOM-TRIP-101", Some("U-ST01"), "ADMIN", "Lê Hải Nam", "vi",
          "Admin đã xác nhận lịch đón sáng nay 07:30 và ghi nhận tuyến cao tốc Nhật Tân. Chúc anh Tanaka chuyến đi thuận lợi!",
          "管理者より今朝07:30の迎車とニャッタン橋ルートを確認いたしました。田中様、いってらっしゃいませ！",
          "Admin confirmed this morning 07:30 pickup and Nhat Tan Bridge route. Have a smooth trip, Mr. Tanaka!",
-         "2026-12-07T07:20:00Z"),
+         "2026-12-07T00:20:00+00:00"),
         ("CM-04", "ROOM-TRIP-101", Some("U-C01"), "CUS", "Tanaka Kenji", "ja",
          "今からロビーへ降ります。",
          "Tôi đang xuống sảnh ngay bây giờ.",
          "I am coming down to the lobby right now.",
-         "2026-12-07T07:21:00Z"),
+         "2026-12-07T00:21:00+00:00"),
         ("CM-05", "ROOM-CUS-ADMIN", Some("U-C01"), "CUS", "Tanaka Kenji", "ja",
          "管理者様、今週金曜日の帰り時間を18:30に変更できますか？",
          "Nhờ Admin hỗ trợ đổi giờ đón chiều thứ Sáu tuần này sang 18:30 được không?",
          "Hi Admin, could we move this Friday evening pickup time to 18:30?",
-         "2026-12-07T08:05:00Z"),
+         "2026-12-07T01:05:00+00:00"),
         ("CM-06", "ROOM-CUS-ADMIN", Some("U-ST01"), "ADMIN", "Lê Hải Nam", "vi",
          "Dạ được ạ anh Tanaka. Admin đã cập nhật lịch chiều thứ Sáu sang 18:30 trên hệ thống điều phối rồi ạ.",
          "承知いたしました、田中様。今週金曜日の帰路時間を18:30へ配車表上で更新いたしました。",
          "Certainly, Mr. Tanaka. Admin has updated your Friday evening pickup to 18:30 on the dispatch schedule.",
-         "2026-12-07T08:07:00Z"),
+         "2026-12-07T01:07:00+00:00"),
         ("CM-07", "ROOM-DRV-ADMIN", Some("DRV-ACC-01"), "DRV", "Nguyễn Văn Hùng", "vi",
          "Admin ơi, chiều nay chạy nối thêm chuyến sân bay lúc 13:30 khách trả tiền mặt 2,500,000₫ đúng không ạ?",
          "管理者様、本日13:30の空港追加便は現金回収2,500,000 VNDでよろしいでしょうか？",
          "Hi Admin, for the afternoon airport multi-leg at 13:30, should I collect 2,500,000 VND in cash?",
-         "2026-12-07T08:15:00Z"),
+         "2026-12-07T01:15:00+00:00"),
         ("CM-08", "ROOM-DRV-ADMIN", Some("U-ST01"), "ADMIN", "Lê Hải Nam", "vi",
          "Đúng rồi Hùng nhé, thu tiền mặt 2,500,000₫ và nhớ cầm bảng đón Mr. ARINO tại cổng A1 T2.",
          "はい、フンさん。現金2,500,000 VNDを回収し、T2到着口A1でMr. ARINOのボード掲示をお願いします。",
          "Yes Hung, collect 2,500,000 VND cash and hold the Mr. ARINO name board at T2 Gate A1.",
-         "2026-12-07T08:16:00Z"),
+         "2026-12-07T01:16:00+00:00"),
     ];
 
     for (id, rm, acc, role, sname, olang, otext, alt1, alt2, cat) in seed_msgs {
         crate::db::query(
             "INSERT INTO chat_messages (id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(rm).bind(acc).bind(role).bind(sname).bind(olang).bind(otext).bind(cat)
         .execute(pool)
@@ -421,7 +433,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
             ("ja", "en")
         };
         crate::db::query(
-            "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?), (?, ?, ?)",
+            "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?), (?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id).bind(l1).bind(alt1)
         .bind(id).bind(l2).bind(alt2)
@@ -435,7 +447,8 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
          VALUES
          ('NTF-01', 'NEW_BOOKING', 'Đơn nháp mới chờ xếp xe (BK-2612-0005)', '新規配車リクエスト（BK-2612-0005）', 'New draft booking awaiting assignment (BK-2612-0005)', 'OMORI KAISOTEN — Mr. Morita yêu cầu xe 10 chỗ ngày 07/12.', 'OMORI KAISOTENより12/07の10人乗りリクエスト。', 'OMORI KAISOTEN requested a 10-seater for Dec 07.', '/dispatch?view=draft', 'BOOKING:BK-109', 0),
          ('NTF-02', 'SUB_REMINDER', 'Cần bố trí Xe / Tài xế thay thế BU (CT-2612-0002)', '代車・代務運転手（BU）手配要（CT-2612-0002）', 'Substitute vehicle/driver (BU) required (CT-2612-0002)', 'Xe V03 sửa chữa & TX Bảo nghỉ phép ngày 07/12 — cần gán BU cho Sato Hiroshi.', '12/07 車両整備・運転手休暇のため代車手配が必要です。', 'Vehicle V03 under repair & driver on leave Dec 07 — assign BU.', '/dispatch', 'SUB:BK-103', 0),
-         ('NTF-03', 'MONTHLY_OFF', 'Khách báo nghỉ xe tháng ngày 07/12 (29LD-320.00)', '月極車両運休連絡 12/07（29LD-320.00）', 'Monthly-off reported for Dec 07 (29LD-320.00)', 'Xe Ford Transit VIP 29LD-320.00 đã mở vào Quỹ xe trống ngày 07/12.', '29LD-320.00 が12/07の空き車両プールに開放されました。', 'Ford Transit VIP 29LD-320.00 released to Available Pool on Dec 07.', '/dispatch?view=avail&date=2026-12-07', 'MOFF:V04:2026-12-07', 0)",
+         ('NTF-03', 'MONTHLY_OFF', 'Khách báo nghỉ xe tháng ngày 07/12 (29LD-320.00)', '月極車両運休連絡 12/07（29LD-320.00）', 'Monthly-off reported for Dec 07 (29LD-320.00)', 'Xe Ford Transit VIP 29LD-320.00 đã mở vào Quỹ xe trống ngày 07/12.', '29LD-320.00 が12/07の空き車両プールに開放されました。', 'Ford Transit VIP 29LD-320.00 released to Available Pool on Dec 07.', '/dispatch?view=avail&date=2026-12-07', 'MOFF:V04:2026-12-07', 0)
+         ON CONFLICT DO NOTHING",
     )
     .execute(pool)
     .await?;

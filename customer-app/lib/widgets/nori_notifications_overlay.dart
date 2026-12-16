@@ -77,7 +77,10 @@ class NoriHeaderNotifBell extends StatelessWidget {
       child: InkWell(
         key: const Key('btn_cus_header_notifications'),
         borderRadius: BorderRadius.circular(14),
-        onTap: () => showCustomerNotificationsSheet(context, store),
+        onTap: () {
+          store.syncNotificationsFromRemote();
+          showCustomerNotificationsSheet(context, store);
+        },
         child: Container(
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 8),

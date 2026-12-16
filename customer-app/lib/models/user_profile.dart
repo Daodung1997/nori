@@ -57,10 +57,12 @@ class UserProfile {
 
   UserProfile copyWith({
     String? id,
+    String? group,
     String? role,
     String? name,
     String? phone,
     String? email,
+    String? companyCode,
     String? status,
     String? password,
     bool? faceId,
@@ -68,14 +70,14 @@ class UserProfile {
   }) {
     return UserProfile(
       id: id ?? this.id,
-      group: group,
+      group: group ?? this.group,
       role: role ?? this.role,
       loginId: loginId,
       name: name ?? this.name,
       phone: phone ?? this.phone,
       email: email ?? this.email,
       branch: branch,
-      companyCode: companyCode,
+      companyCode: companyCode ?? this.companyCode,
       deptVi: deptVi,
       deptJa: deptJa,
       deptEn: deptEn,

@@ -23,7 +23,7 @@ use crate::{
         },
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
-    state::AppState,
+    state::{AppState, WsEvent},
 };
 
 pub fn router() -> Router<AppState> {
@@ -528,20 +528,88 @@ async fn customer_register(
         .await?;
 
         let req_id = format!("MBR-{}", Uuid::new_v4());
+        let comp_upper = comp_code.trim().to_uppercase();
         crate::db::query(
             "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
-             VALUES (?, ?, ?, UPPER(?), ?, ?, ?, ?, 'PENDING')",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')",
         )
         .bind(&req_id)
         .bind(&corp_id)
         .bind(&acc_id)
-        .bind(comp_code)
+        .bind(&comp_upper)
         .bind(req.full_name.trim())
         .bind(&phone)
         .bind(&email)
         .bind(dept)
         .execute(&state.db)
         .await?;
+
+        // Notify Corporate Manager (R03) on Customer App + Web Admin Notification Bell in realtime
+        let mgr_ids: Vec<String> = crate::db::query_scalar(
+            "SELECT id FROM accounts WHERE customer_profile_id = ? AND role = 'R03' AND status = 'ACTIVE'",
+        )
+        .bind(&corp_id)
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+        let now_iso = Utc::now().to_rfc3339();
+        for mid in mgr_ids {
+            let nid = format!("AN-{}", Uuid::new_v4());
+            let title_vi = format!("👤 Yêu cầu duyệt tài khoản mới ({})", req.full_name.trim());
+            let title_ja = format!("👤 新規社員アカウント承認待ち（{}）", req.full_name.trim());
+            let title_en = format!("👤 New member signup awaiting approval ({})", req.full_name.trim());
+            let body_txt = format!(
+                "{} · {} · {}",
+                comp_upper,
+                if dept.is_empty() { "Nhân viên" } else { dept },
+                phone
+            );
+            let _ = crate::db::query(
+                "INSERT INTO app_notifications (
+                    id, target_role, target_account_id, target_customer_profile_id,
+                    notif_kind, severity, booking_id, booking_no,
+                    title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, created_at
+                 ) VALUES (?, 'CUSTOMER', ?, ?, 'CORP_APPROVAL_REQ', 'WARNING', '', ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            )
+            .bind(&nid)
+            .bind(&mid)
+            .bind(&corp_id)
+            .bind(&req_id)
+            .bind(&title_vi)
+            .bind(&title_ja)
+            .bind(&title_en)
+            .bind(&body_txt)
+            .bind(&body_txt)
+            .bind(&body_txt)
+            .bind(&now_iso)
+            .execute(&state.db)
+            .await;
+            let _ = state.ws_tx.send(WsEvent::AppNotification {
+                id: nid,
+                target_role: "CUSTOMER".to_string(),
+                target_account_id: Some(mid),
+                target_customer_profile_id: Some(corp_id.clone()),
+                target_driver_id: None,
+                notif_kind: "CORP_APPROVAL_REQ".to_string(),
+                severity: "WARNING".to_string(),
+                booking_id: None,
+                booking_no: req_id.clone(),
+                title_vi,
+                title_ja,
+                title_en,
+                body_vi: body_txt.clone(),
+                body_ja: body_txt.clone(),
+                body_en: body_txt,
+                created_at: now_iso.clone(),
+            });
+        }
+
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "memberRequests".to_string(),
+        });
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "users".to_string(),
+        });
 
         Ok(api_ok_msg(
             "MSG-AUTH-S02",
