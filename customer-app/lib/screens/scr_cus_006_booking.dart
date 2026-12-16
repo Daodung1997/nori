@@ -35,7 +35,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
   final TextEditingController _routeCtrl = TextEditingController(
     text: 'Lotte Center → KCN Thăng Long (Họp đối tác)',
   );
-  final TextEditingController _flightCtrl = TextEditingController();
 
   bool _routeTouched = false;
   String? _validationError;
@@ -77,7 +76,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
   @override
   void dispose() {
     _routeCtrl.dispose();
-    _flightCtrl.dispose();
     super.dispose();
   }
 
@@ -143,7 +141,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       vehicleId: '',
       driverId: '',
       route: _routeCtrl.text,
-      flightInfo: _flightCtrl.text,
       deptNote: store.currentUser.deptFor(store.lang),
       isSharedCarMode: isR04Staff,
     );
@@ -453,31 +450,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                             'VD: Lotte Center → KCN Thăng Long (Họp đối tác)',
                             '例: ロッテセンター → タンロン工業団地（打合せ）',
                             'e.g. Lotte Center → Thang Long IP (Client meeting)',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Flight Info / Optional Notes
-                      NoriFieldLabel(
-                        label: bi(
-                          lang,
-                          '✈️ Thông tin Sân bay / Ghi chú thêm (Không bắt buộc)',
-                          '✈️ 空港便情報・備考（任意）',
-                          '✈️ Flight Info / Additional Note (Optional)',
-                        ),
-                      ),
-                      TextField(
-                        key: const Key('inp_book_flight'),
-                        controller: _flightCtrl,
-                        maxLength: 150,
-                        decoration: InputDecoration(
-                          counterText: '',
-                          hintText: bi(
-                            lang,
-                            'VD: JL751 · ETA 14:30 · Cần tài xế biết tiếng Nhật',
-                            '例: JL751 · ETA 14:30 · 日本語対応希望',
-                            'e.g. JL751 · ETA 14:30 · Japanese-speaking driver',
                           ),
                         ),
                       ),

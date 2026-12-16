@@ -2416,7 +2416,7 @@ class CustomerStore extends ChangeNotifier {
     required String vehicleId,
     required String driverId,
     required String route,
-    required String flightInfo,
+    String flightInfo = '',
     required String deptNote,
     required bool isSharedCarMode,
   }) {

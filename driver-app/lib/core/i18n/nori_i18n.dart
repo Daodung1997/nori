@@ -190,9 +190,9 @@ class NoriI18n {
       titleVi: 'Lịch chạy & Ghi chú Khách',
       titleJa: '運転手ホーム（予定・顧客メモ）',
       titleEn: 'Driver Home: Trips & Notes',
-      subtitleVi: 'Nối chuyến (+) · Sân bay · Maps · 3 bước',
-      subtitleJa: '複数便(+)・空港・Maps・3段階確認',
-      subtitleEn: 'Multi-leg (+) · Airport · Maps · 3-Step',
+      subtitleVi: 'Nối chuyến (+) · Bản đồ GPS · 3 bước',
+      subtitleJa: '複数便(+)・GPSマップ・3段階確認',
+      subtitleEn: 'Multi-leg (+) · GPS Maps · 3-Step',
       isAuth: false,
     ),
     DriverScreenMeta(

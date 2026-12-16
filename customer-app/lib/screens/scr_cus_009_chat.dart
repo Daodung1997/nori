@@ -52,19 +52,19 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
       AppLang.vi: [
         'Nhờ Admin hỗ trợ điều chỉnh lịch chạy giúp tôi nhé.',
         'Nhờ Admin báo tài xế đón sớm hơn 10 phút giúp tôi.',
-        'Chuyến bay JL751 hạ cánh muộn 15 phút, tài xế vui lòng chờ tại Cột 09.',
+        'Cuộc họp kéo dài thêm khoảng 15 phút, nhờ tài xế chờ giúp tôi tại sảnh nhé.',
         'Cảm ơn Admin đã hỗ trợ nhanh nhé!',
       ],
       AppLang.ja: [
         '管理者様、配車スケジュールの調整をお願いできますでしょうか。',
         'お迎え時間を10分早めていただけますでしょうか。',
-        'JL751便は15分遅れで到着予定です。運転手さんは9番柱でお待ちください。',
+        '会議が15分ほど長引いております。運転手さんはロビーでお待ちください。',
         'ありがとうございます。',
       ],
       AppLang.en: [
         'Hi Admin, could you help adjust my trip schedule?',
         'Could you ask the driver to pick me up 10 minutes earlier?',
-        'Flight JL751 is landing 15 minutes late, please wait at Pillar 09.',
+        'My meeting is running 15 minutes late, please ask the driver to wait at the lobby.',
         'Thank you for the quick support, Admin!',
       ],
     },

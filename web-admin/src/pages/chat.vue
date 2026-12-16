@@ -373,7 +373,7 @@ const QUICK_ADMIN = {
     'Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.',
     'Tài xế vui lòng kiểm tra vị trí GPS khách vừa chia sẻ nhé.',
     'Xe đang di chuyển tới điểm đón, dự kiến khoảng 5 phút nữa sẽ tới.',
-    'Nhờ quý khách xác nhận lại giờ đón hoặc số hiệu chuyến bay giúp Điều phối ạ.',
+    'Nhờ quý khách xác nhận lại giờ đón và điểm đón cụ thể giúp Điều phối ạ.',
     'Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!'
   ],
   ja: [
@@ -381,7 +381,7 @@ const QUICK_ADMIN = {
     '管理者よりスケジュール・代替車両をシステムへ更新いたしました。',
     '運転手さんは共有されたGPS位置情報を確認してください。',
     '現在車両が迎車場所へ向かっており、約5分で到着予定です。',
-    'お迎え時刻または便名のご確認をお願いできますでしょうか。',
+    'お迎え時刻および迎車場所のご確認をお願いできますでしょうか。',
     'ありがとうございます。本日もよろしくお願いいたします！'
   ],
   en: [
@@ -389,7 +389,7 @@ const QUICK_ADMIN = {
     'Admin has updated the schedule and substitute vehicle on the system.',
     'Driver, please check the shared GPS location from the passenger.',
     'The vehicle is heading to the pickup point and will arrive in about 5 minutes.',
-    'Could you please confirm your pickup time or flight number for Dispatch?',
+    'Could you please confirm your exact pickup time and pickup location for Dispatch?',
     'Thank you, have a great day!'
   ]
 } as const

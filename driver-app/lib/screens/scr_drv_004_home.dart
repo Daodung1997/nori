@@ -9,7 +9,7 @@ import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
 
 /// SCR_DRV_004 — Driver Home: Multi-Leg Trips (+), 3-Step Progress,
-/// Airport & Payment Instructions, Google Maps, and Customer Special Notes.
+/// Payment Instructions, Google Maps, and Customer Special Notes.
 class ScrDrv004Home extends StatelessWidget {
   const ScrDrv004Home({super.key, required this.store});
 
@@ -404,74 +404,40 @@ class ScrDrv004Home extends StatelessWidget {
                     ),
                     const SizedBox(height: 11),
 
-                    // 3. Blue Airport & Payment Instruction Box (#EFF6FF, border #93C5FD)
+                    // 3. Payment Instruction Box (#EFF6FF, border #93C5FD)
                     NoriCard(
                       key: const ValueKey('box_flight_payment'),
                       backgroundColor: NoriColors.primaryLight,
                       borderColor: NoriColors.primaryBorder,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
-                        vertical: 12,
+                        vertical: 11,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
-                          if (cur.hasAirportInfo)
-                            Text(
-                              cur.flightInfo,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: NoriColors.primaryDark,
-                              ),
-                            )
-                          else
-                            Text(
-                              '🚘 ${store.bi('Đưa đón nội thành / khu công nghiệp', '市内・工業団地送迎', 'City / Industrial Park Service')}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                color: NoriColors.textMuted,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          Text(
+                            store.bi(
+                              'Thanh toán:',
+                              '精算区分:',
+                              'Payment:',
                             ),
-                          const SizedBox(height: 8),
-                          CustomPaint(
-                            painter: _DashedLinePainter(
-                              color: NoriColors.primaryBorder,
-                            ),
-                            child: const SizedBox(
-                              width: double.infinity,
-                              height: 1,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: NoriColors.text,
                             ),
                           ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 8,
-                            runSpacing: 4,
-                            children: [
-                              Text(
-                                store.bi(
-                                  'Thanh toán:',
-                                  '精算区分:',
-                                  'Payment:',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: NoriColors.text,
-                                ),
-                              ),
-                              NoriBadge(
-                                label:
-                                    '${cur.isCashPayment ? '💰 ' : '✅ '}${cur.paymentNote(store.lang)}',
-                                tone: cur.isCashPayment
-                                    ? NoriBadgeTone.danger
-                                    : NoriBadgeTone.ok,
-                                fontSize: 12,
-                              ),
-                            ],
+                          NoriBadge(
+                            label:
+                                '${cur.isCashPayment ? '💰 ' : '✅ '}${cur.paymentNote(store.lang)}',
+                            tone: cur.isCashPayment
+                                ? NoriBadgeTone.danger
+                                : NoriBadgeTone.ok,
+                            fontSize: 12,
                           ),
                         ],
                       ),
@@ -698,13 +664,6 @@ class ScrDrv004Home extends StatelessWidget {
                                       spacing: 4,
                                       runSpacing: 4,
                                       children: [
-                                        if (b.hasAirportInfo)
-                                          NoriBadge(
-                                            label:
-                                                '✈️ ${store.bi('Sân bay', '空港便', 'Airport')}',
-                                            tone: NoriBadgeTone.info,
-                                            fontSize: 10,
-                                          ),
                                         _buildTripStepBadge(b.tripStep),
                                       ],
                                     ),
@@ -801,31 +760,4 @@ class _TripProgressStepButton extends StatelessWidget {
       ),
     );
   }
-}
-
-class _DashedLinePainter extends CustomPainter {
-  const _DashedLinePainter({required this.color});
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
-    const dashWidth = 5.0;
-    const dashSpace = 3.5;
-    var startX = 0.0;
-    while (startX < size.width) {
-      canvas.drawLine(
-        Offset(startX, 0),
-        Offset((startX + dashWidth).clamp(0, size.width), 0),
-        paint,
-      );
-      startX += dashWidth + dashSpace;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedLinePainter oldDelegate) =>
-      oldDelegate.color != color;
 }

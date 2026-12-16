@@ -226,7 +226,6 @@
               <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
               <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
               <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
-              <th>{{ bi('Chuyến bay', '空港便', 'Flight Info') }}</th>
               <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
               <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
               <th>{{ bi('Loại hình thuê', '契約区分', 'Rental Type') }}</th>
@@ -239,7 +238,7 @@
           </thead>
           <tbody>
             <tr v-if="!dayRows.length">
-              <td colspan="14" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="b in dayRows"
@@ -264,10 +263,6 @@
                 <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
               </td>
               <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') }}</td>
-              <td class="min-w-[110px] max-w-[195px]">
-                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold leading-snug block">{{ b.flightInfo }}</span>
-                <span v-else class="muted">—</span>
-              </td>
               <td class="max-w-[135px] font-semibold leading-snug" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
                 {{ paymentDisplay(b) }}
               </td>
@@ -402,7 +397,6 @@
               <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
               <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
               <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
-              <th>{{ bi('Chuyến bay', '空港便', 'Flight Info') }}</th>
               <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
               <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
               <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
@@ -413,7 +407,7 @@
           </thead>
           <tbody>
             <tr v-if="!draftRows.length">
-              <td colspan="12" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="11" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr v-for="b in draftRows" :key="b.id" class="row-warn">
               <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
@@ -425,10 +419,6 @@
                 <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
               </td>
               <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') || '—' }}</td>
-              <td class="min-w-[110px] max-w-[195px]">
-                <span v-if="b.flightInfo" class="text-[#1D4ED8] font-semibold leading-snug block">{{ b.flightInfo }}</span>
-                <span v-else class="muted">—</span>
-              </td>
               <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
                 {{ paymentDisplay(b) }}
               </td>
@@ -1085,24 +1075,13 @@
             </div>
 
             <div class="field full">
-              <label>{{ bi('✈️ Thông tin Sân bay', '✈️ 空港便情報', '✈️ Flight Info') }}</label>
-              <input
-                v-model="form.flightInfo"
-                class="input"
-                data-testid="inp_disp_flight"
-                :placeholder="bi('VD: JL751 · ETA 14:30 · Mr. MORITA', '例: JL751 · ETA 14:30 · Mr. MORITA', 'e.g. JL751 · ETA 14:30 · Mr. MORITA')"
-                maxlength="150"
-              >
-            </div>
-
-            <div class="field full">
               <label class="req">{{ bi('Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route') }}</label>
               <input
                 v-model="form.route"
                 class="input"
                 :class="{ invalid: Boolean(err('route')) }"
                 data-testid="inp_disp_route"
-                :placeholder="bi('VD: Sân bay Nội Bài T2 -> Azumaya Linh Lang', '例: ノイバイ空港T2 -> リンラン', 'e.g. Noi Bai Airport T2 -> Azumaya Linh Lang')"
+                :placeholder="bi('VD: Myrcella Đào Tấn -> KCN Thăng Long', '例: ダオタン Myrcella -> タンロン工業団地', 'e.g. Myrcella Dao Tan -> Thang Long Industrial Park')"
                 maxlength="255"
                 @input="touch('route')"
                 @blur="touch('route')"
@@ -1117,7 +1096,7 @@
                 class="input"
                 :class="{ invalid: Boolean(err('mapsUrl')) }"
                 data-testid="inp_disp_maps"
-                placeholder="https://maps.google.com/?q=Noi+Bai+International+Airport"
+                placeholder="https://maps.google.com/?q=Lotte+Center+Hanoi"
                 maxlength="500"
                 @input="touch('mapsUrl')"
                 @blur="touch('mapsUrl')"
@@ -2061,7 +2040,6 @@ const form = reactive({
   colorState: 'green' as DispatchColorState,
   paymentType: 'invoice' as 'invoice' | 'cash',
   cashAmount: '',
-  flightInfo: '',
   route: '',
   mapsUrl: ''
 })
@@ -2255,7 +2233,6 @@ async function openModal(id: string | null): Promise<void> {
       form.colorState = b.color_state || 'green'
       form.paymentType = b.payment_type === 'cash' ? 'cash' : 'invoice'
       form.cashAmount = b.payment_type === 'cash' && b.cash_amount_vnd > 0 ? String(b.cash_amount_vnd) : ''
-      form.flightInfo = b.flight_info || ''
       form.route = tri(b, 'route')
       form.mapsUrl = b.maps_url || ''
     } else {
@@ -2278,7 +2255,6 @@ async function openModal(id: string | null): Promise<void> {
       form.colorState = 'green'
       form.paymentType = 'invoice'
       form.cashAmount = ''
-      form.flightInfo = ''
       form.route = ''
       form.mapsUrl = ''
       form.guestPhone = ''
@@ -2370,7 +2346,7 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
         save_as_draft: isDraft,
         payment_type: form.paymentType.toUpperCase(),
         cash_amount_vnd: form.paymentType === 'cash' ? cashAmount : 0,
-        flight_info: form.flightInfo.trim(),
+        flight_info: '',
         route_vi: form.route.trim(),
         maps_url: form.mapsUrl.trim()
       }

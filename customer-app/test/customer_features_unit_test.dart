@@ -174,8 +174,7 @@ void main() {
         seats: 7,
         vehicleId: 'V03',
         driverId: 'D03',
-        route: 'Linh Lang -> Nội Bài',
-        flightInfo: 'JL751',
+        route: 'Linh Lang -> KCN Thăng Long',
         deptNote: 'Đón chuyên gia',
         isSharedCarMode: true,
       );
@@ -192,7 +191,6 @@ void main() {
         vehicleId: 'V02',
         driverId: 'D02',
         route: 'Keangnam -> Lotte Center',
-        flightInfo: '',
         deptNote: 'Họp đối tác',
         isSharedCarMode: true,
       );
