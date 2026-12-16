@@ -219,6 +219,12 @@ class NoriMessages {
       ja: '確認用パスワードが新しいパスワードと一致しません。',
       en: 'Confirm password does not match the new password.',
     ),
+    'MSG-AUTH-E99': NoriSpecMessage(
+      type: NoriMsgType.warning,
+      vi: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
+      ja: 'セッションの有効期限が切れたか無効です。再度ログインしてください。',
+      en: 'Your session has expired or is no longer valid. Please sign in again.',
+    ),
     'MSG-AUTH-S01': NoriSpecMessage(
       type: NoriMsgType.success,
       vi: 'Đã gửi hướng dẫn và mã xác thực đặt lại mật khẩu về địa chỉ Email đã đăng ký.',

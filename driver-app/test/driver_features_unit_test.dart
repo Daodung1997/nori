@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nori_driver/core/i18n/nori_i18n.dart';
 import 'package:nori_driver/main.dart';
 import 'package:nori_driver/models/nori_models.dart';
+import 'package:nori_driver/services/nori_driver_api_client.dart';
 import 'package:nori_driver/services/nori_route_map_engine.dart';
 import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
@@ -368,6 +371,145 @@ void main() {
       store.navigateTo('SCR_DRV_007');
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('btn_reset_demo_settings')), findsNothing);
+
+      store.dispose();
+    },
+  );
+
+  test(
+    'Driver token expiry lifecycle proactively refreshes expired JWTs, preserves session on transient offline blips, and force-logs out to SCR_DRV_001 on 401 refresh rejection',
+    () async {
+      String buildFakeJwt(int expEpochSeconds) {
+        final hdr = base64Url
+            .encode(utf8.encode('{"alg":"HS256","typ":"JWT"}'))
+            .replaceAll('=', '');
+        final pay = base64Url
+            .encode(utf8.encode('{"sub":"DRV-ACC-01","exp":$expEpochSeconds}'))
+            .replaceAll('=', '');
+        return '$hdr.$pay.sig';
+      }
+
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final expiredJwt = buildFakeJwt(nowSec - 120);
+      final freshJwt = buildFakeJwt(nowSec + 3600);
+      expect(NoriDriverApiClient.isJwtExpired(expiredJwt), isTrue);
+      expect(NoriDriverApiClient.isJwtExpired(freshJwt), isFalse);
+
+      var refreshCalls = 0;
+      var mode = 'REFRESH_OK';
+
+      final api = NoriDriverApiClient(
+        baseUrl: 'https://mock.nori.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/refresh')) {
+            refreshCalls += 1;
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            if (mode == 'OFFLINE') {
+              throw Exception('SocketException: Temporary 4G drop');
+            }
+            if (mode == 'REFRESH_401') {
+              return (
+                statusCode: 401,
+                body: jsonEncode({'ok': false, 'code': 'MSG-AUTH-E99'}),
+              );
+            }
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {
+                  'token': freshJwt,
+                  'refresh_token': 'rt_drv_rotated_2',
+                },
+              }),
+            );
+          }
+
+          if (uri.path.endsWith('/mobile/screen-sync')) {
+            final auth = headers['Authorization'] ?? '';
+            if (auth != 'Bearer $freshJwt') {
+              return (
+                statusCode: 401,
+                body: jsonEncode({'ok': false, 'code': 'MSG-AUTH-E99'}),
+              );
+            }
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {'today': '2026-12-16'},
+              }),
+            );
+          }
+
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      );
+
+      final store = DriverStore(apiClient: api);
+      final loginErr = await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+      expect(loginErr, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      // 1. Proactive refresh when JWT is expired
+      api.authToken = expiredJwt;
+      api.refreshToken = 'rt_drv_initial_1';
+      final res1 = await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(res1.ok, isTrue);
+      expect(refreshCalls, 1);
+      expect(api.refreshToken, 'rt_drv_rotated_2');
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      // 2. Concurrent 401 responses share a single-flight /auth/refresh request
+      api.authToken = buildFakeJwt(nowSec + 1800);
+      final pair = await Future.wait([
+        api.requestJson('/mobile/screen-sync?screen=drv_home'),
+        api.requestJson('/mobile/screen-sync?screen=drv_chat'),
+      ]);
+      expect(pair[0].ok, isTrue);
+      expect(pair[1].ok, isTrue);
+      expect(refreshCalls, 2);
+
+      // 3. Transient network drop during refresh preserves refreshToken & does NOT kick driver out
+      mode = 'OFFLINE';
+      api.authToken = expiredJwt;
+      await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(api.refreshToken, 'rt_drv_rotated_2');
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      // 4. Server rejects refresh token with 401 -> force-logs out to SCR_DRV_001 with MSG-AUTH-E99 toast
+      mode = 'REFRESH_401';
+      final expiredRes =
+          await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(expiredRes.statusCode, 401);
+      expect(api.authToken, isNull);
+      expect(api.refreshToken, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_001');
+      expect(
+        store.latestToast?.message,
+        contains('Phiên đăng nhập đã hết hạn'),
+      );
+
+      // 5. Protected endpoint returning 401 with missing refreshToken also force-logs out immediately
+      store.navigateTo('SCR_DRV_004');
+      api.authToken = buildFakeJwt(nowSec + 1800);
+      api.refreshToken = null;
+      final missingRtRes =
+          await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(missingRtRes.statusCode, 401);
+      expect(store.currentScreenId, 'SCR_DRV_001');
 
       store.dispose();
     },

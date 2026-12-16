@@ -56,7 +56,8 @@ class CustomerStore extends ChangeNotifier {
     NoriCustomerApiClient? apiClient,
   })  : _repository = repository ?? MockCustomerRepository(),
         _api = apiClient ?? NoriCustomerApiClient() {
-    if (NoriCustomerApiClient.isTestEnv) {
+    _api.onSessionExpired = _handleRemoteSessionExpired;
+    if (NoriCustomerApiClient.isTestEnv && _api.httpTransportOverride == null) {
       _api.clearDeviceBiometricEnrollment();
     }
     _applySnapshot(_repository.loadInitialData());
@@ -408,19 +409,21 @@ class CustomerStore extends ChangeNotifier {
     if (NoriCustomerApiClient.isTestEnv || _disposed || _currentScreen.isAuth) {
       return;
     }
-    if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+    if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
       unawaited(syncScreenFromRemote(screen: _currentScreen));
     }
   }
 
   Future<void> syncNotificationsFromRemote() async {
-    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    if (!_api.useLiveTransport || _disposed) return;
     await syncScreenFromRemote(collection: 'appNotifications');
   }
 
   void _startLiveRealtimeSync({bool forceWsReconnect = false}) {
-    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    if (NoriCustomerApiClient.isTestEnv || _disposed || !_api.hasSessionCredentials) {
+      return;
+    }
     _api.connectRealtimeWs(
       () {
         unawaited(syncScreenFromRemote(screen: _currentScreen));
@@ -447,7 +450,7 @@ class CustomerStore extends ChangeNotifier {
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (_disposed || _currentScreen.isAuth) return;
-      if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+      if (_api.hasSessionCredentials) {
         unawaited(syncScreenFromRemote(screen: _currentScreen));
       }
     });
@@ -597,7 +600,9 @@ class CustomerStore extends ChangeNotifier {
       }
       notifyListeners();
     }
-    _startLiveRealtimeSync();
+    if (_api.hasSessionCredentials) {
+      _startLiveRealtimeSync();
+    }
   }
 
   void _seedPrevBookingsBaseline() {
@@ -630,9 +635,9 @@ class CustomerStore extends ChangeNotifier {
     String? collection,
     bool detectDiffs = true,
   }) async {
-    if (NoriCustomerApiClient.isTestEnv || _disposed) return;
+    if (!_api.useLiveTransport || _disposed) return;
     if (_syncInFlight || _screenDeltaInFlight) return;
-    if (_api.authToken == null || _api.authToken!.isEmpty) return;
+    if (!_api.hasSessionCredentials) return;
 
     _screenDeltaInFlight = true;
     try {
@@ -3549,6 +3554,22 @@ class CustomerStore extends ChangeNotifier {
 
     emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
     return const AuthOutcome(ok: true, msgId: 'MSG-COM-S01');
+  }
+
+  void _handleRemoteSessionExpired() {
+    if (_disposed) return;
+    final wasAuthenticatedView = !_currentScreen.isAuth;
+    _livePollTimer?.cancel();
+    _pushBannerTimer?.cancel();
+    _activePushBanner = null;
+    _showPostLoginBiometricPrompt = false;
+    _hasCompletedInitialRemoteSync = false;
+    _currentScreen = CustomerScreenId.scrCus001;
+    if (wasAuthenticatedView) {
+      emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+    } else {
+      notifyListeners();
+    }
   }
 
   void signOut() {

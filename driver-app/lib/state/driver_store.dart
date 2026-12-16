@@ -27,8 +27,11 @@ class DriverStore extends ChangeNotifier {
     NoriDriverApiClient? apiClient,
   })  : _repository = repository ?? MockDriverRepository(),
         _api = apiClient ?? NoriDriverApiClient() {
+    _api.onSessionExpired = _handleRemoteSessionExpired;
     if (NoriDriverApiClient.isTestEnv) {
-      _api.clearDeviceBiometricEnrollment();
+      if (_api.httpTransportOverride == null) {
+        _api.clearDeviceBiometricEnrollment();
+      }
       _applySnapshot(_repository.loadInitialSnapshot());
     } else {
       _loggedDriverId = readLocalKV('nori_drv_driver_id') ?? '';
@@ -291,19 +294,21 @@ class DriverStore extends ChangeNotifier {
 
   void onAppResumed() {
     if (NoriDriverApiClient.isTestEnv || _disposed || isAuthScreen) return;
-    if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+    if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
       unawaited(syncScreenFromRemote(screenId: _currentScreenId));
     }
   }
 
   Future<void> syncNotificationsFromRemote() async {
-    if (NoriDriverApiClient.isTestEnv || _disposed) return;
+    if (!_api.useLiveTransport || _disposed) return;
     await syncScreenFromRemote(collection: 'appNotifications');
   }
 
   void _startLiveRealtimeSync({bool forceWsReconnect = false}) {
-    if (NoriDriverApiClient.isTestEnv || _disposed) return;
+    if (NoriDriverApiClient.isTestEnv || _disposed || !_api.hasSessionCredentials) {
+      return;
+    }
     _api.connectRealtimeWs(
       () {
         unawaited(syncScreenFromRemote(screenId: _currentScreenId));
@@ -330,7 +335,7 @@ class DriverStore extends ChangeNotifier {
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (_disposed || isAuthScreen) return;
-      if (_api.authToken != null && _api.authToken!.isNotEmpty) {
+      if (_api.hasSessionCredentials) {
         unawaited(syncScreenFromRemote(screenId: _currentScreenId));
       }
     });
@@ -491,7 +496,9 @@ class DriverStore extends ChangeNotifier {
       }
       notifyListeners();
     }
-    _startLiveRealtimeSync();
+    if (_api.hasSessionCredentials) {
+      _startLiveRealtimeSync();
+    }
   }
 
   bool _screenDeltaInFlight = false;
@@ -503,11 +510,11 @@ class DriverStore extends ChangeNotifier {
     String? collection,
     bool detectDiffs = true,
   }) async {
-    if (NoriDriverApiClient.isTestEnv || _disposed) return;
+    if (!_api.useLiveTransport || _disposed) return;
     if (_syncInFlight || _screenDeltaInFlight || _loggedDriverId.isEmpty) {
       return;
     }
-    if (_api.authToken == null || _api.authToken!.isEmpty) return;
+    if (!_api.hasSessionCredentials) return;
 
     _screenDeltaInFlight = true;
     try {
@@ -2215,6 +2222,41 @@ class DriverStore extends ChangeNotifier {
     return null;
   }
 
+  void _resetInMemoryDriverSession() {
+    _loggedDriverId = '';
+    _selectedBookingId = '';
+    _activeChatRoomId = '';
+    _vehicles = [];
+    _drivers = [];
+    _contracts = [];
+    _bookings = [];
+    _mileageLogs = [];
+    _chatRooms = [];
+    _chatMessages = [];
+    _appNotifications = [];
+    _prevRemoteBookings = {};
+    _localUnreadChatByRoom.clear();
+  }
+
+  void _handleRemoteSessionExpired() {
+    if (_disposed) return;
+    final wasAuthenticatedView = !isAuthScreen;
+    _livePollTimer?.cancel();
+    _pushBannerTimer?.cancel();
+    _activePushBanner = null;
+    _showPostLoginBiometricPrompt = false;
+    _hasCompletedInitialRemoteSync = false;
+    if (!NoriDriverApiClient.isTestEnv) {
+      _resetInMemoryDriverSession();
+    }
+    _currentScreenId = 'SCR_DRV_001';
+    if (wasAuthenticatedView) {
+      emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+    } else {
+      notifyListeners();
+    }
+  }
+
   void signOut() {
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
@@ -2222,19 +2264,7 @@ class DriverStore extends ChangeNotifier {
     _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
     if (!NoriDriverApiClient.isTestEnv) {
-      _loggedDriverId = '';
-      _selectedBookingId = '';
-      _activeChatRoomId = '';
-      _vehicles = [];
-      _drivers = [];
-      _contracts = [];
-      _bookings = [];
-      _mileageLogs = [];
-      _chatRooms = [];
-      _chatMessages = [];
-      _appNotifications = [];
-      _prevRemoteBookings = {};
-      _localUnreadChatByRoom.clear();
+      _resetInMemoryDriverSession();
     }
     unawaited(_api.logout());
     _currentScreenId = 'SCR_DRV_001';

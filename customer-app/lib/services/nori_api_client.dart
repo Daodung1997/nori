@@ -20,12 +20,22 @@ class NoriApiResult<T> {
   final T? data;
 }
 
+typedef NoriHttpTransportFn = Future<({int statusCode, String body})> Function({
+  required String method,
+  required Uri uri,
+  required Map<String, String> headers,
+  String? body,
+  required Duration timeout,
+});
+
 /// Pure-Dart REST + WebSocket client connecting Customer App (iOS & Android)
 /// to the Rust Axum API server (`https://nori-api-server.onrender.com/api/v1`).
 /// Gracefully falls back to offline mode when the backend is unreachable or in `flutter test`.
 class NoriCustomerApiClient {
-  NoriCustomerApiClient({String? baseUrl})
-      : _configuredBaseUrl = baseUrl ??
+  NoriCustomerApiClient({
+    String? baseUrl,
+    this.httpTransportOverride,
+  }) : _configuredBaseUrl = baseUrl ??
             const String.fromEnvironment(
               'NORI_API_BASE',
               defaultValue: 'https://nori-api-server.onrender.com/api/v1',
@@ -38,6 +48,10 @@ class NoriCustomerApiClient {
           : null;
     }
   }
+
+  final NoriHttpTransportFn? httpTransportOverride;
+  void Function()? onSessionExpired;
+  void Function(String newAccessToken)? onTokenRefreshed;
 
   String? pendingBiometricToken;
 
@@ -76,10 +90,44 @@ class NoriCustomerApiClient {
 
   NoriWsSubscription? _ws;
   Timer? _reconnectTimer;
+  void Function()? _rebindWsWithFreshToken;
+  bool _wsConnecting = false;
   bool _disposed = false;
   int _suppressWsUntilMs = 0;
 
   static bool get isTestEnv => isFlutterTestEnv;
+
+  bool get useLiveTransport => !isTestEnv || httpTransportOverride != null;
+
+  bool get hasSessionCredentials =>
+      (authToken != null && authToken!.isNotEmpty) ||
+      (refreshToken != null && refreshToken!.isNotEmpty);
+
+  /// Decodes JWT `exp` claim locally without external dependencies.
+  /// Returns `true` if `exp` is present and within [skewSeconds] of expiring.
+  static bool isJwtExpired(
+    String? token, {
+    int skewSeconds = 45,
+    int? nowEpochSeconds,
+  }) {
+    if (token == null || token.isEmpty) return false;
+    final parts = token.split('.');
+    if (parts.length != 3 || parts[1].isEmpty) return false;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final payloadJson = utf8.decode(base64Url.decode(normalized));
+      final decoded = jsonDecode(payloadJson);
+      if (decoded is Map && decoded['exp'] is num) {
+        final exp = (decoded['exp'] as num).toInt();
+        final nowSec =
+            nowEpochSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+        return nowSec >= exp - skewSeconds;
+      }
+    } catch (_) {
+      return false;
+    }
+    return false;
+  }
 
   String get activeBaseUrl =>
       resolveWebAwareBaseUrl(_resolvedBaseUrl ?? _configuredBaseUrl);
@@ -90,12 +138,43 @@ class NoriCustomerApiClient {
 
   bool _isAuthBypassRefreshPath(String path) {
     return path.startsWith('/auth/customer/login') ||
+        path.startsWith('/auth/customer/register') ||
         path.startsWith('/auth/driver/login') ||
         path.startsWith('/auth/web/login') ||
         path.startsWith('/auth/refresh') ||
         path.startsWith('/auth/logout') ||
         path.startsWith('/auth/otp/') ||
-        path.startsWith('/auth/password/');
+        path.startsWith('/auth/password/') ||
+        path.startsWith('/app-versions/check') ||
+        path.startsWith('/validate/unique');
+  }
+
+  void _clearSessionCredentialsAndCloseWs() {
+    authToken = null;
+    refreshToken = null;
+    if (useLiveTransport) {
+      writeLocalKV('nori_cus_auth_token', null);
+      writeLocalKV('nori_cus_refresh_token', null);
+      writeLocalKV('nori_cus_active_session', null);
+      writeLocalKV('nori_cus_account_id', null);
+    }
+    _rebindWsWithFreshToken = null;
+    _wsConnecting = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _ws?.close();
+    _ws = null;
+  }
+
+  /// Clears expired/revoked tokens, closes active WebSocket & timers,
+  /// and notifies [CustomerStore] to redirect the user back to `SCR_CUS_001`.
+  void forceExpireSession({bool notify = true}) {
+    final hadSession =
+        hasSessionCredentials || readLocalKV('nori_cus_active_session') == '1';
+    _clearSessionCredentialsAndCloseWs();
+    if (notify && hadSession && !_disposed) {
+      onSessionExpired?.call();
+    }
   }
 
   Future<NoriApiResult<Map<String, dynamic>>> _sendOnce(
@@ -105,7 +184,7 @@ class NoriCustomerApiClient {
     required bool includeAuthHeader,
     required Duration timeout,
   }) async {
-    if (isTestEnv || _disposed) {
+    if (!useLiveTransport || _disposed) {
       return const NoriApiResult(statusCode: 0, ok: false);
     }
 
@@ -116,6 +195,7 @@ class NoriCustomerApiClient {
       candidates.add(activeBaseUrl.replaceFirst('localhost', '10.0.2.2'));
     }
 
+    final transport = httpTransportOverride ?? transportHttpRequest;
     for (final base in candidates) {
       try {
         final uri = Uri.parse('$base$path');
@@ -130,7 +210,7 @@ class NoriCustomerApiClient {
           encodedBody = jsonEncode(body);
           headers['Content-Type'] = 'application/json; charset=utf-8';
         }
-        final resp = await transportHttpRequest(
+        final resp = await transport(
           method: method,
           uri: uri,
           headers: headers,
@@ -168,7 +248,7 @@ class NoriCustomerApiClient {
   Future<bool> refreshAccessToken() {
     if (_activeRefreshFuture != null) return _activeRefreshFuture!;
     final rt = refreshToken;
-    if (rt == null || rt.isEmpty || isTestEnv || _disposed) {
+    if (rt == null || rt.isEmpty || !useLiveTransport || _disposed) {
       return Future<bool>.value(false);
     }
     final fut = () async {
@@ -187,18 +267,20 @@ class NoriCustomerApiClient {
               newTok.isNotEmpty &&
               newRt != null &&
               newRt.isNotEmpty) {
+            final hadWsOrTimer = _ws != null || _reconnectTimer != null;
             authToken = newTok;
             refreshToken = newRt;
             writeLocalKV('nori_cus_auth_token', newTok);
             writeLocalKV('nori_cus_refresh_token', newRt);
+            onTokenRefreshed?.call(newTok);
+            if (hadWsOrTimer && _rebindWsWithFreshToken != null) {
+              _rebindWsWithFreshToken!.call();
+            }
             return true;
           }
         }
-        if (res.statusCode == 401) {
-          authToken = null;
-          refreshToken = null;
-          writeLocalKV('nori_cus_auth_token', null);
-          writeLocalKV('nori_cus_refresh_token', null);
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          forceExpireSession(notify: true);
         }
         return false;
       } finally {
@@ -212,17 +294,10 @@ class NoriCustomerApiClient {
   Future<void> logout({bool allDevices = false}) async {
     final prevTok = authToken;
     final prevRt = refreshToken;
-    authToken = null;
-    refreshToken = null;
-    if (!isTestEnv) {
-      writeLocalKV('nori_cus_auth_token', null);
-      writeLocalKV('nori_cus_refresh_token', null);
-      writeLocalKV('nori_cus_active_session', null);
+    _clearSessionCredentialsAndCloseWs();
+    if (!useLiveTransport || _disposed || (prevRt == null && prevTok == null)) {
+      return;
     }
-    _reconnectTimer?.cancel();
-    _ws?.close();
-    _ws = null;
-    if (isTestEnv || _disposed || (prevRt == null && prevTok == null)) return;
     try {
       final base = activeBaseUrl;
       final headers = <String, String>{
@@ -232,7 +307,8 @@ class NoriCustomerApiClient {
       if (prevTok != null && prevTok.isNotEmpty) {
         headers['Authorization'] = 'Bearer $prevTok';
       }
-      await transportHttpRequest(
+      final transport = httpTransportOverride ?? transportHttpRequest;
+      await transport(
         method: 'POST',
         uri: Uri.parse('$base/auth/logout'),
         headers: headers,
@@ -253,6 +329,23 @@ class NoriCustomerApiClient {
     Object? body,
     Duration timeout = const Duration(seconds: 30),
   }) async {
+    final bypassAuth = _isAuthBypassRefreshPath(path);
+    if (!bypassAuth && useLiveTransport && !_disposed) {
+      final needsRefresh = authToken == null ||
+          authToken!.isEmpty ||
+          isJwtExpired(authToken);
+      if (needsRefresh && refreshToken != null && refreshToken!.isNotEmpty) {
+        await refreshAccessToken();
+        if (!hasSessionCredentials) {
+          return const NoriApiResult(
+            statusCode: 401,
+            ok: false,
+            code: 'MSG-AUTH-E99',
+          );
+        }
+      }
+    }
+
     final res = await _sendOnce(
       path,
       method: method,
@@ -260,31 +353,31 @@ class NoriCustomerApiClient {
       includeAuthHeader: true,
       timeout: timeout,
     );
-    if (res.statusCode == 401 &&
-        !_isAuthBypassRefreshPath(path) &&
-        refreshToken != null &&
-        refreshToken!.isNotEmpty) {
-      final refreshed = await refreshAccessToken();
-      if (refreshed) {
-        return _sendOnce(
-          path,
-          method: method,
-          body: body,
-          includeAuthHeader: true,
-          timeout: timeout,
-        );
+    if (res.statusCode == 401 && !bypassAuth) {
+      if (refreshToken != null && refreshToken!.isNotEmpty) {
+        final refreshed = await refreshAccessToken();
+        if (refreshed) {
+          final retryRes = await _sendOnce(
+            path,
+            method: method,
+            body: body,
+            includeAuthHeader: true,
+            timeout: timeout,
+          );
+          if (retryRes.statusCode == 401) {
+            forceExpireSession(notify: true);
+          }
+          return retryRes;
+        }
+      } else {
+        forceExpireSession(notify: true);
       }
     }
     return res;
   }
 
   Future<CustomerDataSnapshot?> fetchBootstrapSnapshot() async {
-    if ((authToken == null || authToken!.isEmpty) &&
-        refreshToken != null &&
-        refreshToken!.isNotEmpty) {
-      await refreshAccessToken();
-    }
-    if (authToken == null || authToken!.isEmpty) return null;
+    if (!hasSessionCredentials) return null;
     final res = await requestJson('/bootstrap');
     if (res.ok && res.data != null) {
       return CustomerDataSnapshot.fromBootstrapJson(res.data!);
@@ -296,12 +389,7 @@ class NoriCustomerApiClient {
     required String screen,
     String? collection,
   }) async {
-    if ((authToken == null || authToken!.isEmpty) &&
-        refreshToken != null &&
-        refreshToken!.isNotEmpty) {
-      await refreshAccessToken();
-    }
-    if (authToken == null || authToken!.isEmpty) return null;
+    if (!hasSessionCredentials) return null;
     final qp = <String>[
       if (screen.isNotEmpty) 'screen=${Uri.encodeQueryComponent(screen)}',
       if (collection != null && collection.isNotEmpty)
@@ -479,7 +567,7 @@ class NoriCustomerApiClient {
     String? uiLang,
     bool? faceIdEnabled,
   }) async {
-    if (authToken == null) return;
+    if (!hasSessionCredentials) return;
     final res = await requestJson(
       '/auth/settings',
       method: 'PATCH',
@@ -562,7 +650,7 @@ class NoriCustomerApiClient {
     required String text,
     required String origLang,
   }) async {
-    if (authToken == null) return null;
+    if (!hasSessionCredentials) return null;
     markLocalMutation();
     final res = await requestJson(
       '/chat/rooms/${Uri.encodeComponent(roomId)}/messages',
@@ -579,7 +667,7 @@ class NoriCustomerApiClient {
   }
 
   Future<void> markChatRoomReadRemote(String roomId) async {
-    if (authToken == null || roomId.isEmpty) return;
+    if (!hasSessionCredentials || roomId.isEmpty) return;
     await requestJson(
       '/chat/rooms/${Uri.encodeComponent(roomId)}/read',
       method: 'POST',
@@ -598,7 +686,7 @@ class NoriCustomerApiClient {
     required String routeVi,
     String? purpose,
   }) async {
-    if (authToken == null) {
+    if (!hasSessionCredentials) {
       return const NoriApiResult(statusCode: 401, ok: false);
     }
     markLocalMutation();
@@ -621,7 +709,7 @@ class NoriCustomerApiClient {
   }
 
   Future<bool> remindSubstituteRemote(String bookingId) async {
-    if (authToken == null) return false;
+    if (!hasSessionCredentials) return false;
     markLocalMutation();
     final res = await requestJson(
       '/bookings/${Uri.encodeComponent(bookingId)}/remind-substitute',
@@ -636,7 +724,7 @@ class NoriCustomerApiClient {
     required String offDate,
     String? noteVi,
   }) async {
-    if (authToken == null) return false;
+    if (!hasSessionCredentials) return false;
     markLocalMutation();
     final res = await requestJson(
       '/monthly-off',
@@ -652,7 +740,7 @@ class NoriCustomerApiClient {
   }
 
   Future<bool> deleteMonthlyOffRemote(String monthlyOffId) async {
-    if (authToken == null || monthlyOffId.isEmpty) return false;
+    if (!hasSessionCredentials || monthlyOffId.isEmpty) return false;
     markLocalMutation();
     final res = await requestJson(
       '/monthly-off/${Uri.encodeComponent(monthlyOffId)}',
@@ -666,7 +754,7 @@ class NoriCustomerApiClient {
     required bool approve,
     String? reason,
   }) async {
-    if (authToken == null) return false;
+    if (!hasSessionCredentials) return false;
     markLocalMutation();
     final res = await requestJson(
       '/corporate/member-requests/${Uri.encodeComponent(reqId)}/review',
@@ -684,7 +772,7 @@ class NoriCustomerApiClient {
     required bool approve,
     String? reason,
   }) async {
-    if (authToken == null) return false;
+    if (!hasSessionCredentials) return false;
     markLocalMutation();
     final res = await requestJson(
       '/corporate/booking-requests/${Uri.encodeComponent(bookingId)}/review',
@@ -698,7 +786,7 @@ class NoriCustomerApiClient {
   }
 
   Future<void> markAppNotificationReadRemote(String notifId) async {
-    if (authToken == null || notifId.isEmpty) return;
+    if (!hasSessionCredentials || notifId.isEmpty) return;
     await requestJson(
       '/app-notifications/${Uri.encodeComponent(notifId)}/read',
       method: 'PATCH',
@@ -706,7 +794,7 @@ class NoriCustomerApiClient {
   }
 
   Future<void> markAllAppNotificationsReadRemote() async {
-    if (authToken == null) return;
+    if (!hasSessionCredentials) return;
     await requestJson(
       '/app-notifications/read-all',
       method: 'POST',
@@ -722,99 +810,150 @@ class NoriCustomerApiClient {
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
   }) {
-    if (isTestEnv || _disposed) return;
+    if (isTestEnv || _disposed || !hasSessionCredentials) return;
+    _rebindWsWithFreshToken = () {
+      connectRealtimeWs(
+        onExternalChange,
+        forceReconnect: true,
+        onStateSynced: onStateSynced,
+        onGpsUpdated: onGpsUpdated,
+        onAppNotification: onAppNotification,
+        onChatMessage: onChatMessage,
+        onChatRoomRead: onChatRoomRead,
+      );
+    };
     if (forceReconnect) {
       _reconnectTimer?.cancel();
+      _reconnectTimer = null;
       _ws?.close();
       _ws = null;
-    } else if (_ws != null) {
+      _wsConnecting = false;
+    } else if (_ws != null || _wsConnecting) {
       return;
     }
-    final tok = authToken;
-    if (tok == null || tok.isEmpty) return;
-    final wsUrl =
-        '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat?token=${Uri.encodeQueryComponent(tok)}';
-    transportConnectWs(
-      wsUrl,
-      timeout: const Duration(seconds: 12),
-      onMessage: (raw) {
-        try {
-          final parsed = jsonDecode(raw);
-          if (parsed is Map && parsed['event'] != null) {
-            final evtName = parsed['event'].toString();
-            if (evtName == 'GpsUpdated' &&
-                parsed['payload'] is Map &&
-                onGpsUpdated != null) {
-              onGpsUpdated(
-                Map<String, dynamic>.from(parsed['payload'] as Map),
-              );
-              return;
-            }
-            if (evtName == 'AppNotification' &&
-                parsed['payload'] is Map &&
-                onAppNotification != null) {
-              onAppNotification(
-                Map<String, dynamic>.from(parsed['payload'] as Map),
-              );
-              if (onStateSynced != null) {
-                onStateSynced('bookings');
-              } else {
-                onExternalChange();
+    _wsConnecting = true;
+    unawaited(
+      _connectRealtimeWsAsync(
+        onExternalChange,
+        onStateSynced: onStateSynced,
+        onGpsUpdated: onGpsUpdated,
+        onAppNotification: onAppNotification,
+        onChatMessage: onChatMessage,
+        onChatRoomRead: onChatRoomRead,
+      ),
+    );
+  }
+
+  Future<void> _connectRealtimeWsAsync(
+    void Function() onExternalChange, {
+    void Function(String? collection)? onStateSynced,
+    void Function(Map<String, dynamic> payload)? onGpsUpdated,
+    void Function(Map<String, dynamic> payload)? onAppNotification,
+    void Function(Map<String, dynamic> payload)? onChatMessage,
+    void Function(Map<String, dynamic> payload)? onChatRoomRead,
+  }) async {
+    try {
+      if ((authToken == null ||
+              authToken!.isEmpty ||
+              isJwtExpired(authToken)) &&
+          refreshToken != null &&
+          refreshToken!.isNotEmpty) {
+        final refreshed = await refreshAccessToken();
+        if (!refreshed || _disposed) {
+          _wsConnecting = false;
+          return;
+        }
+      }
+      final tok = authToken;
+      if (_disposed || tok == null || tok.isEmpty) {
+        _wsConnecting = false;
+        return;
+      }
+      final wsUrl =
+          '${activeBaseUrl.replaceFirst(RegExp(r'^http', caseSensitive: false), 'ws')}/ws/chat?token=${Uri.encodeQueryComponent(tok)}';
+      final sub = await transportConnectWs(
+        wsUrl,
+        timeout: const Duration(seconds: 12),
+        onMessage: (raw) {
+          try {
+            final parsed = jsonDecode(raw);
+            if (parsed is Map && parsed['event'] != null) {
+              final evtName = parsed['event'].toString();
+              if (evtName == 'GpsUpdated' &&
+                  parsed['payload'] is Map &&
+                  onGpsUpdated != null) {
+                onGpsUpdated(
+                  Map<String, dynamic>.from(parsed['payload'] as Map),
+                );
+                return;
               }
-              return;
+              if (evtName == 'AppNotification' &&
+                  parsed['payload'] is Map &&
+                  onAppNotification != null) {
+                onAppNotification(
+                  Map<String, dynamic>.from(parsed['payload'] as Map),
+                );
+                if (onStateSynced != null) {
+                  onStateSynced('bookings');
+                } else {
+                  onExternalChange();
+                }
+                return;
+              }
+              if (evtName == 'ChatMessage' &&
+                  parsed['payload'] is Map &&
+                  onChatMessage != null) {
+                onChatMessage(
+                  Map<String, dynamic>.from(parsed['payload'] as Map),
+                );
+                return;
+              }
+              if (evtName == 'ChatRoomRead' &&
+                  parsed['payload'] is Map &&
+                  onChatRoomRead != null) {
+                onChatRoomRead(
+                  Map<String, dynamic>.from(parsed['payload'] as Map),
+                );
+                return;
+              }
+              if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
+                  evtName != 'DatabaseReset' &&
+                  evtName != 'ChatMessage' &&
+                  evtName != 'ChatRoomRead') {
+                return;
+              }
+              if (evtName == 'StateSynced' && onStateSynced != null) {
+                final col = parsed['payload'] is Map
+                    ? (parsed['payload'] as Map)['collection']?.toString()
+                    : parsed['collection']?.toString();
+                onStateSynced(col);
+                return;
+              }
+              onExternalChange();
             }
-            if (evtName == 'ChatMessage' &&
-                parsed['payload'] is Map &&
-                onChatMessage != null) {
-              onChatMessage(
-                Map<String, dynamic>.from(parsed['payload'] as Map),
-              );
-              return;
-            }
-            if (evtName == 'ChatRoomRead' &&
-                parsed['payload'] is Map &&
-                onChatRoomRead != null) {
-              onChatRoomRead(
-                Map<String, dynamic>.from(parsed['payload'] as Map),
-              );
-              return;
-            }
-            if (DateTime.now().millisecondsSinceEpoch < _suppressWsUntilMs &&
-                evtName != 'DatabaseReset' &&
-                evtName != 'ChatMessage' &&
-                evtName != 'ChatRoomRead') {
-              return;
-            }
-            if (evtName == 'StateSynced' && onStateSynced != null) {
-              final col = parsed['payload'] is Map
-                  ? (parsed['payload'] as Map)['collection']?.toString()
-                  : parsed['collection']?.toString();
-              onStateSynced(col);
-              return;
-            }
-            onExternalChange();
-          }
-        } catch (_) {}
-      },
-      onDisconnected: () {
-        _ws = null;
-        _scheduleReconnect(
-          onExternalChange,
-          onStateSynced: onStateSynced,
-          onGpsUpdated: onGpsUpdated,
-          onAppNotification: onAppNotification,
-          onChatMessage: onChatMessage,
-          onChatRoomRead: onChatRoomRead,
-        );
-      },
-    ).then((sub) {
-      if (_disposed) {
+          } catch (_) {}
+        },
+        onDisconnected: () {
+          _ws = null;
+          _scheduleReconnect(
+            onExternalChange,
+            onStateSynced: onStateSynced,
+            onGpsUpdated: onGpsUpdated,
+            onAppNotification: onAppNotification,
+            onChatMessage: onChatMessage,
+            onChatRoomRead: onChatRoomRead,
+          );
+        },
+      );
+      _wsConnecting = false;
+      if (_disposed || !hasSessionCredentials) {
         sub.close();
         return;
       }
       _ws = sub;
       isOnline = true;
-    }).catchError((_) {
+    } catch (_) {
+      _wsConnecting = false;
       _ws = null;
       _scheduleReconnect(
         onExternalChange,
@@ -824,7 +963,7 @@ class NoriCustomerApiClient {
         onChatMessage: onChatMessage,
         onChatRoomRead: onChatRoomRead,
       );
-    });
+    }
   }
 
   void _scheduleReconnect(
@@ -835,10 +974,11 @@ class NoriCustomerApiClient {
     void Function(Map<String, dynamic> payload)? onChatMessage,
     void Function(Map<String, dynamic> payload)? onChatRoomRead,
   }) {
-    if (isTestEnv || _disposed) return;
+    if (isTestEnv || _disposed || !hasSessionCredentials) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 5), () {
-      if (!_disposed) {
+      _reconnectTimer = null;
+      if (!_disposed && hasSessionCredentials) {
         connectRealtimeWs(
           onExternalChange,
           onStateSynced: onStateSynced,
@@ -853,7 +993,10 @@ class NoriCustomerApiClient {
 
   void dispose() {
     _disposed = true;
+    _rebindWsWithFreshToken = null;
+    _wsConnecting = false;
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _ws?.close();
     _ws = null;
   }

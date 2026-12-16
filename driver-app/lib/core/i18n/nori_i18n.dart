@@ -308,6 +308,13 @@ class NoriI18n {
       ja: '確認用パスワードが新しいパスワードと一致しません。',
       en: 'Confirm password does not match the new password.',
     ),
+    'MSG-AUTH-E99': NoriSystemMessage(
+      id: 'MSG-AUTH-E99',
+      type: NoriMsgType.warning,
+      vi: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
+      ja: 'セッションの有効期限が切れたか無効です。再度ログインしてください。',
+      en: 'Your session has expired or is no longer valid. Please sign in again.',
+    ),
     'MSG-AUTH-S01': NoriSystemMessage(
       id: 'MSG-AUTH-S01',
       type: NoriMsgType.success,
