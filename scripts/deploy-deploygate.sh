@@ -61,8 +61,9 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v1.0.0.apk"
-DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v1.0.0.apk"
+APP_VERSION="${APP_VERSION:-1.0.3}"
+CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
+DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
 if [[ "$REBUILD" == "true" || ! -f "$CUS_APK" ]]; then
   echo "🔨 Đang build Release APK cho Customer App (NORI Booking)..."
@@ -144,18 +145,18 @@ PY
 }
 
 upload_to_deploygate \
-  "NORI Booking — App Khách hàng (Android)" \
+  "NORI Booking — App Khách hàng (Android v${APP_VERSION})" \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
-  "NORI Booking Customer (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Khách hàng (${BUILD_TIME}): Quy trình cấp quyền & liên kết Face ID / Vân tay chuẩn thực tế (Android BiometricPrompt sau lần đăng nhập đầu hoặc trong Cài đặt, không fix cứng tài khoản, hỗ trợ Hủy liên kết), Bản đồ OSRM & Chat dịch 3 ngôn ngữ realtime."
+  "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
+  "Bản phát hành v${APP_VERSION} Build 4 (${BUILD_TIME}): Chống trùng lặp đặt chuyến & hợp đồng 6 lớp, đồng bộ Realtime màn Duyệt & Badge thông báo đỏ, sắp xếp hội thoại Chat chuẩn UTC không ghi đè nội dung gốc, Bản đồ OSRM & Sinh trắc học Face ID / Vân tay."
 
 upload_to_deploygate \
-  "NORI Partner — App Tài xế (Android)" \
+  "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
-  "NORI Partner Driver (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Tài xế (${BUILD_TIME}): Quy trình cấp quyền & liên kết Face ID / Vân tay chuẩn thực tế (Android BiometricPrompt sau lần đăng nhập đầu hoặc trong Cài đặt, không fix cứng tài khoản, hỗ trợ Hủy liên kết), Nhận ca chạy 3 bước, Đối soát Km GPS & Chat dịch 3 ngôn ngữ realtime."
+  "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
+  "Bản phát hành v${APP_VERSION} Build 4 (${BUILD_TIME}): Cô lập quyền riêng tư lịch chạy tài xế theo tài khoản đăng nhập, đồng bộ Realtime ca chạy & Badge thông báo đỏ, sắp xếp hội thoại Chat dịch 3 ngôn ngữ chuẩn UTC không toast làm phiền, Đối soát Km GPS & Sinh trắc học."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

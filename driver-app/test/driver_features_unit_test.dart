@@ -211,7 +211,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('lbl_drv_version_status')), findsOneWidget);
-    expect(find.textContaining('v1.0.0'), findsWidgets);
+    expect(find.textContaining('v1.0.3'), findsWidgets);
     store.dispose();
   });
 
