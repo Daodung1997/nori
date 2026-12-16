@@ -1250,7 +1250,7 @@ class DriverStore extends ChangeNotifier {
     return null;
   }
 
-  void signInWithFaceId() {
+  void signInWithFaceId({bool isFingerprint = false}) {
     if (!NoriDriverApiClient.isTestEnv) {
       _hasCompletedInitialRemoteSync = false;
       unawaited(() async {
@@ -1283,7 +1283,18 @@ class DriverStore extends ChangeNotifier {
         }
       }());
     }
-    emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    if (isFingerprint) {
+      emitToast(
+        bi(
+          'Đã đăng nhập thành công bằng Vân tay.',
+          '指紋認証（Touch ID）でログインしました。',
+          'Signed in successfully with Fingerprint.',
+        ),
+        forceType: NoriMsgType.success,
+      );
+    } else {
+      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    }
     _currentScreenId = 'SCR_DRV_004';
     notifyListeners();
   }

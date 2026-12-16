@@ -19,6 +19,9 @@ void main() {
       expect(find.byType(NoriProtoBar), findsNothing);
       expect(find.text('NORI · App Tài xế'), findsOneWidget);
       expect(find.byKey(const ValueKey('btn_drv_face_id')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_drv_fingerprint')), findsOneWidget);
+      expect(find.text('Face ID'), findsOneWidget);
+      expect(find.text('Vân tay'), findsOneWidget);
       expect(find.byKey(const ValueKey('inp_drv_login')), findsOneWidget);
       expect(find.byKey(const ValueKey('inp_drv_pw')), findsOneWidget);
 

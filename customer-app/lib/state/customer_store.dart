@@ -1152,7 +1152,7 @@ class CustomerStore extends ChangeNotifier {
   }
 
   // SCR_CUS_001 Authentication
-  void loginWithFaceId() {
+  void loginWithFaceId({bool isFingerprint = false}) {
     if (!NoriCustomerApiClient.isTestEnv) {
       _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
       _hasCompletedInitialRemoteSync = false;
@@ -1178,7 +1178,18 @@ class CustomerStore extends ChangeNotifier {
         }
       }());
     }
-    emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    if (isFingerprint) {
+      emitToast(
+        tr(
+          'Đã đăng nhập thành công bằng Vân tay.',
+          '指紋認証（Touch ID）でログインしました。',
+          'Signed in successfully with Fingerprint.',
+        ),
+        forceType: NoriMsgType.success,
+      );
+    } else {
+      emitToast('MSG-AUTH-S02', forceType: NoriMsgType.success);
+    }
     _currentScreen = CustomerScreenId.scrCus005;
     notifyListeners();
   }

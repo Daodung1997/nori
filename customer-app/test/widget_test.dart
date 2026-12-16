@@ -15,9 +15,13 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Verify SCR_CUS_001 Login renders in Vietnamese default with NO top header bar
+      // and compact Face ID + Fingerprint buttons below the Sign In button
       expect(find.text('SCR_CUS_001 ▾'), findsNothing);
       expect(find.text('NORI · App Khách hàng'), findsOneWidget);
-      expect(find.text('🔓 Đăng nhập bằng Face ID'), findsOneWidget);
+      expect(find.byKey(const Key('btn_face_id')), findsOneWidget);
+      expect(find.byKey(const Key('btn_fingerprint')), findsOneWidget);
+      expect(find.text('Face ID'), findsOneWidget);
+      expect(find.text('Vân tay'), findsOneWidget);
 
       final innerCtx = tester.element(find.byType(Scaffold));
       final store = CustomerStoreScope.of(innerCtx);
@@ -28,7 +32,7 @@ void main() {
       await tester.tap(find.text('日本語').last);
       await tester.pumpAndSettle();
       expect(find.text('NORI · 顧客アプリ'), findsOneWidget);
-      expect(find.text('🔓 Face IDでログイン'), findsOneWidget);
+      expect(find.text('指紋認証'), findsOneWidget);
 
       // 3. Switch language to English (EN)
       await tester.tap(find.byKey(const Key('sel_cus_auth_lang')));
@@ -36,7 +40,7 @@ void main() {
       await tester.tap(find.text('English').last);
       await tester.pumpAndSettle();
       expect(find.text('NORI · Customer App'), findsOneWidget);
-      expect(find.text('🔓 Sign In with Face ID'), findsOneWidget);
+      expect(find.text('Touch ID'), findsOneWidget);
 
       // Switch back to Vietnamese (VI)
       await tester.tap(find.byKey(const Key('sel_cus_auth_lang')));
@@ -45,7 +49,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('NORI · App Khách hàng'), findsOneWidget);
 
-      // 4. Sign in via Face ID -> navigates to SCR_CUS_005 Home (app header appears, prototype bar is absent)
+      // 4. Sign in via compact Face ID button below Login -> navigates to SCR_CUS_005 Home
+      await tester.ensureVisible(find.byKey(const Key('btn_face_id')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_face_id')));
       await tester.pumpAndSettle();
       expect(find.byType(NoriProtoBar), findsNothing);

@@ -435,9 +435,9 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                                 Text(
                                   bi(
                                     lang,
-                                    'Đăng nhập nhanh bằng Face ID',
-                                    'Face IDログイン',
-                                    'Face ID Quick Sign-In',
+                                    'Đăng nhập Face ID / Vân tay',
+                                    'Face ID・指紋ログイン',
+                                    'Face ID & Fingerprint Sign-In',
                                   ),
                                   style: const TextStyle(
                                     fontSize: 13.5,
