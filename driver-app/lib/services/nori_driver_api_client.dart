@@ -561,8 +561,8 @@ class NoriDriverApiClient {
 
   Future<Map<String, dynamic>?> checkAppVersion({
     String platform = 'ANDROID',
-    String currentVersion = '1.0.4',
-    int currentBuild = 5,
+    String currentVersion = '1.0.5',
+    int currentBuild = 6,
   }) async {
     final res = await requestJson(
       '/app-versions/check?app_code=DRIVER&platform=${Uri.encodeQueryComponent(platform)}&current_version=${Uri.encodeQueryComponent(currentVersion)}&current_build=$currentBuild',
