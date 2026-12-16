@@ -67,7 +67,7 @@ if [[ "$REBUILD" == "true" || ! -f "$CUS_APK" ]]; then
   echo "🔨 Đang build Release APK cho Customer App (NORI Booking)..."
   (
     cd "$ROOT_DIR/customer-app"
-    flutter build apk --release --dart-define="NORI_API_BASE=${API_BASE_URL}"
+    flutter build apk --release --no-tree-shake-icons --dart-define="NORI_API_BASE=${API_BASE_URL}"
     mkdir -p "$(dirname "$CUS_APK")"
     cp build/app/outputs/flutter-apk/app-release.apk "$CUS_APK"
   )
@@ -77,7 +77,7 @@ if [[ "$REBUILD" == "true" || ! -f "$DRV_APK" ]]; then
   echo "🔨 Đang build Release APK cho Driver App (NORI Partner)..."
   (
     cd "$ROOT_DIR/driver-app"
-    flutter build apk --release --dart-define="NORI_API_BASE=${API_BASE_URL}"
+    flutter build apk --release --no-tree-shake-icons --dart-define="NORI_API_BASE=${API_BASE_URL}"
     mkdir -p "$(dirname "$DRV_APK")"
     cp build/app/outputs/flutter-apk/app-release.apk "$DRV_APK"
   )
@@ -147,14 +147,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Khách hàng (${BUILD_TIME}): Đặt lịch xe, Bản đồ lộ trình trực tiếp OSRM, Thông báo điều phối realtime, Chat dịch 3 ngôn ngữ kèm chia sẻ GPS & xác nhận Đã đọc."
+  "Bản test QA Khách hàng (${BUILD_TIME}): Đăng nhập nhanh Face ID & Vân tay mới, Placeholder chuẩn hóa, Ưu tiên lịch xe ngày hiện tại, Bản đồ lộ trình OSRM, Thông báo & Chat dịch 3 ngôn ngữ realtime."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android)" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản test QA Tài xế (${BUILD_TIME}): Nhận chuyến realtime, 3 bước đón-trả khách, Đối soát ODO/Km GPS, Chat dịch 3 ngôn ngữ kèm chia sẻ GPS & xác nhận Đã đọc."
+  "Bản test QA Tài xế (${BUILD_TIME}): Đăng nhập nhanh Face ID & Vân tay mới, Placeholder chuẩn hóa, Ưu tiên ca chạy ngày hiện tại, 3 bước đón-trả khách, Đối soát Km GPS & Chat dịch 3 ngôn ngữ realtime."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
