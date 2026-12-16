@@ -50,6 +50,22 @@ pub fn validate_password_level1(pw: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Generates a random, unambiguous Level-1 initial password (e.g. `Nori8K4mP2`)
+/// when an administrator creates an account without typing a custom initial password.
+pub fn generate_initial_password() -> String {
+    use rand::Rng;
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
+    const DIGITS: &[u8] = b"23456789";
+    let mut rng = rand::thread_rng();
+    let mut suffix = String::with_capacity(6);
+    for i in 0..6 {
+        let alphabet = if i % 2 == 0 { DIGITS } else { LETTERS };
+        let idx = rng.gen_range(0..alphabet.len());
+        suffix.push(alphabet[idx] as char);
+    }
+    format!("Nori{}", suffix)
+}
+
 pub fn hash_password(pw: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -1140,5 +1156,17 @@ mod tests {
             .code,
             "MSG-CUS-E02"
         );
+    }
+
+    #[test]
+    fn generated_initial_passwords_always_pass_level1_policy_and_vary() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..20 {
+            let pw = super::generate_initial_password();
+            assert_eq!(pw.len(), 10);
+            assert!(validate_password_level1(&pw).is_ok());
+            seen.insert(pw);
+        }
+        assert!(seen.len() > 10);
     }
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
 import '../models/nori_models.dart';
 import '../state/driver_store.dart';
@@ -98,10 +99,9 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
   @override
   Widget build(BuildContext context) {
     final drv = store.currentDriver;
+    final hasTripToday = store.hasTodayAssignedTrip;
     final cur = store.activeBooking;
-    final todayOnly = store.todayOnlyTripsForCurrentDriver;
-    final todayFallback = store.todayTripsForCurrentDriver;
-    final todayTabTrips = todayOnly.isNotEmpty ? todayOnly : todayFallback;
+    final todayTabTrips = store.todayTripsForCurrentDriver;
     final upcomingTrips = store.upcomingTripsForCurrentDriver;
     final historyTrips = store.historyTripsForCurrentDriver;
     final visibleScheduleTrips = switch (_scheduleTab) {
@@ -109,7 +109,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
       'history' => historyTrips,
       _ => todayTabTrips,
     };
-    final vehId = cur.vehicleId.isNotEmpty
+    final vehId = hasTripToday && cur.vehicleId.isNotEmpty
         ? cur.vehicleId
         : (drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh);
     final veh = store.vehicleById(vehId);
@@ -196,6 +196,183 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (!hasTripToday) ...[
+                      NoriCard(
+                        key: const ValueKey('crd_drv_no_trip_today'),
+                        padding: const EdgeInsets.fromLTRB(18, 24, 18, 20),
+                        child: Column(
+                          children: [
+                            Container(
+                              width: 62,
+                              height: 62,
+                              decoration: BoxDecoration(
+                                color: NoriColors.tealLight,
+                                shape: BoxShape.circle,
+                                border:
+                                    Border.all(color: NoriColors.tealBorder),
+                              ),
+                              child: const Icon(
+                                Icons.directions_car_filled_outlined,
+                                size: 30,
+                                color: NoriColors.tealDark,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              store.bi(
+                                'Hôm nay bạn chưa có chuyến chạy nào',
+                                '本日は配車割当の便がありません',
+                                'You have no assigned trips for today',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w800,
+                                color: NoriColors.text,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              store.bi(
+                                'Ngày hôm nay (${NoriI18n.todayIso}) tài khoản của bạn chưa được phân công ca chạy nào. Khi Bộ phận Điều phối giao chuyến mới, thông tin hành khách và lộ trình GPS sẽ tự động hiển thị ngay tại đây.',
+                                '本日（${NoriI18n.todayIso}）の配車割当はありません。配車デスクから新規便が割り当てられると、乗客情報とGPSルートが即座に表示されます。',
+                                'No shift is assigned to your account today (${NoriI18n.todayIso}). As soon as Dispatch assigns a trip, passenger details and live GPS routing will appear here automatically.',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                height: 1.48,
+                                color: NoriColors.textSub,
+                              ),
+                            ),
+                            if (upcomingTrips.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              InkWell(
+                                onTap: () =>
+                                    setState(() => _scheduleTab = 'upcoming'),
+                                borderRadius: BorderRadius.circular(20),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriColors.tealLight,
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: NoriColors.tealBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    store.bi(
+                                      '📅 Bạn có ${upcomingTrips.length} lịch điều phối sắp tới (chạm để xem)',
+                                      '📅 今後の配車予定が ${upcomingTrips.length} 件あります（タップで確認）',
+                                      '📅 ${upcomingTrips.length} upcoming shift(s) scheduled (tap to view)',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: NoriColors.tealDark,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 42,
+                                    child: FilledButton.icon(
+                                      key: const ValueKey(
+                                        'btn_drv_empty_contact_admin',
+                                      ),
+                                      onPressed: () => store.navigateTo(
+                                        'SCR_DRV_006',
+                                        chatRoomId:
+                                            store.activeDriverAdminRoomId,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.support_agent_rounded,
+                                        size: 17,
+                                      ),
+                                      label: Text(
+                                        store.bi(
+                                          'Nhắn Điều phối',
+                                          '配車デスク連絡',
+                                          'Message Dispatch',
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: NoriColors.primary,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 42,
+                                    child: OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'btn_drv_empty_goto_odo',
+                                      ),
+                                      onPressed: () =>
+                                          store.navigateTo('SCR_DRV_005'),
+                                      icon: const Icon(
+                                        Icons.speed_rounded,
+                                        size: 17,
+                                      ),
+                                      label: Text(
+                                        store.bi(
+                                          'Sổ Km & ODO',
+                                          '走行距離・ODO',
+                                          'Mileage & ODO',
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: NoriColors.tealDark,
+                                        side: const BorderSide(
+                                          color: NoriColors.tealBorder,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else ...[
                     // 1. Active Customer & Trip Card
                     NoriCard(
                       key: const ValueKey('crd_active_customer'),
@@ -555,6 +732,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         ),
                       ],
                     ),
+                    ],
                     const SizedBox(height: 14),
 
                     // 7. Personal Dispatch Schedule & Trip History (Strictly Logged-In Driver Only)
@@ -683,7 +861,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         key: const ValueKey('lst_drv_today_trips'),
                         children: List.generate(visibleScheduleTrips.length, (idx) {
                           final b = visibleScheduleTrips[idx];
-                          final isSelected = b.id == cur.id;
+                          final isSelected = hasTripToday && b.id == cur.id;
                           final legPrefix =
                               (_scheduleTab == 'today' && idx > 0) ? '+ ' : '';
                           final bVeh = store.vehicleById(b.vehicleId);

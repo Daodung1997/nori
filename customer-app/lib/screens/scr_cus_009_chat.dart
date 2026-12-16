@@ -157,9 +157,13 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   void _send(CustomerStore store, String text) {
     final clean = text.trim();
     if (clean.isEmpty) return;
+    if (!store.chatSupportTabSelected && !store.hasTripGroupChat) {
+      return;
+    }
     final roomId = store.chatSupportTabSelected
         ? store.activeSupportChatRoomId
         : store.activeTripChatRoomId;
+    if (roomId.isEmpty) return;
     store.sendChatMessage(roomId: roomId, rawText: clean);
     _msgCtrl.clear();
     _scrollToBottom();
@@ -169,10 +173,13 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
+    final hasTripGroup = store.hasTripGroupChat;
     final isPrivate = store.chatSupportTabSelected;
     final effectiveRoomId =
         isPrivate ? store.activeSupportChatRoomId : store.activeTripChatRoomId;
-    final messages = store.messagesForRoom(effectiveRoomId);
+    final messages = effectiveRoomId.isEmpty
+        ? const <ChatMessage>[]
+        : store.messagesForRoom(effectiveRoomId);
 
     if (_lastRoomId != effectiveRoomId || _lastMsgCount != messages.length) {
       _lastRoomId = effectiveRoomId;
@@ -191,7 +198,13 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
         : (_quickReplies['ROOM-TRIP-101']![lang] ??
             _quickReplies['ROOM-TRIP-101']![AppLang.vi]!);
 
-    final activeBk = store.bookings.isNotEmpty ? store.activeHomeBooking : null;
+    final selectableTrips = store.chatEligibleTrips;
+    final activeBk = selectableTrips.isNotEmpty
+        ? selectableTrips.firstWhere(
+            (b) => b.id == store.activeHomeBookingId,
+            orElse: () => selectableTrips.first,
+          )
+        : (store.hasTodayTrip ? store.activeHomeBooking : null);
     ChatRoom? activeRoomMeta;
     for (final r in store.chatRooms) {
       if (r.id == effectiveRoomId) {
@@ -209,15 +222,14 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
             : 'Tài xế NORI');
     final bno = activeBk != null && activeBk.bookingNo.isNotEmpty
         ? activeBk.bookingNo
-        : '#1550';
-    final selectableTrips = store.homeScenarioBookings
-        .where((b) => b.id != 'BK-STANDBY' && b.status != 'cancelled')
-        .toList();
+        : (activeRoomMeta != null && activeRoomMeta.bookingNo.isNotEmpty
+            ? activeRoomMeta.bookingNo
+            : '');
 
-    final headerTitle = isPrivate
+    final headerTitle = isPrivate || !hasTripGroup
         ? bi(lang, '🛡️ Hỗ trợ NORI (Customer ⇄ Admin)',
             '🛡️ NORIサポート窓口', '🛡️ NORI Dispatch Support')
-        : '$bno · $drvName & Admin';
+        : '${bno.isNotEmpty ? '$bno · ' : ''}$drvName & Admin';
 
     return Column(
       children: [
@@ -260,19 +272,29 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
               children: [
                 Expanded(
                   child: _RoomTabBtn(
-                    label: bi(
-                      lang,
-                      '👥 Chuyến đi (3 bên)',
-                      '👥 運行グループ',
-                      '👥 Trip Group (3-Party)',
-                    ),
-                    active: !isPrivate,
+                    key: const Key('tab_cus_chat_trip_group'),
+                    label: hasTripGroup
+                        ? bi(
+                            lang,
+                            '👥 Chuyến đi (3 bên)',
+                            '👥 運行グループ',
+                            '👥 Trip Group (3-Party)',
+                          )
+                        : bi(
+                            lang,
+                            '🔒 Chuyến đi (3 bên)',
+                            '🔒 運行グループ（未割当）',
+                            '🔒 Trip Group (Locked)',
+                          ),
+                    active: !isPrivate && hasTripGroup,
+                    locked: !hasTripGroup,
                     onTap: () => _switchSupportTab(store, false),
                   ),
                 ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: _RoomTabBtn(
+                    key: const Key('tab_cus_chat_support'),
                     label: bi(
                       lang,
                       '🛡️ Hỗ trợ điều phối',
@@ -287,6 +309,44 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
             ),
           ),
         ),
+        if (!hasTripGroup)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+            child: Container(
+              key: const Key('bnr_cus_no_trip_group'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: NoriTheme.border),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.lock_outline_rounded,
+                    size: 15,
+                    color: NoriTheme.textSub,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      bi(
+                        lang,
+                        'Chưa có nhóm Chat 3 bên nào (nhóm chỉ mở khi có chuyến xe đã gán tài xế). Bạn có thể trao đổi trực tiếp với Điều phối tại đây.',
+                        '3者グループチャットはまだありません（担当運転手の割当後に開きます）。配車サポートとはこちらで連絡可能です。',
+                        'No 3-party trip group yet (opens once a driver is assigned). You can message Dispatch Support directly below.',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: NoriTheme.textSub,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (!isPrivate && selectableTrips.length >= 2 && activeBk != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
@@ -379,8 +439,9 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
                 ),
         ),
 
-        // Minimalist Unified Input Composer (Fixed right-side inline dropdown & GPS icons)
-        Container(
+        // Minimalist Unified Input Composer (hidden if viewing locked 3-party tab without a group)
+        if (isPrivate || hasTripGroup)
+          Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           decoration: const BoxDecoration(
             color: NoriTheme.surface,
@@ -537,35 +598,41 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
 
 class _RoomTabBtn extends StatelessWidget {
   const _RoomTabBtn({
+    super.key,
     required this.label,
     required this.active,
     required this.onTap,
+    this.locked = false,
   });
 
   final String label;
   final bool active;
   final VoidCallback onTap;
+  final bool locked;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          boxShadow: active ? NoriTheme.cardShadow : null,
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-            color: active ? NoriTheme.primary : NoriTheme.textSub,
+      child: Opacity(
+        opacity: locked ? 0.58 : 1.0,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? Colors.white : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+            boxShadow: active ? NoriTheme.cardShadow : null,
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              color: active ? NoriTheme.primary : NoriTheme.textSub,
+            ),
           ),
         ),
       ),

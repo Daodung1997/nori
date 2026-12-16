@@ -218,12 +218,12 @@ void main() {
     store.dispose();
   });
 
-  testWidgets('SCR_DRV_004 & SCR_DRV_005 Map render cleanly even for standby driver and dart:io tile headers carry compliant User-Agent', (tester) async {
+  testWidgets('SCR_DRV_004 shows empty Today state & blocks 3-party chat for standby driver (0 trips), and renders Route Map cleanly for assigned driver', (tester) async {
     expect(mapTileHttpHeaders, isNotNull);
     expect(mapTileHttpHeaders!['User-Agent'], contains('NoriMobility/'));
 
     final store = DriverStore();
-    // Sign in as a driver with no assigned bookings today (D04: 0915678901)
+    // 1. Standby driver with NO assigned bookings today (D04: 0915678901)
     await store.signInWithCredentials(
       identifier: '0915678901',
       password: 'Nori2026',
@@ -233,6 +233,32 @@ void main() {
     await tester.pumpWidget(NoriDriverApp(store: store));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    expect(store.hasTodayAssignedTrip, isFalse);
+    expect(find.byKey(const ValueKey('crd_drv_no_trip_today')), findsOneWidget);
+    expect(find.byKey(const ValueKey('crd_active_customer')), findsNothing);
+    expect(find.byKey(const ValueKey('lnk_drv_map')), findsNothing);
+
+    // 3-party chat is locked & blocked when driver has 0 trip groups
+    expect(store.hasDriverTripGroupChat, isFalse);
+    store.navigateTo('SCR_DRV_006');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bnr_drv_no_trip_group')), findsOneWidget);
+    expect(store.isDriverAdminRoomId(store.activeChatRoomId), isTrue);
+    await tester.tap(find.byKey(const ValueKey('tab_drv_chat_trip_group')));
+    await tester.pumpAndSettle();
+    expect(store.isDriverAdminRoomId(store.activeChatRoomId), isTrue);
+    expect(store.latestToast?.message, contains('Chưa có nhóm chat 3 bên'));
+
+    // 2. Assigned driver (D06: 0917890123) renders Today hero card + Route Map cleanly
+    store.signOut();
+    await store.signInWithCredentials(
+      identifier: '0917890123',
+      password: 'Nori2026',
+    );
+    store.dismissPostLoginBiometricPrompt();
+    await tester.pumpAndSettle();
+
+    expect(store.hasTodayAssignedTrip, isTrue);
     expect(find.byKey(const ValueKey('lnk_drv_map')), findsOneWidget);
 
     // Verify 2 route options render on Driver Map and switching Option 2 works cleanly

@@ -1,11 +1,10 @@
 use axum::{
     extract::{Path, Query, State},
-    routing::{get, patch, put},
+    routing::{get, patch},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use uuid::Uuid;
 
 use crate::{
     auth_guard::AuthUser,
@@ -16,7 +15,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/branches", get(list_branches).post(create_branch))
-        .route("/branches/{id}", put(update_branch))
+        .route("/branches/{id}", get(get_branch).put(update_branch))
         .route("/branches/{id}/status", patch(toggle_branch_status))
 }
 
@@ -117,7 +116,7 @@ async fn list_branches(
                 OR LOWER(b.manager_name) LIKE ?
                 OR LOWER(b.address) LIKE ?
                 OR LOWER(b.phone) LIKE ?)
-         ORDER BY b.id ASC
+         ORDER BY REPLACE(b.created_at, 'T', ' ') DESC, LENGTH(b.id) DESC, b.id DESC
          LIMIT ? OFFSET ?",
     )
     .bind(&status_filter)
@@ -170,6 +169,47 @@ async fn list_branches(
     })))
 }
 
+async fn get_branch(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(id_or_code): Path<String>,
+) -> Result<Json<SuccessEnvelope<BranchDto>>, ApiError> {
+    let key = id_or_code.trim();
+    let r = crate::db::query(
+        "SELECT b.*,
+                (SELECT COUNT(*) FROM vehicles v WHERE v.branch_id = b.id) AS vehicle_count,
+                (SELECT COUNT(*) FROM driver_profiles d WHERE d.branch_id = b.id) AS driver_count
+         FROM branches b
+         WHERE b.id = ? OR UPPER(b.code) = UPPER(?)
+         LIMIT 1",
+    )
+    .bind(key)
+    .bind(key)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Branch not found"))?;
+
+    let mgr: String = r.get("manager_name");
+    let st: String = r.get("status");
+    Ok(api_ok(BranchDto {
+        id: r.get("id"),
+        code: r.get("code"),
+        name_vi: r.get("name_vi"),
+        name_ja: r.get("name_ja"),
+        name_en: r.get("name_en"),
+        region_vi: r.get("region_vi"),
+        region_ja: r.get("region_ja"),
+        region_en: r.get("region_en"),
+        address: r.get("address"),
+        manager: mgr.clone(),
+        manager_name: mgr,
+        phone: r.get("phone"),
+        status: st.to_lowercase(),
+        vehicle_count: r.get("vehicle_count"),
+        driver_count: r.get("driver_count"),
+    }))
+}
+
 #[derive(Deserialize)]
 pub struct UpsertBranchReq {
     pub code: String,
@@ -203,7 +243,8 @@ async fn create_branch(
         return Err(ApiError::conflict("MSG-WEB-E08", "Duplicate branch code"));
     }
 
-    let id = format!("BR-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let id =
+        crate::domain::compact_ids::next_compact_entity_id(&state.db, "branches", "BR-", 2).await?;
     let name_vi = req.name_vi.trim();
     let name_ja = req.name_ja.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(name_vi);
     let name_en = req.name_en.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(name_vi);

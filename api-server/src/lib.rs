@@ -167,6 +167,7 @@ pub async fn init_state_with_schema(
     domain::email_templates::ensure_default_smtp_settings(&pool, isolated_schema.is_none()).await?;
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
     seed_extended::ensure_extended_test_dataset(&pool).await?;
+    domain::compact_ids::heal_oversized_entity_ids(&pool).await?;
 
     let is_live_mode = demo_today.trim().is_empty() || demo_today.trim().eq_ignore_ascii_case("LIVE");
     let initial_seeded_date = if is_live_mode && isolated_schema.is_none() {

@@ -45,14 +45,18 @@
 
     <div class="card">
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div class="field w-[195px]">
+        <div class="field w-[240px]">
           <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-          <select v-model="filterBranch" class="input" data-testid="sel_veh_branch" @change="onFilterChange">
-            <option value="">{{ bi('Tất cả chi nhánh', '全拠点', 'All Branches') }}</option>
-            <option v-for="b in branchList" :key="b.id" :value="b.code">
-              {{ tri(b, 'name') }}
-            </option>
-          </select>
+          <NoriMasterSelect
+            ref="vehBranchFilterRef"
+            v-model="filterBranch"
+            :fetch-page="branchFilterLoader.fetchPage"
+            :resolve-selected="branchFilterLoader.resolveSelected"
+            :placeholder="bi('Tất cả chi nhánh', '全拠点', 'All Branches')"
+            :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称・地域で検索...', 'Search branch code, name, region...')"
+            test-id="sel_veh_branch"
+            @change="onFilterChange"
+          />
         </div>
         <div class="field w-[230px]">
           <label>{{ bi('Trạng thái', '車両状態', 'Status') }}</label>
@@ -230,11 +234,16 @@
               </div>
               <div class="field">
                 <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-                <select v-model="form.branch" class="input" data-testid="sel_veh_form_branch" :disabled="savingVeh">
-                  <option v-for="b in activeBranches" :key="b.id" :value="b.code">
-                    {{ tri(b, 'name') }}
-                  </option>
-                </select>
+                <NoriMasterSelect
+                  v-model="form.branch"
+                  :fetch-page="activeBranchLoader.fetchPage"
+                  :resolve-selected="activeBranchLoader.resolveSelected"
+                  :disabled="savingVeh"
+                  :clearable="false"
+                  :placeholder="bi('-- Chọn chi nhánh --', '-- 拠点を選択 --', '-- Select branch --')"
+                  :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称で検索...', 'Search branch code, name...')"
+                  test-id="sel_veh_form_branch"
+                />
               </div>
               <div class="field">
                 <label>{{ bi('Màu xe', '車体色', 'Color') }}</label>
@@ -342,8 +351,10 @@ import { Car, Loader2, Plus, Save, X } from 'lucide-vue-next'
 import type { LicenseClass, MaintType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRow {
@@ -412,6 +423,10 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
+const vehBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
+const activeBranchLoader = createBranchMasterLoader({ activeOnly: true, valueField: 'code' })
+
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 const activeBranches = computed(() => branchList.value.filter(b => b.status !== 'inactive'))
@@ -474,7 +489,9 @@ onMounted(() => {
 })
 
 onNoriRealtime(['vehicles', 'drivers', 'branches'], () => {
+  void loadBranches()
   void loadVehicles()
+  void vehBranchFilterRef.value?.reload()
 })
 
 async function toggleMaint(v: VehicleRowDto): Promise<void> {

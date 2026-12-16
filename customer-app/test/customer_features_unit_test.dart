@@ -556,4 +556,43 @@ void main() {
       store.dispose();
     },
   );
+
+  testWidgets(
+    'SCR_CUS_005 shows empty Today state when no trip exists today and SCR_CUS_009 blocks 3-party group chat when user has no trip group',
+    (tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // Sign in as Takahashi Mio (IND-01 / 0988123456), who has 0 trips today & 0 trip_group rooms
+      final res = store.loginWithCredentials('0988123456', 'Nori2026');
+      expect(res.ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+
+      expect(store.hasTodayTrip, isFalse);
+      expect(find.byKey(const Key('crd_cus_no_trip_today')), findsOneWidget);
+      expect(find.byKey(const Key('sel_demo_cus_case')), findsNothing);
+      expect(find.byKey(const Key('btn_open_chat_cus')), findsNothing);
+
+      // Navigate to SCR_CUS_009 Chat: 3-party tab is locked & blocked, defaults to 1-1 Support
+      expect(store.hasTripGroupChat, isFalse);
+      expect(store.activeTripChatRoomId, isEmpty);
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+
+      expect(store.chatSupportTabSelected, isTrue);
+      expect(find.byKey(const Key('bnr_cus_no_trip_group')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('tab_cus_chat_trip_group')));
+      await tester.pumpAndSettle();
+      expect(store.chatSupportTabSelected, isTrue);
+      expect(
+        store.latestToast?.message,
+        contains('Chưa có nhóm chat 3 bên'),
+      );
+    },
+  );
 }

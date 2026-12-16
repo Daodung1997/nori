@@ -95,7 +95,9 @@ async fn hydrate_vehicle_item(
 
     let maints: Vec<MaintPeriodItem> = crate::db::query(
         "SELECT id, maint_type, from_date, to_date, note
-         FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
+         FROM vehicle_maintenance_periods
+         WHERE vehicle_id = ?
+         ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
     )
     .bind(&vid)
     .fetch_all(&state.db)
@@ -251,10 +253,13 @@ async fn list_vehicles(
     let offset = (page - 1) * per_page;
 
     let rows = crate::db::query(&format!(
-        "SELECT DISTINCT ON (v.id) v.*, b.code AS branch_code,
-                d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
-         {}
-         ORDER BY v.id ASC
+        "SELECT sub.* FROM (
+            SELECT DISTINCT ON (v.id) v.*, b.code AS branch_code,
+                   d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
+            {}
+            ORDER BY v.id ASC
+         ) sub
+         ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -406,7 +411,7 @@ async fn create_vehicle(
         .map(|s| s.trim().to_uppercase())
         .unwrap_or_else(|| suggested_min_license(req.seats).to_string());
     let color = req.color_vi.as_deref().unwrap_or("");
-    let id = format!("V-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let id = crate::domain::compact_ids::next_compact_entity_id(&state.db, "vehicles", "V", 2).await?;
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
     crate::db::query(

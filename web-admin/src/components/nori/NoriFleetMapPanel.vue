@@ -179,7 +179,7 @@
           </div>
           <select
             v-model.number="fleetPageSize"
-            class="bg-slate-800 text-white border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold cursor-pointer focus:outline-none shrink-0"
+            class="nr-dark-select bg-slate-800 text-white border border-slate-700 hover:border-slate-500 rounded-lg pl-2.5 py-1 text-[11px] font-bold cursor-pointer focus:outline-none shrink-0 transition-colors"
             data-testid="sel_fleet_page_size"
             @change="fleetPage = 1"
           >

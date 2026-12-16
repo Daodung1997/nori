@@ -364,7 +364,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import {
   initNoriAlertSound,
   playChatChime,
@@ -538,7 +538,7 @@ function notifBadgeLabel(type: string): string {
 let lastRealtimeChimeAt = 0
 let headerPollTimer: ReturnType<typeof setInterval> | null = null
 
-async function loadNotifications(): Promise<void> {
+async function loadNotifications(silent = false): Promise<void> {
   try {
     const qs = buildQuery({
       filter: notifTab.value,
@@ -550,7 +550,7 @@ async function loadNotifications(): Promise<void> {
       total_all: number
       read_count: number
       items: WebNotifDto[]
-    }>(`/notifications${qs}`)
+    }>(`/notifications${qs}`, { silent })
     if (status === 200 && envelope.ok && envelope.data) {
       const prevUnread = unreadCount.value
       unreadCount.value = envelope.data.unread_count
@@ -646,16 +646,14 @@ function handleEsc(e: KeyboardEvent): void {
   if (e.key === 'Escape') closeAll()
 }
 
-async function loadChatUnreadCount(): Promise<void> {
+async function loadChatUnreadCount(silent = true): Promise<void> {
   try {
     const { status, envelope } = await apiRequest<{
-      items: Array<{ unread_count?: number }>
-    }>('/chat/rooms?page=1&per_page=100')
-    if (status === 200 && envelope.ok && envelope.data?.items) {
-      chatUnreadCount.value = envelope.data.items.reduce(
-        (sum, r) => sum + (Number(r.unread_count) || 0),
-        0
-      )
+      unread_count: number
+      unread_rooms?: number
+    }>('/chat/unread-count', { silent })
+    if (status === 200 && envelope.ok && envelope.data) {
+      chatUnreadCount.value = Number(envelope.data.unread_count) || 0
     }
   } catch {
     // ignore
@@ -665,7 +663,7 @@ async function loadChatUnreadCount(): Promise<void> {
 watch(
   () => route.path,
   () => {
-    void loadChatUnreadCount()
+    void loadChatUnreadCount(true)
   }
 )
 
@@ -673,14 +671,19 @@ onMounted(() => {
   initNoriAlertSound()
   document.addEventListener('click', handleDocClick)
   document.addEventListener('keydown', handleEsc)
-  void loadNotifications()
-  void loadChatUnreadCount()
+  void loadNotifications(true)
+  void loadChatUnreadCount(true)
+  // Fallback polling runs ONLY when WebSocket is temporarily disconnected
   headerPollTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      void loadNotifications()
-      void loadChatUnreadCount()
+    if (
+      !wsConnectedRef.value
+      && typeof document !== 'undefined'
+      && document.visibilityState === 'visible'
+    ) {
+      void loadNotifications(true)
+      void loadChatUnreadCount(true)
     }
-  }, 10000)
+  }, 45000)
 })
 
 onBeforeUnmount(() => {
@@ -705,12 +708,12 @@ onNoriRealtime(
         toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info')
       }
     }
-    void loadNotifications()
+    void loadNotifications(true)
   }
 )
 
 onNoriRealtime(['chat'], (evt) => {
-  void loadChatUnreadCount()
+  void loadChatUnreadCount(true)
   if (
     evt.event === 'ChatMessage'
     && evt.sender_role

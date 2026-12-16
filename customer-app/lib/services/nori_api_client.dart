@@ -103,6 +103,8 @@ class NoriCustomerApiClient {
       (authToken != null && authToken!.isNotEmpty) ||
       (refreshToken != null && refreshToken!.isNotEmpty);
 
+  bool get isWsConnected => _ws != null;
+
   /// Decodes JWT `exp` claim locally without external dependencies.
   /// Returns `true` if `exp` is present and within [skewSeconds] of expiring.
   static bool isJwtExpired(
@@ -879,6 +881,7 @@ class NoriCustomerApiClient {
             final parsed = jsonDecode(raw);
             if (parsed is Map && parsed['event'] != null) {
               final evtName = parsed['event'].toString();
+              if (evtName == 'Pong') return;
               if (evtName == 'GpsUpdated' &&
                   parsed['payload'] is Map &&
                   onGpsUpdated != null) {

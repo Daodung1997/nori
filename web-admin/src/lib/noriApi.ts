@@ -61,6 +61,7 @@ const LANG_KEY = 'nori_v02_ui_lang'
 const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 
 export const apiOnlineRef = ref<boolean>(true)
+export const wsConnectedRef = ref<boolean>(false)
 export const authAccountRef = ref<ApiAuthAccount | null>(null)
 export const pendingApiCountRef = ref<number>(0)
 export const pendingMutationCountRef = ref<number>(0)
@@ -143,6 +144,11 @@ export function setAuthSession(
   if (!token && wsInstance) {
     const active = wsInstance
     wsInstance = null
+    wsConnectedRef.value = false
+    if (wsHeartbeatTimer) {
+      clearInterval(wsHeartbeatTimer)
+      wsHeartbeatTimer = null
+    }
     try {
       active.close()
     } catch {
@@ -359,18 +365,24 @@ export async function apiRequest<T>(
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
     body?: unknown
     timeoutMs?: number
+    silent?: boolean
   } = {}
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const isMutation = Boolean(options.method && options.method !== 'GET')
-  pendingApiCountRef.value += 1
-  if (isMutation) {
+  const trackProgress = !options.silent
+  if (trackProgress) {
+    pendingApiCountRef.value += 1
+  }
+  if (isMutation && trackProgress) {
     pendingMutationCountRef.value += 1
   }
   try {
     return await executeApiRequest<T>(path, options, true)
   } finally {
-    pendingApiCountRef.value = Math.max(0, pendingApiCountRef.value - 1)
-    if (isMutation) {
+    if (trackProgress) {
+      pendingApiCountRef.value = Math.max(0, pendingApiCountRef.value - 1)
+    }
+    if (isMutation && trackProgress) {
       pendingMutationCountRef.value = Math.max(0, pendingMutationCountRef.value - 1)
     }
   }
@@ -455,14 +467,33 @@ export async function validateUniqueRemote(
 
 let wsInstance: WebSocket | null = null
 let wsSuppressUntil = 0
+let wsEverConnected = false
+let wsVisibilityBound = false
+let wsHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null
 const wsListeners = new Set<(evt: NoriWsEvent) => void>()
 
 export function markLocalSyncActivity(): void {
   wsSuppressUntil = Date.now() + 500
 }
 
+function ensureWsVisibilityHooks(): void {
+  if (!import.meta.client || wsVisibilityBound || typeof document === 'undefined') return
+  wsVisibilityBound = true
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && wsListeners.size > 0 && getAuthToken()) {
+      if (!wsInstance || wsInstance.readyState === WebSocket.CLOSED || wsInstance.readyState === WebSocket.CLOSING) {
+        wsInstance = null
+        wsConnectedRef.value = false
+        connectNoriRealtimeWs()
+      }
+    }
+  })
+}
+
 export function subscribeNoriWs(listener: (evt: NoriWsEvent) => void): () => void {
   wsListeners.add(listener)
+  ensureWsVisibilityHooks()
   connectNoriRealtimeWs()
   return () => {
     wsListeners.delete(listener)
@@ -473,6 +504,10 @@ export function connectNoriRealtimeWs(): void {
   if (!import.meta.client || wsInstance) return
   const tok = getAuthToken()
   if (!tok) return
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer)
+    wsReconnectTimer = null
+  }
   if (isJwtExpired(tok) && getRefreshToken()) {
     void tryRefreshAccessToken().then((ok) => {
       if (ok && !wsInstance && wsListeners.size > 0) {
@@ -489,11 +524,31 @@ export function connectNoriRealtimeWs(): void {
 
     ws.onopen = () => {
       apiOnlineRef.value = true
+      const isReconnect = wsEverConnected
+      wsEverConnected = true
+      wsConnectedRef.value = true
+      if (wsHeartbeatTimer) clearInterval(wsHeartbeatTimer)
+      wsHeartbeatTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send('ping')
+          } catch {
+            // handled by onclose
+          }
+        }
+      }, 25000)
+      if (isReconnect) {
+        const reEvt: NoriWsEvent = { event: 'WsReconnected' }
+        for (const fn of wsListeners) {
+          fn(reEvt)
+        }
+      }
     }
 
     ws.onmessage = (evt) => {
       try {
         const raw = JSON.parse(String(evt.data || '{}')) as NoriWsEvent
+        if (raw.event === 'Pong') return
         const inner = (raw.payload && typeof raw.payload === 'object') ? raw.payload : {}
         const parsed: NoriWsEvent = {
           ...inner,
@@ -517,9 +572,18 @@ export function connectNoriRealtimeWs(): void {
     }
 
     ws.onclose = () => {
+      if (wsHeartbeatTimer) {
+        clearInterval(wsHeartbeatTimer)
+        wsHeartbeatTimer = null
+      }
       wsInstance = null
+      wsConnectedRef.value = false
       if (wsListeners.size > 0 && getAuthToken()) {
-        setTimeout(() => connectNoriRealtimeWs(), 5000)
+        if (wsReconnectTimer) clearTimeout(wsReconnectTimer)
+        wsReconnectTimer = setTimeout(() => {
+          wsReconnectTimer = null
+          connectNoriRealtimeWs()
+        }, 3500)
       }
     }
 
@@ -528,5 +592,6 @@ export function connectNoriRealtimeWs(): void {
     }
   } catch {
     wsInstance = null
+    wsConnectedRef.value = false
   }
 }

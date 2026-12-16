@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../models/models.dart';
+import '../services/nori_api_client.dart';
 import '../state/customer_store.dart';
 import '../widgets/live_gps_map_widget.dart';
 import '../widgets/monthly_off_dialog.dart';
@@ -59,11 +60,259 @@ class ScrCus005Home extends StatelessWidget {
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
+    final hasTripToday = store.hasTodayTrip;
     final booking = store.activeHomeBooking;
     final scenarioBookings = store.homeScenarioBookings;
     final contract = store.contractById(booking.cusId);
     final driver = store.driverById(booking.driverId);
     final vehicle = store.vehicleById(booking.vehicleId);
+    final companyBadge = contract?.code ??
+        (store.currentUser.companyCode.isNotEmpty
+            ? store.currentUser.companyCode
+            : 'NORI');
+    final headerTitle = hasTripToday
+        ? '${booking.passenger} ($companyBadge)'
+        : '${store.currentUser.name} ($companyBadge)';
+
+    if (!hasTripToday) {
+      final pendingToday = store.pendingTodayRequestCount;
+      final upcomingCount = store.upcomingAssignedCount;
+      return Column(
+        children: [
+          NoriAppHeader(
+            subtitle: bi(
+              lang,
+              'NORI · App Khách hàng',
+              'NORI · 顧客アプリ',
+              'NORI · Customer App',
+            ),
+            title: headerTitle,
+            trailing: NoriHeaderActionBtn(
+              label: '⚙️',
+              onTap: () => store.navigate(CustomerScreenId.scrCus010),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 18, 14, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  NoriCard(
+                    key: const Key('crd_cus_no_trip_today'),
+                    padding: const EdgeInsets.fromLTRB(18, 26, 18, 22),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 64,
+                          height: 64,
+                          decoration: BoxDecoration(
+                            color: NoriTheme.primaryLight,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: NoriTheme.primaryBorder),
+                          ),
+                          child: const Icon(
+                            Icons.directions_car_filled_outlined,
+                            size: 30,
+                            color: NoriTheme.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          bi(
+                            lang,
+                            'Hôm nay bạn chưa có chuyến xe nào',
+                            '本日は配車予定の便がありません',
+                            'You have no trips scheduled for today',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            color: NoriTheme.text,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          bi(
+                            lang,
+                            'Ngày hôm nay (${store.today}) tài khoản của bạn chưa có chuyến điều phối nào. Khi Bộ phận Điều phối phân xe hoặc bạn đặt chuyến mới cho hôm nay, thông tin tài xế và bản đồ GPS sẽ hiển thị ngay tại đây.',
+                            '本日（${store.today}）の配車割当はありません。配車が確定すると、担当運転手とリアルタイムGPSマップがここに表示されます。',
+                            'There are no dispatched trips for your account today (${store.today}). Once a trip is assigned, your driver info and live GPS route will appear here automatically.',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            height: 1.48,
+                            color: NoriTheme.textSub,
+                          ),
+                        ),
+                        if (pendingToday > 0 || upcomingCount > 0) ...[
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              if (pendingToday > 0)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFFBEB),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: const Color(0xFFFDE68A),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '⏳ $pendingToday yêu cầu hôm nay đang chờ xếp xe',
+                                      '⏳ 本日 $pendingToday 件の予約リクエスト手配待ち',
+                                      '⏳ $pendingToday request(s) today awaiting dispatch',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFB45309),
+                                    ),
+                                  ),
+                                ),
+                              if (upcomingCount > 0)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriTheme.primaryLight,
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: NoriTheme.primaryBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '📅 $upcomingCount chuyến sắp tới đã lên lịch',
+                                      '📅 今後の予定便 $upcomingCount 件',
+                                      '📅 $upcomingCount upcoming trip(s) scheduled',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: NoriTheme.primary,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 18),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 44,
+                          child: ElevatedButton.icon(
+                            key: const Key('btn_goto_book'),
+                            onPressed: () =>
+                                store.navigate(CustomerScreenId.scrCus006),
+                            icon: const Icon(
+                              Icons.calendar_month_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              bi(
+                                lang,
+                                'Tự đặt lịch xe mới',
+                                '新規配車を予約する',
+                                'Book a New Trip',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: NoriTheme.accent,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 42,
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_empty_contact_support'),
+                            onPressed: () {
+                              store.setChatSupportTab(true);
+                              store.navigate(CustomerScreenId.scrCus009);
+                            },
+                            icon: const Icon(
+                              Icons.support_agent_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              bi(
+                                lang,
+                                'Liên hệ Hỗ trợ Điều phối',
+                                '配車サポート窓口へ連絡',
+                                'Contact Dispatch Support',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: NoriTheme.primary,
+                              side: const BorderSide(
+                                color: NoriTheme.primaryBorder,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Center(
+                    child: TextButton(
+                      onPressed: () =>
+                          store.navigate(CustomerScreenId.scrCus007),
+                      child: Text(
+                        bi(
+                          lang,
+                          '📋 Xem lịch sử chuyến & các lịch đặt ➔',
+                          '📋 乗車履歴・予約一覧を確認 ➔',
+                          '📋 View Trip History & Bookings ➔',
+                        ),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: NoriTheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     final activeLeave = driver?.leaveOn(store.today);
     final activeMaint = vehicle?.maintOn(store.today, today: store.today);
@@ -110,8 +359,7 @@ class ScrCus005Home extends StatelessWidget {
             'NORI · 顧客アプリ',
             'NORI · Customer App',
           ),
-          title:
-              '${booking.passenger} (${contract?.code ?? store.currentUser.companyCode})',
+          title: headerTitle,
           trailing: NoriHeaderActionBtn(
             label: '⚙️',
             onTap: () => store.navigate(CustomerScreenId.scrCus010),
@@ -123,63 +371,68 @@ class ScrCus005Home extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Active Trip Scenario Switcher
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: NoriTheme.primaryLight,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: NoriTheme.primaryBorder),
-                  ),
-                  child: Row(
-                    children: [
-                      Text(
-                        bi(
-                          lang,
-                          'Chuyến đi:',
-                          '運行表示:',
-                          'Active Trip:',
-                        ),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF1E40AF),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            key: const Key('sel_demo_cus_case'),
-                            value: booking.id,
-                            isDense: true,
-                            isExpanded: true,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: NoriTheme.text,
-                            ),
-                            items: scenarioBookings
-                                .map(
-                                  (item) => DropdownMenuItem<String>(
-                                    value: item.id,
-                                    child: Text(
-                                      _scenarioBookingLabel(lang, item),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (val) {
-                              if (val != null) store.setHomeScenario(val);
-                            },
+                // Active Trip Scenario Switcher (shown when >= 2 trips today or in test mode)
+                if (scenarioBookings.length >= 2 ||
+                    NoriCustomerApiClient.isTestEnv)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: NoriTheme.primaryLight,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: NoriTheme.primaryBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          bi(
+                            lang,
+                            'Chuyến đi:',
+                            '運行表示:',
+                            'Active Trip:',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1E40AF),
                           ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              key: const Key('sel_demo_cus_case'),
+                              value: scenarioBookings
+                                      .any((b) => b.id == booking.id)
+                                  ? booking.id
+                                  : scenarioBookings.first.id,
+                              isDense: true,
+                              isExpanded: true,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: NoriTheme.text,
+                              ),
+                              items: scenarioBookings
+                                  .map(
+                                    (item) => DropdownMenuItem<String>(
+                                      value: item.id,
+                                      child: Text(
+                                        _scenarioBookingLabel(lang, item),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) store.setHomeScenario(val);
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
 
                 // Replacement Car Warning / Info Banner
                 if (needSub || isSubAssigned) ...[
@@ -395,8 +648,14 @@ class ScrCus005Home extends StatelessWidget {
                         height: 44,
                         child: ElevatedButton(
                           key: const Key('btn_open_chat_cus'),
-                          onPressed: () =>
-                              store.navigate(CustomerScreenId.scrCus009),
+                          onPressed: () {
+                            if (store.hasTripGroupChat) {
+                              store.setChatSupportTab(false);
+                            } else {
+                              store.setChatSupportTab(true);
+                            }
+                            store.navigate(CustomerScreenId.scrCus009);
+                          },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: NoriTheme.primary,
                             foregroundColor: Colors.white,

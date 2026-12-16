@@ -94,7 +94,7 @@ export function onNoriRealtime(
   let unsub: (() => void) | null = null
   onMounted(() => {
     unsub = subscribeNoriWs((evt) => {
-      if (evt.event === 'DatabaseReset') {
+      if (evt.event === 'DatabaseReset' || evt.event === 'WsReconnected') {
         onRefresh(evt)
         return
       }
@@ -106,7 +106,11 @@ export function onNoriRealtime(
         onRefresh(evt)
         return
       }
-      if (evt.event === 'StateSynced' && evt.collection && collections.includes(evt.collection)) {
+      if (
+        evt.event === 'StateSynced'
+        && evt.collection
+        && (evt.collection === 'all' || collections.includes(evt.collection))
+      ) {
         onRefresh(evt)
       }
     })
@@ -422,6 +426,48 @@ export function useNori() {
   const isValidPassword = (pw: string): boolean =>
     pw.length >= 8 && pw.length <= 64 && !/\s/.test(pw) && /[A-Za-z]/.test(pw) && /\d/.test(pw)
 
+  const generateInitialPassword = (): string => {
+    const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz'
+    const digits = '23456789'
+    let suffix = ''
+    for (let i = 0; i < 6; i++) {
+      const pool = i % 2 === 0 ? digits : letters
+      suffix += pool[Math.floor(Math.random() * pool.length)] || '8'
+    }
+    return `Nori${suffix}`
+  }
+
+  const toastAccountEmailNotice = (recipientEmail: string, deliveryStatus?: string | null): void => {
+    if (deliveryStatus === 'FAILED_SMTP') {
+      toast(
+        bi(
+          `Đã tạo tài khoản, tuy nhiên gửi Email mật khẩu lần đầu tới ${recipientEmail} gặp lỗi SMTP (có thể gửi lại tại Cấu hình Email).`,
+          `アカウントを作成しましたが、初回パスワード通知メール（${recipientEmail}）のSMTP送信に失敗しました。`,
+          `Account created, but sending initial password email to ${recipientEmail} encountered an SMTP error.`
+        ),
+        'Warning'
+      )
+    } else if (deliveryStatus === 'LOGGED_ONLY') {
+      toast(
+        bi(
+          `Đã tạo tài khoản & lưu Email mật khẩu lần đầu cho ${recipientEmail} (xem nội dung tại Cấu hình Email & SMTP).`,
+          `アカウントを作成し、初回パスワード通知メール（${recipientEmail}）を送信ログに記録しました。`,
+          `Account created & initial password email logged for ${recipientEmail} (view in Email & SMTP Settings).`
+        ),
+        'Success'
+      )
+    } else {
+      toast(
+        bi(
+          `Đã tạo tài khoản và gửi thông tin đăng nhập kèm mật khẩu lần đầu tới Email: ${recipientEmail}`,
+          `アカウントを作成し、初回ログイン情報・初期パスワードをメール送信しました：${recipientEmail}`,
+          `Account created and initial sign-in password emailed to: ${recipientEmail}`
+        ),
+        'Success'
+      )
+    }
+  }
+
   return {
     TODAY: getRealTodayIso(),
     addDaysIso,
@@ -455,6 +501,8 @@ export function useNori() {
     roleLabel,
     normPhone,
     normEmail,
-    isValidPassword
+    isValidPassword,
+    generateInitialPassword,
+    toastAccountEmailNotice
   }
 }

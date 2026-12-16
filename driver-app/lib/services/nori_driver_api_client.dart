@@ -88,6 +88,8 @@ class NoriDriverApiClient {
 
   NoriWsSubscription? _ws;
   Timer? _reconnectTimer;
+
+  bool get isWsConnected => _ws != null;
   void Function()? _rebindWsWithFreshToken;
   bool _wsConnecting = false;
   bool _disposed = false;
@@ -820,6 +822,7 @@ class NoriDriverApiClient {
             final parsed = jsonDecode(raw);
             if (parsed is Map && parsed['event'] != null) {
               final evtName = parsed['event'].toString();
+              if (evtName == 'Pong') return;
               if (evtName == 'GpsUpdated' &&
                   parsed['payload'] is Map &&
                   onGpsUpdated != null) {

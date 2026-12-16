@@ -188,7 +188,7 @@ async fn list_settlements(
         "SELECT m.*, v.plate_no, da.full_name AS driver_name,
                 COALESCE(ct.name, c.name, 'Spot / Walk-in') AS display_customer_name
          {}
-         ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC, v.plate_no ASC
+         ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC, REPLACE(m.created_at, 'T', ' ') DESC, LENGTH(m.id) DESC, m.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))

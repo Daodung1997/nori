@@ -289,7 +289,7 @@ import { useRoute } from 'vue-router'
 import { Check, CheckCheck, ChevronDown, Loader2, MapPin, MessageSquarePlus, SendHorizontal } from 'lucide-vue-next'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import { soundEnabledRef, toggleNoriAlertSound } from '~/lib/noriSound'
 
 interface ChatRoomDto {
@@ -647,7 +647,7 @@ async function scrollToBottom(): Promise<void> {
   }
 }
 
-async function loadRoomMessages(roomId: string, forceScroll = false): Promise<void> {
+async function loadRoomMessages(roomId: string, forceScroll = false, silent = false): Promise<void> {
   if (!roomId) {
     activeMessages.value = []
     return
@@ -657,7 +657,8 @@ async function loadRoomMessages(roomId: string, forceScroll = false): Promise<vo
   try {
     const qs = buildQuery({ lang: lang.value, limit: 80 })
     const { status, envelope } = await apiRequest<ChatMessageDto[]>(
-      `/chat/rooms/${encodeURIComponent(roomId)}/messages${qs}`
+      `/chat/rooms/${encodeURIComponent(roomId)}/messages${qs}`,
+      { silent }
     )
     if (status === 200 && envelope.ok && envelope.data) {
       if (activeRoom.value && activeRoom.value.id !== roomId) return
@@ -684,7 +685,39 @@ async function loadRoomMessages(roomId: string, forceScroll = false): Promise<vo
   }
 }
 
-async function loadRooms(reloadActiveMsgs = true): Promise<void> {
+function applyRoomLastMessageInMemory(
+  roomId: string,
+  payload: {
+    origText: string
+    translations?: Record<string, string>
+    timeLabel: string
+    senderRole: string
+    isActiveRoom: boolean
+  }
+): boolean {
+  const idx = rooms.value.findIndex(r => r.id === roomId)
+  if (idx < 0 || !rooms.value[idx]) return false
+  const existing = rooms.value[idx]
+  const tr = payload.translations || {}
+  const nextUnread = payload.isActiveRoom
+    ? 0
+    : payload.senderRole === 'ADMIN'
+      ? (existing.unread_count || 0)
+      : (existing.unread_count || 0) + 1
+  const updated: ChatRoomDto = {
+    ...existing,
+    last_message_vi: tr.vi || payload.origText || existing.last_message_vi,
+    last_message_ja: tr.ja || payload.origText || existing.last_message_ja,
+    last_message_en: tr.en || payload.origText || existing.last_message_en,
+    last_message_time: payload.timeLabel || existing.last_message_time,
+    unread_count: nextUnread
+  }
+  const rest = rooms.value.filter((_, i) => i !== idx)
+  rooms.value = [updated, ...rest]
+  return true
+}
+
+async function loadRooms(reloadActiveMsgs = true, silent = false): Promise<void> {
   try {
     const qs = buildQuery({
       room_type: curFilter.value,
@@ -695,7 +728,7 @@ async function loadRooms(reloadActiveMsgs = true): Promise<void> {
     const { status, envelope } = await apiRequest<{
       items: ChatRoomDto[]
       total: number
-    }>(`/chat/rooms${qs}`)
+    }>(`/chat/rooms${qs}`, { silent })
     if (status === 200 && envelope.ok && envelope.data) {
       rooms.value = envelope.data.items
       roomsTotal.value = envelope.data.total
@@ -717,7 +750,7 @@ async function loadRooms(reloadActiveMsgs = true): Promise<void> {
         }
       }
       if (reloadActiveMsgs && curRoomId.value) {
-        await loadRoomMessages(curRoomId.value, true)
+        await loadRoomMessages(curRoomId.value, true, silent)
       }
     }
   } catch {
@@ -757,12 +790,19 @@ onMounted(() => {
   document.addEventListener('click', handleOutsidePromptClick)
   document.addEventListener('keydown', handlePromptEsc)
   void loadRooms(true)
+  // Fallback polling runs ONLY when WebSocket is temporarily disconnected
   chatPollTimer = setInterval(() => {
-    void loadRooms(false)
-    if (activeRoom.value) {
-      void loadRoomMessages(activeRoom.value.id)
+    if (
+      !wsConnectedRef.value
+      && typeof document !== 'undefined'
+      && document.visibilityState === 'visible'
+    ) {
+      void loadRooms(false, true)
+      if (activeRoom.value) {
+        void loadRoomMessages(activeRoom.value.id, false, true)
+      }
     }
-  }, 5000)
+  }, 30000)
 })
 
 onBeforeUnmount(() => {
@@ -774,9 +814,15 @@ onBeforeUnmount(() => {
 
 onNoriRealtime(['chat', 'bookings'], (evt) => {
   if (evt.event === 'ChatRoomRead' && evt.room_id) {
+    const rRole = (evt.reader_role || '').toUpperCase()
+    if (rRole === 'ADMIN') {
+      const idx = rooms.value.findIndex(r => r.id === evt.room_id)
+      if (idx >= 0 && rooms.value[idx] && (rooms.value[idx].unread_count || 0) > 0) {
+        rooms.value[idx] = { ...rooms.value[idx], unread_count: 0 }
+      }
+    }
     if (activeRoom.value && evt.room_id === activeRoom.value.id) {
       const rTime = evt.read_time_vn || formatNowVnHhMm(evt.read_at)
-      const rRole = (evt.reader_role || '').toUpperCase()
       activeMessages.value = activeMessages.value.map((m) => {
         if (rRole === 'CUS' && m.sender_role !== 'CUS' && !m.read_by_cus_time) {
           return { ...m, read_by_cus_at: evt.read_at || null, read_by_cus_time: rTime }
@@ -793,13 +839,15 @@ onNoriRealtime(['chat', 'bookings'], (evt) => {
     return
   }
   if (evt.event === 'ChatMessage' && evt.message_id && evt.room_id) {
-    if (activeRoom.value && evt.room_id === activeRoom.value.id) {
-      const nowTime = formatNowVnHhMm(evt.created_at)
+    const nowTime = formatNowVnHhMm(evt.created_at)
+    const trMap = evt.translations || {}
+    const origText = String(evt.orig_text || '')
+    const origLang = String(evt.orig_lang || 'vi')
+    const sRole = String(evt.sender_role || 'CUS')
+    const isForActive = Boolean(activeRoom.value && evt.room_id === activeRoom.value.id)
+
+    if (isForActive) {
       if (!activeMessages.value.some(m => m.id === evt.message_id)) {
-        const trMap = evt.translations || {}
-        const origText = String(evt.orig_text || '')
-        const origLang = String(evt.orig_lang || 'vi')
-        const sRole = String(evt.sender_role || 'CUS')
         const isOwn = sRole === 'ADMIN'
         const incoming: ChatMessageDto = {
           id: evt.message_id,
@@ -820,14 +868,29 @@ onNoriRealtime(['chat', 'bookings'], (evt) => {
         activeMessages.value = sortChatMessages([...activeMessages.value, incoming])
         void scrollToBottom()
       }
-      void apiRequest(`/chat/rooms/${encodeURIComponent(evt.room_id)}/read`, { method: 'POST' }).catch(() => {})
-      void loadRooms(false)
-      return
+      if (sRole !== 'ADMIN') {
+        void apiRequest(`/chat/rooms/${encodeURIComponent(evt.room_id)}/read`, {
+          method: 'POST',
+          silent: true
+        }).catch(() => {})
+      }
     }
+
+    const updatedInMem = applyRoomLastMessageInMemory(evt.room_id, {
+      origText,
+      translations: trMap,
+      timeLabel: nowTime,
+      senderRole: sRole,
+      isActiveRoom: isForActive
+    })
+    if (!updatedInMem) {
+      void loadRooms(false, true)
+    }
+    return
   }
-  void loadRooms(false)
-  if (activeRoom.value && (!evt.room_id || evt.room_id === activeRoom.value.id)) {
-    void loadRoomMessages(activeRoom.value.id)
+  void loadRooms(false, true)
+  if (activeRoom.value && (evt.event === 'WsReconnected' || !evt.room_id || evt.room_id === activeRoom.value.id)) {
+    void loadRoomMessages(activeRoom.value.id, false, true)
   }
 })
 
@@ -858,7 +921,13 @@ async function sendMsg(txt: string): Promise<void> {
         activeMessages.value = sortChatMessages([...activeMessages.value, envelope.data])
       }
       await scrollToBottom()
-      await loadRooms(false)
+      applyRoomLastMessageInMemory(room.id, {
+        origText: envelope.data.orig_text,
+        translations: envelope.data.translations,
+        timeLabel: envelope.data.time || formatNowVnHhMm(envelope.data.created_at),
+        senderRole: 'ADMIN',
+        isActiveRoom: true
+      })
     }
   } catch {
     toast('MSG-COM-E01', 'Error')

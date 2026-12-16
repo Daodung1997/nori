@@ -77,7 +77,7 @@
           >
           <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
         </div>
-        <div class="field full">
+        <div class="field">
           <label>{{ bi('Phòng ban / Chức vụ', '部署・役職', 'Department / Title') }}</label>
           <input
             v-model="form.dept"
@@ -86,6 +86,45 @@
             :placeholder="bi('VD: Phòng Điều phối / Kinh doanh', '例: 配車部・営業部', 'e.g. Dispatch / Sales Dept')"
             maxlength="100"
           >
+        </div>
+        <div class="field">
+          <div class="flex items-center justify-between gap-2">
+            <label>
+              {{ curUserId
+                ? bi('Đổi mật khẩu mới (Tùy chọn)', '新しいパスワード（任意）', 'Change Password (Optional)')
+                : bi('Mật khẩu khởi tạo lần đầu', '初期パスワード', 'Initial Password') }}
+            </label>
+            <button
+              type="button"
+              class="text-[11.5px] font-bold text-[#1D4ED8] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+              data-testid="btn_gen_admin_pw"
+              @click="fillRandomAdminPassword"
+            >
+              🎲 {{ bi('Tự sinh mật khẩu', '自動生成', 'Auto-generate') }}
+            </button>
+          </div>
+          <div class="nr-pw-wrap">
+            <input
+              v-model="form.password"
+              :type="showPw ? 'text' : 'password'"
+              class="input !pr-10"
+              :class="{ invalid: Boolean(err('password')) }"
+              data-testid="inp_admin_password"
+              :placeholder="curUserId
+                ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password')
+                : bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
+              maxlength="64"
+              @input="touch('password')"
+              @blur="touch('password')"
+            >
+            <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showPw = !showPw">
+              {{ showPw ? '🙈' : '👁' }}
+            </button>
+          </div>
+          <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
+          <div v-else-if="!curUserId" class="text-[11.5px] text-[#0F766E] font-medium">
+            📧 {{ bi('Hệ thống tự động gửi Mã đăng nhập ID kèm mật khẩu lần đầu về Email bảo mật.', '登録メールアドレス宛にログインIDと初期パスワードが自動送信されます。', 'Login ID and initial password will be emailed automatically.') }}
+          </div>
         </div>
       </div>
       </NoriFormLoading>
@@ -125,26 +164,37 @@ interface LoadedAdminDto {
 
 const route = useRoute()
 const router = useRouter()
-const { bi, msgText, toast } = useNori()
+const {
+  lang,
+  bi,
+  msgText,
+  toast,
+  isValidPassword,
+  generateInitialPassword,
+  toastAccountEmailNotice
+} = useNori()
 
 const curUserId = computed(() => String(route.query.id || '').trim() || null)
+const showPw = ref(false)
 
 const form = reactive({
   loginId: '',
   name: '',
   phone: '',
   email: '',
+  password: '',
   dept: ''
 })
 
-type AdminField = 'loginId' | 'name' | 'phone' | 'email'
+type AdminField = 'loginId' | 'name' | 'phone' | 'email' | 'password'
 
-const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<AdminField>(() => {
+const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<AdminField>(() => {
   const loginId = form.loginId.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
   const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
+  const pw = form.password
 
   return {
     loginId: !loginId
@@ -164,9 +214,18 @@ const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation
       ? msgText('MSG-COM-E02', ['Email bảo mật', '登録メールアドレス', 'Security Email'])
       : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
         ? msgText('MSG-COM-E03')
-        : ''
+        : '',
+    password: pw && !isValidPassword(pw)
+      ? msgText('MSG-AUTH-E05')
+      : ''
   }
 })
+
+function fillRandomAdminPassword(): void {
+  form.password = generateInitialPassword()
+  showPw.value = true
+  touch('password')
+}
 
 function onAdminUniqueInput(f: AdminField): void {
   touch(f)
@@ -236,30 +295,43 @@ async function saveAdminUser(): Promise<void> {
           full_name: name,
           phone,
           email,
+          password: form.password.trim() || undefined,
           dept_vi: dept
         }
       })
       if (status !== 200 || !envelope.ok) {
-        toast(envelope.code || 'MSG-WEB-E07', 'Error')
+        if (envelope.code === 'MSG-WEB-E07') setRemoteError('loginId', msgText('MSG-WEB-E07'))
+        if (envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+        if (envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
+        toast(envelope.message?.[lang.value] || envelope.code || 'MSG-WEB-E07', 'Error')
         return
       }
+      toast('MSG-COM-S01', 'Success')
     } else {
-      const { status, envelope } = await apiRequest('/accounts/admins', {
+      const { status, envelope } = await apiRequest<{
+        account_id: string
+        login_id: string
+        email_delivery_status?: string | null
+      }>('/accounts/admins', {
         method: 'POST',
         body: {
           login_id: loginId,
           full_name: name,
           phone,
           email,
-          password: 'Nori@2026',
+          password: form.password.trim() || undefined,
           branch_id: 'HN',
           dept_vi: dept
         }
       })
       if (status !== 200 || !envelope.ok) {
-        toast(envelope.code || 'MSG-WEB-E07', 'Error')
+        if (envelope.code === 'MSG-WEB-E07') setRemoteError('loginId', msgText('MSG-WEB-E07'))
+        if (envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+        if (envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
+        toast(envelope.message?.[lang.value] || envelope.code || 'MSG-WEB-E07', 'Error')
         return
       }
+      toastAccountEmailNotice(email, envelope.data?.email_delivery_status)
     }
     await router.push({ path: '/admin-accounts', query: { saved: '1' } })
   } catch {

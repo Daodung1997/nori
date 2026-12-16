@@ -333,8 +333,8 @@ class DriverStore extends ChangeNotifier {
       onChatRoomRead: _handleIncomingWsChatRoomRead,
     );
     _livePollTimer?.cancel();
-    _livePollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
-      if (_disposed || isAuthScreen) return;
+    _livePollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_disposed || isAuthScreen || _api.isWsConnected) return;
       if (_api.hasSessionCredentials) {
         unawaited(syncScreenFromRemote(screenId: _currentScreenId));
       }
@@ -1020,12 +1020,7 @@ class DriverStore extends ChangeNotifier {
     }
 
     if (!NoriDriverApiClient.isTestEnv) {
-      final trips = todayTripsForCurrentDriver;
-      if (trips.isNotEmpty &&
-          !trips.any((t) => t.id == _selectedBookingId)) {
-        _selectedBookingId = trips.first.id;
-        _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-      }
+      _syncDriverDefaultBookingAndChatRoom();
     }
   }
 
@@ -1242,49 +1237,13 @@ class DriverStore extends ChangeNotifier {
   }
 
   List<Booking> get todayTripsForCurrentDriver {
-    final today = NoriI18n.todayIso;
-    final allValid = _bookings
-        .where(
-          (b) =>
-              !b.monthlyOff &&
-              b.status != 'rejected' &&
-              b.status != 'cancelled' &&
-              b.status != 'pending_corp' &&
-              b.status != 'unassigned' &&
-              b.status != 'draft' &&
-              _isBookingActiveOnDate(b, today),
-        )
-        .toList();
-
-    final mine =
-        allValid.where((b) => b.driverId == _loggedDriverId).toList()
-          ..sort((a, b) {
-            final sp = _driverTripStepPriority(a.tripStep)
-                .compareTo(_driverTripStepPriority(b.tripStep));
-            return sp != 0 ? sp : a.start.compareTo(b.start);
-          });
+    final mine = todayOnlyTripsForCurrentDriver;
     if (mine.isNotEmpty) return mine;
 
-    final upcomingMine = _bookings
-        .where(
-          (b) =>
-              b.driverId == _loggedDriverId &&
-              !b.monthlyOff &&
-              b.status != 'rejected' &&
-              b.status != 'cancelled' &&
-              b.status != 'pending_corp' &&
-              b.status != 'draft' &&
-              b.status != 'unassigned' &&
-              b.date.compareTo(today) > 0,
-        )
-        .toList()
-      ..sort((a, b) {
-        final dp = a.date.compareTo(b.date);
-        return dp != 0 ? dp : a.start.compareTo(b.start);
-      });
-    if (upcomingMine.isNotEmpty) return upcomingMine;
-
     if (NoriDriverApiClient.isTestEnv) {
+      final upcomingMine = upcomingTripsForCurrentDriver;
+      if (upcomingMine.isNotEmpty) return upcomingMine;
+
       final anyDateMine = _bookings
           .where(
             (b) =>
@@ -1307,17 +1266,16 @@ class DriverStore extends ChangeNotifier {
     return const <Booking>[];
   }
 
+  bool get hasTodayAssignedTrip => todayTripsForCurrentDriver.isNotEmpty;
+
   Booking get activeBooking {
-    for (final b in _bookings) {
-      if (b.id == _selectedBookingId && _isOwnAssignedShift(b)) return b;
-    }
     final trips = todayTripsForCurrentDriver;
-    for (final b in trips) {
-      if (b.id == _selectedBookingId) return b;
+    if (trips.isNotEmpty) {
+      for (final b in trips) {
+        if (b.id == _selectedBookingId) return b;
+      }
+      return trips.first;
     }
-    if (trips.isNotEmpty) return trips.first;
-    final ownHistory = historyTripsForCurrentDriver;
-    if (ownHistory.isNotEmpty) return ownHistory.first;
 
     final drv = currentDriver;
     final isHp = drv.branch.toUpperCase().contains('HP');
@@ -1610,11 +1568,7 @@ class DriverStore extends ChangeNotifier {
         _appNotifications = <AppNotificationItem>[];
         _hasCompletedInitialRemoteSync = false;
         await refreshFromRemote(detectDiffs: false);
-        final trips = todayTripsForCurrentDriver;
-        if (trips.isNotEmpty) {
-          _selectedBookingId = trips.first.id;
-          _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-        }
+        _syncDriverDefaultBookingAndChatRoom();
         _evaluatePostLoginBiometricPrompt();
         _startLiveRealtimeSync(forceWsReconnect: true);
         _currentScreenId = 'SCR_DRV_004';
@@ -1628,11 +1582,7 @@ class DriverStore extends ChangeNotifier {
     }
 
     _loggedDriverId = matched.id;
-    final trips = todayTripsForCurrentDriver;
-    if (trips.isNotEmpty) {
-      _selectedBookingId = trips.first.id;
-      _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-    }
+    _syncDriverDefaultBookingAndChatRoom();
     _evaluatePostLoginBiometricPrompt();
     _currentScreenId = 'SCR_DRV_004';
     notifyListeners();
@@ -1884,11 +1834,7 @@ class DriverStore extends ChangeNotifier {
         );
       }
       _loggedDriverId = hit.first.id;
-      final trips = todayTripsForCurrentDriver;
-      if (trips.isNotEmpty) {
-        _selectedBookingId = trips.first.id;
-        _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-      }
+      _syncDriverDefaultBookingAndChatRoom();
       _showPostLoginBiometricPrompt = false;
       if (isFingerprint) {
         emitToast(
@@ -1957,11 +1903,7 @@ class DriverStore extends ChangeNotifier {
     _appNotifications = <AppNotificationItem>[];
     _hasCompletedInitialRemoteSync = false;
     await refreshFromRemote(detectDiffs: false);
-    final trips = todayTripsForCurrentDriver;
-    if (trips.isNotEmpty) {
-      _selectedBookingId = trips.first.id;
-      _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-    }
+    _syncDriverDefaultBookingAndChatRoom();
     _showPostLoginBiometricPrompt = false;
     _startLiveRealtimeSync(forceWsReconnect: true);
 
@@ -2365,7 +2307,92 @@ class DriverStore extends ChangeNotifier {
         : 'ROOM-DRV-ADMIN-$_loggedDriverId';
   }
 
+  bool isDriverAdminRoomId(String roomId) {
+    return roomId == 'ROOM-DRV-ADMIN' ||
+        roomId == activeDriverAdminRoomId ||
+        roomId.startsWith('ROOM-DRV-ADMIN-');
+  }
+
+  List<ChatRoom> get driverTripGroupRooms {
+    return _chatRooms.where((r) {
+      if (r.type != 'trip_group' || r.id.isEmpty) return false;
+      if (r.bookingId.isNotEmpty) {
+        Booking? hit;
+        for (final b in _bookings) {
+          if (b.id == r.bookingId) {
+            hit = b;
+            break;
+          }
+        }
+        if (hit != null) {
+          return _isOwnAssignedShift(hit) && !hit.isWalkIn;
+        }
+        if (NoriDriverApiClient.isTestEnv) return false;
+      } else if (NoriDriverApiClient.isTestEnv && _loggedDriverId != 'D01') {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  List<Booking> get driverChatEligibleTrips {
+    final source = NoriDriverApiClient.isTestEnv
+        ? todayTripsForCurrentDriver
+        : <Booking>[
+            ...todayOnlyTripsForCurrentDriver,
+            ...upcomingTripsForCurrentDriver,
+          ];
+    final seen = <String>{};
+    final out = <Booking>[];
+    for (final b in source) {
+      if (!b.isWalkIn && b.id != 'BK-STANDBY' && seen.add(b.id)) {
+        out.add(b);
+      }
+    }
+    return out;
+  }
+
+  bool get hasDriverTripGroupChat =>
+      driverTripGroupRooms.isNotEmpty || driverChatEligibleTrips.isNotEmpty;
+
+  void _syncDriverDefaultBookingAndChatRoom() {
+    final trips = todayTripsForCurrentDriver;
+    if (trips.isNotEmpty) {
+      if (!trips.any((t) => t.id == _selectedBookingId)) {
+        _selectedBookingId = trips.first.id;
+      }
+    } else {
+      _selectedBookingId = '';
+    }
+
+    if (!hasDriverTripGroupChat) {
+      _activeChatRoomId = activeDriverAdminRoomId;
+    } else if (_activeChatRoomId.isEmpty ||
+        (!isDriverAdminRoomId(_activeChatRoomId) &&
+            !driverTripGroupRooms.any((r) => r.id == _activeChatRoomId) &&
+            !driverChatEligibleTrips.any(
+              (b) => resolveRoomIdForBooking(b.id) == _activeChatRoomId,
+            ))) {
+      final eligible = driverChatEligibleTrips;
+      _activeChatRoomId = eligible.isNotEmpty
+          ? resolveRoomIdForBooking(eligible.first.id)
+          : driverTripGroupRooms.first.id;
+    }
+  }
+
   void selectChatRoom(String roomId) {
+    if (!isDriverAdminRoomId(roomId) && !hasDriverTripGroupChat) {
+      _activeChatRoomId = activeDriverAdminRoomId;
+      emitToast(
+        bi(
+          '🔒 Chưa có nhóm chat 3 bên nào. Nhóm chỉ mở khi bạn có chuyến xe khách App được phân công.',
+          '🔒 現在3者グループチャットはありません。アプリ顧客の配車割当後に開きます。',
+          '🔒 No 3-party trip chat group yet. It opens automatically once an app-passenger trip is assigned to you.',
+        ),
+        forceType: NoriMsgType.warning,
+      );
+      return;
+    }
     _activeChatRoomId = roomId;
     markChatRoomRead(roomId, notify: false);
     notifyListeners();
@@ -2408,7 +2435,10 @@ class DriverStore extends ChangeNotifier {
 
   void sendDriverChatMessage(String roomId, String rawText) {
     final clean = rawText.trim();
-    if (clean.isEmpty) return;
+    if (clean.isEmpty || roomId.trim().isEmpty) return;
+    if (!isDriverAdminRoomId(roomId) && !hasDriverTripGroupChat) {
+      return;
+    }
 
     final translated = NoriI18n.translateMessage(
       clean,

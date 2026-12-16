@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../services/nori_api_client.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
@@ -48,6 +49,7 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
 
   String? _alertText;
   NoriAlertTone _alertTone = NoriAlertTone.error;
+  bool _submitting = false;
 
   @override
   void dispose() {
@@ -98,10 +100,19 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
         fieldTri: const ['Mã doanh nghiệp', '企業コード', 'Company Code'],
       );
     }
-    final corp = store.companyByCode(code);
-    if (corp == null ||
-        corp.type != 'corp' ||
-        _remoteErrors.containsKey('company_code')) {
+    final offlineOnly =
+        NoriCustomerApiClient.isTestEnv && !store.apiClient.useLiveTransport;
+    if (offlineOnly) {
+      final corp = store.companyByCode(code);
+      if (corp == null || corp.type != 'corp') {
+        return store.tr(
+          'Mã doanh nghiệp không tồn tại trong hệ thống.',
+          '企業コードが見つかりません。',
+          'Company code was not found.',
+        );
+      }
+    }
+    if (_remoteErrors.containsKey('company_code')) {
       return store.tr(
         'Mã doanh nghiệp không tồn tại trong hệ thống.',
         '企業コードが見つかりません。',
@@ -142,8 +153,12 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
     if (!CustomerStore.phoneRegex.hasMatch(CustomerStore.normPhone(raw))) {
       return store.msgText('MSG-COM-E04');
     }
-    final localDup = store.checkUniqueContact(phone: raw);
-    if (localDup != null) return store.msgText(localDup);
+    final offlineOnly =
+        NoriCustomerApiClient.isTestEnv && !store.apiClient.useLiveTransport;
+    if (offlineOnly) {
+      final localDup = store.checkUniqueContact(phone: raw);
+      if (localDup != null) return store.msgText(localDup);
+    }
     final remoteDup = _remoteErrors['phone'];
     if (remoteDup != null) return store.msgText(remoteDup);
     return null;
@@ -161,8 +176,12 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
     if (!CustomerStore.emailRegex.hasMatch(raw)) {
       return store.msgText('MSG-COM-E03');
     }
-    final localDup = store.checkUniqueContact(email: raw);
-    if (localDup != null) return store.msgText(localDup);
+    final offlineOnly =
+        NoriCustomerApiClient.isTestEnv && !store.apiClient.useLiveTransport;
+    if (offlineOnly) {
+      final localDup = store.checkUniqueContact(email: raw);
+      if (localDup != null) return store.msgText(localDup);
+    }
     final remoteDup = _remoteErrors['email'];
     if (remoteDup != null) return store.msgText(remoteDup);
     return null;
@@ -200,7 +219,8 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
     return null;
   }
 
-  void _submit(CustomerStore store) {
+  Future<void> _submit(CustomerStore store) async {
+    if (_submitting) return;
     setState(() {
       _touched.addAll(
         const {'companyCode', 'name', 'phone', 'email', 'pw', 'confirmPw'},
@@ -215,21 +235,49 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
       return;
     }
 
+    final submittedRegType = _regType;
+    final submittedEmail = _emailCtrl.text.trim();
+    final submittedPhone = _phoneCtrl.text.trim();
+    final submittedCompany = _companyCodeCtrl.text.trim().toUpperCase();
     final dept = _departments[_deptIndex];
-    final res = store.registerCustomer(
-      regType: _regType,
-      companyCode: _companyCodeCtrl.text,
-      deptVi: dept[0],
-      deptJa: dept[1],
-      deptEn: dept[2],
-      name: _nameCtrl.text,
-      phone: _phoneCtrl.text,
-      email: _emailCtrl.text,
-      password: _pwCtrl.text,
-    );
+
+    setState(() {
+      _submitting = true;
+      _alertText = null;
+    });
+
+    final AuthOutcome res;
+    try {
+      res = await store.registerCustomerAsync(
+        regType: submittedRegType,
+        companyCode: submittedCompany,
+        deptVi: dept[0],
+        deptJa: dept[1],
+        deptEn: dept[2],
+        name: _nameCtrl.text,
+        phone: submittedPhone,
+        email: submittedEmail,
+        password: _pwCtrl.text,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+        });
+      }
+    }
+
+    if (!mounted) return;
 
     if (!res.ok) {
       setState(() {
+        if (res.msgId == 'MSG-WEB-E04') {
+          _remoteErrors = {..._remoteErrors, 'phone': 'MSG-WEB-E04'};
+        } else if (res.msgId == 'MSG-WEB-E06') {
+          _remoteErrors = {..._remoteErrors, 'email': 'MSG-WEB-E06'};
+        } else if (res.msgId == 'MSG-AUTH-E02') {
+          _remoteErrors = {..._remoteErrors, 'company_code': 'MSG-AUTH-E02'};
+        }
         _alertTone = NoriAlertTone.error;
         _alertText = store.msgText(
           res.msgId ?? 'MSG-COM-E02',
@@ -250,6 +298,203 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
       _touched.clear();
       _remoteErrors = <String, String>{};
     });
+
+    await _showRegistrationCheckMailDialog(
+      store: store,
+      isSpot: submittedRegType == 'spot',
+      email: submittedEmail,
+      phone: submittedPhone,
+      companyCode: submittedCompany,
+    );
+  }
+
+  Future<void> _showRegistrationCheckMailDialog({
+    required CustomerStore store,
+    required bool isSpot,
+    required String email,
+    required String phone,
+    required String companyCode,
+  }) async {
+    if (!mounted) return;
+    final lang = store.lang;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return Dialog(
+          key: const Key('dlg_signup_check_mail'),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 54,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFDCFCE7),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Icon(
+                        Icons.mark_email_read_rounded,
+                        color: Color(0xFF15803D),
+                        size: 28,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    isSpot
+                        ? bi(
+                            lang,
+                            'Đăng ký thành công!\nVui lòng kiểm tra Email',
+                            '登録完了！\n確認メールをご確認ください',
+                            'Registration Complete!\nPlease Check Your Email',
+                          )
+                        : bi(
+                            lang,
+                            'Đã gửi hồ sơ đăng ký!\nVui lòng kiểm tra Email',
+                            '申請完了！\n確認メールをご確認ください',
+                            'Request Submitted!\nPlease Check Your Email',
+                          ),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                      color: NoriTheme.text,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.alternate_email_rounded,
+                              size: 16,
+                              color: NoriTheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                email,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: NoriTheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          bi(
+                            lang,
+                            'Tài khoản đăng nhập: $phone hoặc $email',
+                            'ログインID：$phone または $email',
+                            'Login ID: $phone or $email',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF334155),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    isSpot
+                        ? bi(
+                            lang,
+                            'Hệ thống đã gửi email xác nhận kích hoạt về địa chỉ Email của bạn (hãy kiểm tra cả hộp thư Spam/Quảng cáo). Bạn có thể đăng nhập ngay bằng SĐT/Email và mật khẩu vừa tạo.',
+                            '登録メールアドレス宛に有効化完了メールを送信しました（迷惑メールフォルダもご確認ください）。設定したパスワードで今すぐログインできます。',
+                            'We have sent an activation confirmation email to your inbox (please check Spam/Promotions as well). You can sign in now using your phone/email and the password you set.',
+                          )
+                        : bi(
+                            lang,
+                            'Hệ thống đã gửi email xác nhận tiếp nhận đăng ký vào doanh nghiệp $companyCode. Ngay khi Quản lý công ty (R03) hoặc Admin phê duyệt, bạn sẽ nhận được email kích hoạt để đăng nhập.',
+                            '企業（$companyCode）への登録受付メールを送信しました。管理者（R03）の承認が完了次第、有効化通知メールをお送りいたします。',
+                            'We have sent a confirmation email for your request to join $companyCode. You will receive an activation email as soon as your Corporate Manager (R03) or Admin approves your account.',
+                          ),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF475569),
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    height: 42,
+                    child: ElevatedButton(
+                      key: const Key('btn_signup_go_login'),
+                      onPressed: () {
+                        Navigator.of(dialogCtx).pop();
+                        store.navigate(CustomerScreenId.scrCus001);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: NoriTheme.primary,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: Text(
+                        bi(
+                          lang,
+                          'Đăng nhập ngay',
+                          'ログイン画面へ',
+                          'Go to Sign In',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    key: const Key('btn_signup_stay'),
+                    onPressed: () => Navigator.of(dialogCtx).pop(),
+                    child: Text(
+                      bi(lang, 'Đóng', '閉じる', 'Close'),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF64748B),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -621,7 +866,7 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                         height: 44,
                         child: ElevatedButton(
                           key: const Key('btn_submit_corp_reg'),
-                          onPressed: () => _submit(store),
+                          onPressed: _submitting ? null : () => _submit(store),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: NoriTheme.primary,
                             foregroundColor: Colors.white,
@@ -630,25 +875,34 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                               borderRadius: BorderRadius.circular(10),
                             ),
                           ),
-                          child: Text(
-                            isSpot
-                                ? bi(
-                                    lang,
-                                    '✅ Đăng ký & Kích hoạt ngay',
-                                    '✅ 登録してすぐ利用する',
-                                    '✅ Sign Up & Activate Now',
-                                  )
-                                : bi(
-                                    lang,
-                                    '📨 Gửi đăng ký chờ Quản lý duyệt',
-                                    '📨 登録申請（管理者承認待ち）',
-                                    '📨 Submit Registration',
+                          child: _submitting
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.3,
+                                    color: Colors.white,
                                   ),
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                                )
+                              : Text(
+                                  isSpot
+                                      ? bi(
+                                          lang,
+                                          '✅ Đăng ký & Kích hoạt ngay',
+                                          '✅ 登録してすぐ利用する',
+                                          '✅ Sign Up & Activate Now',
+                                        )
+                                      : bi(
+                                          lang,
+                                          '📨 Gửi đăng ký chờ Quản lý duyệt',
+                                          '📨 登録申請（管理者承認待ち）',
+                                          '📨 Submit Registration',
+                                        ),
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                         ),
                       ),
 

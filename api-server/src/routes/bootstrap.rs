@@ -37,7 +37,9 @@ pub fn router() -> Router<AppState> {
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let today_iso = state.active_today_iso().await;
     // 1. Branches
-    let branch_rows = crate::db::query("SELECT * FROM branches ORDER BY id ASC")
+    let branch_rows = crate::db::query(
+        "SELECT * FROM branches ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+    )
         .fetch_all(&state.db)
         .await?;
     let mut br_id_to_code: HashMap<String, String> = HashMap::new();
@@ -65,7 +67,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 2. Customer Profiles
-    let cprof_rows = crate::db::query("SELECT * FROM customer_profiles ORDER BY id ASC")
+    let cprof_rows = crate::db::query(
+        "SELECT * FROM customer_profiles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+    )
         .fetch_all(&state.db)
         .await?;
     let mut cprof_id_to_code: HashMap<String, String> = HashMap::new();
@@ -102,7 +106,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 3. Vehicles + Maintenance Periods
-    let veh_rows = crate::db::query("SELECT * FROM vehicles ORDER BY id ASC")
+    let veh_rows = crate::db::query(
+        "SELECT * FROM vehicles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+    )
         .fetch_all(&state.db)
         .await?;
     let mut vehicles = Vec::new();
@@ -169,7 +175,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
          FROM driver_profiles d
          JOIN accounts a ON a.id = d.account_id
-         ORDER BY d.id ASC",
+         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -239,7 +245,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
 
     // 5. Users (R01, R03, R04, R05)
     let acc_rows = crate::db::query(
-        "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY id ASC",
+        "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -287,7 +293,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
          FROM contracts ct
          JOIN customer_profiles c ON c.id = ct.customer_profile_id
          LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
-         ORDER BY ct.id ASC",
+         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -369,7 +375,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
            CASE WHEN b.start_date > ? THEN b.start_date END ASC,
            b.start_date DESC,
            b.start_time ASC,
-           b.id ASC",
+           REPLACE(b.created_at, 'T', ' ') DESC,
+           LENGTH(b.id) DESC,
+           b.id DESC",
     )
     .bind(&today_iso)
     .bind(&today_iso)
@@ -461,7 +469,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
          FROM monthly_off_schedules m
          LEFT JOIN contracts ct ON ct.id = m.contract_id
          LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
-         ORDER BY m.off_date ASC",
+         ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -536,7 +544,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 11. Chat Rooms & Chat Messages
-    let rm_rows = crate::db::query("SELECT * FROM chat_rooms ORDER BY id ASC")
+    let rm_rows = crate::db::query(
+        "SELECT * FROM chat_rooms ORDER BY REPLACE(updated_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+    )
         .fetch_all(&state.db)
         .await?;
     let chat_rooms: Vec<Value> = rm_rows
@@ -1224,7 +1234,7 @@ async fn get_mobile_screen_sync(
                  ORDER BY
                    CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0 WHEN b.start_date > ? THEN 1 ELSE 2 END ASC,
                    CASE WHEN b.start_date > ? THEN b.start_date END ASC,
-                   b.start_date DESC, b.start_time ASC, b.id ASC",
+                   b.start_date DESC, b.start_time ASC, REPLACE(b.created_at, 'T', ' ') DESC, LENGTH(b.id) DESC, b.id DESC",
             )
             .bind(did)
             .bind(&today_iso)
@@ -1250,7 +1260,7 @@ async fn get_mobile_screen_sync(
                  ORDER BY
                    CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0 WHEN b.start_date > ? THEN 1 ELSE 2 END ASC,
                    CASE WHEN b.start_date > ? THEN b.start_date END ASC,
-                   b.start_date DESC, b.start_time ASC, b.id ASC",
+                   b.start_date DESC, b.start_time ASC, REPLACE(b.created_at, 'T', ' ') DESC, LENGTH(b.id) DESC, b.id DESC",
             )
             .bind(cprof)
             .bind(cprof)
@@ -1359,7 +1369,7 @@ async fn get_mobile_screen_sync(
                      UNION
                      SELECT COALESCE(vehicle_id, '') FROM daily_mileage_settlements WHERE driver_id = ?
                  )
-                 ORDER BY v.id ASC",
+                 ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC",
             )
             .bind(did)
             .bind(did)
@@ -1368,7 +1378,9 @@ async fn get_mobile_screen_sync(
             .fetch_all(&state.db)
             .await?
         } else {
-            crate::db::query("SELECT * FROM vehicles ORDER BY id ASC")
+            crate::db::query(
+                "SELECT * FROM vehicles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+            )
                 .fetch_all(&state.db)
                 .await?
         };
@@ -1461,7 +1473,7 @@ async fn get_mobile_screen_sync(
                 "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
                  FROM driver_profiles d
                  JOIN accounts a ON a.id = d.account_id
-                 ORDER BY d.id ASC",
+                 ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
             )
             .fetch_all(&state.db)
             .await?
@@ -1551,7 +1563,7 @@ async fn get_mobile_screen_sync(
                  WHERE ct.paired_driver_id = ?
                     OR ct.id IN (SELECT COALESCE(contract_id, '') FROM bookings WHERE driver_id = ?)
                     OR ct.id IN (SELECT COALESCE(contract_id, '') FROM daily_mileage_settlements WHERE driver_id = ?)
-                 ORDER BY ct.id ASC",
+                 ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
             )
             .bind(did)
             .bind(did)
@@ -1566,7 +1578,7 @@ async fn get_mobile_screen_sync(
                  JOIN customer_profiles c ON c.id = ct.customer_profile_id
                  LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
                  WHERE ? != '' AND ct.customer_profile_id = ?
-                 ORDER BY ct.id ASC",
+                 ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
             )
             .bind(cprof)
             .bind(cprof)
@@ -1700,7 +1712,7 @@ async fn get_mobile_screen_sync(
              LEFT JOIN contracts ct ON ct.id = m.contract_id
              LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
              WHERE (? != '' AND ct.customer_profile_id = ?) OR m.reported_by_account_id = ?
-             ORDER BY m.off_date ASC",
+             ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC",
         )
         .bind(cprof)
         .bind(cprof)
@@ -1795,7 +1807,7 @@ async fn get_mobile_screen_sync(
                 crate::db::query(
                     "SELECT * FROM accounts
                      WHERE id = ? OR (customer_profile_id = ? AND role IN ('R03', 'R04', 'R05'))
-                     ORDER BY id ASC",
+                     ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
                 )
                 .bind(acc_id)
                 .bind(cprof)

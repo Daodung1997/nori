@@ -22,20 +22,19 @@
             <option value="individual">{{ bi('Cá nhân', '個人', 'Individual') }}</option>
           </select>
         </div>
-        <div class="field w-[225px]">
+        <div class="field w-[260px]">
           <label>{{ bi('Công ty', '企業・法人', 'Company') }}</label>
-          <select
+          <NoriMasterSelect
+            ref="corpFilterSelectRef"
             v-model="filterCompany"
-            class="input"
-            data-testid="sel_cu_company"
+            :fetch-page="corpFilterLoader.fetchPage"
+            :resolve-selected="corpFilterLoader.resolveSelected"
             :disabled="filterType === 'individual'"
+            :placeholder="bi('Tất cả Công ty', 'すべての企業', 'All Companies')"
+            :search-placeholder="bi('Tìm mã, tên công ty, SĐT...', '企業コード・社名・電話で検索...', 'Search company code, name, phone...')"
+            test-id="sel_cu_company"
             @change="onFilterChange"
-          >
-            <option value="">{{ bi('Tất cả Công ty', 'すべての企業', 'All Companies') }}</option>
-            <option v-for="cp in corpCompanies" :key="cp.id" :value="cp.code">
-              {{ cp.name }}
-            </option>
-          </select>
+          />
         </div>
         <div class="field w-[185px]">
           <label>{{ bi('Vai trò', '権限・ロール', 'Role') }}</label>
@@ -175,7 +174,9 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { UserRole } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface CorpCompanyMini {
@@ -205,6 +206,11 @@ const { bi, tri, msgText, toast, roleLabel } = useNori()
 
 const rows = ref<CustomerAccRowDto[]>([])
 const corpCompanies = ref<CorpCompanyMini[]>([])
+const corpFilterSelectRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const corpFilterLoader = createCustomerMasterLoader({
+  profileType: () => 'corp',
+  valueField: 'code'
+})
 const totalCount = ref(0)
 
 const filterType = ref('')
@@ -279,6 +285,7 @@ onMounted(() => {
 
 onNoriRealtime(['users', 'customerProfiles', 'customers'], () => {
   void loadCustomerAccounts()
+  void corpFilterSelectRef.value?.reload()
 })
 
 async function toggleLock(row: CustomerAccRowDto): Promise<void> {

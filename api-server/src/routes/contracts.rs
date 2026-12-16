@@ -275,7 +275,7 @@ async fn list_contracts(
                 da.full_name AS paired_driver_name,
                 ap.full_name AS approver_name
          {}
-         ORDER BY ct.id ASC
+         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -366,7 +366,8 @@ async fn get_contract_form_options(
     let profiles: Vec<serde_json::Value> = crate::db::query(
         "SELECT c.id, c.code, c.name, c.profile_type,
                 (SELECT a.id FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
-         FROM customer_profiles c ORDER BY c.code ASC",
+         FROM customer_profiles c
+         ORDER BY REPLACE(c.created_at, 'T', ' ') DESC, LENGTH(c.id) DESC, c.id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -389,7 +390,7 @@ async fn get_contract_form_options(
          FROM driver_profiles d
          JOIN accounts a ON a.id = d.account_id
          LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
-         ORDER BY d.id ASC",
+         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -411,7 +412,7 @@ async fn get_contract_form_options(
          FROM accounts a
          LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
          WHERE a.role IN ('R03', 'R04', 'R05') AND a.status = 'ACTIVE'
-         ORDER BY a.role ASC, a.full_name ASC",
+         ORDER BY REPLACE(a.created_at, 'T', ' ') DESC, LENGTH(a.id) DESC, a.id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -438,7 +439,7 @@ async fn get_contract_form_options(
          FROM contracts ct
          LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
          WHERE ct.rental_model = 'FIXED'
-         ORDER BY ct.id ASC",
+         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -538,7 +539,7 @@ async fn create_contract(
     )
     .await?;
 
-    let id = format!("C-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let id = crate::domain::compact_ids::next_compact_entity_id(&state.db, "contracts", "C", 2).await?;
     let model = match req.rental_model.trim().to_uppercase().as_str() {
         "SHARED" => "SHARED",
         "SPOT" => "SPOT",
@@ -794,7 +795,8 @@ async fn clone_contract(
         .await?
         .ok_or_else(|| ApiError::not_found("Source contract not found"))?;
 
-    let new_id = format!("C-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let new_id =
+        crate::domain::compact_ids::next_compact_entity_id(&state.db, "contracts", "C", 2).await?;
     let src_name: String = src.get("name");
     let new_name = req
         .new_name

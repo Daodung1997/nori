@@ -9,10 +9,12 @@ import {
   getRefreshToken,
   loadStoredLang,
   logoutSessionRemote,
+  pendingApiCountRef,
   restoreAuthSession,
   saveStoredLang,
   setAuthSession,
   validateUniqueRemote,
+  wsConnectedRef,
   type ApiAuthAccount
 } from '~/lib/noriApi'
 
@@ -232,5 +234,29 @@ describe('noriApi client utilities & session management', () => {
     const [logoutUrl, logoutInit] = fetchSpy.mock.calls[0]!
     expect(String(logoutUrl)).toContain('/auth/logout')
     expect(String(logoutInit?.body)).toContain('rt_to_revoke')
+  })
+
+  it('apiRequest silent option bypasses pendingApiCountRef so background realtime syncs never flicker progress bar', async () => {
+    expect(wsConnectedRef.value).toBe(false)
+    let observedPendingDuringSilent = -1
+    let observedPendingDuringForeground = -1
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/chat/unread-count')) {
+        observedPendingDuringSilent = pendingApiCountRef.value
+      } else {
+        observedPendingDuringForeground = pendingApiCountRef.value
+      }
+      return new Response(JSON.stringify({ ok: true, data: { unread_count: 2 } }), { status: 200 })
+    })
+
+    await apiRequest('/chat/unread-count', { silent: true })
+    expect(observedPendingDuringSilent).toBe(0)
+    expect(pendingApiCountRef.value).toBe(0)
+
+    await apiRequest('/vehicles?page=1')
+    expect(observedPendingDuringForeground).toBe(1)
+    expect(pendingApiCountRef.value).toBe(0)
   })
 })

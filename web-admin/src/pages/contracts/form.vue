@@ -46,11 +46,16 @@
               {{ bi('＋ Tạo Khách hàng mới', '＋ 新規顧客を作成', '+ New Customer') }}
             </NuxtLink>
           </div>
-          <select v-model="form.profileCode" class="input" data-testid="sel_cus_profile" @change="onProfileChange">
-            <option v-for="p in matchingProfiles" :key="p.id" :value="p.code">
-              {{ p.type === 'corp' ? `🏢 ${p.name} (${p.code})` : `👤 ${p.name}` }}
-            </option>
-          </select>
+          <NoriMasterSelect
+            v-model="form.profileCode"
+            :fetch-page="cusProfileMasterLoader.fetchPage"
+            :resolve-selected="cusProfileMasterLoader.resolveSelected"
+            :fetch-key="form.cusType"
+            :placeholder="bi('-- Chọn mã - tên khách hàng / công ty --', '-- 顧客・法人コードを選択 --', '-- Select customer / company --')"
+            :search-placeholder="bi('Tìm theo mã, tên khách hàng, SĐT, email...', 'コード・名称・電話・メールで検索...', 'Search code, name, phone, email...')"
+            test-id="sel_cus_profile"
+            @change="onProfileMasterChange"
+          />
         </div>
 
         <div v-if="isShared" class="field full">
@@ -176,18 +181,18 @@
 
         <div v-if="isShared" class="field full">
           <label class="req">{{ bi('Người phê duyệt', '承認担当者', 'Approver') }}</label>
-          <select
+          <NoriMasterSelect
             v-model="form.approverId"
-            class="input"
-            :class="{ invalid: Boolean(err('approverId')) }"
-            data-testid="sel_cus_approver"
+            :fetch-page="approverMasterLoader.fetchPage"
+            :resolve-selected="approverMasterLoader.resolveSelected"
+            :fetch-key="form.profileCode"
+            :invalid="Boolean(err('approverId'))"
+            :placeholder="bi('— Chọn người phê duyệt —', '— 承認担当者を選択 —', '— Select Approver —')"
+            :search-placeholder="bi('Tìm họ tên, mã TK, SĐT, phòng ban...', '氏名・ID・電話・部署で検索...', 'Search name, ID, phone, dept...')"
+            test-id="sel_cus_approver"
             @change="touch('approverId')"
-          >
-            <option value="">— {{ bi('Chọn người phê duyệt', '承認担当者を選択', 'Select Approver') }} —</option>
-            <option v-for="ap in matchingApprovers" :key="ap.id" :value="ap.id">
-              {{ ap.name }} · {{ tri(ap, 'dept') }} ({{ ap.phone }})
-            </option>
-          </select>
+            @blur="touch('approverId')"
+          />
           <div v-if="err('approverId')" class="field-error">{{ err('approverId') }}</div>
           <div class="muted text-[11.5px] mt-1">
             🏢 {{ bi(
@@ -200,18 +205,18 @@
 
         <div v-if="!isSpot" class="field full">
           <label>{{ bi('Tài xế – Xe mặc định', '担当運転手・車両', 'Default Driver & Vehicle') }}</label>
-          <select
+          <NoriMasterSelect
             v-model="form.pairDriver"
-            class="input"
-            :class="{ invalid: Boolean(err('pairDriver')) }"
-            data-testid="sel_pair_driver"
+            :fetch-page="pairDriverMasterLoader.fetchPage"
+            :resolve-selected="pairDriverMasterLoader.resolveSelected"
+            :fetch-key="`${form.contractStart}|${form.contractEnd}|${form.fixedStart}|${form.fixedEnd}|${form.weekdays.join(',')}|${form.model}`"
+            :invalid="Boolean(err('pairDriver'))"
+            :placeholder="bi('— Chưa gán tài xế —', '— 運転手未設定 —', '— No Driver Assigned —')"
+            :search-placeholder="bi('Tìm mã, họ tên tài xế, SĐT, biển số xe...', 'ID・氏名・電話・ナンバーで検索...', 'Search driver ID, name, phone, plate...')"
+            test-id="sel_pair_driver"
             @change="touch('pairDriver')"
-          >
-            <option value="">— {{ bi('Chưa gán tài xế', '運転手未設定', 'No Driver Assigned') }} —</option>
-            <option v-for="d in driverList" :key="d.id" :value="d.id">
-              👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}] — 🚘 {{ d.plate || bi('Xe dự phòng', '予備車', 'Spare') }}{{ driverFixedConflictLabel(d.id) }}
-            </option>
-          </select>
+            @blur="touch('pairDriver')"
+          />
           <div v-if="err('pairDriver')" class="field-error">{{ err('pairDriver') }}</div>
         </div>
 
@@ -299,8 +304,14 @@ import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { CustomerType, RentalModel } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  createCustomerAccountMasterLoader,
+  createCustomerMasterLoader,
+  createDriverMasterLoader
+} from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 
 interface ProfileOptionDto {
   id: string
@@ -474,6 +485,47 @@ function onProfileChange(): void {
   form.assignedUserIds = p && p.type === 'individual' && p.primaryUserId ? [p.primaryUserId] : []
   autoFillTitle()
 }
+
+function onProfileMasterChange(code: string, opt: MasterSelectOption | null): void {
+  if (opt && opt.meta) {
+    const exists = profileList.value.some(p => p.code.toUpperCase() === code.toUpperCase())
+    if (!exists) {
+      profileList.value.unshift({
+        id: String(opt.meta.id || ''),
+        code,
+        name: String(opt.meta.name || opt.label),
+        type: (opt.meta.type === 'individual' ? 'individual' : 'corp') as CustomerType,
+        primaryUserId: String(opt.meta.primaryUserId || '')
+      })
+    }
+  }
+  onProfileChange()
+}
+
+const cusProfileMasterLoader = createCustomerMasterLoader({
+  profileType: () => form.cusType,
+  valueField: 'code',
+  showTypeIcon: true
+})
+
+const approverMasterLoader = createCustomerAccountMasterLoader({
+  role: () => 'R03',
+  companyCode: () => form.profileCode,
+  status: () => 'active'
+})
+
+const pairDriverMasterLoader = createDriverMasterLoader({
+  decorateOption: (d, base) => {
+    const conflictNote = driverFixedConflictLabel(d.id)
+    if (!conflictNote) return base
+    return {
+      ...base,
+      badge: bi('Trùng khung giờ HĐ', '固定契約重複', 'Contract Overlap'),
+      badgeTone: 'warn',
+      sublabel: `${base.sublabel || ''}${conflictNote}`
+    }
+  }
+})
 
 const loadingContract = ref(false)
 const savingContract = ref(false)

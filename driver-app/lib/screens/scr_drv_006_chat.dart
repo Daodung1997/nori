@@ -190,14 +190,14 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
   Widget build(BuildContext context) {
     final activeRoomId = _store.activeChatRoomId;
     final adminRoomId = _store.activeDriverAdminRoomId;
-    final isAdminRoom =
-        activeRoomId == 'ROOM-DRV-ADMIN' || activeRoomId == adminRoomId || activeRoomId.startsWith('ROOM-DRV-ADMIN-');
+    final hasTripGroup = _store.hasDriverTripGroupChat;
+    final isAdminRoom = !hasTripGroup || _store.isDriverAdminRoomId(activeRoomId);
     final lang = _store.lang;
     final rooms = _store.chatRooms;
     final activeRoom = rooms.firstWhere(
       (r) => r.id == activeRoomId,
-      orElse: () => rooms.isNotEmpty
-          ? rooms.first
+      orElse: () => _store.driverTripGroupRooms.isNotEmpty && !isAdminRoom
+          ? _store.driverTripGroupRooms.first
           : ChatRoom(
               id: adminRoomId,
               type: 'drv_admin',
@@ -207,17 +207,22 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
               titleEn: 'NORI Dispatch Desk',
             ),
     );
-    final chatTrips = _store.todayTripsForCurrentDriver
-        .where((b) => !b.isWalkIn)
-        .toList();
-    final selectedTrip = chatTrips.firstWhere(
-      (t) => _store.resolveRoomIdForBooking(t.id) == activeRoomId,
-      orElse: () =>
-          chatTrips.isNotEmpty ? chatTrips.first : _store.activeBooking,
-    );
-    final selectedTripRoomId = _store.resolveRoomIdForBooking(selectedTrip.id);
+    final chatTrips = _store.driverChatEligibleTrips;
+    final selectedTrip = chatTrips.isNotEmpty
+        ? chatTrips.firstWhere(
+            (t) => _store.resolveRoomIdForBooking(t.id) == activeRoomId,
+            orElse: () => chatTrips.first,
+          )
+        : _store.activeBooking;
+    final selectedTripRoomId = chatTrips.isNotEmpty
+        ? _store.resolveRoomIdForBooking(selectedTrip.id)
+        : (_store.driverTripGroupRooms.isNotEmpty
+            ? _store.driverTripGroupRooms.first.id
+            : '');
     final effectiveRoomId = isAdminRoom ? adminRoomId : selectedTripRoomId;
-    final messages = _store.messagesForRoom(effectiveRoomId);
+    final messages = effectiveRoomId.isEmpty
+        ? const <ChatMessage>[]
+        : _store.messagesForRoom(effectiveRoomId);
 
     if (_lastRoomId != effectiveRoomId || _lastMsgCount != messages.length) {
       _lastRoomId = effectiveRoomId;
@@ -290,19 +295,31 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                     child: Row(
                       children: [
                         _SegmentTabButton(
-                          label: _store.bi(
-                            '👥 Chuyến đi (3 bên)',
-                            '👥 運行グループ',
-                            '👥 Trip Chat (3-Way)',
-                          ),
-                          isActive: !isAdminRoom,
+                          key: const ValueKey('tab_drv_chat_trip_group'),
+                          label: hasTripGroup
+                              ? _store.bi(
+                                  '👥 Chuyến đi (3 bên)',
+                                  '👥 運行グループ',
+                                  '👥 Trip Chat (3-Way)',
+                                )
+                              : _store.bi(
+                                  '🔒 Chuyến đi (3 bên)',
+                                  '🔒 運行グループ（未割当）',
+                                  '🔒 Trip Chat (Locked)',
+                                ),
+                          isActive: !isAdminRoom && hasTripGroup,
+                          isLocked: !hasTripGroup,
                           onTap: () {
+                            if (!hasTripGroup) {
+                              _store.selectChatRoom('__LOCKED_TRIP_GROUP__');
+                              return;
+                            }
                             if (isAdminRoom) {
                               final fallbackRoom = chatTrips.isNotEmpty
                                   ? _store.resolveRoomIdForBooking(
                                       chatTrips.first.id,
                                     )
-                                  : 'ROOM-TRIP-101';
+                                  : _store.driverTripGroupRooms.first.id;
                               _store.selectChatRoom(fallbackRoom);
                               _scrollToBottom();
                             }
@@ -310,6 +327,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                         ),
                         const SizedBox(width: 4),
                         _SegmentTabButton(
+                          key: const ValueKey('tab_drv_chat_admin'),
                           label: _store.bi(
                             '🛡️ Điều phối (Admin)',
                             '🛡️ 配車デスク',
@@ -324,6 +342,45 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                       ],
                     ),
                   ),
+                  if (!hasTripGroup) ...[
+                    const SizedBox(height: 7),
+                    Container(
+                      key: const ValueKey('bnr_drv_no_trip_group'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: NoriColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.lock_outline_rounded,
+                            size: 15,
+                            color: NoriColors.textSub,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              _store.bi(
+                                'Chưa có nhóm Chat 3 bên nào (chỉ mở khi có chuyến xe khách App được phân công). Bạn vẫn có thể nhắn trực tiếp với Điều phối tại đây.',
+                                '3者グループチャットはまだありません（アプリ顧客の配車割当後に開きます）。配車デスクとはこちらで連絡可能です。',
+                                'No 3-party trip group yet (opens once an app-passenger trip is assigned). You can message Dispatch Desk directly below.',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: NoriColors.textSub,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (!isAdminRoom && chatTrips.length >= 2) ...[
                     const SizedBox(height: 8),
                     Row(
@@ -425,8 +482,9 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
           ),
         ),
 
-        // 3. Minimalist Unified Input Composer (Fixed right-side inline dropdown & GPS icons)
-        Container(
+        // 3. Minimalist Unified Input Composer (hidden if viewing locked 3-party tab without a group)
+        if (isAdminRoom || hasTripGroup)
+          Container(
           decoration: const BoxDecoration(
             color: Colors.white,
             border: Border(top: BorderSide(color: NoriColors.border)),
@@ -594,14 +652,17 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
 
 class _SegmentTabButton extends StatelessWidget {
   const _SegmentTabButton({
+    super.key,
     required this.label,
     required this.isActive,
     required this.onTap,
+    this.isLocked = false,
   });
 
   final String label;
   final bool isActive;
   final VoidCallback onTap;
+  final bool isLocked;
 
   @override
   Widget build(BuildContext context) {
@@ -609,30 +670,33 @@ class _SegmentTabButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(7),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: isActive ? Colors.white : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
-            boxShadow: isActive
-                ? const [
-                    BoxShadow(
-                      color: Color(0x140F172A),
-                      blurRadius: 3,
-                      offset: Offset(0, 1),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-              color: isActive ? NoriColors.tealDark : NoriColors.textSub,
+        child: Opacity(
+          opacity: isLocked ? 0.58 : 1.0,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isActive ? Colors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              boxShadow: isActive
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x140F172A),
+                        blurRadius: 3,
+                        offset: Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
+                color: isActive ? NoriColors.tealDark : NoriColors.textSub,
+              ),
             ),
           ),
         ),

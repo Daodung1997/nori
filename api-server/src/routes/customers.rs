@@ -11,6 +11,9 @@ use uuid::Uuid;
 use crate::{
     auth_guard::AuthUser,
     domain::{
+        compact_ids::{
+            next_account_id_for_role, next_compact_entity_id, next_individual_customer_code,
+        },
         email_templates::send_and_log_email,
         validation::{
             check_booking_conflicts, ensure_account_unique, hash_password, normalize_email,
@@ -191,7 +194,7 @@ async fn list_customers(
                 (SELECT a.phone FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_phone,
                 (SELECT a.email FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_email
          {}
-         ORDER BY c.id ASC
+         ORDER BY REPLACE(c.created_at, 'T', ' ') DESC, LENGTH(c.id) DESC, c.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -362,7 +365,7 @@ async fn get_customer_detail(
          LEFT JOIN accounts da ON da.id = dp.account_id
          LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
          WHERE ct.customer_profile_id = ?
-         ORDER BY ct.id ASC LIMIT ? OFFSET ?",
+         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC LIMIT ? OFFSET ?",
     )
     .bind(&prof_id)
     .bind(c_per)
@@ -433,7 +436,7 @@ async fn get_customer_detail(
         "SELECT id, role, full_name, phone, email, dept_vi, dept_ja, dept_en, ui_lang, status
          FROM accounts
          WHERE customer_profile_id = ?
-         ORDER BY role ASC, full_name ASC LIMIT ? OFFSET ?",
+         ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC LIMIT ? OFFSET ?",
     )
     .bind(&prof_id)
     .bind(a_per)
@@ -452,7 +455,7 @@ async fn get_customer_detail(
                    (ct.rental_model = 'SHARED' AND (ct.approver_account_id = ? OR ? = 'ACTIVE'))
                    OR EXISTS (SELECT 1 FROM contract_assigned_accounts ca WHERE ca.contract_id = ct.id AND ca.account_id = ?)
                )
-             ORDER BY ct.id ASC",
+             ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
         )
         .bind(&prof_id)
         .bind(&uid)
@@ -554,7 +557,15 @@ async fn create_customer(
     } else {
         "CORP"
     };
-    let code = req.code.trim().to_uppercase();
+    let code = if ptype == "INDIVIDUAL"
+        && (req.code.trim().is_empty()
+            || (req.code.trim().to_uppercase().starts_with("IND-")
+                && req.code.trim().len() >= 9))
+    {
+        next_individual_customer_code(&state.db).await?
+    } else {
+        req.code.trim().to_uppercase()
+    };
     let code_clash: Option<String> =
         crate::db::query_scalar("SELECT id FROM customer_profiles WHERE UPPER(code) = ? LIMIT 1")
             .bind(&code)
@@ -563,18 +574,23 @@ async fn create_customer(
     if code_clash.is_some() {
         return Err(ApiError::conflict("MSG-WEB-E08", "Duplicate customer code"));
     }
-    let prof_id = format!("CUS-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let prof_id = next_compact_entity_id(&state.db, "customer_profiles", "CP-", 2).await?;
     let dn_vi = req.driver_notes_vi.as_deref().unwrap_or("");
     let dn_ja = req.driver_notes_ja.as_deref().unwrap_or(dn_vi);
     let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
 
     let mut created_acc_id: Option<String> = None;
+    let mut email_delivery_status: Option<String> = None;
+    let mut recipient_email_out: Option<String> = None;
 
     if ptype == "INDIVIDUAL" && req.create_individual_account {
         let phone = normalize_phone(req.phone.as_deref().unwrap_or(""))?;
         let email = normalize_email(req.email.as_deref().unwrap_or(""))?;
-        let pw = req.initial_password.as_deref().unwrap_or("Nori@2026");
-        validate_password_level1(pw)?;
+        let init_pw = match req.initial_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => custom.to_string(),
+            None => crate::domain::validation::generate_initial_password(),
+        };
+        validate_password_level1(&init_pw)?;
         ensure_account_unique(&state.db, None, &phone, &email, None).await?;
 
         crate::db::query(
@@ -596,8 +612,8 @@ async fn create_customer(
         .execute(&state.db)
         .await?;
 
-        let acc_id = format!("ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
-        let pw_hash = hash_password(pw)?;
+        let acc_id = next_account_id_for_role(&state.db, "R05").await?;
+        let pw_hash = hash_password(&init_pw)?;
         let lang = match req.ui_lang.as_deref() {
             Some("ja") => "ja",
             Some("en") => "en",
@@ -618,7 +634,8 @@ async fn create_customer(
         .execute(&state.db)
         .await?;
 
-        send_and_log_email(
+        let login_key = format!("{} / {}", phone, email);
+        let mail = send_and_log_email(
             &state.db,
             "EML_AUTH_003",
             &email,
@@ -626,12 +643,14 @@ async fn create_customer(
             &acc_id,
             &[
                 ("full_name", req.name.trim()),
-                ("login_key", &phone),
-                ("temp_password", pw),
+                ("login_key", &login_key),
+                ("temp_password", &init_pw),
             ],
         )
         .await?;
 
+        email_delivery_status = Some(mail.delivery_status);
+        recipient_email_out = Some(email);
         created_acc_id = Some(acc_id);
     } else {
         crate::db::query(
@@ -663,7 +682,9 @@ async fn create_customer(
         serde_json::json!({
             "customer_profile_id": prof_id,
             "code": code,
-            "created_account_id": created_acc_id
+            "created_account_id": created_acc_id,
+            "email_delivery_status": email_delivery_status,
+            "recipient_email": recipient_email_out
         }),
     ))
 }
@@ -849,7 +870,7 @@ async fn list_customer_accounts(
                 a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status,
                 c.name AS customer_name, c.code AS customer_code, c.profile_type
          {}
-         ORDER BY a.id ASC
+         ORDER BY REPLACE(a.created_at, 'T', ' ') DESC, LENGTH(a.id) DESC, a.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -892,7 +913,7 @@ async fn list_customer_accounts(
                        (ct.rental_model = 'SHARED' AND (ct.approver_account_id = ? OR ? = 'ACTIVE'))
                        OR EXISTS (SELECT 1 FROM contract_assigned_accounts ca WHERE ca.contract_id = ct.id AND ca.account_id = ?)
                    )
-                 ORDER BY ct.id ASC",
+                 ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
             )
             .bind(cpid)
             .bind(&uid)
@@ -933,7 +954,9 @@ async fn list_customer_accounts(
     }
 
     let corp_companies: Vec<serde_json::Value> = crate::db::query(
-        "SELECT id, code, name FROM customer_profiles WHERE profile_type = 'CORP' ORDER BY code ASC",
+        "SELECT id, code, name FROM customer_profiles
+         WHERE profile_type = 'CORP'
+         ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -1001,7 +1024,8 @@ pub struct CreateCusAccReq {
     pub full_name: String,
     pub phone: String,
     pub email: String,
-    pub password: String,
+    #[serde(default)]
+    pub password: Option<String>,
     pub dept_vi: Option<String>,
     pub ui_lang: Option<String>,
 }
@@ -1017,13 +1041,17 @@ async fn create_customer_account(
         "R04" => "R04",
         _ => "R05",
     };
-    validate_password_level1(&req.password)?;
+    let init_pw = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => crate::domain::validation::generate_initial_password(),
+    };
+    validate_password_level1(&init_pw)?;
     let phone = normalize_phone(&req.phone)?;
     let email = normalize_email(&req.email)?;
     ensure_account_unique(&state.db, None, &phone, &email, None).await?;
 
-    let id = format!("ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
-    let pw_hash = hash_password(&req.password)?;
+    let id = next_account_id_for_role(&state.db, role).await?;
+    let pw_hash = hash_password(&init_pw)?;
     let lang = match req.ui_lang.as_deref() {
         Some("ja") => "ja",
         Some("en") => "en",
@@ -1049,7 +1077,8 @@ async fn create_customer_account(
     .execute(&state.db)
     .await?;
 
-    send_and_log_email(
+    let login_key = format!("{} / {}", phone, email);
+    let mail = send_and_log_email(
         &state.db,
         "EML_AUTH_003",
         &email,
@@ -1057,8 +1086,8 @@ async fn create_customer_account(
         &id,
         &[
             ("full_name", req.full_name.trim()),
-            ("login_key", &phone),
-            ("temp_password", &req.password),
+            ("login_key", &login_key),
+            ("temp_password", &init_pw),
         ],
     )
     .await?;
@@ -1069,7 +1098,11 @@ async fn create_customer_account(
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "account_id": id }),
+        serde_json::json!({
+            "account_id": id,
+            "email_delivery_status": mail.delivery_status,
+            "recipient_email": email
+        }),
     ))
 }
 
@@ -1189,6 +1222,42 @@ async fn update_customer_account(
             .await?
             .rows_affected();
             if affected > 0 {
+                if let Some(mr) = crate::db::query(
+                    "SELECT m.id, m.full_name, m.company_code, a.ui_lang
+                     FROM corporate_member_requests m
+                     JOIN accounts a ON a.id = m.account_id
+                     WHERE m.account_id = ?
+                     ORDER BY m.reviewed_at DESC NULLS LAST
+                     LIMIT 1",
+                )
+                .bind(&id)
+                .fetch_optional(&state.db)
+                .await?
+                {
+                    let req_id: String = mr.get("id");
+                    let fname: String = mr.get("full_name");
+                    let ccode: String = mr.get("company_code");
+                    let mlang: String = mr.get("ui_lang");
+                    let note = if mr_status == "APPROVED" {
+                        "Account activated by Administrator"
+                    } else {
+                        "Account locked by Administrator"
+                    };
+                    let _ = send_and_log_email(
+                        &state.db,
+                        "EML_CORP_001",
+                        &next_email,
+                        &mlang,
+                        &req_id,
+                        &[
+                            ("full_name", &fname),
+                            ("company_code", &ccode),
+                            ("decision", mr_status),
+                            ("note", note),
+                        ],
+                    )
+                    .await;
+                }
                 let _ = state.ws_tx.send(WsEvent::StateSynced {
                     collection: "memberRequests".to_string(),
                 });
@@ -1272,7 +1341,7 @@ async fn list_admin_accounts(
                 COALESCE(b.code, 'HN') AS branch_code,
                 a.admin_title, a.dept_vi, a.dept_ja, a.dept_en, a.ui_lang, a.status
          {}
-         ORDER BY a.login_id ASC
+         ORDER BY REPLACE(a.created_at, 'T', ' ') DESC, LENGTH(a.id) DESC, a.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -1357,7 +1426,8 @@ pub struct CreateAdminReq {
     pub full_name: String,
     pub phone: String,
     pub email: String,
-    pub password: String,
+    #[serde(default)]
+    pub password: Option<String>,
     pub branch_id: Option<String>,
     pub admin_title: Option<String>,
     pub dept_vi: Option<String>,
@@ -1373,13 +1443,17 @@ async fn create_admin_account(
     if lid.is_empty() || req.full_name.trim().is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
-    validate_password_level1(&req.password)?;
+    let init_pw = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => crate::domain::validation::generate_initial_password(),
+    };
+    validate_password_level1(&init_pw)?;
     let phone = normalize_phone(&req.phone)?;
     let email = normalize_email(&req.email)?;
     ensure_account_unique(&state.db, Some(&lid), &phone, &email, None).await?;
 
-    let id = format!("ADM-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
-    let pw_hash = hash_password(&req.password)?;
+    let id = next_account_id_for_role(&state.db, "R01").await?;
+    let pw_hash = hash_password(&init_pw)?;
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
     let dept = req.dept_vi.as_deref().unwrap_or("");
 
@@ -1401,7 +1475,7 @@ async fn create_admin_account(
     .execute(&state.db)
     .await?;
 
-    send_and_log_email(
+    let mail = send_and_log_email(
         &state.db,
         "EML_AUTH_003",
         &email,
@@ -1410,7 +1484,7 @@ async fn create_admin_account(
         &[
             ("full_name", req.full_name.trim()),
             ("login_key", &lid),
-            ("temp_password", &req.password),
+            ("temp_password", &init_pw),
         ],
     )
     .await?;
@@ -1421,7 +1495,12 @@ async fn create_admin_account(
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "account_id": id, "login_id": lid }),
+        serde_json::json!({
+            "account_id": id,
+            "login_id": lid,
+            "email_delivery_status": mail.delivery_status,
+            "recipient_email": email
+        }),
     ))
 }
 

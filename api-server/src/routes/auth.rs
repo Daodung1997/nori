@@ -16,6 +16,9 @@ use crate::{
         verify_active_jwt, verify_jwt, AuthUser,
     },
     domain::{
+        compact_ids::{
+            next_account_id_for_role, next_compact_entity_id, next_individual_customer_code,
+        },
         email_templates::{load_smtp_settings, send_and_log_email},
         validation::{
             ensure_account_unique, hash_password, normalize_email, normalize_phone,
@@ -491,9 +494,9 @@ async fn customer_register(
         _ => "vi",
     };
     let pw_hash = hash_password(&req.password)?;
-    let acc_id = format!("ACC-{}", Uuid::new_v4());
 
     if req.register_type.eq_ignore_ascii_case("CORPORATE") {
+        let acc_id = next_account_id_for_role(&state.db, "R04").await?;
         let comp_code = req
             .company_code
             .as_deref()
@@ -527,7 +530,8 @@ async fn customer_register(
         .execute(&state.db)
         .await?;
 
-        let req_id = format!("MBR-{}", Uuid::new_v4());
+        let req_id =
+            next_compact_entity_id(&state.db, "corporate_member_requests", "MBR-", 2).await?;
         let comp_upper = comp_code.trim().to_uppercase();
         crate::db::query(
             "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
@@ -604,6 +608,22 @@ async fn customer_register(
             });
         }
 
+        let reg_note = format!("{} / {}", phone, email);
+        let mail = send_and_log_email(
+            &state.db,
+            "EML_CORP_001",
+            &email,
+            lang,
+            &req_id,
+            &[
+                ("full_name", req.full_name.trim()),
+                ("company_code", &comp_upper),
+                ("decision", "PENDING"),
+                ("note", &reg_note),
+            ],
+        )
+        .await?;
+
         let _ = state.ws_tx.send(WsEvent::StateSynced {
             collection: "memberRequests".to_string(),
         });
@@ -616,12 +636,16 @@ async fn customer_register(
             serde_json::json!({
                 "account_id": acc_id,
                 "member_request_id": req_id,
-                "status": "PENDING"
+                "status": "PENDING",
+                "email_sent": true,
+                "email_delivery_status": mail.delivery_status,
+                "recipient_email": email
             }),
         ))
     } else {
-        let prof_id = format!("CUS-{}", Uuid::new_v4());
-        let prof_code = format!("IND-{}", &Uuid::new_v4().to_string()[..6].to_uppercase());
+        let acc_id = next_account_id_for_role(&state.db, "R05").await?;
+        let prof_id = next_compact_entity_id(&state.db, "customer_profiles", "CP-", 2).await?;
+        let prof_code = next_individual_customer_code(&state.db).await?;
         crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email)
              VALUES (?, 'INDIVIDUAL', ?, ?, ?, ?, ?)",
@@ -649,13 +673,17 @@ async fn customer_register(
         .execute(&state.db)
         .await?;
 
-        send_and_log_email(
+        let mail = send_and_log_email(
             &state.db,
             "EML_AUTH_002",
             &email,
             lang,
             &acc_id,
-            &[("full_name", req.full_name.trim()), ("email", &email)],
+            &[
+                ("full_name", req.full_name.trim()),
+                ("phone", &phone),
+                ("email", &email),
+            ],
         )
         .await?;
 
@@ -664,7 +692,10 @@ async fn customer_register(
             serde_json::json!({
                 "account_id": acc_id,
                 "customer_profile_id": prof_id,
-                "status": "ACTIVE"
+                "status": "ACTIVE",
+                "email_sent": true,
+                "email_delivery_status": mail.delivery_status,
+                "recipient_email": email
             }),
         ))
     }

@@ -22,7 +22,7 @@
       <div class="form-grid">
         <div class="field">
           <label class="req">{{ bi('Vai trò khách hàng', '顧客ロール・権限', 'Customer Role') }}</label>
-          <select v-model="form.role" class="input" data-testid="sel_cus_user_role">
+          <select v-model="form.role" class="input" data-testid="sel_cus_user_role" @change="onRoleChange">
             <option value="R03">{{ bi('Quản lý doanh nghiệp', '法人管理者', 'Corporate Manager') }}</option>
             <option value="R04">{{ bi('Nhân viên doanh nghiệp', '法人社員', 'Corporate Staff') }}</option>
             <option value="R05">{{ bi('Khách hàng cá nhân', '個人顧客', 'Individual Customer') }}</option>
@@ -30,23 +30,20 @@
         </div>
 
         <div v-if="!isInd" class="field">
-          <label class="req">{{ bi('Mã công ty khách hàng', '企業コード', 'Customer Company Code') }}</label>
-          <input
+          <label class="req">{{ bi('Mã công ty khách hàng', '企業コード・企業名', 'Customer Company') }}</label>
+          <NoriMasterSelect
+            ref="corpSelectRef"
             v-model="form.companyCode"
-            class="input"
-            :class="{ invalid: Boolean(err('companyCode')) }"
-            data-testid="inp_cus_user_company"
-            list="dlCompanyCodes"
-            placeholder="SAKURA-VN"
-            maxlength="30"
-            @input="onCusUserUniqueInput('companyCode')"
+            :fetch-page="corpMasterLoader.fetchPage"
+            :resolve-selected="corpMasterLoader.resolveSelected"
+            :initial-option="selectedCorpOption"
+            :invalid="Boolean(err('companyCode'))"
+            :placeholder="bi('-- Chọn mã - tên công ty khách hàng --', '-- 企業コード - 企業名を選択 --', '-- Select company code - name --')"
+            :search-placeholder="bi('Tìm theo mã công ty, tên, SĐT, email...', '企業コード・社名・電話・メールで検索...', 'Search company code, name, phone, email...')"
+            test-id="inp_cus_user_company"
+            @change="onCompanyMasterChange"
             @blur="touch('companyCode')"
-          >
-          <datalist id="dlCompanyCodes">
-            <option v-for="cp in corpCompanies" :key="cp.id" :value="cp.code">
-              {{ cp.name }}
-            </option>
-          </datalist>
+          />
           <div v-if="err('companyCode')" class="field-error">{{ err('companyCode') }}</div>
         </div>
 
@@ -105,6 +102,46 @@
             :placeholder="bi('VD: Phòng Hành chính / Kinh doanh', '例: 総務部・営業部', 'e.g. Admin / Sales Dept')"
             maxlength="100"
           >
+        </div>
+
+        <div class="field" :class="{ full: isInd }">
+          <div class="flex items-center justify-between gap-2">
+            <label>
+              {{ curUserId
+                ? bi('Đổi mật khẩu mới (Tùy chọn)', '新しいパスワード（任意）', 'Change Password (Optional)')
+                : bi('Mật khẩu khởi tạo lần đầu', '初期パスワード', 'Initial Password') }}
+            </label>
+            <button
+              type="button"
+              class="text-[11.5px] font-bold text-[#1D4ED8] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+              data-testid="btn_gen_cus_user_pw"
+              @click="fillRandomPassword"
+            >
+              🎲 {{ bi('Tự sinh mật khẩu', '自動生成', 'Auto-generate') }}
+            </button>
+          </div>
+          <div class="nr-pw-wrap">
+            <input
+              v-model="form.password"
+              :type="showPw ? 'text' : 'password'"
+              class="input !pr-10"
+              :class="{ invalid: Boolean(err('password')) }"
+              data-testid="inp_cus_user_password"
+              :placeholder="curUserId
+                ? bi('Để trống nếu giữ nguyên mật khẩu hiện tại', '変更しない場合は空欄', 'Leave blank to keep current password')
+                : bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
+              maxlength="64"
+              @input="touch('password')"
+              @blur="touch('password')"
+            >
+            <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showPw = !showPw">
+              {{ showPw ? '🙈' : '👁' }}
+            </button>
+          </div>
+          <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
+          <div v-else-if="!curUserId" class="text-[11.5px] text-[#0F766E] font-medium">
+            📧 {{ bi('Hệ thống tự động gửi tài khoản (SĐT/Email) kèm mật khẩu lần đầu về Email khách hàng.', '登録メールアドレス宛にログイン情報と初期パスワードが自動送信されます。', 'Login credentials and initial password will be emailed automatically to the customer.') }}
+          </div>
         </div>
 
         <template v-if="isInd">
@@ -215,10 +252,12 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { UserRole } from '~/types/nori'
-import { useNori } from '~/composables/useNori'
+import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 
 interface CorpOptionDto {
   id: string
@@ -249,7 +288,10 @@ const {
   lang,
   bi,
   msgText,
-  toast
+  toast,
+  isValidPassword,
+  generateInitialPassword,
+  toastAccountEmailNotice
 } = useNori()
 
 const curUserId = computed(() => String(route.query.id || '').trim() || null)
@@ -257,14 +299,23 @@ const presetCode = computed(() => String(route.query.code || '').trim().toUpperC
 const fromDetail = computed(() => route.query.back === 'detail')
 
 const corpCompanies = ref<CorpOptionDto[]>([])
+const selectedCorpOption = ref<MasterSelectOption | null>(null)
+const corpSelectRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const corpMasterLoader = createCustomerMasterLoader({
+  profileType: () => 'corp',
+  valueField: 'code'
+})
 const loadedAccount = ref<LoadedCustomerAccountDto | null>(null)
+
+const showPw = ref(false)
 
 const form = reactive({
   role: 'R03' as UserRole,
-  companyCode: 'SAKURA-VN',
+  companyCode: '',
   name: '',
   phone: '',
   email: '',
+  password: '',
   dept: '',
   address: '',
   note: '',
@@ -291,14 +342,49 @@ const backUrl = computed(() => {
 
 const loadingCusUser = ref(false)
 
+async function loadInitialCorpDefault(targetCode: string): Promise<string> {
+  const clean = targetCode.trim().toUpperCase()
+  if (clean) {
+    const resolved = await corpMasterLoader.resolveSelected(clean)
+    if (resolved && resolved.meta?.type === 'corp') {
+      selectedCorpOption.value = resolved
+      return resolved.value
+    }
+  }
+  const firstPage = await corpMasterLoader.fetchPage({
+    page: 1,
+    perPage: 30,
+    q: '',
+    currentValue: ''
+  })
+  corpCompanies.value = firstPage.items.map(it => ({
+    id: String(it.meta?.id || ''),
+    code: it.value,
+    name: String(it.meta?.name || it.label)
+  }))
+  if (firstPage.items[0]) {
+    selectedCorpOption.value = firstPage.items[0]
+    return firstPage.items[0].value
+  }
+  return ''
+}
+
+function onCompanyMasterChange(_val: string, opt: MasterSelectOption | null): void {
+  selectedCorpOption.value = opt
+  onCusUserUniqueInput('companyCode')
+}
+
+function onRoleChange(): void {
+  if (form.role !== 'R05' && !form.companyCode) {
+    void (async () => {
+      form.companyCode = await loadInitialCorpDefault(presetCode.value)
+    })()
+  }
+}
+
 async function initForm(): Promise<void> {
   loadingCusUser.value = true
   try {
-    const corpRes = await apiRequest<{ items: CorpOptionDto[] }>('/customers?profile_type=corp&per_page=100')
-    if (corpRes.status === 200 && corpRes.envelope.ok && corpRes.envelope.data) {
-      corpCompanies.value = corpRes.envelope.data.items
-    }
-
     if (curUserId.value) {
       const accRes = await apiRequest<LoadedCustomerAccountDto>(
         `/accounts/customers/${encodeURIComponent(curUserId.value)}`
@@ -307,7 +393,11 @@ async function initForm(): Promise<void> {
         const u = accRes.envelope.data
         loadedAccount.value = u
         form.role = (['R03', 'R04', 'R05'].includes(u.role) ? u.role : 'R04') as UserRole
-        form.companyCode = u.customer_code || presetCode.value || ''
+        if (form.role === 'R05') {
+          form.companyCode = u.customer_code || ''
+        } else {
+          form.companyCode = await loadInitialCorpDefault(u.customer_code || presetCode.value)
+        }
         form.name = u.full_name || ''
         form.phone = u.phone || ''
         form.email = u.email || ''
@@ -319,8 +409,9 @@ async function initForm(): Promise<void> {
       }
     }
 
-    form.role = presetCode.value ? 'R04' : 'R03'
-    form.companyCode = presetCode.value || corpCompanies.value[0]?.code || 'SAKURA-VN'
+    const resolvedCode = await loadInitialCorpDefault(presetCode.value)
+    form.role = presetCode.value && resolvedCode.toUpperCase() === presetCode.value ? 'R04' : 'R03'
+    form.companyCode = resolvedCode
   } catch {
     // handled by apiRequest
   } finally {
@@ -332,26 +423,24 @@ onMounted(() => {
   void initForm()
 })
 
-type CusAccField = 'companyCode' | 'name' | 'phone' | 'email'
+onNoriRealtime(['customerProfiles', 'customers'], () => {
+  void corpSelectRef.value?.reload()
+})
 
-const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusAccField>(() => {
+type CusAccField = 'companyCode' | 'name' | 'phone' | 'email' | 'password'
+
+const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusAccField>(() => {
   const ind = form.role === 'R05'
   const ccode = form.companyCode.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
   const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
-  const corpExists = !ind && ccode && (
-    !corpCompanies.value.length || corpCompanies.value.some(c => c.code.toUpperCase() === ccode)
-  )
+  const pw = form.password
 
   return {
-    companyCode: !ind
-      ? (!ccode
-          ? msgText('MSG-COM-E02', ['Mã công ty khách hàng', '企業コード', 'Customer Company Code'])
-          : !corpExists
-            ? msgText('MSG-AUTH-E02')
-            : '')
+    companyCode: !ind && !ccode
+      ? msgText('MSG-COM-E02', ['Mã công ty khách hàng', '企業コード', 'Customer Company Code'])
       : '',
     name: !name
       ? msgText('MSG-COM-E02', ['Họ và tên', '氏名', 'Full Name'])
@@ -365,9 +454,18 @@ const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation
       ? msgText('MSG-COM-E02', ['Email', 'メールアドレス', 'Email'])
       : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
         ? msgText('MSG-COM-E03')
-        : ''
+        : '',
+    password: pw && !isValidPassword(pw)
+      ? msgText('MSG-AUTH-E05')
+      : ''
   }
 })
+
+function fillRandomPassword(): void {
+  form.password = generateInitialPassword()
+  showPw.value = true
+  touch('password')
+}
 
 function onCusUserUniqueInput(f: CusAccField): void {
   touch(f)
@@ -440,6 +538,7 @@ async function saveCusUser(): Promise<void> {
       const profRes = await apiRequest<{
         customer_profile_id?: string
         created_account_id?: string | null
+        email_delivery_status?: string | null
         id?: string
       }>(profPath, {
         method: profMethod,
@@ -456,17 +555,23 @@ async function saveCusUser(): Promise<void> {
           driver_notes_ja: drvNotes,
           driver_notes_en: drvNotes,
           create_individual_account: !curUserId.value,
+          initial_password: !curUserId.value ? (form.password.trim() || undefined) : undefined,
           ui_lang: lang.value
         }
       })
 
       if (profRes.status !== 200 || !profRes.envelope.ok || !profRes.envelope.data) {
+        if (profRes.envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+        if (profRes.envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
         toast(profRes.envelope.message?.[lang.value] || profRes.envelope.code || 'MSG-WEB-E04', 'Error')
         return
       }
 
       const profileId = profRes.envelope.data.customer_profile_id || profRes.envelope.data.id || existingProfId
       const createdAccId = profRes.envelope.data.created_account_id
+      if (!curUserId.value && createdAccId) {
+        toastAccountEmailNotice(email, profRes.envelope.data.email_delivery_status)
+      }
 
       if (curUserId.value && profileId) {
         const patchRes = await apiRequest(`/accounts/customers/${encodeURIComponent(curUserId.value)}`, {
@@ -477,10 +582,13 @@ async function saveCusUser(): Promise<void> {
             full_name: name,
             phone,
             email,
+            password: form.password.trim() || undefined,
             dept_vi: dept
           }
         })
         if (patchRes.status !== 200 || !patchRes.envelope.ok) {
+          if (patchRes.envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+          if (patchRes.envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
           toast(patchRes.envelope.message?.[lang.value] || patchRes.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
@@ -510,8 +618,23 @@ async function saveCusUser(): Promise<void> {
         }
       }
     } else {
-      const corpProf = corpCompanies.value.find(c => c.code.toUpperCase() === companyCode)
-      if (!corpProf) {
+      let corpProfId =
+        selectedCorpOption.value?.value.toUpperCase() === companyCode
+          ? String(selectedCorpOption.value.meta?.id || '')
+          : ''
+      if (!corpProfId) {
+        const hit = corpCompanies.value.find(c => c.code.toUpperCase() === companyCode)
+        if (hit) {
+          corpProfId = hit.id
+        } else {
+          const resolved = await corpMasterLoader.resolveSelected(companyCode)
+          if (resolved && resolved.meta?.type === 'corp') {
+            selectedCorpOption.value = resolved
+            corpProfId = String(resolved.meta.id || '')
+          }
+        }
+      }
+      if (!corpProfId) {
         toast(bi('Không tìm thấy mã doanh nghiệp trong danh mục.', '指定された法人コードが見つかりません。', 'Corporate code not found in directory.'), 'Error')
         return
       }
@@ -520,35 +643,44 @@ async function saveCusUser(): Promise<void> {
           method: 'PATCH',
           body: {
             role,
-            customer_profile_id: corpProf.id,
+            customer_profile_id: corpProfId,
             full_name: name,
             phone,
             email,
+            password: form.password.trim() || undefined,
             dept_vi: dept
           }
         })
         if (res.status !== 200 || !res.envelope.ok) {
+          if (res.envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+          if (res.envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
           toast(res.envelope.message?.[lang.value] || res.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
       } else {
-        const res = await apiRequest('/accounts/customers', {
+        const res = await apiRequest<{
+          account_id: string
+          email_delivery_status?: string | null
+        }>('/accounts/customers', {
           method: 'POST',
           body: {
             role,
-            customer_profile_id: corpProf.id,
+            customer_profile_id: corpProfId,
             full_name: name,
             phone,
             email,
-            password: 'Nori@2026',
+            password: form.password.trim() || undefined,
             dept_vi: dept,
             ui_lang: lang.value
           }
         })
         if (res.status !== 200 || !res.envelope.ok) {
+          if (res.envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+          if (res.envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
           toast(res.envelope.message?.[lang.value] || res.envelope.code || 'MSG-WEB-E04', 'Error')
           return
         }
+        toastAccountEmailNotice(email, res.envelope.data?.email_delivery_status)
       }
     }
 

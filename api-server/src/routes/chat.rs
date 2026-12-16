@@ -23,6 +23,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/chat/rooms", get(list_chat_rooms))
+        .route("/chat/unread-count", get(get_chat_unread_count))
         .route(
             "/chat/rooms/{id}/messages",
             get(get_room_messages).post(send_room_message),
@@ -356,6 +357,69 @@ pub async fn ensure_role_default_chat_rooms(pool: &PgPool, claims: &Claims) -> R
         _ => {}
     }
     Ok(())
+}
+
+async fn get_chat_unread_count(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let (unread_count, unread_rooms): (i64, i64) = match auth.0.role.as_str() {
+        "R01" => {
+            let row = crate::db::query(
+                "SELECT COALESCE(SUM(unread_admin), 0)::BIGINT AS total_unread,
+                        COUNT(*) FILTER (WHERE unread_admin > 0)::BIGINT AS room_cnt
+                 FROM chat_rooms",
+            )
+            .fetch_one(&state.db)
+            .await?;
+            (row.get("total_unread"), row.get("room_cnt"))
+        }
+        "R02" => {
+            if let Some(ref did) = auth.0.driver_id {
+                let row = crate::db::query(
+                    "SELECT COALESCE(SUM(unread_drv), 0)::BIGINT AS total_unread,
+                            COUNT(*) FILTER (WHERE unread_drv > 0)::BIGINT AS room_cnt
+                     FROM chat_rooms
+                     WHERE room_type != 'CUS_ADMIN' AND driver_id = ?",
+                )
+                .bind(did)
+                .fetch_one(&state.db)
+                .await?;
+                (row.get("total_unread"), row.get("room_cnt"))
+            } else {
+                (0, 0)
+            }
+        }
+        _ => {
+            let cprof = auth.0.customer_profile_id.clone().unwrap_or_default();
+            let is_r03 = if auth.0.role == "R03" { 1_i64 } else { 0_i64 };
+            let row = crate::db::query(
+                "SELECT COALESCE(SUM(r.unread_cus), 0)::BIGINT AS total_unread,
+                        COUNT(*) FILTER (WHERE r.unread_cus > 0)::BIGINT AS room_cnt
+                 FROM chat_rooms r
+                 LEFT JOIN bookings b ON b.id = r.booking_id
+                 LEFT JOIN accounts a ON a.id = r.customer_account_id
+                 WHERE r.room_type != 'DRV_ADMIN'
+                   AND (
+                       r.customer_account_id = ?
+                       OR (? != '' AND (b.customer_profile_id = ? OR (? = 1 AND a.customer_profile_id = ?)))
+                   )",
+            )
+            .bind(&auth.0.sub)
+            .bind(&cprof)
+            .bind(&cprof)
+            .bind(is_r03)
+            .bind(&cprof)
+            .fetch_one(&state.db)
+            .await?;
+            (row.get("total_unread"), row.get("room_cnt"))
+        }
+    };
+
+    Ok(api_ok(serde_json::json!({
+        "unread_count": unread_count,
+        "unread_rooms": unread_rooms,
+    })))
 }
 
 async fn list_chat_rooms(
@@ -1100,52 +1164,97 @@ async fn ws_chat_handler(
 
 async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims) {
     let mut rx = state.ws_tx.subscribe();
-    while let Ok(evt) = rx.recv().await {
-        let allowed = match &evt {
-            WsEvent::ChatMessage { room_id, .. } | WsEvent::ChatRoomRead { room_id, .. } => {
-                authorize_room_access(&state.db, &claims, room_id)
-                    .await
-                    .is_ok()
-            }
-            WsEvent::NotificationCreated { .. } => claims.role == "R01",
-            WsEvent::AppNotification {
-                target_role,
-                target_account_id,
-                target_customer_profile_id,
-                target_driver_id,
-                ..
-            } => match claims.role.as_str() {
-                "R01" => true,
-                "R02" => {
-                    target_role == "DRIVER"
-                        && target_driver_id.is_some()
-                        && target_driver_id == &claims.driver_id
-                }
-                "R03" | "R04" | "R05" => {
-                    if target_role != "CUSTOMER" {
-                        false
-                    } else if target_account_id.as_deref() == Some(claims.sub.as_str()) {
-                        true
-                    } else if claims.role == "R05" {
-                        target_customer_profile_id.is_some()
-                            && target_customer_profile_id == &claims.customer_profile_id
-                    } else {
-                        // Corporate R03 / R04: match direct account OR company profile when account wasn't isolated
-                        (target_account_id.is_none() || claims.role == "R03")
-                            && target_customer_profile_id.is_some()
-                            && target_customer_profile_id == &claims.customer_profile_id
+    let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(25));
+    // Skip immediate first tick
+    ping_interval.tick().await;
+
+    loop {
+        tokio::select! {
+            recv_res = rx.recv() => {
+                match recv_res {
+                    Ok(evt) => {
+                        let allowed = match &evt {
+                            WsEvent::ChatMessage { room_id, .. } | WsEvent::ChatRoomRead { room_id, .. } => {
+                                authorize_room_access(&state.db, &claims, room_id)
+                                    .await
+                                    .is_ok()
+                            }
+                            WsEvent::NotificationCreated { .. } => claims.role == "R01",
+                            WsEvent::AppNotification {
+                                target_role,
+                                target_account_id,
+                                target_customer_profile_id,
+                                target_driver_id,
+                                ..
+                            } => match claims.role.as_str() {
+                                "R01" => true,
+                                "R02" => {
+                                    target_role == "DRIVER"
+                                        && target_driver_id.is_some()
+                                        && target_driver_id == &claims.driver_id
+                                }
+                                "R03" | "R04" | "R05" => {
+                                    if target_role != "CUSTOMER" {
+                                        false
+                                    } else if target_account_id.as_deref() == Some(claims.sub.as_str()) {
+                                        true
+                                    } else if claims.role == "R05" {
+                                        target_customer_profile_id.is_some()
+                                            && target_customer_profile_id == &claims.customer_profile_id
+                                    } else {
+                                        (target_account_id.is_none() || claims.role == "R03")
+                                            && target_customer_profile_id.is_some()
+                                            && target_customer_profile_id == &claims.customer_profile_id
+                                    }
+                                }
+                                _ => false,
+                            },
+                            _ => true,
+                        };
+                        if !allowed {
+                            continue;
+                        }
+                        if let Ok(json_txt) = serde_json::to_string(&evt) {
+                            if socket.send(Message::Text(json_txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let catchup = WsEvent::StateSynced {
+                            collection: "all".to_string(),
+                        };
+                        if let Ok(json_txt) = serde_json::to_string(&catchup) {
+                            if socket.send(Message::Text(json_txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                _ => false,
-            },
-            _ => true,
-        };
-        if !allowed {
-            continue;
-        }
-        if let Ok(json_txt) = serde_json::to_string(&evt) {
-            if socket.send(Message::Text(json_txt.into())).await.is_err() {
-                break;
+            }
+            _ = ping_interval.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(txt))) => {
+                        if txt.trim().eq_ignore_ascii_case("ping")
+                            && socket.send(Message::Text("{\"event\":\"Pong\"}".into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
             }
         }
     }

@@ -293,24 +293,47 @@ pub fn render_html_email(
     plain_body: &str,
     otp_code: Option<&str>,
 ) -> String {
+    render_html_email_with_credentials(lang, subject, plain_body, otp_code, None)
+}
+
+pub fn render_html_email_with_credentials(
+    lang: &str,
+    subject: &str,
+    plain_body: &str,
+    otp_code: Option<&str>,
+    credentials: Option<(&str, &str)>,
+) -> String {
     let l = norm_lang(lang);
-    let (badge_label, otp_caption, footer_note) = match l {
-        "ja" => (
-            "NORI Control 配車・運行管理",
-            "ワンタイム認証コード（OTP）",
-            "本メールは NORI Control システムより自動送信されています。返信は不要です。",
-        ),
-        "en" => (
-            "NORI Control Vehicle Dispatch",
-            "One-Time Verification Code (OTP)",
-            "This is an automated message from NORI Control System. Please do not reply directly.",
-        ),
-        _ => (
-            "NORI Control · Điều hành & Đặt xe",
-            "Mã xác thực một lần (OTP)",
-            "Email được gửi tự động từ hệ thống NORI Control. Vui lòng không trả lời trực tiếp email này.",
-        ),
-    };
+    let (badge_label, otp_caption, cred_title, cred_login_lbl, cred_pw_lbl, cred_hint, footer_note) =
+        match l {
+            "ja" => (
+                "NORI Control 配車・運行管理",
+                "ワンタイム認証コード（OTP）",
+                "初回ログイン情報",
+                "ログインID / 電話番号・メール",
+                "初期パスワード",
+                "※セキュリティ保護のため、初回ログイン後に「アカウント設定」よりパスワードを変更してください。",
+                "本メールは NORI Control システムより自動送信されています。返信は不要です。",
+            ),
+            "en" => (
+                "NORI Control Vehicle Dispatch",
+                "One-Time Verification Code (OTP)",
+                "Initial Sign-In Credentials",
+                "Login Key (ID / Phone / Email)",
+                "Initial Password",
+                "For your security, please change your password in Account Settings after your first sign-in.",
+                "This is an automated message from NORI Control System. Please do not reply directly.",
+            ),
+            _ => (
+                "NORI Control · Điều hành & Đặt xe",
+                "Mã xác thực một lần (OTP)",
+                "Thông tin đăng nhập lần đầu",
+                "Tài khoản đăng nhập",
+                "Mật khẩu khởi tạo lần đầu",
+                "Lưu ý bảo mật: Vui lòng đổi mật khẩu mới trong mục Cài đặt tài khoản ngay sau lần đăng nhập đầu tiên.",
+                "Email được gửi tự động từ hệ thống NORI Control. Vui lòng không trả lời trực tiếp email này.",
+            ),
+        };
 
     let body_lines_html = plain_body
         .lines()
@@ -339,6 +362,26 @@ pub fn render_html_email(
         None => String::new(),
     };
 
+    let cred_block = match credentials {
+        Some((login_key, temp_pw)) if !login_key.trim().is_empty() && !temp_pw.trim().is_empty() => {
+            format!(
+                "<div style=\"margin:18px 0;padding:16px 20px;background:#F0FDF4;border:1px solid #86EFAC;border-radius:12px;\">
+                   <div style=\"font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.05em;color:#15803D;margin-bottom:10px;\">🔐 {}</div>
+                   <div style=\"font-size:13.5px;color:#1E293B;margin-bottom:6px;\"><span style=\"color:#475569;font-weight:600;\">{}:</span> <strong style=\"font-family:'Courier New',monospace;color:#0F172A;\">{}</strong></div>
+                   <div style=\"font-size:13.5px;color:#1E293B;margin-bottom:10px;\"><span style=\"color:#475569;font-weight:600;\">{}:</span> <strong style=\"font-family:'Courier New',monospace;font-size:16px;background:#DCFCE7;padding:2px 8px;border-radius:6px;color:#14532D;\">{}</strong></div>
+                   <div style=\"font-size:12px;color:#166534;line-height:1.45;\">{}</div>
+                 </div>",
+                escape_html(cred_title),
+                escape_html(cred_login_lbl),
+                escape_html(login_key.trim()),
+                escape_html(cred_pw_lbl),
+                escape_html(temp_pw.trim()),
+                escape_html(cred_hint)
+            )
+        }
+        _ => String::new(),
+    };
+
     format!(
         "<!DOCTYPE html>
 <html lang=\"{lang}\">
@@ -351,6 +394,7 @@ pub fn render_html_email(
     </div>
     <div style=\"padding:24px;\">
       {otp_block}
+      {cred_block}
       {body_lines_html}
     </div>
     <div style=\"padding:14px 24px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;color:#64748B;line-height:1.5;\">
@@ -363,6 +407,7 @@ pub fn render_html_email(
         subject = escape_html(subject),
         badge_label = escape_html(badge_label),
         otp_block = otp_block,
+        cred_block = cred_block,
         body_lines_html = body_lines_html,
         footer_note = escape_html(footer_note)
     )
@@ -417,88 +462,136 @@ pub fn render_single_lang_email(
         ("EML_AUTH_002", "ja") => (
             "[NORI] アカウント登録完了のお知らせ".to_string(),
             format!(
-                "{} 様\n\nNORI配車アプリの個人アカウント登録が完了しました。電話番号またはメールアドレス（{}）でログインいただけます。",
+                "{} 様\n\nNORI配車アプリの個人アカウント登録が完了しました。\nログインID：電話番号（{}）またはメールアドレス（{}）\nパスワード：登録時に設定されたパスワードで今すぐログインいただけます。",
                 get("full_name"),
+                if get("phone").is_empty() { "-".to_string() } else { get("phone") },
                 get("email")
             ),
         ),
         ("EML_AUTH_002", "en") => (
             "[NORI] Welcome — Account Registration Completed".to_string(),
             format!(
-                "Hello {},\n\nYour NORI individual customer account ({}) is now active and ready to book trips.",
+                "Hello {},\n\nYour NORI individual customer account is now active and ready to book trips.\nLogin Identifier: Phone ({}) or Email ({})\nPassword: Sign in using the password you just created.",
                 get("full_name"),
+                if get("phone").is_empty() { "-".to_string() } else { get("phone") },
                 get("email")
             ),
         ),
         ("EML_AUTH_002", _) => (
             "[NORI] Chào mừng — Đăng ký tài khoản thành công".to_string(),
             format!(
-                "Xin chào {},\n\nTài khoản khách hàng cá nhân NORI ({}) của bạn đã được kích hoạt thành công.",
+                "Xin chào {},\n\nTài khoản khách hàng cá nhân NORI của bạn đã được kích hoạt thành công.\nTài khoản đăng nhập: Số điện thoại ({}) hoặc Email ({})\nMật khẩu: Sử dụng mật khẩu bạn vừa thiết lập để đăng nhập ứng dụng ngay.",
                 get("full_name"),
+                if get("phone").is_empty() { "-".to_string() } else { get("phone") },
                 get("email")
             ),
         ),
 
         // 3. EML_AUTH_003 — Admin Created Account Credentials (R01 / R02 / R03-R05)
         ("EML_AUTH_003", "ja") => (
-            "[NORI] アカウント発行のお知らせ".to_string(),
+            "[NORI] アカウント発行のお知らせ（初期パスワード通知）".to_string(),
             format!(
-                "{} 様\n\n管理者よりNORIアカウントが発行されました。\nログインID/電話：{}\n初期パスワード：{}",
+                "{} 様\n\n管理者よりNORIアカウントが新規発行されました。\nログインID/電話：{}\n初期パスワード：{}\n\n※初回ログイン後、「アカウント設定」よりご自身のパスワードへ変更してください。",
                 get("full_name"),
                 get("login_key"),
                 get("temp_password")
             ),
         ),
         ("EML_AUTH_003", "en") => (
-            "[NORI] Your Account Credentials Have Been Issued".to_string(),
+            "[NORI] Your Account & Initial Password Have Been Issued".to_string(),
             format!(
-                "Hello {},\n\nAn administrator has created your NORI account.\nLogin Key: {}\nInitial Password: {}",
+                "Hello {},\n\nAn administrator has created your NORI account.\nLogin Key: {}\nInitial Password: {}\n\nPlease sign in with these credentials and update your password in Account Settings.",
                 get("full_name"),
                 get("login_key"),
                 get("temp_password")
             ),
         ),
         ("EML_AUTH_003", _) => (
-            "[NORI] Thông báo cấp tài khoản hệ thống".to_string(),
+            "[NORI] Thông báo cấp tài khoản & mật khẩu lần đầu".to_string(),
             format!(
-                "Xin chào {},\n\nQuản trị viên đã khởi tạo tài khoản NORI cho bạn.\nĐịnh danh đăng nhập: {}\nMật khẩu khởi tạo: {}",
+                "Xin chào {},\n\nQuản trị viên đã khởi tạo tài khoản NORI cho bạn.\nTài khoản đăng nhập: {}\nMật khẩu khởi tạo lần đầu: {}\n\nVui lòng dùng thông tin trên để đăng nhập lần đầu và đổi lại mật khẩu cá nhân trong mục Cài đặt.",
                 get("full_name"),
                 get("login_key"),
                 get("temp_password")
             ),
         ),
 
-        // 4. EML_CORP_001 — Corporate Member Approval Result (R03 -> R04)
-        ("EML_CORP_001", "ja") => (
-            format!("[NORI] 企業メンバー申請結果：{}", get("decision")),
-            format!(
-                "{} 様\n\n企業（{}）への参加申請結果：{}\n備考：{}",
-                get("full_name"),
-                get("company_code"),
-                get("decision"),
-                get("note")
-            ),
-        ),
-        ("EML_CORP_001", "en") => (
-            format!("[NORI] Corporate Membership Result: {}", get("decision")),
-            format!(
-                "Hello {},\n\nYour request to join company {} has been: {}.\nNote: {}",
-                get("full_name"),
-                get("company_code"),
-                get("decision"),
-                get("note")
-            ),
-        ),
-        ("EML_CORP_001", _) => (
-            format!("[NORI] Kết quả phê duyệt thành viên doanh nghiệp: {}", get("decision")),
-            format!(
-                "Xin chào {},\n\nYêu cầu tham gia doanh nghiệp {} của bạn đã được xử lý: {}.\nGhi chú: {}",
-                get("full_name"),
-                get("company_code"),
-                get("decision"),
-                get("note")
-            ),
-        ),
+        // 4. EML_CORP_001 — Corporate Member Registration & Approval Result (R03/Admin -> R04)
+        ("EML_CORP_001", "ja") => {
+            let dec = get("decision");
+            if dec.eq_ignore_ascii_case("PENDING") {
+                (
+                    format!("[NORI] 企業アカウント登録申請の受付完了（{}）", get("company_code")),
+                    format!(
+                        "{} 様\n\n企業コード（{}）へのアカウント登録申請を受け付けました。\n状態：企業管理者（R03）の承認待ち\n備考：{}\n承認が完了次第、メールにてお知らせいたします（承認後は登録した電話番号・メールとパスワードでログイン可能です）。",
+                        get("full_name"),
+                        get("company_code"),
+                        get("note")
+                    ),
+                )
+            } else {
+                (
+                    format!("[NORI] 企業メンバー申請結果：{}", dec),
+                    format!(
+                        "{} 様\n\n企業（{}）への参加申請結果：{}\n備考：{}",
+                        get("full_name"),
+                        get("company_code"),
+                        dec,
+                        get("note")
+                    ),
+                )
+            }
+        }
+        ("EML_CORP_001", "en") => {
+            let dec = get("decision");
+            if dec.eq_ignore_ascii_case("PENDING") {
+                (
+                    format!("[NORI] Corporate Registration Received — Pending Approval ({})", get("company_code")),
+                    format!(
+                        "Hello {},\n\nWe have received your registration request to join company {}.\nStatus: Awaiting Corporate Manager (R03) approval\nNote: {}\nYou will receive an activation email as soon as your account is approved, after which you can sign in with your registered phone/email and password.",
+                        get("full_name"),
+                        get("company_code"),
+                        get("note")
+                    ),
+                )
+            } else {
+                (
+                    format!("[NORI] Corporate Membership Result: {}", dec),
+                    format!(
+                        "Hello {},\n\nYour request to join company {} has been: {}.\nNote: {}",
+                        get("full_name"),
+                        get("company_code"),
+                        dec,
+                        get("note")
+                    ),
+                )
+            }
+        }
+        ("EML_CORP_001", _) => {
+            let dec = get("decision");
+            if dec.eq_ignore_ascii_case("PENDING") {
+                (
+                    format!("[NORI] Đã tiếp nhận đăng ký tài khoản doanh nghiệp ({}) — Chờ phê duyệt", get("company_code")),
+                    format!(
+                        "Xin chào {},\n\nHệ thống đã tiếp nhận yêu cầu đăng ký tài khoản nhân viên thuộc doanh nghiệp {}.\nTrạng thái: Đang chờ Quản lý doanh nghiệp phê duyệt\nThông tin: {}\nNgay khi được phê duyệt, hệ thống sẽ gửi email thông báo để bạn đăng nhập bằng SĐT/Email và mật khẩu đã đăng ký.",
+                        get("full_name"),
+                        get("company_code"),
+                        get("note")
+                    ),
+                )
+            } else {
+                (
+                    format!("[NORI] Kết quả phê duyệt thành viên doanh nghiệp: {}", dec),
+                    format!(
+                        "Xin chào {},\n\nYêu cầu tham gia doanh nghiệp {} của bạn đã được xử lý: {}.\nGhi chú: {}",
+                        get("full_name"),
+                        get("company_code"),
+                        dec,
+                        get("note")
+                    ),
+                )
+            }
+        }
 
         // 5. EML_CORP_002 — Corporate Booking Approval Result (R03 -> R04)
         ("EML_CORP_002", "ja") => (
@@ -772,8 +865,25 @@ pub async fn send_and_log_email(
             .iter()
             .find(|(k, _)| *k == "otp_code")
             .map(|(_, v)| *v);
-        let html_body =
-            render_html_email(&rendered.lang, &rendered.subject, &rendered.body, otp_code);
+        let login_key = vars
+            .iter()
+            .find(|(k, _)| *k == "login_key")
+            .map(|(_, v)| *v);
+        let temp_pw = vars
+            .iter()
+            .find(|(k, _)| *k == "temp_password")
+            .map(|(_, v)| *v);
+        let cred_pair = match (login_key, temp_pw) {
+            (Some(lk), Some(pw)) if !lk.trim().is_empty() && !pw.trim().is_empty() => Some((lk, pw)),
+            _ => None,
+        };
+        let html_body = render_html_email_with_credentials(
+            &rendered.lang,
+            &rendered.subject,
+            &rendered.body,
+            otp_code,
+            cred_pair,
+        );
         let cfg = load_smtp_settings(pool).await?;
 
         let (delivery_status, smtp_target, delivery_error) =
@@ -887,7 +997,8 @@ pub async fn resend_logged_email(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_smtp_password, normalize_tls_mode, render_html_email, render_single_lang_email,
+        normalize_smtp_password, normalize_tls_mode, render_html_email,
+        render_html_email_with_credentials, render_single_lang_email,
     };
 
     #[test]
@@ -960,5 +1071,32 @@ mod tests {
         assert_eq!(normalize_tls_mode("STARTTLS"), "starttls");
         assert_eq!(normalize_tls_mode("SSL"), "tls");
         assert_eq!(normalize_tls_mode("none"), "none");
+    }
+
+    #[test]
+    fn renders_initial_credentials_box_and_corporate_pending_receipt() {
+        let html = render_html_email_with_credentials(
+            "vi",
+            "[NORI] Thông báo cấp tài khoản & mật khẩu lần đầu",
+            "Xin chào Nguyễn Văn A",
+            None,
+            Some(("0901112233 / a@company.vn", "Nori8K4mP2")),
+        );
+        assert!(html.contains("Thông tin đăng nhập lần đầu"));
+        assert!(html.contains("0901112233 / a@company.vn"));
+        assert!(html.contains("Nori8K4mP2"));
+
+        let pending_corp = render_single_lang_email(
+            "EML_CORP_001",
+            "vi",
+            &[
+                ("full_name", "Trần Bình"),
+                ("company_code", "SAKURA-VN"),
+                ("decision", "PENDING"),
+                ("note", "0909123456 / binh@sakura.vn"),
+            ],
+        );
+        assert!(pending_corp.subject.contains("Chờ phê duyệt"));
+        assert!(pending_corp.body.contains("SAKURA-VN"));
     }
 }

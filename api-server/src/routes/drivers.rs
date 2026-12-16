@@ -165,7 +165,9 @@ async fn hydrate_driver_item(
 
     let leaves: Vec<DriverLeaveItemDto> = crate::db::query(
         "SELECT id, from_date, to_date, session, leave_type, note
-         FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
+         FROM driver_leave_periods
+         WHERE driver_id = ?
+         ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
     )
     .bind(&did)
     .fetch_all(&state.db)
@@ -349,7 +351,7 @@ async fn list_drivers(
                 v.model_name AS default_vehicle_model,
                 v.seats AS default_vehicle_seats
          {}
-         ORDER BY d.id ASC
+         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -498,7 +500,7 @@ async fn list_monthly_leaves(
                 COALESCE(b.code, 'HN') AS branch_code,
                 l.from_date, l.to_date, l.session, l.leave_type, l.note
          {}
-         ORDER BY l.from_date ASC, a.full_name ASC
+         ORDER BY REPLACE(l.created_at, 'T', ' ') DESC, l.from_date DESC, LENGTH(l.id) DESC, l.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -572,9 +574,12 @@ async fn create_driver(
     let email = normalize_email(&req.email)?;
     ensure_account_unique(&state.db, None, &phone, &email, None).await?;
 
-    let init_pw = req.password.as_deref().filter(|s| !s.is_empty()).unwrap_or("Nori@2026");
-    validate_password_level1(init_pw)?;
-    let pw_hash = hash_password(init_pw)?;
+    let init_pw = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => crate::domain::validation::generate_initial_password(),
+    };
+    validate_password_level1(&init_pw)?;
+    let pw_hash = hash_password(&init_pw)?;
 
     let lic = req.license_class.trim().to_uppercase();
     if let Some(ref vid) = req.default_vehicle_id {
@@ -590,8 +595,10 @@ async fn create_driver(
         }
     }
 
-    let acc_id = format!("DRV-ACC-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
-    let drv_id = format!("D-{}", &Uuid::new_v4().simple().to_string()[..6].to_uppercase());
+    let acc_id = crate::domain::compact_ids::next_account_id_for_role(&state.db, "R02").await?;
+    let drv_id =
+        crate::domain::compact_ids::next_compact_entity_id(&state.db, "driver_profiles", "D", 2)
+            .await?;
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
     let ui_lang = match req.ui_lang.as_deref() {
         Some("ja") => "ja",
@@ -631,7 +638,8 @@ async fn create_driver(
     .execute(&state.db)
     .await?;
 
-    send_and_log_email(
+    let login_key = format!("{} / {}", phone, email);
+    let mail = send_and_log_email(
         &state.db,
         "EML_AUTH_003",
         &email,
@@ -639,8 +647,8 @@ async fn create_driver(
         &acc_id,
         &[
             ("full_name", req.full_name.trim()),
-            ("login_key", &phone),
-            ("temp_password", init_pw),
+            ("login_key", &login_key),
+            ("temp_password", &init_pw),
         ],
     )
     .await?;
@@ -651,7 +659,12 @@ async fn create_driver(
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "driver_id": drv_id, "account_id": acc_id }),
+        serde_json::json!({
+            "driver_id": drv_id,
+            "account_id": acc_id,
+            "email_delivery_status": mail.delivery_status,
+            "recipient_email": email
+        }),
     ))
 }
 

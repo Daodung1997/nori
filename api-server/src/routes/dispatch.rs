@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/dispatch/reconcile-overdue", post(reconcile_overdue_bookings))
         .route("/vehicles/{id}/gps", post(report_vehicle_gps))
         .route("/dispatch/form-options", get(get_dispatch_form_options))
+        .route("/dispatch/select-options", get(get_dispatch_select_options))
         .route("/bookings", post(create_booking))
         .route("/bookings/customer-request", post(customer_request_booking))
         .route(
@@ -711,9 +712,9 @@ async fn query_paginated_bookings(
     );
 
     if is_draft_tab {
-        list_qb.push(" ORDER BY b.start_date ASC, b.start_time ASC, b.booking_no ASC");
+        list_qb.push(" ORDER BY REPLACE(b.created_at, 'T', ' ') DESC, LENGTH(b.id) DESC, b.id DESC");
     } else {
-        list_qb.push(" ORDER BY b.start_time ASC, b.booking_no ASC");
+        list_qb.push(" ORDER BY REPLACE(b.created_at, 'T', ' ') DESC, b.start_time DESC, b.booking_no DESC");
     }
     list_qb
         .push(" LIMIT ")
@@ -1028,7 +1029,9 @@ async fn get_dispatch_matrix(
                 ")
                     ) THEN 0 ELSE 1 END ASC,
                     CASE WHEN UPPER(c.profile_type) = 'CORP' THEN 0 ELSE 1 END ASC,
-                    c.id ASC
+                    REPLACE(c.created_at, 'T', ' ') DESC,
+                    LENGTH(c.id) DESC,
+                    c.id DESC
                   LIMIT ",
             )
             .push_bind(per_page)
@@ -1341,7 +1344,7 @@ async fn get_dispatch_matrix(
                 .push(")");
         }
         list_qb
-            .push(" ORDER BY d.id ASC LIMIT ")
+            .push(" ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC LIMIT ")
             .push_bind(per_page)
             .push(" OFFSET ")
             .push_bind(offset);
@@ -1528,13 +1531,14 @@ async fn get_dispatch_matrix(
         let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT DISTINCT ON (v.id) v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days,
-                    br.code AS branch_code, a.full_name AS paired_driver_name
-             FROM vehicles v
-             LEFT JOIN branches br ON br.id = v.branch_id
-             LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
-             LEFT JOIN accounts a ON a.id = d.account_id
-             WHERE 1=1",
+            "SELECT sub.* FROM (
+                SELECT DISTINCT ON (v.id) v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days, v.created_at,
+                       br.code AS branch_code, a.full_name AS paired_driver_name
+                FROM vehicles v
+                LEFT JOIN branches br ON br.id = v.branch_id
+                LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
+                LEFT JOIN accounts a ON a.id = d.account_id
+                WHERE 1=1",
         );
         if let Some(br) = branch_filter {
             list_qb
@@ -1556,7 +1560,7 @@ async fn get_dispatch_matrix(
                 .push(")");
         }
         list_qb
-            .push(" ORDER BY v.id ASC LIMIT ")
+            .push(" ORDER BY v.id ASC) sub ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC LIMIT ")
             .push_bind(per_page)
             .push(" OFFSET ")
             .push_bind(offset);
@@ -1744,16 +1748,17 @@ async fn find_available_vehicles(
     validate_date_range(sd, ed)?;
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT DISTINCT ON (v.id) v.id, v.branch_id, b.code AS branch_code,
-                b.name_vi AS branch_name_vi, b.name_ja AS branch_name_ja, b.name_en AS branch_name_en,
-                v.plate_no, v.model_name, v.seats, v.min_license,
-                d.id AS paired_driver_id, d.license_class AS paired_driver_license,
-                d.spoken_langs_csv AS paired_driver_langs, a.full_name AS paired_driver_name
-         FROM vehicles v
-         JOIN branches b ON b.id = v.branch_id
-         LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
-         LEFT JOIN accounts a ON a.id = d.account_id
-         WHERE b.status = 'ACTIVE' AND v.seats >= ",
+        "SELECT sub.* FROM (
+            SELECT DISTINCT ON (v.id) v.id, v.branch_id, v.created_at, b.code AS branch_code,
+                   b.name_vi AS branch_name_vi, b.name_ja AS branch_name_ja, b.name_en AS branch_name_en,
+                   v.plate_no, v.model_name, v.seats, v.min_license,
+                   d.id AS paired_driver_id, d.license_class AS paired_driver_license,
+                   d.spoken_langs_csv AS paired_driver_langs, a.full_name AS paired_driver_name
+            FROM vehicles v
+            JOIN branches b ON b.id = v.branch_id
+            LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
+            LEFT JOIN accounts a ON a.id = d.account_id
+            WHERE b.status = 'ACTIVE' AND v.seats >= ",
     );
     qb.push_bind(min_seats);
     if let Some(br) = branch_filter {
@@ -1773,7 +1778,7 @@ async fn find_available_vehicles(
             .push_bind(pat)
             .push(")");
     }
-    qb.push(" ORDER BY v.id ASC, d.id ASC");
+    qb.push(" ORDER BY v.id ASC, d.id ASC) sub ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC");
 
     let vehicles = qb.build().fetch_all(&state.db).await?;
     let mut available = Vec::new();
@@ -1969,7 +1974,7 @@ async fn get_dispatch_form_options(
         "SELECT p.id, p.profile_type, p.code, p.name,
                 (SELECT a.id FROM accounts a WHERE a.customer_profile_id = p.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
          FROM customer_profiles p
-         ORDER BY p.name ASC",
+         ORDER BY REPLACE(p.created_at, 'T', ' ') DESC, LENGTH(p.id) DESC, p.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -2001,7 +2006,7 @@ async fn get_dispatch_form_options(
          FROM accounts a
          JOIN customer_profiles p ON p.id = a.customer_profile_id
          WHERE p.profile_type = 'CORP' AND a.role IN ('R03', 'R04') AND a.status = 'ACTIVE'
-         ORDER BY a.full_name ASC",
+         ORDER BY REPLACE(a.created_at, 'T', ' ') DESC, LENGTH(a.id) DESC, a.id DESC",
     )
     .fetch_all(&state.db)
     .await?
@@ -2028,7 +2033,7 @@ async fn get_dispatch_form_options(
          LEFT JOIN branches br ON br.id = d.branch_id
          LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
          WHERE a.status = 'ACTIVE'
-         ORDER BY d.id ASC",
+         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -2091,7 +2096,7 @@ async fn get_dispatch_form_options(
          FROM vehicles v
          JOIN branches br ON br.id = v.branch_id
          WHERE br.status = 'ACTIVE'
-         ORDER BY v.id ASC",
+         ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC",
     )
     .fetch_all(&state.db)
     .await?;
@@ -2177,6 +2182,586 @@ async fn get_dispatch_form_options(
         "available_vehicles": available_vehicles,
         "passenger_conflict": passenger_conflict
     })))
+}
+
+#[derive(Deserialize)]
+pub struct DispatchSelectOptionsQuery {
+    pub kind: String, // customer | member | driver | vehicle
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+    pub q: Option<String>,
+    pub customer_profile_id: Option<String>,
+    pub company_code: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
+    pub exclude_booking_id: Option<String>,
+    pub include_driver_id: Option<String>,
+    pub include_vehicle_id: Option<String>,
+    pub ensure_value: Option<String>,
+}
+
+async fn get_dispatch_select_options(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<DispatchSelectOptionsQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(30).clamp(1, 100);
+    let offset = (page - 1) * per_page;
+    let kw = q.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let kw_like = format!("%{}%", kw);
+    let ensure_val = q
+        .ensure_value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let today_iso = state.today_iso();
+    let sd = q
+        .start_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&today_iso);
+    let ed = q
+        .end_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(sd);
+    let st = q
+        .start_time
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("07:30");
+    let et = q
+        .end_time
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("17:30");
+    let excl = q
+        .exclude_booking_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    let valid_window = ed >= sd
+        && match (parse_hhmm(st), parse_hhmm(et)) {
+            (Ok(s), Ok(e)) => e > s,
+            _ => false,
+        };
+
+    match q.kind.trim().to_lowercase().as_str() {
+        "customer" => {
+            let where_sql = "
+                FROM customer_profiles p
+                WHERE (? = ''
+                       OR LOWER(p.code) LIKE ?
+                       OR LOWER(p.name) LIKE ?
+                       OR LOWER(p.phone) LIKE ?
+                       OR LOWER(p.email) LIKE ?
+                       OR LOWER(p.address) LIKE ?
+                       OR LOWER(p.id) LIKE ?)
+            ";
+            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                .bind(&kw)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .fetch_one(&state.db)
+                .await?;
+
+            let rows = crate::db::query(&format!(
+                "SELECT p.id, p.profile_type, p.code, p.name, p.phone,
+                        (SELECT a.id FROM accounts a WHERE a.customer_profile_id = p.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
+                 {}
+                 ORDER BY REPLACE(p.created_at, 'T', ' ') DESC, LENGTH(p.id) DESC, p.id DESC
+                 LIMIT ? OFFSET ?",
+                where_sql
+            ))
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(per_page)
+            .bind(offset)
+            .fetch_all(&state.db)
+            .await?;
+
+            let map_prof = |r: sqlx::postgres::PgRow| -> serde_json::Value {
+                let ptype: String = r.get("profile_type");
+                let pid: String = r.get("id");
+                serde_json::json!({
+                    "value": format!("PROF:{}", pid),
+                    "id": pid,
+                    "code": r.get::<String, _>("code"),
+                    "name": r.get::<String, _>("name"),
+                    "phone": r.get::<String, _>("phone"),
+                    "type": if ptype == "CORP" { "corp" } else { "individual" },
+                    "primaryUserId": r.get::<Option<String>, _>("primary_user_id").unwrap_or_default(),
+                })
+            };
+
+            let items: Vec<serde_json::Value> = rows.into_iter().map(map_prof).collect();
+            let mut pinned: Option<serde_json::Value> = None;
+            if let Some(ev) = ensure_val {
+                let raw_pid = ev.strip_prefix("PROF:").unwrap_or(ev);
+                if raw_pid != "WALKIN"
+                    && !items
+                        .iter()
+                        .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(raw_pid))
+                {
+                    if let Some(pr) = crate::db::query(
+                        "SELECT p.id, p.profile_type, p.code, p.name, p.phone,
+                                (SELECT a.id FROM accounts a WHERE a.customer_profile_id = p.id ORDER BY a.role ASC LIMIT 1) AS primary_user_id
+                         FROM customer_profiles p
+                         WHERE p.id = ? OR UPPER(p.code) = UPPER(?)
+                         LIMIT 1",
+                    )
+                    .bind(raw_pid)
+                    .bind(raw_pid)
+                    .fetch_optional(&state.db)
+                    .await?
+                    {
+                        pinned = Some(map_prof(pr));
+                    }
+                }
+            }
+
+            Ok(api_ok(serde_json::json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "per_page": per_page,
+                "pinned": pinned,
+            })))
+        }
+        "member" => {
+            let cprof_filter = q.customer_profile_id.unwrap_or_default().trim().to_string();
+            let ccode_filter = q.company_code.unwrap_or_default().trim().to_uppercase();
+            let where_sql = "
+                FROM accounts a
+                JOIN customer_profiles p ON p.id = a.customer_profile_id
+                WHERE p.profile_type = 'CORP'
+                  AND a.role IN ('R03', 'R04')
+                  AND a.status = 'ACTIVE'
+                  AND (? = '' OR p.id = ?)
+                  AND (? = '' OR UPPER(p.code) = ?)
+                  AND (? = ''
+                       OR LOWER(a.full_name) LIKE ?
+                       OR LOWER(a.phone) LIKE ?
+                       OR LOWER(a.email) LIKE ?
+                       OR LOWER(COALESCE(a.dept_vi, '')) LIKE ?
+                       OR LOWER(a.id) LIKE ?
+                       OR LOWER(p.code) LIKE ?)
+            ";
+            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                .bind(&cprof_filter)
+                .bind(&cprof_filter)
+                .bind(&ccode_filter)
+                .bind(&ccode_filter)
+                .bind(&kw)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .fetch_one(&state.db)
+                .await?;
+
+            let rows = crate::db::query(&format!(
+                "SELECT a.id, a.full_name, a.phone, a.email,
+                        COALESCE(a.dept_vi, '') AS dept_vi,
+                        COALESCE(a.dept_ja, '') AS dept_ja,
+                        COALESCE(a.dept_en, '') AS dept_en,
+                        p.code AS company_code, p.id AS customer_profile_id
+                 {}
+                 ORDER BY REPLACE(a.created_at, 'T', ' ') DESC, LENGTH(a.id) DESC, a.id DESC
+                 LIMIT ? OFFSET ?",
+                where_sql
+            ))
+            .bind(&cprof_filter)
+            .bind(&cprof_filter)
+            .bind(&ccode_filter)
+            .bind(&ccode_filter)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(per_page)
+            .bind(offset)
+            .fetch_all(&state.db)
+            .await?;
+
+            let map_mem = |r: sqlx::postgres::PgRow| -> serde_json::Value {
+                serde_json::json!({
+                    "id": r.get::<String, _>("id"),
+                    "name": r.get::<String, _>("full_name"),
+                    "phone": r.get::<String, _>("phone"),
+                    "email": r.get::<String, _>("email"),
+                    "dept_vi": r.get::<String, _>("dept_vi"),
+                    "dept_ja": r.get::<String, _>("dept_ja"),
+                    "dept_en": r.get::<String, _>("dept_en"),
+                    "companyCode": r.get::<String, _>("company_code"),
+                    "customerProfileId": r.get::<String, _>("customer_profile_id"),
+                })
+            };
+
+            let items: Vec<serde_json::Value> = rows.into_iter().map(map_mem).collect();
+            let mut pinned: Option<serde_json::Value> = None;
+            if let Some(ev) = ensure_val {
+                if !items
+                    .iter()
+                    .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(ev))
+                {
+                    if let Some(mr) = crate::db::query(
+                        "SELECT a.id, a.full_name, a.phone, a.email,
+                                COALESCE(a.dept_vi, '') AS dept_vi,
+                                COALESCE(a.dept_ja, '') AS dept_ja,
+                                COALESCE(a.dept_en, '') AS dept_en,
+                                p.code AS company_code, p.id AS customer_profile_id
+                         FROM accounts a
+                         JOIN customer_profiles p ON p.id = a.customer_profile_id
+                         WHERE a.id = ? LIMIT 1",
+                    )
+                    .bind(ev)
+                    .fetch_optional(&state.db)
+                    .await?
+                    {
+                        pinned = Some(map_mem(mr));
+                    }
+                }
+            }
+
+            Ok(api_ok(serde_json::json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "per_page": per_page,
+                "pinned": pinned,
+            })))
+        }
+        "driver" => {
+            let inc_drv = q
+                .include_driver_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(ensure_val)
+                .unwrap_or("");
+            let where_sql = "
+                FROM driver_profiles d
+                JOIN accounts a ON a.id = d.account_id
+                LEFT JOIN branches br ON br.id = d.branch_id
+                LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+                WHERE (a.status = 'ACTIVE' OR d.id = ?)
+                  AND (? = ''
+                       OR LOWER(a.full_name) LIKE ?
+                       OR LOWER(d.id) LIKE ?
+                       OR LOWER(a.phone) LIKE ?
+                       OR LOWER(d.license_class) LIKE ?
+                       OR LOWER(d.spoken_langs_csv) LIKE ?
+                       OR LOWER(COALESCE(v.plate_no, '')) LIKE ?
+                       OR LOWER(COALESCE(br.code, '')) LIKE ?)
+            ";
+            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                .bind(inc_drv)
+                .bind(&kw)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .fetch_one(&state.db)
+                .await?;
+
+            let rows = crate::db::query(&format!(
+                "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
+                        a.full_name, a.phone, br.code AS branch_code, v.plate_no AS default_plate
+                 {}
+                 ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC
+                 LIMIT ? OFFSET ?",
+                where_sql
+            ))
+            .bind(inc_drv)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(per_page)
+            .bind(offset)
+            .fetch_all(&state.db)
+            .await?;
+
+            let mut items = Vec::with_capacity(rows.len());
+            for dr in rows {
+                let did: String = dr.get("id");
+                let conflict_detail = if valid_window {
+                    check_dispatch_conflicts(&state.db, None, Some(&did), sd, ed, st, et, excl)
+                        .await
+                        .err()
+                        .and_then(|e| e.detail)
+                } else {
+                    None
+                };
+                let csv: String = dr.get("spoken_langs_csv");
+                let langs: Vec<String> = csv
+                    .split(',')
+                    .map(|s| s.trim().to_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                items.push(serde_json::json!({
+                    "id": did,
+                    "name": dr.get::<String, _>("full_name"),
+                    "phone": dr.get::<String, _>("phone"),
+                    "license": dr.get::<String, _>("license_class"),
+                    "langs": langs,
+                    "branch": dr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                    "defaultVeh": dr.get::<Option<String>, _>("default_vehicle_id").unwrap_or_default(),
+                    "defaultPlate": dr.get::<Option<String>, _>("default_plate").unwrap_or_default(),
+                    "hasConflict": conflict_detail.is_some(),
+                    "conflictReason": conflict_detail.unwrap_or_default(),
+                }));
+            }
+
+            let mut pinned: Option<serde_json::Value> = None;
+            if let Some(ev) = ensure_val {
+                if !items
+                    .iter()
+                    .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(ev))
+                {
+                    if let Some(dr) = crate::db::query(
+                        "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
+                                a.full_name, a.phone, br.code AS branch_code, v.plate_no AS default_plate
+                         FROM driver_profiles d
+                         JOIN accounts a ON a.id = d.account_id
+                         LEFT JOIN branches br ON br.id = d.branch_id
+                         LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+                         WHERE d.id = ? LIMIT 1",
+                    )
+                    .bind(ev)
+                    .fetch_optional(&state.db)
+                    .await?
+                    {
+                        let did: String = dr.get("id");
+                        let conflict_detail = if valid_window {
+                            check_dispatch_conflicts(
+                                &state.db,
+                                None,
+                                Some(&did),
+                                sd,
+                                ed,
+                                st,
+                                et,
+                                excl,
+                            )
+                            .await
+                            .err()
+                            .and_then(|e| e.detail)
+                        } else {
+                            None
+                        };
+                        let csv: String = dr.get("spoken_langs_csv");
+                        let langs: Vec<String> = csv
+                            .split(',')
+                            .map(|s| s.trim().to_uppercase())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        pinned = Some(serde_json::json!({
+                            "id": did,
+                            "name": dr.get::<String, _>("full_name"),
+                            "phone": dr.get::<String, _>("phone"),
+                            "license": dr.get::<String, _>("license_class"),
+                            "langs": langs,
+                            "branch": dr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                            "defaultVeh": dr.get::<Option<String>, _>("default_vehicle_id").unwrap_or_default(),
+                            "defaultPlate": dr.get::<Option<String>, _>("default_plate").unwrap_or_default(),
+                            "hasConflict": conflict_detail.is_some(),
+                            "conflictReason": conflict_detail.unwrap_or_default(),
+                        }));
+                    }
+                }
+            }
+
+            Ok(api_ok(serde_json::json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "per_page": per_page,
+                "pinned": pinned,
+            })))
+        }
+        "vehicle" => {
+            let inc_veh = q
+                .include_vehicle_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(ensure_val)
+                .unwrap_or("");
+            let where_sql = "
+                FROM vehicles v
+                JOIN branches br ON br.id = v.branch_id
+                WHERE (br.status = 'ACTIVE' OR v.id = ?)
+                  AND (? = ''
+                       OR LOWER(v.plate_no) LIKE ?
+                       OR LOWER(v.model_name) LIKE ?
+                       OR LOWER(v.id) LIKE ?
+                       OR LOWER(v.min_license) LIKE ?
+                       OR LOWER(br.code) LIKE ?)
+            ";
+            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                .bind(inc_veh)
+                .bind(&kw)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .bind(&kw_like)
+                .fetch_one(&state.db)
+                .await?;
+
+            let rows = crate::db::query(&format!(
+                "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
+                 {}
+                 ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC
+                 LIMIT ? OFFSET ?",
+                where_sql
+            ))
+            .bind(inc_veh)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(per_page)
+            .bind(offset)
+            .fetch_all(&state.db)
+            .await?;
+
+            let mut items = Vec::with_capacity(rows.len());
+            for vr in rows {
+                let vid: String = vr.get("id");
+                let conflict_detail = if valid_window {
+                    check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, excl)
+                        .await
+                        .err()
+                        .and_then(|e| e.detail)
+                } else {
+                    None
+                };
+                let moff_cnt: i64 = if ed >= sd {
+                    crate::db::query_scalar(
+                        "SELECT COUNT(*) FROM monthly_off_schedules
+                         WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
+                    )
+                    .bind(&vid)
+                    .bind(sd)
+                    .bind(ed)
+                    .fetch_one(&state.db)
+                    .await?
+                } else {
+                    0
+                };
+                items.push(serde_json::json!({
+                    "id": vid,
+                    "plate": vr.get::<String, _>("plate_no"),
+                    "model": vr.get::<String, _>("model_name"),
+                    "seats": vr.get::<i64, _>("seats"),
+                    "minLicense": vr.get::<String, _>("min_license"),
+                    "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                    "hasMonthlyOff": moff_cnt > 0,
+                    "hasConflict": conflict_detail.is_some(),
+                    "conflictReason": conflict_detail.unwrap_or_default(),
+                }));
+            }
+
+            let mut pinned: Option<serde_json::Value> = None;
+            if let Some(ev) = ensure_val {
+                if !items
+                    .iter()
+                    .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(ev))
+                {
+                    if let Some(vr) = crate::db::query(
+                        "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
+                         FROM vehicles v
+                         LEFT JOIN branches br ON br.id = v.branch_id
+                         WHERE v.id = ? LIMIT 1",
+                    )
+                    .bind(ev)
+                    .fetch_optional(&state.db)
+                    .await?
+                    {
+                        let vid: String = vr.get("id");
+                        let conflict_detail = if valid_window {
+                            check_dispatch_conflicts(
+                                &state.db,
+                                Some(&vid),
+                                None,
+                                sd,
+                                ed,
+                                st,
+                                et,
+                                excl,
+                            )
+                            .await
+                            .err()
+                            .and_then(|e| e.detail)
+                        } else {
+                            None
+                        };
+                        let moff_cnt: i64 = if ed >= sd {
+                            crate::db::query_scalar(
+                                "SELECT COUNT(*) FROM monthly_off_schedules
+                                 WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
+                            )
+                            .bind(&vid)
+                            .bind(sd)
+                            .bind(ed)
+                            .fetch_one(&state.db)
+                            .await?
+                        } else {
+                            0
+                        };
+                        pinned = Some(serde_json::json!({
+                            "id": vid,
+                            "plate": vr.get::<String, _>("plate_no"),
+                            "model": vr.get::<String, _>("model_name"),
+                            "seats": vr.get::<i64, _>("seats"),
+                            "minLicense": vr.get::<String, _>("min_license"),
+                            "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                            "hasMonthlyOff": moff_cnt > 0,
+                            "hasConflict": conflict_detail.is_some(),
+                            "conflictReason": conflict_detail.unwrap_or_default(),
+                        }));
+                    }
+                }
+            }
+
+            Ok(api_ok(serde_json::json!({
+                "items": items,
+                "total": total,
+                "page": page,
+                "per_page": per_page,
+                "pinned": pinned,
+            })))
+        }
+        _ => Err(ApiError::bad_request("MSG-COM-E01")),
+    }
 }
 
 /// SCR_WEB_004 Modal — Single Booking Detail for Edit
@@ -3407,7 +3992,7 @@ async fn list_monthly_off(
                 "SELECT m.*, v.plate_no, v.model_name
                  FROM monthly_off_schedules m
                  JOIN vehicles v ON v.id = m.vehicle_id
-                 ORDER BY m.off_date ASC",
+                 ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC, LENGTH(m.id) DESC, m.id DESC",
             )
             .fetch_all(&state.db)
             .await?
@@ -3424,7 +4009,7 @@ async fn list_monthly_off(
                         UNION
                         SELECT COALESCE(today_vehicle_id, '') FROM driver_profiles WHERE id = ?
                     )
-                 ORDER BY m.off_date ASC",
+                 ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC, LENGTH(m.id) DESC, m.id DESC",
             )
             .bind(&did)
             .bind(&did)
@@ -3441,7 +4026,7 @@ async fn list_monthly_off(
                  LEFT JOIN contracts ct ON ct.id = m.contract_id
                  WHERE (? != '' AND ct.customer_profile_id = ?)
                     OR m.reported_by_account_id = ?
-                 ORDER BY m.off_date ASC",
+                 ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC, LENGTH(m.id) DESC, m.id DESC",
             )
             .bind(&cprof)
             .bind(&cprof)
@@ -3857,7 +4442,7 @@ async fn get_customer_live_schedule(
          FROM monthly_off_schedules m
          JOIN contracts c ON c.id = m.contract_id
          WHERE c.customer_profile_id = ?
-         ORDER BY m.off_date ASC",
+         ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC, LENGTH(m.id) DESC, m.id DESC",
     )
     .bind(&cprof)
     .fetch_all(&state.db)

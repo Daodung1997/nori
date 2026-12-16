@@ -33,14 +33,18 @@
           <label>{{ bi('Tháng xem lịch nghỉ', '対象月', 'Leave Month') }}</label>
           <input v-model="leaveMonth" type="month" class="input" data-testid="inp_leave_month" @change="onFilterChange">
         </div>
-        <div class="field w-[185px]">
+        <div class="field w-[235px]">
           <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-          <select v-model="filterBranch" class="input" data-testid="sel_drv_branch" @change="onFilterChange">
-            <option value="">{{ bi('Tất cả chi nhánh', '全拠点', 'All Branches') }}</option>
-            <option v-for="b in branchList" :key="b.id" :value="b.code">
-              {{ tri(b, 'name') }}
-            </option>
-          </select>
+          <NoriMasterSelect
+            ref="drvBranchFilterRef"
+            v-model="filterBranch"
+            :fetch-page="branchFilterLoader.fetchPage"
+            :resolve-selected="branchFilterLoader.resolveSelected"
+            :placeholder="bi('Tất cả chi nhánh', '全拠点', 'All Branches')"
+            :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称・地域で検索...', 'Search branch code, name, region...')"
+            test-id="sel_drv_branch"
+            @change="onFilterChange"
+          />
         </div>
         <div v-if="curTab === 'list'" class="field w-[185px]">
           <label>{{ bi('Ngoại ngữ tài xế', '語学スキル', 'Driver Languages') }}</label>
@@ -307,28 +311,52 @@
                 <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
               </div>
               <div class="field">
-                <label :class="{ req: !curDrvId }">{{ bi('Mật khẩu', 'パスワード', 'Password') }}</label>
-                <input
-                  v-model="drvForm.password"
-                  type="password"
-                  class="input"
-                  :class="{ invalid: Boolean(err('password')) }"
-                  data-testid="inp_drv_password"
-                  :disabled="savingDrv"
-                  :placeholder="curDrvId ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password') : bi('8–64 ký tự (gồm chữ và số)', '英数字8〜64文字', '8–64 chars (letters & numbers)')"
-                  maxlength="64"
-                  @input="touch('password')"
-                  @blur="touch('password')"
-                >
+                <div class="flex items-center justify-between gap-2">
+                  <label>{{ curDrvId ? bi('Đổi mật khẩu (Tùy chọn)', 'パスワード変更（任意）', 'Change Password (Optional)') : bi('Mật khẩu khởi tạo lần đầu', '初期パスワード', 'Initial Password') }}</label>
+                  <button
+                    type="button"
+                    class="text-[11.5px] font-bold text-[#1D4ED8] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                    data-testid="btn_gen_drv_pw"
+                    :disabled="savingDrv"
+                    @click="fillRandomDrvPassword"
+                  >
+                    🎲 {{ bi('Tự sinh', '自動生成', 'Auto-gen') }}
+                  </button>
+                </div>
+                <div class="nr-pw-wrap">
+                  <input
+                    v-model="drvForm.password"
+                    :type="showDrvPw ? 'text' : 'password'"
+                    class="input !pr-10"
+                    :class="{ invalid: Boolean(err('password')) }"
+                    data-testid="inp_drv_password"
+                    :disabled="savingDrv"
+                    :placeholder="curDrvId ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password') : bi('Để trống tự sinh & gửi qua Email', '空欄で自動生成・メール送信', 'Leave blank to auto-generate & email')"
+                    maxlength="64"
+                    @input="touch('password')"
+                    @blur="touch('password')"
+                  >
+                  <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showDrvPw = !showDrvPw">
+                    {{ showDrvPw ? '🙈' : '👁' }}
+                  </button>
+                </div>
                 <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
+                <div v-else-if="!curDrvId" class="text-[11px] text-[#0F766E] font-medium">
+                  📧 {{ bi('Tự động gửi SĐT/Email & mật khẩu lần đầu tới Email tài xế.', 'メールアドレス宛にログイン情報と初期パスワードを送信します。', 'Credentials & initial password will be emailed automatically.') }}
+                </div>
               </div>
               <div class="field">
                 <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-                <select v-model="drvForm.branch" class="input" data-testid="sel_drv_form_branch" :disabled="savingDrv">
-                  <option v-for="b in activeBranches" :key="b.id" :value="b.code">
-                    {{ tri(b, 'name') }}
-                  </option>
-                </select>
+                <NoriMasterSelect
+                  v-model="drvForm.branch"
+                  :fetch-page="activeBranchLoader.fetchPage"
+                  :resolve-selected="activeBranchLoader.resolveSelected"
+                  :disabled="savingDrv"
+                  :clearable="false"
+                  :placeholder="bi('-- Chọn chi nhánh --', '-- 拠点を選択 --', '-- Select branch --')"
+                  :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称で検索...', 'Search branch code, name...')"
+                  test-id="sel_drv_form_branch"
+                />
               </div>
               <div class="field">
                 <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
@@ -342,19 +370,18 @@
               </div>
               <div class="field">
                 <label>{{ bi('Xe mặc định', '標準車両', 'Default Vehicle') }}</label>
-                <select
+                <NoriMasterSelect
                   v-model="drvForm.defaultVeh"
-                  class="input"
-                  :class="{ invalid: Boolean(err('defaultVeh')) }"
-                  data-testid="sel_drv_def_veh"
+                  :fetch-page="vehicleMasterLoader.fetchPage"
+                  :resolve-selected="vehicleMasterLoader.resolveSelected"
+                  :invalid="Boolean(err('defaultVeh'))"
                   :disabled="savingDrv"
-                  @change="touch('defaultVeh')"
-                >
-                  <option value="">— {{ bi('Chưa gán xe cố định', '担当車両なし', 'No Default Vehicle') }} —</option>
-                  <option v-for="v in vehicleOptions" :key="v.id" :value="v.id">
-                    {{ v.plate }} — {{ v.model }} (≥{{ v.minLicense }})
-                  </option>
-                </select>
+                  :placeholder="`— ${bi('Chưa gán xe cố định', '担当車両なし', 'No Default Vehicle')} —`"
+                  :search-placeholder="bi('Tìm biển số, dòng xe, mã xe...', '車両番号・車種・IDで検索...', 'Search plate, model, vehicle ID...')"
+                  test-id="sel_drv_def_veh"
+                  @change="onDefaultVehMasterChange"
+                  @blur="touch('defaultVeh')"
+                />
                 <div v-if="err('defaultVeh')" class="field-error">{{ err('defaultVeh') }}</div>
               </div>
               <div class="field">
@@ -551,8 +578,10 @@ import { CalendarDays, Loader2, Plus, Save, Trash2, UserCheck, X } from 'lucide-
 import type { LeaveSession, LeaveType, LicenseClass, NoriLang } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { createBranchMasterLoader, createVehicleMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRow {
@@ -562,13 +591,6 @@ interface BranchRow {
   name_ja: string
   name_en: string
   status: string
-}
-
-interface VehicleOption {
-  id: string
-  plate: string
-  model: string
-  minLicense: LicenseClass
 }
 
 interface DriverLeaveDto {
@@ -621,14 +643,21 @@ const {
   branchName,
   leaveTypeLabel,
   leaveSessionLabel,
-  canDrive
+  canDrive,
+  generateInitialPassword,
+  toastAccountEmailNotice
 } = useNori()
 
 const branchList = ref<BranchRow[]>([])
-const vehicleOptions = ref<VehicleOption[]>([])
 const driverRows = ref<DriverRowDto[]>([])
 const leaveRows = ref<DriverLeaveDto[]>([])
 const totalCount = ref(0)
+
+const drvBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
+const activeBranchLoader = createBranchMasterLoader({ activeOnly: true, valueField: 'code' })
+const vehicleMasterLoader = createVehicleMasterLoader()
+const selectedDefaultVehMinLic = ref<LicenseClass | null>(null)
 
 const curTab = ref<'list' | 'leave'>('list')
 const leaveMonth = ref(TODAY.slice(0, 7))
@@ -648,17 +677,6 @@ async function loadBranches(): Promise<void> {
     const { status, envelope } = await apiRequest<{ items: BranchRow[] }>('/branches?per_page=100')
     if (status === 200 && envelope.ok && envelope.data) {
       branchList.value = envelope.data.items
-    }
-  } catch {
-    // handled by apiRequest
-  }
-}
-
-async function loadVehicleOptions(): Promise<void> {
-  try {
-    const { status, envelope } = await apiRequest<{ items: VehicleOption[] }>('/vehicles?per_page=100')
-    if (status === 200 && envelope.ok && envelope.data) {
-      vehicleOptions.value = envelope.data.items
     }
   } catch {
     // handled by apiRequest
@@ -738,7 +756,9 @@ onMounted(() => {
 })
 
 onNoriRealtime(['drivers', 'vehicles', 'bookings', 'branches'], () => {
+  void loadBranches()
   void loadActiveTab()
+  void drvBranchFilterRef.value?.reload()
 })
 
 function langFlag(code: string): string {
@@ -754,6 +774,7 @@ function countDays(fromIso: string, toIso: string): number {
 // Driver Form Modal
 const drvModalOpen = ref(false)
 const curDrvId = ref<string | null>(null)
+const showDrvPw = ref(false)
 const drvForm = reactive({
   name: '',
   phone: '',
@@ -768,13 +789,13 @@ const drvForm = reactive({
 
 type DrvField = 'name' | 'phone' | 'email' | 'password' | 'defaultVeh'
 
-const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<DrvField>(() => {
+const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<DrvField>(() => {
   const name = drvForm.name.trim()
   const phone = drvForm.phone.trim()
   const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = drvForm.email.trim()
   const pw = drvForm.password
-  const selVeh = drvForm.defaultVeh ? vehicleOptions.value.find(v => v.id === drvForm.defaultVeh) || null : null
+  const selVehMinLic = drvForm.defaultVeh ? selectedDefaultVehMinLic.value : null
 
   return {
     name: !name
@@ -790,16 +811,30 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
       : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
         ? msgText('MSG-COM-E03')
         : '',
-    password: !curDrvId.value && !pw
-      ? msgText('MSG-COM-E02', ['Mật khẩu', 'パスワード', 'Password'])
-      : (pw && !/^(?=.*[A-Za-z])(?=.*\d)\S{8,64}$/.test(pw)
-          ? msgText('MSG-AUTH-E05')
-          : ''),
-    defaultVeh: selVeh && !canDrive(drvForm.license, selVeh.minLicense)
-      ? `${msgText('MSG-WEB-E02')} (${drvForm.license} < ≥${selVeh.minLicense})`
+    password: pw && !/^(?=.*[A-Za-z])(?=.*\d)\S{8,64}$/.test(pw)
+      ? msgText('MSG-AUTH-E05')
+      : '',
+    defaultVeh: selVehMinLic && !canDrive(drvForm.license, selVehMinLic)
+      ? `${msgText('MSG-WEB-E02')} (${drvForm.license} < ≥${selVehMinLic})`
       : ''
   }
 })
+
+function fillRandomDrvPassword(): void {
+  drvForm.password = generateInitialPassword()
+  showDrvPw.value = true
+  touch('password')
+}
+
+function onDefaultVehMasterChange(val: string, opt: MasterSelectOption | null): void {
+  if (!val) {
+    selectedDefaultVehMinLic.value = null
+  } else {
+    const rawLic = opt?.meta?.minLicense
+    selectedDefaultVehMinLic.value = typeof rawLic === 'string' && rawLic ? (rawLic as LicenseClass) : null
+  }
+  touch('defaultVeh')
+}
 
 function onDrvContactInput(f: 'phone' | 'email'): void {
   touch(f)
@@ -822,11 +857,11 @@ const drvModalLoading = ref(false)
 async function openDrv(id: string | null): Promise<void> {
   resetValidation()
   curDrvId.value = id
+  showDrvPw.value = false
   drvForm.password = ''
   drvModalOpen.value = true
   drvModalLoading.value = true
   try {
-    await loadVehicleOptions()
     const activeBr = activeBranches.value[0]?.code || 'HN'
     if (id) {
       let d = driverRows.value.find(x => x.id === id) || null
@@ -850,6 +885,13 @@ async function openDrv(id: string | null): Promise<void> {
       drvForm.defaultVeh = d.defaultVeh || ''
       drvForm.appLang = d.appLang || 'vi'
       drvForm.langs = [...(d.langs || ['VI'])]
+      if (d.defaultVeh) {
+        const vehOpt = await vehicleMasterLoader.resolveSelected(d.defaultVeh)
+        const rawLic = vehOpt?.meta?.minLicense
+        selectedDefaultVehMinLic.value = typeof rawLic === 'string' && rawLic ? (rawLic as LicenseClass) : null
+      } else {
+        selectedDefaultVehMinLic.value = null
+      }
     } else {
       drvForm.name = ''
       drvForm.phone = ''
@@ -859,6 +901,7 @@ async function openDrv(id: string | null): Promise<void> {
       drvForm.defaultVeh = ''
       drvForm.appLang = 'vi'
       drvForm.langs = ['VI']
+      selectedDefaultVehMinLic.value = null
     }
   } finally {
     drvModalLoading.value = false
@@ -878,9 +921,14 @@ async function saveDrv(): Promise<void> {
   savingDrv.value = true
   try {
     markLocalSyncActivity()
+    const isCreating = !curDrvId.value
     const path = curDrvId.value ? `/drivers/${encodeURIComponent(curDrvId.value)}` : '/drivers'
     const method = curDrvId.value ? 'PUT' : 'POST'
-    const { status, envelope } = await apiRequest(path, {
+    const { status, envelope } = await apiRequest<{
+      driver_id?: string
+      account_id?: string
+      email_delivery_status?: string | null
+    }>(path, {
       method,
       body: {
         full_name: name,
@@ -895,6 +943,8 @@ async function saveDrv(): Promise<void> {
       }
     })
     if (status !== 200 || !envelope.ok) {
+      if (envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+      if (envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
       toast(
         envelope.message
           ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
@@ -905,7 +955,11 @@ async function saveDrv(): Promise<void> {
     }
     drvModalOpen.value = false
     await loadActiveTab()
-    toast('MSG-WEB-S10', 'Success')
+    if (isCreating) {
+      toastAccountEmailNotice(email, envelope.data?.email_delivery_status)
+    } else {
+      toast('MSG-WEB-S10', 'Success')
+    }
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
@@ -945,7 +999,7 @@ const leaveForm = reactive({
 })
 
 const sortedActiveLeaves = computed(() =>
-  [...(activeLeaveDriver.value?.leaves || [])].sort((a, b) => a.from.localeCompare(b.from))
+  [...(activeLeaveDriver.value?.leaves || [])]
 )
 
 const {

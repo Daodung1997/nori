@@ -402,14 +402,18 @@
           </div>
         </div>
 
-        <div class="field w-[200px]">
+        <div class="field w-[240px]">
           <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-          <select v-model="filterBranch" class="input" data-testid="sel_branch_filter" @change="onFilterChange">
-            <option value="">{{ bi('Tất cả chi nhánh', '全拠点', 'All Branches') }}</option>
-            <option v-for="b in branchList" :key="b.id" :value="b.code">
-              {{ tri(b, 'name') }}{{ b.status === 'inactive' ? ` (${bi('Tạm ngưng', '停止中', 'Inactive')})` : '' }}
-            </option>
-          </select>
+          <NoriMasterSelect
+            ref="dispBranchFilterRef"
+            v-model="filterBranch"
+            :fetch-page="branchFilterLoader.fetchPage"
+            :resolve-selected="branchFilterLoader.resolveSelected"
+            :placeholder="bi('Tất cả chi nhánh', '全拠点', 'All Branches')"
+            :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称・地域で検索...', 'Search branch code, name, region...')"
+            test-id="sel_branch_filter"
+            @change="onFilterChange"
+          />
         </div>
 
         <div v-if="curView === 'day' || curView === 'draft'" class="field w-[220px]">
@@ -1118,25 +1122,18 @@
             <div class="form-grid">
             <div class="field">
               <label class="req">{{ bi('Khách hàng', '顧客', 'Customer') }}</label>
-              <select
+              <NoriMasterSelect
                 v-model="form.cusSelect"
-                class="input"
-                data-testid="sel_disp_cus"
+                :static-top-options="walkInTopOptions"
+                clear-value="WALKIN"
                 :disabled="form.lockedContract"
-                @change="onFormCustomerChange"
-              >
-                <option value="WALKIN">👤 {{ bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)') }}</option>
-                <optgroup :label="bi('🏢 Khách hàng Doanh nghiệp', '🏢 法人顧客', '🏢 Corporate Customers')">
-                  <option v-for="p in formOptions.corp_profiles" :key="p.id" :value="`PROF:${p.id}`">
-                    🏢 {{ p.name }} ({{ p.code }})
-                  </option>
-                </optgroup>
-                <optgroup :label="bi('👤 Khách hàng Cá nhân', '👤 個人顧客', '👤 Individual Customers')">
-                  <option v-for="p in formOptions.ind_profiles" :key="p.id" :value="`PROF:${p.id}`">
-                    👤 {{ p.name }}
-                  </option>
-                </optgroup>
-              </select>
+                :fetch-page="fetchDispatchCustomerPage"
+                :resolve-selected="resolveDispatchCustomerOption"
+                :placeholder="bi('-- Chọn khách hàng --', '-- 顧客を選択 --', '-- Select customer --')"
+                :search-placeholder="bi('Tìm mã KH, tên công ty/cá nhân, SĐT...', '顧客コード・社名・氏名・電話で検索...', 'Search code, company/name, phone...')"
+                test-id="sel_disp_cus"
+                @change="onFormCustomerMasterChange"
+              />
             </div>
 
             <div class="field">
@@ -1154,21 +1151,20 @@
               <div v-if="err('passenger')" class="field-error">{{ err('passenger') }}</div>
             </div>
 
-            <div v-if="selectedCorpMembers.length" class="field">
+            <div v-if="isSelectedCustomerCorp" class="field">
               <label>{{ bi('Người sử dụng (Tài khoản trực thuộc)', '利用アカウント（任意）', 'Affiliated Account (Optional)') }}</label>
-              <select
+              <NoriMasterSelect
                 v-model="form.userId"
-                class="input"
-                :class="{ invalid: Boolean(passengerConflictMsg && form.userId) }"
-                data-testid="sel_disp_user"
                 :disabled="form.lockedContract"
-                @change="onFormUserSelect"
-              >
-                <option value="">— {{ bi('Chọn người sử dụng', '利用者を選択', 'Select user') }} —</option>
-                <option v-for="u in selectedCorpMembers" :key="u.id" :value="u.id">
-                  👤 {{ u.name }} ({{ u.phone }}) · {{ tri(u, 'dept') }}
-                </option>
-              </select>
+                :invalid="Boolean(passengerConflictMsg && form.userId)"
+                :fetch-key="activeDispatchCusProfileId"
+                :fetch-page="fetchDispatchMemberPage"
+                :resolve-selected="resolveDispatchMemberOption"
+                :placeholder="`— ${bi('Chọn người sử dụng', '利用者を選択', 'Select user')} —`"
+                :search-placeholder="bi('Tìm mã TK, họ tên, SĐT, phòng ban...', 'アカウントID・氏名・電話・部署で検索...', 'Search account ID, name, phone, dept...')"
+                test-id="sel_disp_user"
+                @change="onFormUserMasterSelect"
+              />
               <div v-if="passengerConflictMsg && form.userId" class="field-error">{{ passengerConflictMsg }}</div>
             </div>
 
@@ -1277,40 +1273,35 @@
 
             <div class="field full">
               <label class="req">{{ bi('Tài xế – Xe mặc định', '運転手・担当車両', 'Driver & Paired Vehicle') }}</label>
-              <select
+              <NoriMasterSelect
                 v-model="form.driverId"
-                class="input"
-                :class="{ invalid: Boolean(err('driverId')) }"
-                data-testid="sel_disp_driver"
-                @change="onFormDriverChange(); touch('driverId'); touch('vehicleId')"
-              >
-                <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
-                <option
-                  v-for="d in formOptions.available_drivers"
-                  :key="d.id"
-                  :value="d.id"
-                  :disabled="d.hasConflict && form.driverId !== d.id"
-                >
-                  👤 {{ d.name }} [{{ bi('Bằng', '免許', 'Lic') }} {{ d.license }}]{{ d.langs.length ? ` (${d.langs.join('/')})` : '' }} — 🚘 {{ d.defaultPlate || bi('Xe dự phòng', '予備車', 'Spare') }} · {{ d.branch }}{{ d.hasConflict ? ` [⛔ ${bi('Trùng lịch / Nghỉ phép', '予定重複・休暇中', 'Busy / On Leave')}]` : '' }}
-                </option>
-              </select>
+                :invalid="Boolean(err('driverId'))"
+                :fetch-key="dispatchWindowKey"
+                :fetch-page="fetchDispatchDriverPage"
+                :resolve-selected="resolveDispatchDriverOption"
+                :placeholder="`— ${bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)')} —`"
+                :search-placeholder="bi('Tìm mã TX, họ tên, SĐT, bằng lái, biển số...', '運転手ID・氏名・電話・免許・車番で検索...', 'Search driver ID, name, phone, license, plate...')"
+                test-id="sel_disp_driver"
+                @change="onFormDriverMasterChange"
+                @blur="touch('driverId')"
+              />
               <div v-if="err('driverId')" class="field-error">{{ err('driverId') }}</div>
             </div>
 
             <div class="field full">
               <label class="req">{{ bi('Xe sử dụng (Mặc định theo tài xế / Có thể đổi xe BU)', '使用車両（運転手の標準車／代替車へ変更可）', 'Vehicle (Paired Default / Override for BU)') }}</label>
-              <select
+              <NoriMasterSelect
                 v-model="form.vehicleId"
-                class="input"
-                :class="{ invalid: Boolean(err('vehicleId')) }"
-                data-testid="sel_disp_vehicle"
-                @change="touch('vehicleId')"
-              >
-                <option value="">— {{ bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)') }} —</option>
-                <option v-for="v in formOptions.available_vehicles" :key="v.id" :value="v.id">
-                  🚘 {{ v.plate }} · {{ v.model }} ({{ v.seats }}c · ≥{{ v.minLicense }}) · {{ v.branch }}{{ v.hasMonthlyOff ? ` [🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}]` : '' }}{{ v.hasConflict ? ` [⛔ ${bi('Trùng lịch / Bảo dưỡng', '予定重複・整備中', 'Busy / Maintenance')}]` : '' }}
-                </option>
-              </select>
+                :invalid="Boolean(err('vehicleId'))"
+                :fetch-key="dispatchWindowKey"
+                :fetch-page="fetchDispatchVehiclePage"
+                :resolve-selected="resolveDispatchVehicleOption"
+                :placeholder="`— ${bi('Chưa chọn (Có thể lưu nháp)', '未選択（下書き保存可）', 'Not Selected (Draft OK)')} —`"
+                :search-placeholder="bi('Tìm biển số, dòng xe, mã xe, chi nhánh...', '車両番号・車種・車両ID・拠点で検索...', 'Search plate, model, vehicle ID, branch...')"
+                test-id="sel_disp_vehicle"
+                @change="onFormVehicleMasterChange"
+                @blur="touch('vehicleId')"
+              />
               <div v-if="err('vehicleId')" class="field-error">{{ err('vehicleId') }}</div>
             </div>
 
@@ -1421,8 +1412,14 @@ import { ArrowUpRight, Building2, CalendarClock, CalendarPlus, CarFront, CheckCh
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
+import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMasterSelect, {
+  type MasterSelectFetchParams,
+  type MasterSelectOption,
+  type MasterSelectPageResult
+} from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'mat_cus' | 'avail'
@@ -1692,6 +1689,9 @@ const filterDate = ref(TODAY)
 const filterBranch = ref('')
 const filterType = ref('')
 const searchKw = ref('')
+
+const dispBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
 
 const availFrom = ref(TODAY)
 const availTo = ref(TODAY)
@@ -2026,9 +2026,11 @@ onMounted(() => {
   }
   void loadBranches()
   void loadActiveView()
+  // Fallback polling runs ONLY when WebSocket is temporarily disconnected
   liveBoardPollTimer = setInterval(() => {
     if (
-      typeof document !== 'undefined'
+      !wsConnectedRef.value
+      && typeof document !== 'undefined'
       && document.visibilityState === 'visible'
       && !modalOpen.value
       && !overdueModalOpen.value
@@ -2036,7 +2038,7 @@ onMounted(() => {
     ) {
       void loadActiveView()
     }
-  }, 10000)
+  }, 45000)
 })
 
 onBeforeUnmount(() => {
@@ -2049,10 +2051,12 @@ onBeforeUnmount(() => {
 })
 
 onNoriRealtime(
-  ['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts', 'mileageLogs', 'notifications'],
+  ['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts', 'mileageLogs', 'notifications', 'branches'],
   () => {
     if (!savingDispatch.value) {
+      void loadBranches()
       void loadActiveView()
+      void dispBranchFilterRef.value?.reload()
     }
   }
 )
@@ -2166,7 +2170,8 @@ async function synthesizeCustomerMatrixFallback(
     const aCorp = (a.type || '').toLowerCase() === 'corp' ? 0 : 1
     const bCorp = (b.type || '').toLowerCase() === 'corp' ? 0 : 1
     if (aCorp !== bCorp) return aCorp - bCorp
-    return a.id.localeCompare(b.id)
+    if (b.id.length !== a.id.length) return b.id.length - a.id.length
+    return b.id.localeCompare(a.id)
   })
 
   const total = allProfiles.length
@@ -2505,11 +2510,27 @@ const form = reactive({
   mapsUrl: ''
 })
 
+const selectedProfileCache = ref<Record<string, FormProfileOption>>({})
+const selectedDriverCache = ref<Record<string, FormDriverOption>>({})
+const selectedVehicleCache = ref<Record<string, FormVehicleOption>>({})
+
+const walkInTopOptions = computed<MasterSelectOption[]>(() => [
+  {
+    value: 'WALKIN',
+    label: `👤 ${bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)')}`
+  }
+])
+
+const activeDispatchCusProfileId = computed(() =>
+  form.cusSelect.startsWith('PROF:') ? form.cusSelect.slice(5) : ''
+)
+
 const selectedFormProfile = computed<FormProfileOption | null>(() => {
   if (!form.cusSelect.startsWith('PROF:')) return null
   const pid = form.cusSelect.slice(5)
   return (
-    formOptions.corp_profiles.find(p => p.id === pid)
+    selectedProfileCache.value[pid]
+    || formOptions.corp_profiles.find(p => p.id === pid)
     || formOptions.ind_profiles.find(p => p.id === pid)
     || null
   )
@@ -2520,6 +2541,312 @@ const selectedCorpMembers = computed(() => {
   if (!p || p.type !== 'corp') return []
   return formOptions.corp_members.filter(m => m.customerProfileId === p.id || m.companyCode === p.code)
 })
+
+const isSelectedCustomerCorp = computed(() => {
+  if (!activeDispatchCusProfileId.value) return false
+  const p = selectedFormProfile.value
+  if (p) return p.type === 'corp'
+  return selectedCorpMembers.value.length > 0
+})
+
+const dispatchWindowKey = computed(() =>
+  `${form.date}|${form.endDate || form.date}|${form.start}|${form.end}|${editId.value || ''}`
+)
+
+interface DispatchCustomerSelectItemDto {
+  value: string
+  id: string
+  code: string
+  name: string
+  phone?: string
+  type: 'corp' | 'individual'
+  primaryUserId: string
+}
+
+function mapDispatchCustomerOption(it: DispatchCustomerSelectItemDto): MasterSelectOption {
+  const prof: FormProfileOption = {
+    id: it.id,
+    code: it.code,
+    name: it.name,
+    type: it.type === 'corp' ? 'corp' : 'individual',
+    primaryUserId: it.primaryUserId || ''
+  }
+  selectedProfileCache.value = {
+    ...selectedProfileCache.value,
+    [prof.id]: prof
+  }
+  const isCorp = prof.type === 'corp'
+  const typeLabel = isCorp
+    ? bi('Doanh nghiệp', '法人', 'Corporate')
+    : bi('Cá nhân', '個人', 'Individual')
+  return {
+    value: `PROF:${prof.id}`,
+    label: `${isCorp ? '🏢' : '👤'} ${prof.code} - ${prof.name}`,
+    sublabel: [typeLabel, it.phone || ''].filter(Boolean).join(' · '),
+    badge: isCorp ? bi('DN', '法人', 'Corp') : undefined,
+    badgeTone: 'info',
+    meta: {
+      id: prof.id,
+      code: prof.code,
+      name: prof.name,
+      type: prof.type,
+      primaryUserId: prof.primaryUserId
+    }
+  }
+}
+
+async function fetchDispatchCustomerPage({
+  page: p,
+  perPage,
+  q,
+  currentValue
+}: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
+  const qs = buildQuery({
+    kind: 'customer',
+    page: p,
+    per_page: perPage,
+    q,
+    ensure_value: currentValue && currentValue !== 'WALKIN' ? currentValue : undefined
+  })
+  const { status, envelope } = await apiRequest<{
+    items: DispatchCustomerSelectItemDto[]
+    total: number
+    pinned?: DispatchCustomerSelectItemDto | null
+  }>(`/dispatch/select-options${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    return {
+      items: (envelope.data.items || []).map(mapDispatchCustomerOption),
+      total: envelope.data.total ?? 0,
+      pinned: envelope.data.pinned ? mapDispatchCustomerOption(envelope.data.pinned) : null
+    }
+  }
+  return { items: [], total: 0 }
+}
+
+async function resolveDispatchCustomerOption(val: string): Promise<MasterSelectOption | null> {
+  if (!val || val === 'WALKIN') return null
+  const res = await fetchDispatchCustomerPage({
+    page: 1,
+    perPage: 1,
+    q: '',
+    currentValue: val
+  })
+  if (res.pinned && res.pinned.value === val) return res.pinned
+  return res.items.find(o => o.value === val) || null
+}
+
+function mapDispatchMemberOption(u: FormMemberOption & { email?: string }): MasterSelectOption {
+  const dept = tri(u, 'dept')
+  return {
+    value: u.id,
+    label: `👤 ${u.id} - ${u.name} (${u.phone})`,
+    sublabel: [u.companyCode, dept, u.email || ''].filter(Boolean).join(' · '),
+    meta: {
+      id: u.id,
+      name: u.name,
+      phone: u.phone,
+      companyCode: u.companyCode,
+      customerProfileId: u.customerProfileId
+    }
+  }
+}
+
+async function fetchDispatchMemberPage({
+  page: p,
+  perPage,
+  q,
+  currentValue
+}: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
+  const pid = activeDispatchCusProfileId.value
+  if (!pid) return { items: [], total: 0 }
+  const qs = buildQuery({
+    kind: 'member',
+    customer_profile_id: pid,
+    page: p,
+    per_page: perPage,
+    q,
+    ensure_value: currentValue || undefined
+  })
+  const { status, envelope } = await apiRequest<{
+    items: Array<FormMemberOption & { email?: string }>
+    total: number
+    pinned?: (FormMemberOption & { email?: string }) | null
+  }>(`/dispatch/select-options${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    return {
+      items: (envelope.data.items || []).map(mapDispatchMemberOption),
+      total: envelope.data.total ?? 0,
+      pinned: envelope.data.pinned ? mapDispatchMemberOption(envelope.data.pinned) : null
+    }
+  }
+  return { items: [], total: 0 }
+}
+
+async function resolveDispatchMemberOption(val: string): Promise<MasterSelectOption | null> {
+  if (!val || !activeDispatchCusProfileId.value) return null
+  const res = await fetchDispatchMemberPage({
+    page: 1,
+    perPage: 1,
+    q: '',
+    currentValue: val
+  })
+  if (res.pinned && res.pinned.value === val) return res.pinned
+  return res.items.find(o => o.value === val) || null
+}
+
+function mapDispatchDriverOption(d: FormDriverOption & { phone?: string }): MasterSelectOption {
+  selectedDriverCache.value = {
+    ...selectedDriverCache.value,
+    [d.id]: d
+  }
+  const langTag = d.langs?.length ? ` (${d.langs.join('/')})` : ''
+  const platePart = d.defaultPlate
+    ? `🚘 ${d.defaultPlate}`
+    : bi('Xe dự phòng', '予備車', 'Spare')
+  return {
+    value: d.id,
+    label: `👤 ${d.id} - ${d.name} [${bi('Bằng', '免許', 'Lic')} ${d.license}]${langTag}`,
+    sublabel: [d.phone || '', platePart, d.branch, d.hasConflict && d.conflictReason ? d.conflictReason : ''].filter(Boolean).join(' · '),
+    badge: d.hasConflict ? `⛔ ${bi('Trùng lịch / Nghỉ', '予定重複・休暇', 'Busy')}` : undefined,
+    badgeTone: d.hasConflict ? 'danger' : undefined,
+    disabled: d.hasConflict && form.driverId !== d.id,
+    meta: {
+      id: d.id,
+      name: d.name,
+      license: d.license,
+      defaultVeh: d.defaultVeh,
+      defaultPlate: d.defaultPlate,
+      hasConflict: d.hasConflict,
+      conflictReason: d.conflictReason || ''
+    }
+  }
+}
+
+async function fetchDispatchDriverPage({
+  page: p,
+  perPage,
+  q,
+  currentValue
+}: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
+  const qs = buildQuery({
+    kind: 'driver',
+    page: p,
+    per_page: perPage,
+    q,
+    start_date: form.date || TODAY,
+    end_date: form.endDate || form.date || TODAY,
+    start_time: form.start || '08:00',
+    end_time: form.end || '17:00',
+    exclude_booking_id: editId.value || undefined,
+    include_driver_id: form.driverId || undefined,
+    ensure_value: currentValue || undefined
+  })
+  const { status, envelope } = await apiRequest<{
+    items: Array<FormDriverOption & { phone?: string }>
+    total: number
+    pinned?: (FormDriverOption & { phone?: string }) | null
+  }>(`/dispatch/select-options${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    return {
+      items: (envelope.data.items || []).map(mapDispatchDriverOption),
+      total: envelope.data.total ?? 0,
+      pinned: envelope.data.pinned ? mapDispatchDriverOption(envelope.data.pinned) : null
+    }
+  }
+  return { items: [], total: 0 }
+}
+
+async function resolveDispatchDriverOption(val: string): Promise<MasterSelectOption | null> {
+  if (!val) return null
+  const res = await fetchDispatchDriverPage({
+    page: 1,
+    perPage: 1,
+    q: '',
+    currentValue: val
+  })
+  if (res.pinned && res.pinned.value === val) return res.pinned
+  return res.items.find(o => o.value === val) || null
+}
+
+function mapDispatchVehicleOption(v: FormVehicleOption): MasterSelectOption {
+  selectedVehicleCache.value = {
+    ...selectedVehicleCache.value,
+    [v.id]: v
+  }
+  let badge: string | undefined
+  let badgeTone: MasterSelectOption['badgeTone']
+  if (v.hasConflict) {
+    badge = `⛔ ${bi('Trùng lịch / Bảo dưỡng', '予定重複・整備中', 'Busy / Maint')}`
+    badgeTone = 'danger'
+  } else if (v.hasMonthlyOff) {
+    badge = `🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}`
+    badgeTone = 'teal'
+  }
+  return {
+    value: v.id,
+    label: `🚘 ${v.plate} - ${v.model} (${v.seats}c · ≥${v.minLicense})`,
+    sublabel: [v.id, v.branch, v.hasConflict && v.conflictReason ? v.conflictReason : ''].filter(Boolean).join(' · '),
+    badge,
+    badgeTone,
+    meta: {
+      id: v.id,
+      plate: v.plate,
+      model: v.model,
+      seats: v.seats,
+      minLicense: v.minLicense,
+      branch: v.branch,
+      hasMonthlyOff: v.hasMonthlyOff,
+      hasConflict: v.hasConflict,
+      conflictReason: v.conflictReason || ''
+    }
+  }
+}
+
+async function fetchDispatchVehiclePage({
+  page: p,
+  perPage,
+  q,
+  currentValue
+}: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
+  const qs = buildQuery({
+    kind: 'vehicle',
+    page: p,
+    per_page: perPage,
+    q,
+    start_date: form.date || TODAY,
+    end_date: form.endDate || form.date || TODAY,
+    start_time: form.start || '08:00',
+    end_time: form.end || '17:00',
+    exclude_booking_id: editId.value || undefined,
+    include_vehicle_id: form.vehicleId || undefined,
+    ensure_value: currentValue || undefined
+  })
+  const { status, envelope } = await apiRequest<{
+    items: FormVehicleOption[]
+    total: number
+    pinned?: FormVehicleOption | null
+  }>(`/dispatch/select-options${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    return {
+      items: (envelope.data.items || []).map(mapDispatchVehicleOption),
+      total: envelope.data.total ?? 0,
+      pinned: envelope.data.pinned ? mapDispatchVehicleOption(envelope.data.pinned) : null
+    }
+  }
+  return { items: [], total: 0 }
+}
+
+async function resolveDispatchVehicleOption(val: string): Promise<MasterSelectOption | null> {
+  if (!val) return null
+  const res = await fetchDispatchVehiclePage({
+    page: 1,
+    perPage: 1,
+    q: '',
+    currentValue: val
+  })
+  if (res.pinned && res.pinned.value === val) return res.pinned
+  return res.items.find(o => o.value === val) || null
+}
 
 const passengerConflictMsg = computed<string>(() => {
   const pc = formOptions.passenger_conflict
@@ -2576,6 +2903,31 @@ async function loadFormOptions(): Promise<void> {
       formOptions.available_drivers = envelope.data.available_drivers
       formOptions.available_vehicles = envelope.data.available_vehicles
       formOptions.passenger_conflict = envelope.data.passenger_conflict || null
+
+      const nextProfCache = { ...selectedProfileCache.value }
+      for (const p of [...envelope.data.corp_profiles, ...envelope.data.ind_profiles]) {
+        nextProfCache[p.id] = p
+      }
+      selectedProfileCache.value = nextProfCache
+
+      const nextDrvCache = { ...selectedDriverCache.value }
+      for (const d of envelope.data.available_drivers) {
+        nextDrvCache[d.id] = d
+      }
+      selectedDriverCache.value = nextDrvCache
+
+      const nextVehCache = { ...selectedVehicleCache.value }
+      for (const v of envelope.data.available_vehicles) {
+        nextVehCache[v.id] = v
+      }
+      selectedVehicleCache.value = nextVehCache
+
+      if (form.driverId && !envelope.data.available_drivers.some(d => d.id === form.driverId)) {
+        await resolveDispatchDriverOption(form.driverId)
+      }
+      if (form.vehicleId && !envelope.data.available_vehicles.some(v => v.id === form.vehicleId)) {
+        await resolveDispatchVehicleOption(form.vehicleId)
+      }
       if (formOptions.passenger_conflict) {
         touch('passenger')
         if (isWalkIn) touch('guestPhone')
@@ -2601,8 +2953,12 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispField
   const endDate = form.endDate || date
   const cashRaw = String(form.cashAmount || '').trim()
   const cashNum = Number(cashRaw)
-  const dObj = form.driverId ? formOptions.available_drivers.find(d => d.id === form.driverId) || null : null
-  const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
+  const dObj = form.driverId
+    ? (selectedDriverCache.value[form.driverId] || formOptions.available_drivers.find(d => d.id === form.driverId) || null)
+    : null
+  const vObj = form.vehicleId
+    ? (selectedVehicleCache.value[form.vehicleId] || formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null)
+    : null
   const maps = form.mapsUrl.trim()
 
   let drvConflictErr = ''
@@ -2683,28 +3039,51 @@ function onModalSubjectChange(field: 'passenger' | 'guestPhone'): void {
   scheduleFormOptionsReload()
 }
 
-function onFormCustomerChange(): void {
+function onFormCustomerMasterChange(_val: string, opt: MasterSelectOption | null): void {
   form.userId = ''
   formOptions.passenger_conflict = null
   if (!editId.value) {
-    const p = selectedFormProfile.value
-    form.passenger = p && p.type === 'individual' ? p.name : ''
+    const pType = opt?.meta?.type
+    const pName = typeof opt?.meta?.name === 'string' ? opt.meta.name : ''
+    if (pType === 'individual' && pName) {
+      form.passenger = pName
+    } else {
+      const p = selectedFormProfile.value
+      form.passenger = p && p.type === 'individual' ? p.name : ''
+    }
   }
   scheduleFormOptionsReload()
 }
 
-function onFormUserSelect(): void {
-  const u = formOptions.corp_members.find(m => m.id === form.userId)
-  if (u) form.passenger = u.name
+function onFormUserMasterSelect(val: string, opt: MasterSelectOption | null): void {
+  if (val) {
+    const optName = typeof opt?.meta?.name === 'string' ? opt.meta.name : ''
+    const u = formOptions.corp_members.find(m => m.id === val)
+    if (optName) {
+      form.passenger = optName
+    } else if (u) {
+      form.passenger = u.name
+    }
+  }
   touch('passenger')
   scheduleFormOptionsReload()
 }
 
-function onFormDriverChange(): void {
-  const d = formOptions.available_drivers.find(x => x.id === form.driverId)
-  if (d?.defaultVeh && formOptions.available_vehicles.some(v => v.id === d.defaultVeh)) {
-    form.vehicleId = d.defaultVeh
+function onFormDriverMasterChange(val: string, opt: MasterSelectOption | null): void {
+  if (val) {
+    const metaDefVeh = typeof opt?.meta?.defaultVeh === 'string' ? opt.meta.defaultVeh : ''
+    const d = selectedDriverCache.value[val] || formOptions.available_drivers.find(x => x.id === val)
+    const defVeh = metaDefVeh || d?.defaultVeh || ''
+    if (defVeh) {
+      form.vehicleId = defVeh
+    }
   }
+  touch('driverId')
+  touch('vehicleId')
+}
+
+function onFormVehicleMasterChange(): void {
+  touch('vehicleId')
 }
 
 const modalLoading = ref(false)
@@ -2822,7 +3201,9 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
       ? (profObj.primaryUserId || '')
       : (form.userId || (lockedContract && existing ? (existing.requester_account_id || '') : ''))
   const contractId = lockedContract && existing ? (existing.contract_id || '') : ''
-  const vObj = form.vehicleId ? formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null : null
+  const vObj = form.vehicleId
+    ? (selectedVehicleCache.value[form.vehicleId] || formOptions.available_vehicles.find(v => v.id === form.vehicleId) || null)
+    : null
   const cashRaw = String(form.cashAmount || '').trim()
   const cashAmount = form.paymentType === 'cash' && cashRaw ? Number(cashRaw) : 0
   const wasSub = Boolean(existing && (existing.status === 'need_sub' || existing.status === 'sub_assigned'))

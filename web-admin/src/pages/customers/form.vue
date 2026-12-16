@@ -98,6 +98,39 @@
             >
             <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
           </div>
+          <div v-if="!isEditMode && (form.autoUser || form.autoContract)" class="field full">
+            <div class="flex items-center justify-between gap-2">
+              <label>{{ bi('Mật khẩu khởi tạo ứng dụng', 'アプリ初期パスワード', 'Initial App Password') }}</label>
+              <button
+                type="button"
+                class="text-[11.5px] font-bold text-[#1D4ED8] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                data-testid="btn_gen_ind_pw"
+                @click="fillRandomIndPassword"
+              >
+                🎲 {{ bi('Tự sinh mật khẩu', '自動生成', 'Auto-generate') }}
+              </button>
+            </div>
+            <div class="nr-pw-wrap">
+              <input
+                v-model="form.initialPassword"
+                :type="showIndPw ? 'text' : 'password'"
+                class="input !pr-10"
+                :class="{ invalid: Boolean(err('initialPassword')) }"
+                data-testid="inp_ind_initial_password"
+                :placeholder="bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
+                maxlength="64"
+                @input="touch('initialPassword')"
+                @blur="touch('initialPassword')"
+              >
+              <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showIndPw = !showIndPw">
+                {{ showIndPw ? '🙈' : '👁' }}
+              </button>
+            </div>
+            <div v-if="err('initialPassword')" class="field-error">{{ err('initialPassword') }}</div>
+            <div v-else class="text-[11.5px] text-[#0F766E] font-medium">
+              📧 {{ bi('Hệ thống tự động gửi tài khoản (SĐT/Email) kèm mật khẩu lần đầu về Email khách hàng.', '登録メールアドレス宛にログイン情報と初期パスワードが自動送信されます。', 'Login credentials and initial password will be emailed automatically.') }}
+            </div>
+          </div>
         </template>
 
         <div v-if="form.type === 'corp'" class="field full">
@@ -298,7 +331,10 @@ const {
   bi,
   tri,
   msgText,
-  toast
+  toast,
+  isValidPassword,
+  generateInitialPassword,
+  toastAccountEmailNotice
 } = useNori()
 
 const editCode = computed(() => String(route.query.code || '').trim().toUpperCase())
@@ -310,12 +346,15 @@ const backUrl = computed(() =>
   isEditMode.value ? `/customers/detail?code=${encodeURIComponent(editCode.value)}` : '/customers'
 )
 
+const showIndPw = ref(false)
+
 const form = reactive({
   type: 'corp' as CustomerType,
   code: '',
   name: '',
   phone: '',
   email: '',
+  initialPassword: '',
   contact: '',
   address: '',
   note: '',
@@ -366,9 +405,9 @@ onMounted(() => {
   void loadExistingProfile()
 })
 
-type CusProfField = 'code' | 'name' | 'phone' | 'email' | 'conLimit' | 'conStart' | 'conEnd' | 'conFixedStart' | 'conFixedEnd' | 'conWeekdays'
+type CusProfField = 'code' | 'name' | 'phone' | 'email' | 'initialPassword' | 'conLimit' | 'conStart' | 'conEnd' | 'conFixedStart' | 'conFixedEnd' | 'conWeekdays'
 
-const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusProfField>(() => {
+const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusProfField>(() => {
   const isCorp = form.type === 'corp'
   const isInd = form.type === 'individual'
   const code = form.code.trim().toUpperCase()
@@ -376,6 +415,7 @@ const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation
   const phone = form.phone.trim()
   const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
+  const initPw = form.initialPassword
   const autoCon = isInd && !isEditMode.value && form.autoContract && form.conModel !== 'spot'
 
   return {
@@ -400,6 +440,9 @@ const { touch, err, validateAll, scheduleRemoteUniqueCheck } = useFormValidation
           : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
             ? msgText('MSG-COM-E03')
             : '')
+      : '',
+    initialPassword: isInd && !isEditMode.value && (form.autoUser || form.autoContract) && initPw && !isValidPassword(initPw)
+      ? msgText('MSG-AUTH-E05')
       : '',
     conLimit: isInd && !isEditMode.value && form.autoContract && (Number(form.conLimit) || 0) <= 0
       ? bi('Định mức Km phải lớn hơn 0.', '距離上限は1以上で入力してください。', 'Daily Km limit must be greater than 0.')
@@ -452,6 +495,12 @@ function onCorpCodeInput(): void {
   }, 250)
 }
 
+function fillRandomIndPassword(): void {
+  form.initialPassword = generateInitialPassword()
+  showIndPw.value = true
+  touch('initialPassword')
+}
+
 function onIndContactInput(f: 'phone' | 'email'): void {
   touch(f)
   scheduleRemoteUniqueCheck(
@@ -494,6 +543,7 @@ async function saveProfile(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       customer_profile_id?: string
       created_account_id?: string | null
+      email_delivery_status?: string | null
       id?: string
     }>(path, {
       method,
@@ -510,17 +560,24 @@ async function saveProfile(): Promise<void> {
         driver_notes_ja: driverNotes,
         driver_notes_en: driverNotes,
         create_individual_account: Boolean(autoUser || (type === 'individual' && autoContract)),
+        initial_password: !isEditMode.value ? (form.initialPassword.trim() || undefined) : undefined,
         ui_lang: lang.value
       }
     })
 
     if (status !== 200 || !envelope.ok || !envelope.data) {
+      if (envelope.code === 'MSG-WEB-E04') setRemoteError('phone', msgText('MSG-WEB-E04'))
+      if (envelope.code === 'MSG-WEB-E06') setRemoteError('email', msgText('MSG-WEB-E06'))
+      if (envelope.code === 'MSG-WEB-E08') setRemoteError('code', msgText('MSG-WEB-E08'))
       toast(envelope.message?.[lang.value] || envelope.code || 'MSG-WEB-E08', 'Error')
       return
     }
 
     const profileId = envelope.data.customer_profile_id || envelope.data.id || existing?.id
     const accountId = envelope.data.created_account_id
+    if (!isEditMode.value && accountId) {
+      toastAccountEmailNotice(email, envelope.data.email_delivery_status)
+    }
 
     if (autoContract && profileId) {
       const conRes = await apiRequest('/contracts', {

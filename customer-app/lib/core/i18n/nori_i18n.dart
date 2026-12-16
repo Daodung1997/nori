@@ -239,15 +239,15 @@ class NoriMessages {
     ),
     'MSG-AUTH-S03': NoriSpecMessage(
       type: NoriMsgType.success,
-      vi: 'Đã gửi đăng ký sử dụng xe chung phòng ban. Vui lòng chờ Quản lý công ty bạn phê duyệt.',
-      ja: '法人共有車両の利用登録申請を送信しました。顧客管理者の承認をお待ちください。',
-      en: 'Shared-car registration submitted. Please wait for manager approval.',
+      vi: 'Đã gửi đăng ký tài khoản doanh nghiệp! Vui lòng kiểm tra Email xác nhận và chờ Quản lý công ty phê duyệt.',
+      ja: '法人アカウント登録申請を送信しました。確認メールをご確認のうえ、管理者の承認をお待ちください。',
+      en: 'Corporate account registration submitted! Please check your confirmation email and wait for manager approval.',
     ),
     'MSG-AUTH-S04': NoriSpecMessage(
       type: NoriMsgType.success,
-      vi: 'Đã đăng ký tài khoản Khách lẻ (Spot) thành công! Bạn có thể đặt xe ngay bây giờ.',
-      ja: 'スポット顧客アカウントの登録が完了しました。すぐに配車予約をご利用いただけます。',
-      en: 'Individual customer account activated! You can book a trip immediately.',
+      vi: 'Đăng ký tài khoản thành công! Vui lòng kiểm tra Email xác nhận — bạn có thể đăng nhập và đặt xe ngay.',
+      ja: '個人アカウント登録が完了しました！確認メールをご確認のうえ、今すぐログインして配車予約をご利用いただけます。',
+      en: 'Account activated! Please check your confirmation email — you can sign in and book trips immediately.',
     ),
     'MSG-WEB-E04': NoriSpecMessage(
       type: NoriMsgType.error,
