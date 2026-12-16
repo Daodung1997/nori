@@ -168,8 +168,8 @@ pub async fn ensure_extended_test_dataset(pool: &PgPool) -> Result<(), ApiError>
         ("DRV-ACC-28", "R02", None, "0912000028", "driver28@nori-car.vn", "Đoàn Văn Lâm", "BR-08", None, "", "", "", "", "vi", "ACTIVE"),
         ("DRV-ACC-29", "R02", None, "0912000029", "driver29@nori-car.vn", "Mai Văn Quý", "BR-09", None, "", "", "", "", "vi", "ACTIVE"),
         ("DRV-ACC-30", "R02", None, "0912000030", "driver30@nori-car.vn", "Hồ Văn Tín", "BR-10", None, "", "", "", "", "vi", "ACTIVE"),
-        ("DRV-ACC-31", "R02", None, "0912000031", "driver31@nori-car.vn", "Dương Văn Hiếu", "BR-11", None, "", "", "", "", "vi", "LOCKED"),
-        ("DRV-ACC-32", "R02", None, "0912000032", "driver32@nori-car.vn", "Hà Văn Dũng", "BR-12", None, "", "", "", "", "vi", "LOCKED"),
+        ("DRV-ACC-31", "R02", None, "0912000031", "driver31@nori-car.vn", "Dương Văn Hiếu", "BR-11", None, "", "", "", "", "vi", "ACTIVE"),
+        ("DRV-ACC-32", "R02", None, "0912000032", "driver32@nori-car.vn", "Hà Văn Dũng", "BR-12", None, "", "", "", "", "vi", "ACTIVE"),
         ("U-AP03", "R03", None, "0903100006", "watanabe@canon-tl.co.jp", "Watanabe Koji", "BR-01", Some("CP-06"), "", "Quản lý Hành chính", "総務マネージャー", "Admin Manager", "ja", "ACTIVE"),
         ("U-AP04", "R03", None, "0903100007", "kobayashi@denso-vn.co.jp", "Kobayashi Shin", "BR-01", Some("CP-07"), "", "Quản lý Hành chính", "総務マネージャー", "Admin Manager", "ja", "ACTIVE"),
         ("U-AP05", "R03", None, "0903100008", "ito.masaru@panasonic-vn.co.jp", "Ito Masaru", "BR-01", Some("CP-08"), "", "Quản lý Hành chính", "総務マネージャー", "Admin Manager", "ja", "ACTIVE"),
@@ -232,6 +232,11 @@ pub async fn ensure_extended_test_dataset(pool: &PgPool) -> Result<(), ApiError>
     });
     qb.push(" ON CONFLICT DO NOTHING");
     qb.build().execute(pool).await?;
+
+    // Drivers (R02) have no account-lock toggle on /drivers UI, so ensure no seeded R02 account remains locked
+    crate::db::query("UPDATE accounts SET status = 'ACTIVE' WHERE role = 'R02' AND status = 'LOCKED'")
+        .execute(pool)
+        .await?;
 
     let extra_member_requests: &[(&str, &str, &str, &str, &str, &str, &str, &str, &str, Option<&str>, &str, &str)] = &[
         ("MR-05", "CP-01", "U-MR05", "SAKURA-VN", "Sasaki Yuta", "0978000005", "staff05@corp-member.vn", "Phòng R&D", "REJECTED", Some("U-AP01"), "Mã phòng ban chưa khớp danh sách nhân sự tháng 12", "2026/12/06 09:10"),

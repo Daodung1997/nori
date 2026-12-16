@@ -1547,13 +1547,16 @@ class DriverStore extends ChangeNotifier {
     );
 
     if (!NoriDriverApiClient.isTestEnv) {
+      final normIdent = cleanId.contains('@')
+          ? cleanId
+          : cleanId.replaceAll(RegExp(r'[\s\-().]'), '');
       var res = await _api.loginDriver(
-        identifier: cleanId,
+        identifier: normIdent,
         password: cleanPw,
       );
-      if (!res.ok && (cleanPw == 'Nori2026' || cleanPw == '123456aA')) {
+      if (!res.ok && cleanPw == 'Nori2026') {
         res = await _api.loginDriver(
-          identifier: cleanId,
+          identifier: normIdent,
           password: 'Nori@2026',
         );
       }
@@ -1574,6 +1577,23 @@ class DriverStore extends ChangeNotifier {
         _currentScreenId = 'SCR_DRV_004';
         notifyListeners();
         return null;
+      }
+      if (res.statusCode == 403) {
+        return bi(
+          'Tài khoản tài xế đang tạm khóa hoặc chưa kích hoạt. Vui lòng liên hệ Quản trị viên.',
+          'この運転手アカウントはロックまたは無効化されています。管理者へご連絡ください。',
+          'This driver account is locked or inactive. Please contact the administrator.',
+        );
+      }
+      if (res.statusCode == 429) {
+        return bi(
+          'Bạn đã đăng nhập sai quá nhiều lần. Vui lòng chờ 60 giây rồi thử lại.',
+          'ログイン試行回数が上限を超えました。60秒後にもう一度お試しください。',
+          'Too many failed sign-in attempts. Please wait 60 seconds and try again.',
+        );
+      }
+      if (res.statusCode != 0) {
+        return msg('MSG-AUTH-E02');
       }
     }
 
@@ -1969,13 +1989,33 @@ class DriverStore extends ChangeNotifier {
     }
     await _repository.sendPasswordResetOtp(clean);
     if (!NoriDriverApiClient.isTestEnv) {
-      unawaited(
-        _api.requestOtp(
-          email: clean,
-          purpose: 'RESET_PW',
-          uiLang: _lang.code,
-        ),
+      final res = await _api.requestOtp(
+        email: clean,
+        purpose: 'RESET_PW',
+        uiLang: _lang.code,
+        appScope: 'DRIVER',
       );
+      if (!res.ok && res.statusCode != 0) {
+        if (res.statusCode == 403) {
+          return bi(
+            'Tài khoản tài xế gắn với email này đang tạm khóa. Vui lòng liên hệ Quản trị viên.',
+            'このメールアドレスの運転手アカウントはロックされています。管理者へご連絡ください。',
+            'The driver account associated with this email is locked. Please contact the administrator.',
+          );
+        }
+        if (res.code == 'MSG-AUTH-E04' || res.statusCode == 429) {
+          return bi(
+            'Mã OTP vừa được gửi. Vui lòng chờ 60 giây trước khi yêu cầu mã mới.',
+            '認証コードは送信済みです。60秒後に再試行してください。',
+            'An OTP was just sent. Please wait 60 seconds before requesting another.',
+          );
+        }
+        return bi(
+          'Email này chưa được đăng ký cho tài khoản Tài xế trong hệ thống.',
+          'このメールアドレスは運転手アカウントとして登録されていません。',
+          'This email is not registered to any Driver account in the system.',
+        );
+      }
     }
     _pendingResetEmail = clean;
     _resetOtpSentBanner = true;
@@ -1984,18 +2024,25 @@ class DriverStore extends ChangeNotifier {
     return null;
   }
 
-  void resendResetOtp() {
-    _resetOtpSentBanner = true;
+  Future<String?> resendResetOtp() async {
     if (!NoriDriverApiClient.isTestEnv && _pendingResetEmail.isNotEmpty) {
-      unawaited(
-        _api.requestOtp(
-          email: _pendingResetEmail,
-          purpose: 'RESET_PW',
-          uiLang: _lang.code,
-        ),
+      final res = await _api.requestOtp(
+        email: _pendingResetEmail,
+        purpose: 'RESET_PW',
+        uiLang: _lang.code,
+        appScope: 'DRIVER',
       );
+      if (!res.ok && res.statusCode != 0) {
+        return bi(
+          'Vui lòng chờ đủ 60 giây trước khi yêu cầu gửi lại mã OTP.',
+          '認証コードの再送信まで60秒お待ちください。',
+          'Please wait 60 seconds before resending the verification code.',
+        );
+      }
     }
+    _resetOtpSentBanner = true;
     emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+    return null;
   }
 
   bool verifyOtp(String otp) {
@@ -2005,6 +2052,164 @@ class DriverStore extends ChangeNotifier {
     }
     return _repository.verifyOtpCode(clean) ||
         (_api.lastOtpPreview != null && clean == _api.lastOtpPreview);
+  }
+
+  Future<String?> completePasswordResetAsync({
+    required String otp,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    final cleanOtp = otp.trim();
+    if (cleanOtp.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Mã xác thực (6 số)',
+        fieldJa: '認証コード（6桁）',
+        fieldEn: 'Verification Code (6 digits)',
+      );
+    }
+    if (newPassword.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Mật khẩu mới',
+        fieldJa: '新しいパスワード',
+        fieldEn: 'New Password',
+      );
+    }
+    if (!NoriI18n.isValidPassword(newPassword)) {
+      return msg('MSG-AUTH-E05');
+    }
+    if (confirmPassword.isEmpty) {
+      return msg(
+        'MSG-COM-E02',
+        fieldVi: 'Xác nhận mật khẩu mới',
+        fieldJa: '新しいパスワード（確認）',
+        fieldEn: 'Confirm New Password',
+      );
+    }
+    if (newPassword != confirmPassword) {
+      return msg('MSG-AUTH-E06');
+    }
+
+    if (NoriDriverApiClient.isTestEnv) {
+      return completePasswordReset(
+        otp: cleanOtp,
+        newPassword: newPassword,
+        confirmPassword: confirmPassword,
+      );
+    }
+
+    final targetNorm = _pendingResetEmail.trim().toLowerCase();
+    if (targetNorm.isEmpty) {
+      return bi(
+        'Chưa xác định Email đặt lại mật khẩu. Vui lòng quay lại bước 1.',
+        '対象メールアドレスが未指定です。ステップ1へ戻ってください。',
+        'Target email is missing. Please go back to Step 1.',
+      );
+    }
+
+    final res = await _api.resetPassword(
+      email: targetNorm,
+      otpCode: cleanOtp,
+      newPassword: newPassword,
+      confirmPassword: confirmPassword,
+      purpose: 'RESET_PW',
+    );
+    if (!res.ok && res.statusCode != 0) {
+      return msg('MSG-AUTH-E04');
+    }
+
+    for (var i = 0; i < _drivers.length; i++) {
+      final d = _drivers[i];
+      final emails =
+          [d.email, ...d.emailAliases].map((e) => e.trim().toLowerCase());
+      if (emails.contains(targetNorm)) {
+        _drivers[i] = d.copyWith(password: newPassword);
+        break;
+      }
+    }
+    emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    return null;
+  }
+
+  Future<String?> saveAccountSettingsAsync({
+    required String email,
+    required AppLang selectedLang,
+    required bool faceIdEnabled,
+    required String otp,
+    required String newPassword,
+  }) async {
+    if (NoriDriverApiClient.isTestEnv || newPassword.isEmpty) {
+      return saveAccountSettings(
+        email: email,
+        selectedLang: selectedLang,
+        faceIdEnabled: faceIdEnabled,
+        otp: otp,
+        newPassword: newPassword,
+      );
+    }
+    final cleanEmail = email.trim();
+    if (cleanEmail.isEmpty) {
+      final err = msg(
+        'MSG-COM-E02',
+        fieldVi: 'Email xác thực',
+        fieldJa: '登録メールアドレス',
+        fieldEn: 'Registered Email',
+      );
+      emitToast(err, forceType: NoriMsgType.error);
+      return err;
+    }
+    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(cleanEmail)) {
+      final err = msg('MSG-COM-E03');
+      emitToast('MSG-COM-E03', forceType: NoriMsgType.error);
+      return err;
+    }
+    if (!NoriI18n.isValidPassword(newPassword)) {
+      final err = msg('MSG-AUTH-E05');
+      emitToast('MSG-AUTH-E05', forceType: NoriMsgType.error);
+      return err;
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(otp.trim())) {
+      final err = msg('MSG-AUTH-E04');
+      emitToast('MSG-AUTH-E04', forceType: NoriMsgType.error);
+      return err;
+    }
+
+    final idx = _drivers.indexWhere((d) => d.id == _loggedDriverId);
+    final prevEmail = idx >= 0 && _drivers[idx].email.isNotEmpty
+        ? _drivers[idx].email
+        : cleanEmail;
+
+    final res = await _api.resetPassword(
+      email: prevEmail,
+      otpCode: otp.trim(),
+      newPassword: newPassword,
+      confirmPassword: newPassword,
+      purpose: 'CHANGE_PW',
+    );
+    if (!res.ok && res.statusCode != 0) {
+      final err = msg('MSG-AUTH-E04');
+      emitToast('MSG-AUTH-E04', forceType: NoriMsgType.error);
+      return err;
+    }
+
+    if (idx >= 0) {
+      _drivers[idx] = _drivers[idx].copyWith(
+        email: cleanEmail,
+        appLang: selectedLang.code,
+        faceIdEnabled: faceIdEnabled,
+        password: newPassword,
+      );
+    }
+    _lang = selectedLang;
+    await _api.updateSettings(
+      email: cleanEmail,
+      uiLang: selectedLang.code,
+      faceIdEnabled:
+          faceIdEnabled ? (isCurrentDriverBiometricEnrolled ? true : null) : false,
+    );
+    emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    return null;
   }
 
   String? completePasswordReset({

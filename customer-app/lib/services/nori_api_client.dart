@@ -510,6 +510,7 @@ class NoriCustomerApiClient {
     required String email,
     String purpose = 'RESET_PW',
     String uiLang = 'vi',
+    String? appScope = 'CUSTOMER',
   }) async {
     lastOtpPreview = null;
     final res = await requestJson(
@@ -519,6 +520,7 @@ class NoriCustomerApiClient {
         'email': email,
         'purpose': purpose,
         'ui_lang': uiLang,
+        if (appScope != null && appScope.isNotEmpty) 'app_scope': appScope,
       },
     );
     if (res.ok && res.data != null) {

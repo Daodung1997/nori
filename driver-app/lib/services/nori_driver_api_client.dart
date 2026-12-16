@@ -476,6 +476,7 @@ class NoriDriverApiClient {
     required String email,
     String purpose = 'RESET_PW',
     String uiLang = 'vi',
+    String? appScope = 'DRIVER',
   }) async {
     lastOtpPreview = null;
     final res = await requestJson(
@@ -485,6 +486,7 @@ class NoriDriverApiClient {
         'email': email,
         'purpose': purpose,
         'ui_lang': uiLang,
+        if (appScope != null && appScope.isNotEmpty) 'app_scope': appScope,
       },
     );
     if (res.ok && res.data != null) {

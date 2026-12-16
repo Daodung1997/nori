@@ -240,6 +240,12 @@ async fn customer_login(
         ));
     }
 
+    let norm_phone = if ident.contains('@') {
+        ident.to_string()
+    } else {
+        ident.chars().filter(|c| c.is_ascii_digit()).collect::<String>()
+    };
+
     let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
@@ -248,7 +254,7 @@ async fn customer_login(
          WHERE role IN ('R03', 'R04', 'R05')
            AND (phone = ? OR LOWER(email) = LOWER(?))",
     )
-    .bind(ident)
+    .bind(&norm_phone)
     .bind(ident)
     .fetch_optional(&state.db)
     .await?
@@ -259,7 +265,11 @@ async fn customer_login(
         return Err(ApiError::forbidden("MSG-AUTH-E03"));
     }
     if status != "ACTIVE" {
-        return Err(ApiError::unauthorized("MSG-AUTH-E01"));
+        return Err(ApiError {
+            status: axum::http::StatusCode::FORBIDDEN,
+            code: "MSG-AUTH-E01",
+            detail: Some("ACCOUNT_LOCKED".to_string()),
+        });
     }
 
     let id: String = row.get("id");
@@ -361,6 +371,12 @@ async fn driver_login(
         ));
     }
 
+    let norm_phone = if ident.contains('@') {
+        ident.to_string()
+    } else {
+        ident.chars().filter(|c| c.is_ascii_digit()).collect::<String>()
+    };
+
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
@@ -370,7 +386,7 @@ async fn driver_login(
          WHERE a.role = 'R02'
            AND (a.phone = ? OR LOWER(a.email) = LOWER(?))",
     )
-    .bind(ident)
+    .bind(&norm_phone)
     .bind(ident)
     .fetch_optional(&state.db)
     .await?
@@ -378,7 +394,11 @@ async fn driver_login(
 
     let status: String = row.get("status");
     if status != "ACTIVE" {
-        return Err(ApiError::unauthorized("MSG-AUTH-E01"));
+        return Err(ApiError {
+            status: axum::http::StatusCode::FORBIDDEN,
+            code: "MSG-AUTH-E01",
+            detail: Some("ACCOUNT_LOCKED".to_string()),
+        });
     }
 
     let id: String = row.get("id");
@@ -706,6 +726,7 @@ pub struct OtpRequestPayload {
     pub email: String,
     pub purpose: Option<String>, // "RESET_PW" or "CHANGE_PW"
     pub ui_lang: Option<String>,
+    pub app_scope: Option<String>, // Optional: "DRIVER" (R02) or "CUSTOMER" (R03/R04/R05)
 }
 
 /// BR-AUTH-01 Commercial Email OTP Policy:
@@ -731,11 +752,40 @@ async fn request_otp(
         _ => "RESET_PW",
     };
 
-    let acc = crate::db::query("SELECT id, full_name, ui_lang FROM accounts WHERE LOWER(email) = LOWER(?)")
-        .bind(&email)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| ApiError::bad_request("MSG-AUTH-E01"))?;
+    let acc = crate::db::query(
+        "SELECT id, role, status, full_name, ui_lang FROM accounts WHERE LOWER(email) = LOWER(?)",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::bad_request("MSG-AUTH-E01"))?;
+
+    let acc_role: String = acc.get("role");
+    let acc_status: String = acc.get("status");
+    if let Some(scope) = req.app_scope.as_deref().map(|s| s.trim().to_uppercase()) {
+        if scope == "DRIVER" && acc_role != "R02" {
+            return Err(ApiError::bad_request_detail(
+                "MSG-AUTH-E01",
+                "DRIVER_EMAIL_NOT_FOUND",
+            ));
+        }
+        if scope == "CUSTOMER" && !matches!(acc_role.as_str(), "R03" | "R04" | "R05") {
+            return Err(ApiError::bad_request_detail(
+                "MSG-AUTH-E01",
+                "CUSTOMER_EMAIL_NOT_FOUND",
+            ));
+        }
+    }
+    if acc_status == "PENDING" {
+        return Err(ApiError::forbidden("MSG-AUTH-E03"));
+    }
+    if acc_status != "ACTIVE" {
+        return Err(ApiError {
+            status: axum::http::StatusCode::FORBIDDEN,
+            code: "MSG-AUTH-E01",
+            detail: Some("ACCOUNT_LOCKED".to_string()),
+        });
+    }
 
     let now = Utc::now();
     // Enforce 60s cooldown if an active OTP was just issued

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../services/nori_api_client.dart';
 import '../state/customer_store.dart';
 import '../widgets/auth_stepper.dart';
 import '../widgets/nori_app_header.dart';
@@ -27,6 +28,7 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
   bool _newPwTouched = false;
   bool _confirmTouched = false;
   bool _resetComplete = false;
+  bool _submitting = false;
   int _countdown = 60;
   Timer? _timer;
 
@@ -61,12 +63,19 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
     super.didChangeDependencies();
     if (!_didInit) {
       final store = CustomerStoreScope.of(context);
+      final preview = store.apiClient.lastOtpPreview;
+      if (preview != null && preview.isNotEmpty) {
+        _otpCtrl.text = preview;
+      }
       if (store.resetOtpSent && store.resetTargetEmail.isNotEmpty) {
         _alertTone = NoriAlertTone.info;
+        final suffix = NoriCustomerApiClient.isTestEnv
+            ? ' (Mã demo: 682419)'
+            : (preview != null && preview.isNotEmpty ? ' (OTP: $preview)' : '');
         _alertText = store.tr(
-          '📧 Đã gửi mã OTP 6 số tới ${store.resetTargetEmail} (Mã demo: 682419)',
-          '📧 ${store.resetTargetEmail} 宛に6桁認証コードを送信しました（デモコード: 682419）',
-          '📧 6-digit OTP sent to ${store.resetTargetEmail} (Demo OTP: 682419)',
+          '📧 Đã gửi mã OTP 6 số tới ${store.resetTargetEmail}$suffix — Vui lòng kiểm tra Email.',
+          '📧 ${store.resetTargetEmail} 宛に6桁認証コードを送信しました$suffix',
+          '📧 6-digit OTP sent to ${store.resetTargetEmail}$suffix — Please check your email.',
         );
       }
       _didInit = true;
@@ -82,15 +91,40 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
     super.dispose();
   }
 
-  void _handleResend(CustomerStore store) {
-    store.resendPasswordResetOtp();
+  Future<void> _handleResend(CustomerStore store) async {
+    if (!NoriCustomerApiClient.isTestEnv && store.resetTargetEmail.isNotEmpty) {
+      final res = await store.apiClient.requestOtp(
+        email: store.resetTargetEmail,
+        purpose: 'RESET_PW',
+        uiLang: store.lang.code,
+        appScope: 'CUSTOMER',
+      );
+      if (!mounted) return;
+      if (!res.ok && res.statusCode != 0) {
+        setState(() {
+          _alertTone = NoriAlertTone.error;
+          _alertText = store.tr(
+            'Vui lòng chờ đủ 60 giây trước khi gửi lại mã OTP.',
+            '再送信まで60秒お待ちください。',
+            'Please wait 60 seconds before resending OTP.',
+          );
+        });
+        return;
+      }
+    } else {
+      store.resendPasswordResetOtp();
+    }
     _startCountdown();
+    final preview = store.apiClient.lastOtpPreview;
+    if (preview != null && preview.isNotEmpty) {
+      _otpCtrl.text = preview;
+    }
     setState(() {
       _alertTone = NoriAlertTone.info;
       _alertText = store.tr(
-        '📧 Đã gửi lại mã xác thực tới ${store.resetTargetEmail} (Mã demo: 682419)',
-        '📧 ${store.resetTargetEmail} 宛に認証コードを再送信しました（デモ: 682419）',
-        '📧 Verification code resent to ${store.resetTargetEmail} (Demo: 682419)',
+        '📧 Đã gửi lại mã xác thực 6 số tới ${store.resetTargetEmail}.',
+        '📧 ${store.resetTargetEmail} 宛に6桁認証コードを再送信しました。',
+        '📧 Resent 6-digit verification code to ${store.resetTargetEmail}.',
       );
     });
   }
@@ -150,7 +184,8 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
     return null;
   }
 
-  void _submitReset(CustomerStore store) {
+  Future<void> _submitReset(CustomerStore store) async {
+    if (_submitting) return;
     setState(() {
       _otpTouched = true;
       _newPwTouched = true;
@@ -161,11 +196,14 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
         _confirmInlineError(store) != null) {
       return;
     }
-    final res = store.confirmPasswordReset(
+    setState(() => _submitting = true);
+    final res = await store.confirmPasswordResetAsync(
       otp: _otpCtrl.text,
       newPassword: _newPwCtrl.text,
       confirmPassword: _confirmPwCtrl.text,
     );
+    if (!mounted) return;
+    setState(() => _submitting = false);
     if (!res.ok) {
       setState(() {
         _alertTone = NoriAlertTone.error;
@@ -577,7 +615,7 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
                           height: 44,
                           child: ElevatedButton(
                             key: const Key('btn_confirm_reset_pw'),
-                            onPressed: () => _submitReset(store),
+                            onPressed: _submitting ? null : () => _submitReset(store),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: NoriTheme.primary,
                               foregroundColor: Colors.white,

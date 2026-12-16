@@ -19,6 +19,7 @@ class _ScrCus003ForgotPwState extends State<ScrCus003ForgotPw> {
   bool _emailTouched = false;
   String? _errorText;
   bool _prefilled = false;
+  bool _sending = false;
 
   String? _emailInlineError(CustomerStore store) {
     if (!_emailTouched) return null;
@@ -55,10 +56,14 @@ class _ScrCus003ForgotPwState extends State<ScrCus003ForgotPw> {
     super.dispose();
   }
 
-  void _sendOtp(CustomerStore store) {
+  Future<void> _sendOtp(CustomerStore store) async {
+    if (_sending) return;
     setState(() => _emailTouched = true);
     if (_emailInlineError(store) != null) return;
-    final res = store.requestPasswordResetOtp(_emailCtrl.text);
+    setState(() => _sending = true);
+    final res = await store.requestPasswordResetOtpAsync(_emailCtrl.text);
+    if (!mounted) return;
+    setState(() => _sending = false);
     if (!res.ok) {
       setState(() {
         _errorText = store.msgText(
@@ -221,7 +226,7 @@ class _ScrCus003ForgotPwState extends State<ScrCus003ForgotPw> {
                         height: 44,
                         child: ElevatedButton(
                           key: const Key('btn_send_reset_otp'),
-                          onPressed: () => _sendOtp(store),
+                          onPressed: _sending ? null : () => _sendOtp(store),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: NoriTheme.primary,
                             foregroundColor: Colors.white,

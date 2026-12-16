@@ -2044,7 +2044,7 @@ class CustomerStore extends ChangeNotifier {
       identifier: isPhone ? normPhone(ident) : ident,
       password: pw,
     );
-    if (!res.ok && (pw == 'Nori2026' || pw == '123456aA')) {
+    if (!res.ok && pw == 'Nori2026') {
       res = await _api.loginCustomer(
         identifier: isPhone ? normPhone(ident) : ident,
         password: 'Nori@2026',
@@ -2533,6 +2533,129 @@ class CustomerStore extends ChangeNotifier {
   }
 
   // SCR_CUS_003 & SCR_CUS_004 Forgot / Reset Password
+  Future<AuthOutcome> requestPasswordResetOtpAsync(String rawEmail) async {
+    final email = rawEmail.trim();
+    if (email.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: [
+          'Email đã đăng ký',
+          '登録メールアドレス',
+          'Registered Email',
+        ],
+      );
+    }
+    if (!emailRegex.hasMatch(email)) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-COM-E03');
+    }
+    if (NoriCustomerApiClient.isTestEnv) {
+      return requestPasswordResetOtp(email);
+    }
+    final res = await _api.requestOtp(
+      email: email,
+      purpose: 'RESET_PW',
+      uiLang: _lang.code,
+      appScope: 'CUSTOMER',
+    );
+    if (!res.ok && res.statusCode != 0) {
+      if (res.statusCode == 403) {
+        return const AuthOutcome(
+          ok: false,
+          msgId: 'MSG-AUTH-E03',
+          isWarning: true,
+        );
+      }
+      if (res.code == 'MSG-AUTH-E04' || res.statusCode == 429) {
+        return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E04');
+      }
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E02');
+    }
+    _resetTargetEmail = email;
+    _resetOtpSent = true;
+    emitToast('MSG-AUTH-S01', forceType: NoriMsgType.success);
+    _currentScreen = CustomerScreenId.scrCus004;
+    notifyListeners();
+    return const AuthOutcome(ok: true, msgId: 'MSG-AUTH-S01');
+  }
+
+  Future<AuthOutcome> confirmPasswordResetAsync({
+    required String otp,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    final cleanOtp = otp.trim();
+    if (cleanOtp.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: [
+          'Mã xác thực (6 số)',
+          '認証コード（6桁）',
+          'Verification Code (6 digits)',
+        ],
+      );
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(cleanOtp)) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E04');
+    }
+    if (newPassword.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: ['Mật khẩu mới', '新しいパスワード', 'New Password'],
+      );
+    }
+    if (!isValidPassword(newPassword)) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E05');
+    }
+    if (confirmPassword.isEmpty) {
+      return const AuthOutcome(
+        ok: false,
+        msgId: 'MSG-COM-E02',
+        fieldTri: [
+          'Xác nhận mật khẩu mới',
+          '新しいパスワード（確認）',
+          'Confirm New Password',
+        ],
+      );
+    }
+    if (newPassword != confirmPassword) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E06');
+    }
+    if (NoriCustomerApiClient.isTestEnv) {
+      return confirmPasswordReset(
+        otp: cleanOtp,
+        newPassword: newPassword,
+        confirmPassword: confirmPassword,
+      );
+    }
+    final res = await _api.resetPassword(
+      email: _resetTargetEmail,
+      otpCode: cleanOtp,
+      newPassword: newPassword,
+      confirmPassword: confirmPassword,
+      purpose: 'RESET_PW',
+    );
+    if (!res.ok && res.statusCode != 0) {
+      return const AuthOutcome(ok: false, msgId: 'MSG-AUTH-E04');
+    }
+    final idx = _users.indexWhere(
+      (u) =>
+          u.group != 'staff' &&
+          normEmail(u.email) == normEmail(_resetTargetEmail),
+    );
+    if (idx != -1) {
+      _users[idx] = _users[idx].copyWith(password: newPassword);
+      if (_currentUser.id == _users[idx].id) {
+        _currentUser = _users[idx];
+      }
+    }
+    _resetOtpSent = false;
+    emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
+    return const AuthOutcome(ok: true, msgId: 'MSG-COM-S01');
+  }
+
   AuthOutcome requestPasswordResetOtp(String rawEmail) {
     final email = rawEmail.trim();
     if (email.isEmpty) {

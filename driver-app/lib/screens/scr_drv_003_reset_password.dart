@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../services/nori_driver_api_client.dart';
 import '../state/driver_store.dart';
 import '../widgets/auth_widgets.dart';
 import '../widgets/nori_card_and_badge.dart';
@@ -31,6 +32,7 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
   bool _newPwTouched = false;
   bool _cfmTouched = false;
   bool _isCompleted = false;
+  bool _submitting = false;
   String? _errorMsg;
   String? _infoMsg;
   int _resendSeconds = 60;
@@ -97,7 +99,7 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
     final preview = _store.apiClient.lastOtpPreview;
     if (preview != null && preview.isNotEmpty) {
       _otpCtrl.text = preview;
-    } else if (!_store.apiClient.isOnline) {
+    } else if (NoriDriverApiClient.isTestEnv) {
       _otpCtrl.text = '682419';
     }
     _newPwCtrl.addListener(() {
@@ -146,25 +148,41 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
     super.dispose();
   }
 
-  void _handleResend() {
+  Future<void> _handleResend() async {
     final email = _store.pendingResetEmail;
     if (email.isEmpty) {
       _store.navigateTo('SCR_DRV_002');
       return;
     }
-    _store.resendResetOtp();
+    final err = await _store.resendResetOtp();
+    if (!mounted) return;
+    if (err != null) {
+      setState(() => _errorMsg = err);
+      return;
+    }
+    final preview = _store.apiClient.lastOtpPreview;
+    if (preview != null && preview.isNotEmpty) {
+      _otpCtrl.text = preview;
+    }
     setState(() {
       _errorMsg = null;
-      _infoMsg = _store.bi(
-        '📧 Đã gửi lại mã xác thực tới $email (OTP: 682419)',
-        '📧 $email 宛に認証コードを再送信しました（OTP: 682419）',
-        '📧 Verification code resent to $email (OTP: 682419)',
-      );
+      _infoMsg = preview != null && preview.isNotEmpty
+          ? _store.bi(
+              '📧 Đã gửi lại mã xác thực tới $email (Mã OTP: $preview)',
+              '📧 $email 宛に認証コードを再送信しました（OTP: $preview）',
+              '📧 Verification code resent to $email (OTP: $preview)',
+            )
+          : _store.bi(
+              '📧 Đã gửi lại mã xác thực 6 số tới hộp thư $email — Vui lòng kiểm tra Email.',
+              '📧 $email 宛に6桁認証コードを再送信しました。メールをご確認ください。',
+              '📧 Resent 6-digit verification code to $email — Please check your inbox.',
+            );
     });
     _startCountdown();
   }
 
-  void _handleSubmit() {
+  Future<void> _handleSubmit() async {
+    if (_submitting) return;
     setState(() {
       _otpTouched = true;
       _newPwTouched = true;
@@ -177,11 +195,14 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
         _cfmPwInlineError() != null) {
       return;
     }
-    final err = _store.completePasswordReset(
+    setState(() => _submitting = true);
+    final err = await _store.completePasswordResetAsync(
       otp: _otpCtrl.text,
       newPassword: _newPwCtrl.text,
       confirmPassword: _cfmPwCtrl.text,
     );
+    if (!mounted) return;
+    setState(() => _submitting = false);
     if (err != null) {
       setState(() => _errorMsg = err);
       return;
@@ -583,7 +604,7 @@ class _ScrDrv003ResetPasswordState extends State<ScrDrv003ResetPassword> {
                             height: 44,
                             child: FilledButton(
                               key: const ValueKey('btn_confirm_reset_pw'),
-                              onPressed: _handleSubmit,
+                              onPressed: _submitting ? null : _handleSubmit,
                               style: FilledButton.styleFrom(
                                 backgroundColor: NoriColors.teal,
                                 foregroundColor: Colors.white,

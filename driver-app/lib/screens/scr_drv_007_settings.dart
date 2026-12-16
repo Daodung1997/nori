@@ -224,7 +224,7 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
     }
   }
 
-  void _handleSave() {
+  Future<void> _handleSave() async {
     setState(() {
       _emailTouched = true;
       if (_newPwCtrl.text.isNotEmpty) {
@@ -238,16 +238,18 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
       return;
     }
     _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;
-    final err = _store.saveAccountSettings(
+    final err = await _store.saveAccountSettingsAsync(
       email: _emailCtrl.text,
       selectedLang: _store.lang,
       faceIdEnabled: _faceIdEnabled,
       otp: _otpCtrl.text,
       newPassword: _newPwCtrl.text,
     );
+    if (!mounted) return;
     if (err == null) {
       setState(() {
         _newPwCtrl.clear();
+        _otpCtrl.clear();
         _newPwTouched = false;
         _otpTouched = false;
         _otpSentHint = null;
