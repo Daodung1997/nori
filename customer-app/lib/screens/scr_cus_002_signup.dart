@@ -407,7 +407,12 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                           onChanged: (_) =>
                               _touch('companyCode', store, checkRemote: true),
                           decoration: InputDecoration(
-                            hintText: 'SAKURA-VN',
+                            hintText: bi(
+                              lang,
+                              'Nhập mã doanh nghiệp',
+                              '企業コードを入力',
+                              'Enter company code',
+                            ),
                             errorText: _companyCodeError(store),
                           ),
                         ),
@@ -502,7 +507,12 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                         onChanged: (_) =>
                             _touch('phone', store, checkRemote: true),
                         decoration: InputDecoration(
-                          hintText: '0988112233',
+                          hintText: bi(
+                            lang,
+                            'Nhập số điện thoại',
+                            '電話番号を入力',
+                            'Enter phone number',
+                          ),
                           errorText: _phoneError(store),
                         ),
                       ),
@@ -524,7 +534,12 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                         onChanged: (_) =>
                             _touch('email', store, checkRemote: true),
                         decoration: InputDecoration(
-                          hintText: 'name@company.vn',
+                          hintText: bi(
+                            lang,
+                            'Nhập địa chỉ email',
+                            'メールアドレスを入力',
+                            'Enter email address',
+                          ),
                           errorText: _emailError(store),
                         ),
                       ),
@@ -542,9 +557,9 @@ class _ScrCus002SignUpState extends State<ScrCus002SignUp> {
                         decoration: InputDecoration(
                           hintText: bi(
                             lang,
-                            'Tạo mật khẩu đăng nhập',
-                            'ログインパスワードを設定',
-                            'Create login password',
+                            'Nhập mật khẩu',
+                            'パスワードを入力',
+                            'Enter password',
                           ),
                           errorText: _pwError(store),
                           suffixIcon: IconButton(

@@ -22,7 +22,16 @@ write_vercel_config() {
   "cleanUrls": true,
   "headers": [
     {
-      "source": "/(index\\.html|manifest\\.json|flutter_service_worker\\.js|flutter_bootstrap\\.js|version\\.json)",
+      "source": "/(index\\.html|manifest\\.json|flutter_service_worker\\.js|flutter_bootstrap\\.js|version\\.json|main\\.dart\\.js)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/assets/(FontManifest\\.json|AssetManifest.*|fonts/.*)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -65,6 +74,7 @@ deploy_app() {
     cd "${ROOT_DIR}/${app_dir}"
     flutter build web --release \
       --pwa-strategy=none \
+      --no-tree-shake-icons \
       --dart-define="NORI_API_BASE=${API_BASE}" \
       -o "${out_dir}"
   )

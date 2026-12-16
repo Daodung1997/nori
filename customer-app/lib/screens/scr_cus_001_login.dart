@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
@@ -288,7 +289,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     const SizedBox(height: 14),
                   ],
 
-                  // Phone or Email Field
+                  // Phone or Email Field (Pure Vector User Icon + Unified Placeholder)
                   NoriFieldLabel(
                     label: bi(
                       lang,
@@ -308,23 +309,30 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                       _alertText = null;
                     }),
                     decoration: InputDecoration(
-                      prefixIcon: const Icon(
-                        Icons.person_outline_rounded,
-                        size: 19,
-                        color: NoriTheme.textSub,
+                      prefixIcon: const SizedBox(
+                        width: 42,
+                        height: 42,
+                        child: Center(
+                          child: CustomPaint(
+                            size: Size(18, 18),
+                            painter: _UserOutlineVectorPainter(
+                              color: NoriTheme.textSub,
+                            ),
+                          ),
+                        ),
                       ),
                       hintText: bi(
                         lang,
-                        '0901234567 hoặc tanaka@sakura-vn.co.jp',
-                        '0901234567 またはメール',
-                        '0901234567 or customer email',
+                        'Nhập số điện thoại hoặc email',
+                        '電話番号またはメールアドレスを入力',
+                        'Enter phone number or email',
                       ),
                       errorText: _identError(store),
                     ),
                   ),
                   const SizedBox(height: 12),
 
-                  // Password Field with Show/Hide Eye
+                  // Password Field (Pure Vector Lock & Eye Icons + Unified Placeholder)
                   NoriFieldLabel(
                     label: bi(lang, 'Mật khẩu', 'パスワード', 'Password'),
                     requiredField: true,
@@ -340,30 +348,42 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     }),
                     onSubmitted: (_) => _handleLogin(store),
                     decoration: InputDecoration(
-                      prefixIcon: const Icon(
-                        Icons.lock_outline_rounded,
-                        size: 19,
-                        color: NoriTheme.textSub,
+                      prefixIcon: const SizedBox(
+                        width: 42,
+                        height: 42,
+                        child: Center(
+                          child: CustomPaint(
+                            size: Size(18, 18),
+                            painter: _LockOutlineVectorPainter(
+                              color: NoriTheme.textSub,
+                            ),
+                          ),
+                        ),
                       ),
-                      hintText: '••••••••',
+                      hintText: bi(
+                        lang,
+                        'Nhập mật khẩu',
+                        'パスワードを入力',
+                        'Enter password',
+                      ),
                       errorText: _pwError(store),
                       suffixIcon: IconButton(
                         key: const Key('btn_eye_cus_pw'),
                         onPressed: () =>
                             setState(() => _obscurePw = !_obscurePw),
-                        icon: Icon(
-                          _obscurePw
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                          size: 19,
-                          color: NoriTheme.textSub,
+                        icon: CustomPaint(
+                          size: const Size(19, 19),
+                          painter: _EyeVectorPainter(
+                            color: NoriTheme.textSub,
+                            crossed: !_obscurePw,
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(height: 10),
 
-                  // Quick Demo Credentials Helper (same crisp pill style as Driver App)
+                  // Quick Demo Credentials Helper
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -443,7 +463,12 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Icon(Icons.login_rounded, size: 18),
+                          : const CustomPaint(
+                              size: Size(18, 18),
+                              painter: _LoginArrowVectorPainter(
+                                color: Colors.white,
+                              ),
+                            ),
                       label: Text(
                         _submitting
                             ? bi(
@@ -466,7 +491,7 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                     ),
                   ),
 
-                  // Modern Compact Biometric Quick Sign-In Bar directly below Login button (1:1 design parity with Driver App)
+                  // Modern Compact Biometric Quick Sign-In Bar directly below Login button
                   const SizedBox(height: 14),
                   Row(
                     children: [
@@ -525,12 +550,13 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                       _CustomerBiometricPill(
                         buttonKey: const Key('btn_fingerprint'),
                         enabled: bioEnabled,
-                        icon: Icon(
-                          Icons.fingerprint_rounded,
-                          size: 20,
-                          color: bioEnabled
-                              ? NoriTheme.primaryDark
-                              : NoriTheme.textSub,
+                        icon: CustomPaint(
+                          size: const Size(19, 19),
+                          painter: _FingerprintVectorPainter(
+                            color: bioEnabled
+                                ? NoriTheme.primaryDark
+                                : NoriTheme.textSub,
+                          ),
                         ),
                         label: bi(lang, 'Vân tay', '指紋認証', 'Touch ID'),
                         onTap: () =>
@@ -542,14 +568,13 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                        bioEnabled
-                            ? Icons.verified_user_outlined
-                            : Icons.lock_person_outlined,
-                        size: 12.5,
-                        color: NoriTheme.textSub,
+                      CustomPaint(
+                        size: const Size(13, 13),
+                        painter: _ShieldCheckVectorPainter(
+                          color: NoriTheme.textSub,
+                        ),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 5),
                       Flexible(
                         child: Text(
                           store.enrolledBiometricLabel,
@@ -804,16 +829,18 @@ class _CustomerBiometricScanSheetState
                             ),
                           ),
                           child: _verified
-                              ? const Icon(
-                                  Icons.check_rounded,
-                                  size: 34,
-                                  color: NoriTheme.success,
+                              ? const CustomPaint(
+                                  size: Size(32, 32),
+                                  painter: _CheckVectorPainter(
+                                    color: NoriTheme.success,
+                                  ),
                                 )
                               : (widget.isFingerprint
-                                  ? const Icon(
-                                      Icons.fingerprint_rounded,
-                                      size: 36,
-                                      color: NoriTheme.primaryDark,
+                                  ? const CustomPaint(
+                                      size: Size(34, 34),
+                                      painter: _FingerprintVectorPainter(
+                                        color: NoriTheme.primaryDark,
+                                      ),
                                     )
                                   : const CustomPaint(
                                       size: Size(34, 34),
@@ -901,6 +928,158 @@ class _CustomerBiometricScanSheetState
   }
 }
 
+class _UserOutlineVectorPainter extends CustomPainter {
+  const _UserOutlineVectorPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.65
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawCircle(Offset(w * 0.50, h * 0.33), w * 0.19, stroke);
+    final shoulders = Path()
+      ..moveTo(w * 0.17, h * 0.85)
+      ..quadraticBezierTo(w * 0.19, h * 0.61, w * 0.50, h * 0.61)
+      ..quadraticBezierTo(w * 0.81, h * 0.61, w * 0.83, h * 0.85);
+    canvas.drawPath(shoulders, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _UserOutlineVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _LockOutlineVectorPainter extends CustomPainter {
+  const _LockOutlineVectorPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.65
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final body = RRect.fromLTRBR(
+      w * 0.20,
+      h * 0.45,
+      w * 0.80,
+      h * 0.86,
+      Radius.circular(w * 0.11),
+    );
+    canvas.drawRRect(body, stroke);
+
+    final shackle = Path()
+      ..moveTo(w * 0.32, h * 0.45)
+      ..lineTo(w * 0.32, h * 0.31)
+      ..arcToPoint(
+        Offset(w * 0.68, h * 0.31),
+        radius: Radius.circular(w * 0.18),
+      )
+      ..lineTo(w * 0.68, h * 0.45);
+    canvas.drawPath(shackle, stroke);
+
+    canvas.drawLine(
+      Offset(w * 0.50, h * 0.61),
+      Offset(w * 0.50, h * 0.71),
+      stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LockOutlineVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _EyeVectorPainter extends CustomPainter {
+  const _EyeVectorPainter({required this.color, required this.crossed});
+  final Color color;
+  final bool crossed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.55
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final eye = Path()
+      ..moveTo(w * 0.10, h * 0.50)
+      ..quadraticBezierTo(w * 0.50, h * 0.16, w * 0.90, h * 0.50)
+      ..quadraticBezierTo(w * 0.50, h * 0.84, w * 0.10, h * 0.50);
+    canvas.drawPath(eye, stroke);
+    canvas.drawCircle(Offset(w * 0.50, h * 0.50), w * 0.13, stroke);
+
+    if (crossed) {
+      canvas.drawLine(
+        Offset(w * 0.18, h * 0.82),
+        Offset(w * 0.82, h * 0.18),
+        stroke,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EyeVectorPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.crossed != crossed;
+}
+
+class _LoginArrowVectorPainter extends CustomPainter {
+  const _LoginArrowVectorPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.85
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final door = Path()
+      ..moveTo(w * 0.56, h * 0.16)
+      ..lineTo(w * 0.78, h * 0.16)
+      ..quadraticBezierTo(w * 0.86, h * 0.16, w * 0.86, h * 0.24)
+      ..lineTo(w * 0.86, h * 0.76)
+      ..quadraticBezierTo(w * 0.86, h * 0.84, w * 0.78, h * 0.84)
+      ..lineTo(w * 0.56, h * 0.84);
+    canvas.drawPath(door, stroke);
+
+    canvas.drawLine(
+      Offset(w * 0.14, h * 0.50),
+      Offset(w * 0.64, h * 0.50),
+      stroke,
+    );
+    final head = Path()
+      ..moveTo(w * 0.46, h * 0.32)
+      ..lineTo(w * 0.64, h * 0.50)
+      ..lineTo(w * 0.46, h * 0.68);
+    canvas.drawPath(head, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LoginArrowVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
 class _FaceIdVectorPainter extends CustomPainter {
   const _FaceIdVectorPainter({required this.color});
 
@@ -965,6 +1144,132 @@ class _FaceIdVectorPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FaceIdVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _FingerprintVectorPainter extends CustomPainter {
+  const _FingerprintVectorPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final center = Offset(w * 0.50, h * 0.50);
+
+    // Outer canopy ridge
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: w * 0.39),
+      -math.pi * 0.82,
+      math.pi * 0.64,
+      false,
+      stroke,
+    );
+
+    // Mid-outer left & right ridges
+    final midLeft = Path()
+      ..moveTo(w * 0.21, h * 0.56)
+      ..quadraticBezierTo(w * 0.20, h * 0.24, w * 0.50, h * 0.22)
+      ..quadraticBezierTo(w * 0.80, h * 0.24, w * 0.79, h * 0.62);
+    canvas.drawPath(midLeft, stroke);
+
+    final lowerFlankLeft = Path()
+      ..moveTo(w * 0.22, h * 0.70)
+      ..quadraticBezierTo(w * 0.21, h * 0.80, w * 0.18, h * 0.86);
+    canvas.drawPath(lowerFlankLeft, stroke);
+
+    // Inner biometric arch
+    final innerArch = Path()
+      ..moveTo(w * 0.32, h * 0.84)
+      ..lineTo(w * 0.34, h * 0.52)
+      ..arcToPoint(
+        Offset(w * 0.66, h * 0.52),
+        radius: Radius.circular(w * 0.16),
+      )
+      ..quadraticBezierTo(w * 0.66, h * 0.74, w * 0.62, h * 0.88);
+    canvas.drawPath(innerArch, stroke);
+
+    // Core fingerprint ridge
+    final core = Path()
+      ..moveTo(w * 0.50, h * 0.48)
+      ..quadraticBezierTo(w * 0.50, h * 0.72, w * 0.46, h * 0.90);
+    canvas.drawPath(core, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FingerprintVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _ShieldCheckVectorPainter extends CustomPainter {
+  const _ShieldCheckVectorPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final shield = Path()
+      ..moveTo(w * 0.50, h * 0.08)
+      ..lineTo(w * 0.86, h * 0.22)
+      ..lineTo(w * 0.86, h * 0.50)
+      ..quadraticBezierTo(w * 0.86, h * 0.78, w * 0.50, h * 0.92)
+      ..quadraticBezierTo(w * 0.14, h * 0.78, w * 0.14, h * 0.50)
+      ..lineTo(w * 0.14, h * 0.22)
+      ..close();
+    canvas.drawPath(shield, stroke);
+
+    final check = Path()
+      ..moveTo(w * 0.34, h * 0.51)
+      ..lineTo(w * 0.46, h * 0.63)
+      ..lineTo(w * 0.68, h * 0.39);
+    canvas.drawPath(check, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShieldCheckVectorPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _CheckVectorPainter extends CustomPainter {
+  const _CheckVectorPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.8
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final path = Path()
+      ..moveTo(w * 0.20, h * 0.53)
+      ..lineTo(w * 0.42, h * 0.75)
+      ..lineTo(w * 0.80, h * 0.29);
+    canvas.drawPath(path, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CheckVectorPainter oldDelegate) =>
       oldDelegate.color != color;
 }
 

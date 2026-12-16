@@ -205,7 +205,12 @@ class _ScrCus003ForgotPwState extends State<ScrCus003ForgotPw> {
                         }),
                         onSubmitted: (_) => _sendOtp(store),
                         decoration: InputDecoration(
-                          hintText: 'tanaka@sakura-vn.co.jp',
+                          hintText: bi(
+                            lang,
+                            'Nhập email đã đăng ký',
+                            '登録済みメールアドレスを入力',
+                            'Enter registered email',
+                          ),
                           errorText: _emailInlineError(store),
                         ),
                       ),

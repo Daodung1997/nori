@@ -212,7 +212,11 @@ class _ScrDrv002ForgotPasswordState extends State<ScrDrv002ForgotPassword> {
                           onSubmitted: (_) => _submit(),
                           decoration: InputDecoration(
                             counterText: '',
-                            hintText: 'hung.driver@nori-car.vn',
+                            hintText: _store.bi(
+                              'Nhập email đã đăng ký',
+                              '登録済みメールアドレスを入力',
+                              'Enter registered email',
+                            ),
                             errorText: _emailInlineError(),
                           ),
                         ),

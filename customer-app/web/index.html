@@ -162,9 +162,13 @@
     (function () {
       try {
         var buildKey = 'nori_cus_pwa_ver';
-        var buildVer = '20261216-v3';
+        var buildVer = '20261216-v4';
         if (window.localStorage && localStorage.getItem(buildKey) !== buildVer) {
           localStorage.setItem(buildKey, buildVer);
+          if (window.fetch) {
+            fetch('assets/fonts/MaterialIcons-Regular.otf', { cache: 'reload' }).catch(function () {});
+            fetch('assets/FontManifest.json', { cache: 'reload' }).catch(function () {});
+          }
           if ('serviceWorker' in navigator) {
             navigator.serviceWorker.getRegistrations().then(function (regs) {
               var hadSw = regs && regs.length > 0;

@@ -470,7 +470,18 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
                           ),
                           decoration: InputDecoration(
                             counterText: '',
-                            hintText: '6 8 2 4 1 9',
+                            hintText: bi(
+                              lang,
+                              'Nhập mã OTP 6 chữ số',
+                              '6桁のOTPコードを入力',
+                              'Enter 6-digit OTP code',
+                            ),
+                            hintStyle: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w400,
+                              letterSpacing: 0,
+                              color: NoriTheme.textSub,
+                            ),
                             errorText: _otpInlineError(store),
                           ),
                         ),
@@ -543,7 +554,7 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
                             hintText: bi(
                               lang,
                               'Nhập lại mật khẩu mới',
-                              'パスワードを再入力',
+                              '新しいパスワードを再入力',
                               'Re-enter new password',
                             ),
                             errorText: _confirmInlineError(store),
