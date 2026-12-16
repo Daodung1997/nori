@@ -18,27 +18,294 @@
       </button>
     </div>
 
-    <!-- 5 KPI Cards -->
-    <div class="kpi-grid cols-5">
-      <div class="kpi-card ok">
-        <div class="k">{{ bi('Chuyến chạy hôm nay', '本日の運行便数', 'Active Trips Today') }}</div>
-        <div class="v" data-testid="kpi_active_trips">{{ kpi.active_trips }}</div>
+    <!-- 5 Executive Dispatch Analytics Stat Boxes -->
+    <div class="nr-stat-grid" data-testid="grid_dispatch_kpis">
+      <!-- Box 1: Active Trips on View Date -->
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-emerald clickable"
+        :class="{ 'is-active': curView === 'day' && !filterType }"
+        @click="quickFilterFromKpi('day_all')"
+        @keydown.enter.prevent="quickFilterFromKpi('day_all')"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title">{{ bi('Chuyến chạy trong ngày', '本日の運行便数', 'Active Trips Today') }}</div>
+            <div class="nr-stat-sub">
+              📅 {{ filterDate || TODAY }}{{ filterBranch ? ` · ${branchName(filterBranch, branchList)}` : ` · ${bi('Toàn hệ thống', '全拠点', 'All Branches')}` }}
+            </div>
+          </div>
+          <span class="nr-stat-icon bg-emerald-50 text-emerald-600 border-emerald-200/80">
+            <CarFront class="w-[18px] h-[18px]" />
+          </span>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          <div class="nr-stat-main">
+            <div class="nr-stat-val-wrap">
+              <span class="nr-stat-val text-slate-900" data-testid="kpi_active_trips">{{ kpi.active_trips }}</span>
+              <span class="nr-stat-unit">{{ bi('chuyến', '便', 'trips') }}</span>
+            </div>
+            <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
+              {{ kpiInsights.completionPct }}% {{ bi('hoàn tất', '完了', 'done') }}
+            </span>
+          </div>
+
+          <!-- 12-Segment Live Progress Meter (Zero Inline Styles) -->
+          <div class="grid grid-cols-12 gap-1 h-1.5" :title="bi('Tiến độ hoàn thành & xe đang chạy', '運行進捗メーター', 'Live trip progress meter')">
+            <span
+              v-for="seg in 12"
+              :key="seg"
+              class="rounded-full transition-colors"
+              :class="seg <= kpiInsights.doneSegs
+                ? 'bg-emerald-500'
+                : seg <= kpiInsights.doneSegs + kpiInsights.runningSegs
+                  ? 'bg-blue-500'
+                  : 'bg-slate-200'"
+            />
+          </div>
+        </div>
+
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-blue-700">
+              <span class="nr-stat-dot bg-blue-500" />
+              {{ bi('Đang chạy:', '運行中:', 'Active:') }} <b>{{ kpiInsights.runningCount }}</b>
+            </span>
+            <span class="nr-stat-chip text-slate-600">
+              <span class="nr-stat-dot bg-slate-400" />
+              {{ bi('Chờ:', '待機:', 'Wait:') }} <b>{{ kpiInsights.waitingCount }}</b>
+            </span>
+            <span class="nr-stat-chip text-emerald-700">
+              <span class="nr-stat-dot bg-emerald-500" />
+              {{ bi('Xong:', '完了:', 'Done:') }} <b>{{ kpiInsights.doneCount }}</b>
+            </span>
+          </div>
+          <div class="nr-stat-foot-row text-[10.8px] text-slate-500">
+            <span>🚘 {{ kpiInsights.uniqueVehicles }} {{ bi('xe vận hành', '稼働車両', 'active cars') }}</span>
+            <span>🏖️ {{ bi('Nghỉ tháng:', '運休:', 'Off:') }} <b class="text-teal-700">{{ kpi.monthly_off_count }}</b></span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card warn">
-        <div class="k">{{ bi('Chuyến cần xe thay thế', '代替手配が必要な便', 'Trips Needing Replacement') }}</div>
-        <div class="v" data-testid="kpi_need_sub">{{ kpi.need_sub_count }}</div>
+
+      <!-- Box 2: Trips Needing Substitute / Replacement Vehicle -->
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-amber clickable"
+        :class="{ 'is-active': curView === 'day' && filterType === 'c_yellow' }"
+        @click="quickFilterFromKpi('need_sub')"
+        @keydown.enter.prevent="quickFilterFromKpi('need_sub')"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title">{{ bi('Chuyến cần xe thay thế', '代替手配が必要な便', 'Trips Needing Replacement') }}</div>
+            <div class="nr-stat-sub">{{ bi('Cảnh báo sự cố xe / tài xế nghỉ', '車両整備・運転手休暇の代替', 'Maint / Driver leave backup') }}</div>
+          </div>
+          <span
+            class="nr-stat-icon"
+            :class="kpi.need_sub_count > 0
+              ? 'bg-amber-100 text-amber-700 border-amber-300'
+              : 'bg-slate-50 text-slate-500 border-slate-200'"
+          >
+            <RefreshCw class="w-[18px] h-[18px]" />
+          </span>
+        </div>
+
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="kpi.need_sub_count > 0 ? 'text-amber-700' : 'text-slate-800'"
+              data-testid="kpi_need_sub"
+            >{{ kpi.need_sub_count }}</span>
+            <span class="nr-stat-unit">{{ bi('chuyến', '便', 'trips') }}</span>
+          </div>
+          <span
+            v-if="kpi.need_sub_count > 0"
+            class="nr-stat-pill bg-amber-100 text-amber-800 border-amber-300"
+          >
+            <span class="nr-stat-dot bg-amber-500 animate-pulse" />
+            {{ bi('Cần đổi xe BU', '代替手配要', 'Needs BU') }}
+          </span>
+          <span
+            v-else
+            class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200"
+          >
+            ✔ {{ bi('Đội xe ổn định', '手配安定', 'All Covered') }}
+          </span>
+        </div>
+
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-teal-700">
+              🔄 {{ bi('Đã bố trí BU:', '代替済:', 'BU Assigned:') }} <b>{{ kpiInsights.subAssignedCount }}</b>
+            </span>
+            <span class="text-[10.8px] font-semibold text-amber-700">
+              {{ curView === 'day' && filterType === 'c_yellow' ? bi('Đang lọc ✕', '絞込中 ✕', 'Filtered ✕') : bi('Lọc xem ➔', '一覧表示 ➔', 'Filter ➔') }}
+            </span>
+          </div>
+          <div class="nr-stat-foot-row text-[10.8px] text-slate-500">
+            <span>🟠 {{ bi('TX nghỉ:', '休暇影響:', 'Driver leave:') }} <b class="text-slate-700">{{ kpiInsights.driverLeaveTrips }}</b></span>
+            <span>🔴 {{ bi('Bảo dưỡng:', '整備影響:', 'Maint:') }} <b class="text-slate-700">{{ kpiInsights.vehicleMaintTrips }}</b></span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card warn clickable" @click="switchView('draft')">
-        <div class="k">{{ bi('Đơn nháp ➔', '下書き予約 ➔', 'Draft Bookings ➔') }}</div>
-        <div class="v" data-testid="kpi_unassigned">{{ kpi.draft_count }}</div>
+
+      <!-- Box 3: Draft Bookings Waiting for Dispatch Assignment -->
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-violet clickable"
+        :class="{ 'is-active': curView === 'draft' }"
+        @click="switchView('draft')"
+        @keydown.enter.prevent="switchView('draft')"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title">{{ bi('Đơn nháp chờ xếp xe', '下書き・未割当予約', 'Draft Bookings Queue') }}</div>
+            <div class="nr-stat-sub">{{ bi('Yêu cầu mới chờ gán xe & tài xế', '車両・運転手の割当待ち', 'Awaiting vehicle & driver') }}</div>
+          </div>
+          <span class="nr-stat-icon bg-violet-50 text-violet-700 border-violet-200">
+            <ClipboardList class="w-[18px] h-[18px]" />
+          </span>
+        </div>
+
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="kpi.draft_count > 0 ? 'text-violet-700' : 'text-slate-800'"
+              data-testid="kpi_unassigned"
+            >{{ kpi.draft_count }}</span>
+            <span class="nr-stat-unit">{{ bi('đơn nháp', '件', 'drafts') }}</span>
+          </div>
+          <span class="nr-stat-pill bg-violet-50 text-violet-700 border-violet-200">
+            {{ bi('Mở hàng đợi', '下書き一覧', 'Open Queue') }} <ArrowUpRight class="w-3 h-3" />
+          </span>
+        </div>
+
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-indigo-700">
+              🏢 {{ bi('KH / Hợp đồng:', '契約顧客:', 'Account:') }} <b>{{ kpiInsights.accountDrafts }}</b>
+            </span>
+            <span class="nr-stat-chip text-slate-600">
+              👤 {{ bi('Vãng lai:', 'ビジター:', 'Walk-in:') }} <b>{{ kpiInsights.walkInDrafts }}</b>
+            </span>
+          </div>
+          <div class="nr-stat-foot-row text-[10.8px] text-slate-500">
+            <span>⚪ {{ bi('Giữ chỗ tạm (Keep):', '仮予約(Keep):', 'Tentative Hold:') }} <b class="text-slate-700">{{ kpiInsights.tentativeKeepCount }}</b></span>
+            <span>⚡ {{ bi('Nối chuyến (+):', '連続便(+):', 'Multi-leg (+):') }} <b class="text-teal-700">{{ kpiInsights.multiLegCount }}</b></span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card">
-        <div class="k">{{ bi('Xe chung chờ khách duyệt', '法人共有・顧客承認待ち', 'Shared Bookings Pending Approval') }}</div>
-        <div class="v" data-testid="kpi_pending_corp">{{ kpi.pending_corp_count }}</div>
+
+      <!-- Box 4: Corporate Shared Bookings Pending R03 Approval -->
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-sky clickable"
+        :class="{ 'is-active': curView === 'day' && filterType === 'shared' }"
+        @click="quickFilterFromKpi('shared')"
+        @keydown.enter.prevent="quickFilterFromKpi('shared')"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title">{{ bi('Xe chung chờ khách duyệt', '法人共有・顧客承認待ち', 'Shared Pending Approval') }}</div>
+            <div class="nr-stat-sub">{{ bi('Luồng nhân viên R04 → quản lý R03', '社員(R04)申請 → 管理者(R03)', 'R04 staff → R03 manager') }}</div>
+          </div>
+          <span class="nr-stat-icon bg-sky-50 text-sky-700 border-sky-200">
+            <Building2 class="w-[18px] h-[18px]" />
+          </span>
+        </div>
+
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="kpi.pending_corp_count > 0 ? 'text-sky-700' : 'text-slate-800'"
+              data-testid="kpi_pending_corp"
+            >{{ kpi.pending_corp_count }}</span>
+            <span class="nr-stat-unit">{{ bi('yêu cầu', '件', 'requests') }}</span>
+          </div>
+          <span
+            class="nr-stat-pill"
+            :class="kpi.pending_corp_count > 0
+              ? 'bg-sky-100 text-sky-800 border-sky-300'
+              : 'bg-slate-100 text-slate-600 border-slate-200'"
+          >
+            {{ kpi.pending_corp_count > 0 ? bi('Chờ R03 duyệt', 'R03承認待ち', 'Pending R03') : bi('Không tồn đọng', '承認待ちなし', 'Up to date') }}
+          </span>
+        </div>
+
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-sky-800">
+              🏢 {{ bi('Xe chung hôm nay:', '本日の共有便:', 'Shared today:') }} <b>{{ kpiInsights.sharedTodayCount }}</b>
+            </span>
+            <span class="text-[10.8px] font-semibold text-sky-700">
+              {{ curView === 'day' && filterType === 'shared' ? bi('Đang lọc ✕', '絞込中 ✕', 'Filtered ✕') : bi('Lọc xe chung ➔', '共有便絞込 ➔', 'Filter ➔') }}
+            </span>
+          </div>
+          <div class="nr-stat-foot-row text-[10.8px] text-slate-500">
+            <span>✉️ {{ bi('Đã gửi mail:', '通知送信済:', 'Mail sent:') }} <b class="text-emerald-700">{{ kpiInsights.sentMailCount }}</b></span>
+            <span>📨 {{ bi('Chờ gửi:', '未送信:', 'Pending mail:') }} <b :class="kpiInsights.unsentMailCount > 0 ? 'text-amber-700' : 'text-slate-700'">{{ kpiInsights.unsentMailCount }}</b></span>
+          </div>
+        </div>
       </div>
-      <NuxtLink to="/mileage" class="kpi-card danger clickable !no-underline !text-inherit">
-        <div class="k">{{ bi('Xe vượt định mức Km ➔', '距離超過車両 ➔', 'Vehicles Over Km Limit ➔') }}</div>
-        <div class="v" data-testid="kpi_over_km_today">{{ kpi.over_km_today }}</div>
+
+      <!-- Box 5: Vehicles Over Daily Km Quota & Mileage Telemetry -->
+      <NuxtLink
+        to="/mileage"
+        class="nr-stat-card tone-rose clickable !no-underline !text-inherit"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title">{{ bi('Xe vượt định mức Km', '距離超過車両・GPS精算', 'Vehicles Over Km Limit') }}</div>
+            <div class="nr-stat-sub">{{ bi('Đối soát Km GPS & phụ phí hợp đồng', 'GPS距離監視・超過精算', 'Daily GPS distance & excess fee') }}</div>
+          </div>
+          <span
+            class="nr-stat-icon"
+            :class="kpi.over_km_today > 0
+              ? 'bg-rose-50 text-rose-600 border-rose-200'
+              : 'bg-slate-50 text-slate-500 border-slate-200'"
+          >
+            <Gauge class="w-[18px] h-[18px]" />
+          </span>
+        </div>
+
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="kpi.over_km_today > 0 ? 'text-rose-600' : 'text-slate-800'"
+              data-testid="kpi_over_km_today"
+            >{{ kpi.over_km_today }}</span>
+            <span class="nr-stat-unit">{{ bi('xe vượt', '台', 'vehicles') }}</span>
+          </div>
+          <span class="nr-stat-pill bg-rose-50 text-rose-700 border-rose-200">
+            {{ bi('Đối soát Km', '距離精算へ', 'Settlement') }} <ArrowUpRight class="w-3 h-3" />
+          </span>
+        </div>
+
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-slate-700">
+              📏 {{ bi('Tổng Km ngày:', '本日総距離:', 'Total GPS:') }} <b>{{ kpiInsights.totalKmText }}</b>
+            </span>
+          </div>
+          <div class="nr-stat-foot-row text-[10.8px] text-slate-500">
+            <span>
+              💰 {{ bi('Phụ thu vượt:', '超過料金:', 'Excess fee:') }}
+              <b :class="kpiInsights.totalExcessFeeVnd > 0 ? 'text-rose-600' : 'text-emerald-700'">{{ kpiInsights.excessFeeText }}</b>
+            </span>
+            <span v-if="(kpi.overdue_count || 0) > 0" class="text-amber-700 font-bold">
+              ⏰ {{ bi('Quá hạn:', '未完了:', 'Overdue:') }} {{ kpi.overdue_count }}
+            </span>
+          </div>
+        </div>
       </NuxtLink>
     </div>
 
@@ -1143,7 +1410,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { CalendarClock, CalendarPlus, CheckCheck, CheckCircle2, ClockAlert, FileEdit, Loader2, Plus, Save, X, XCircle } from 'lucide-vue-next'
+import { ArrowUpRight, Building2, CalendarClock, CalendarPlus, CarFront, CheckCheck, CheckCircle2, ClipboardList, ClockAlert, FileEdit, Gauge, Loader2, Plus, RefreshCw, Save, X, XCircle } from 'lucide-vue-next'
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -1360,6 +1627,7 @@ const {
   TODAY,
   bi,
   tri,
+  vnd,
   shortDate,
   msgText,
   toast,
@@ -1384,6 +1652,13 @@ const kpi = ref<DispatchKpi>({
 
 const dayRows = ref<BookingRowDto[]>([])
 const draftRows = ref<BookingRowDto[]>([])
+const allDaySnapshot = ref<BookingRowDto[]>([])
+const allDraftSnapshot = ref<BookingRowDto[]>([])
+const mileageDaySummary = reactive({
+  total_effective_km: 0,
+  total_excess_km: 0,
+  total_excess_fee_vnd: 0
+})
 const matrixRows = ref<MatrixRowDto[]>([])
 const matrixDates = ref<string[]>([])
 const availRows = ref<AvailRowDto[]>([])
@@ -1434,6 +1709,142 @@ const availRangeInvalid = computed(() => {
   return t < f || (availEnd.value || '17:00') <= (availStart.value || '08:00')
 })
 
+const kpiInsights = computed(() => {
+  const sourceDay = allDaySnapshot.value.length ? allDaySnapshot.value : dayRows.value
+  const activeDay = sourceDay.filter(r => !r.is_monthly_off)
+  const sourceDrafts = allDraftSnapshot.value.length ? allDraftSnapshot.value : draftRows.value
+
+  let runningCount = 0
+  let doneCount = 0
+  let waitingCount = 0
+  let subAssignedCount = 0
+  let driverLeaveTrips = 0
+  let vehicleMaintTrips = 0
+  let tentativeKeepCount = 0
+  let multiLegCount = 0
+  let sharedTodayCount = 0
+  let sentMailCount = 0
+  let unsentMailCount = 0
+  let sumTripGpsKm = 0
+  const vehSet = new Set<string>()
+
+  for (const r of activeDay) {
+    if (r.vehicleId) vehSet.add(r.vehicleId)
+    const step = (r.trip_step || 'WAITING').toUpperCase()
+    if (step === 'DONE' || r.status === 'completed') {
+      doneCount++
+    } else if (step === 'PICKUP' || step === 'ONBOARD') {
+      runningCount++
+    } else {
+      waitingCount++
+    }
+    if (r.ui_status === 'sub_assigned' || r.status === 'sub_assigned') subAssignedCount++
+    if (r.driver_on_leave) driverLeaveTrips++
+    if (r.vehicle_on_maint) vehicleMaintTrips++
+    if (r.colorState === 'keep') tentativeKeepCount++
+    if (r.is_multi_leg) multiLegCount++
+    if (r.type === 'shared') sharedTodayCount++
+    sumTripGpsKm += Number(r.gps_service_km || 0)
+
+    const needsConfirmMail = (r.type !== 'fixed' || r.ui_status === 'sub_assigned')
+      && !(r.isWalkIn && !r.guestEmail)
+    if (needsConfirmMail) {
+      if (r.mailSent) sentMailCount++
+      else unsentMailCount++
+    }
+  }
+
+  const totalActive = activeDay.length || kpi.value.active_trips || 0
+  const completionPct = totalActive > 0 ? Math.min(100, Math.round((doneCount / totalActive) * 100)) : 0
+  const doneSegs = totalActive > 0 ? Math.round((doneCount / totalActive) * 12) : 0
+  const runningSegs = totalActive > 0
+    ? Math.min(12 - doneSegs, Math.max(runningCount > 0 ? 1 : 0, Math.round((runningCount / totalActive) * 12)))
+    : 0
+
+  const walkInDrafts = sourceDrafts.filter(d => d.isWalkIn).length
+  const accountDrafts = Math.max(0, (sourceDrafts.length || kpi.value.draft_count) - walkInDrafts)
+
+  const rawKm = mileageDaySummary.total_effective_km > 0
+    ? mileageDaySummary.total_effective_km
+    : sumTripGpsKm
+  const roundedKm = Math.round(rawKm * 10) / 10
+  const totalExcessFeeVnd = mileageDaySummary.total_excess_fee_vnd || 0
+
+  return {
+    runningCount,
+    doneCount,
+    waitingCount,
+    completionPct,
+    doneSegs,
+    runningSegs,
+    uniqueVehicles: vehSet.size,
+    subAssignedCount,
+    driverLeaveTrips,
+    vehicleMaintTrips,
+    tentativeKeepCount,
+    multiLegCount,
+    accountDrafts,
+    walkInDrafts,
+    sharedTodayCount,
+    sentMailCount,
+    unsentMailCount,
+    totalKmText: `${roundedKm.toLocaleString()} km`,
+    totalExcessFeeVnd,
+    excessFeeText: vnd(totalExcessFeeVnd)
+  }
+})
+
+async function loadKpiInsights(): Promise<void> {
+  const targetDate = filterDate.value || TODAY
+  const branch = filterBranch.value
+  const [boardRes, draftRes, kmRes] = await Promise.allSettled([
+    apiRequest<{ items: BookingRowDto[] }>(`/dispatch/board${buildQuery({ date: targetDate, branch, per_page: 200 })}`),
+    apiRequest<{ items: BookingRowDto[] }>(`/dispatch/drafts${buildQuery({ date: targetDate, branch, per_page: 200 })}`),
+    apiRequest<{
+      summary: {
+        total_effective_km: number
+        total_excess_km: number
+        total_excess_fee_vnd: number
+      }
+    }>(`/mileage/settlements${buildQuery({ date: targetDate, per_page: 1 })}`)
+  ])
+
+  if (boardRes.status === 'fulfilled' && boardRes.value.status === 200 && boardRes.value.envelope.ok && boardRes.value.envelope.data) {
+    allDaySnapshot.value = boardRes.value.envelope.data.items || []
+  }
+  if (draftRes.status === 'fulfilled' && draftRes.value.status === 200 && draftRes.value.envelope.ok && draftRes.value.envelope.data) {
+    allDraftSnapshot.value = draftRes.value.envelope.data.items || []
+  }
+  if (kmRes.status === 'fulfilled' && kmRes.value.status === 200 && kmRes.value.envelope.ok && kmRes.value.envelope.data?.summary) {
+    mileageDaySummary.total_effective_km = kmRes.value.envelope.data.summary.total_effective_km || 0
+    mileageDaySummary.total_excess_km = kmRes.value.envelope.data.summary.total_excess_km || 0
+    mileageDaySummary.total_excess_fee_vnd = kmRes.value.envelope.data.summary.total_excess_fee_vnd || 0
+  }
+}
+
+function quickFilterFromKpi(target: 'day_all' | 'need_sub' | 'shared'): void {
+  if (target === 'day_all') {
+    curView.value = 'day'
+    filterType.value = ''
+  } else if (target === 'need_sub') {
+    if (curView.value === 'day' && filterType.value === 'c_yellow') {
+      filterType.value = ''
+    } else {
+      curView.value = 'day'
+      filterType.value = 'c_yellow'
+    }
+  } else if (target === 'shared') {
+    if (curView.value === 'day' && filterType.value === 'shared') {
+      filterType.value = ''
+    } else {
+      curView.value = 'day'
+      filterType.value = 'shared'
+    }
+  }
+  page.value = 1
+  void loadActiveView()
+}
+
 async function loadBranches(): Promise<void> {
   try {
     const { status, envelope } = await apiRequest<{ items: BranchRow[] }>('/branches?per_page=100')
@@ -1446,6 +1857,7 @@ async function loadBranches(): Promise<void> {
 }
 
 async function loadActiveView(): Promise<void> {
+  void loadKpiInsights()
   try {
     if (curView.value === 'day') {
       const qs = buildQuery({
