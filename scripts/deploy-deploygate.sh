@@ -68,7 +68,7 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-APP_VERSION="${APP_VERSION:-1.0.8}"
+APP_VERSION="${APP_VERSION:-1.0.9}"
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
 DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
@@ -156,14 +156,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 9 (${BUILD_TIME}): Đường bộ ô tô thực tế (OSRM/Valhalla) trên popup Chọn trên Maps, ô nhập lộ trình dạng Textarea 3-5 dòng thoáng gọn, bỏ nút Mở Map dư thừa, thu gọn xe thành hình ô tô 2D xoay theo hướng chạy và chấm tròn điểm dừng A/1..N/B hiện chi tiết khi hover hoặc chạm."
+  "Bản phát hành v${APP_VERSION} Build 10 (${BUILD_TIME}): Sửa mở trực tiếp ứng dụng Gọi điện gốc của điện thoại (Android & iOS) khi nhấn Gọi tài xế, bổ sung nút SOS Cuộc gọi khẩn cấp đến Tổ Điều phối hiển thị trên mọi màn hình và nâng cấp dịch tự động 3 ngôn ngữ VI-JA-EN thời gian thực."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 9 (${BUILD_TIME}): Tối ưu bản đồ lộ trình GPS thu gọn xe thành hình ô tô 2D xoay theo hướng chạy thực tế, chấm tròn điểm đón/điểm dừng/điểm đến A/1..N/B không che bản đồ và hiển thị chi tiết khi hover hoặc chạm."
+  "Bản phát hành v${APP_VERSION} Build 10 (${BUILD_TIME}): Hiển thị SĐT khách hàng và nút Gọi khách hàng ngay bên dưới Tên - Bộ phận cho mọi chuyến xe (mở thẳng ứng dụng Gọi điện trên Android & iOS), bổ sung nút SOS Cuộc gọi khẩn cấp đến Tổ Điều phối trên toàn bộ màn hình và dịch tự động 3 ngôn ngữ VI-JA-EN thời gian thực."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
