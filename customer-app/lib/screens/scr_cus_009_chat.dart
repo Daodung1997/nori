@@ -860,8 +860,9 @@ class _ChatBubbleItem extends StatelessWidget {
 
     final primaryText = message.textFor(appLang);
     final origText = message.originalText;
+    final effOrigLang = message.effectiveOrigLang;
     final showOriginalBelow =
-        message.origLang != appLang.code && origText != primaryText;
+        effOrigLang != appLang.code && origText != primaryText;
     final showTranslatedMeta = !isMe && showOriginalBelow;
 
     final senderLabel = isMe
@@ -883,9 +884,9 @@ class _ChatBubbleItem extends StatelessWidget {
     final trTag = showTranslatedMeta
         ? bi(
             appLang,
-            ' · Tự động dịch từ ${message.origLang.toUpperCase()}',
-            ' · ${message.origLang.toUpperCase()}より自動翻訳',
-            ' · Auto-translated from ${message.origLang.toUpperCase()}',
+            ' · Tự động dịch từ ${effOrigLang.toUpperCase()}',
+            ' · ${effOrigLang.toUpperCase()}より自動翻訳',
+            ' · Auto-translated from ${effOrigLang.toUpperCase()}',
           )
         : '';
 

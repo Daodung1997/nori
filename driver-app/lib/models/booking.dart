@@ -191,7 +191,7 @@ class Booking {
       mailSent: json['mailSent'] as bool? ?? true,
       monthlyOff: json['monthlyOff'] as bool? ?? false,
       isWalkIn: json['isWalkIn'] as bool? ?? false,
-      guestPhone: json['guestPhone'] as String? ?? '',
+      guestPhone: (json['guestPhone'] ?? json['guest_phone'] ?? '').toString(),
       kmToday: (json['kmToday'] as num?)?.toDouble() ?? 0,
       limitKm: (json['limitKm'] as num?)?.toInt() ?? 100,
       status: json['status'] as String? ?? 'confirmed',

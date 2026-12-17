@@ -8,6 +8,24 @@ abstract interface class NoriWsSubscription {
 @JS('window.open')
 external JSObject? _jsWindowOpen(String url, String target);
 
+@JS('document')
+external _JSDocument? get _jsDocument;
+
+extension type _JSDocument._(JSObject _) implements JSObject {
+  external _JSAnchorElement createElement(String tagName);
+  external _JSElement? get body;
+}
+
+extension type _JSElement._(JSObject _) implements JSObject {
+  external void appendChild(JSObject child);
+}
+
+extension type _JSAnchorElement._(JSObject _) implements JSObject {
+  external void setAttribute(String name, String value);
+  external void click();
+  external void remove();
+}
+
 @JS('AudioContext')
 extension type _JSAudioContext._(JSObject _) implements JSObject {
   external factory _JSAudioContext();
@@ -197,9 +215,59 @@ bool get isAndroidPlatform => false;
 
 Map<String, String>? get mapTileHttpHeaders => null;
 
-bool openExternalUrl(String url) {
+final List<String> testDialedPhones = <String>[];
+
+String sanitizePhoneForDialer(String rawPhone) {
+  var s = rawPhone.trim();
+  if (s.toLowerCase().startsWith('tel:')) {
+    s = s.substring(4).trim();
+  }
+  final hasPlus = s.startsWith('+');
+  final digits = s.replaceAll(RegExp(r'[^0-9*#]'), '');
+  if (digits.length < 3) return '';
+  return hasPlus ? '+$digits' : digits;
+}
+
+bool _clickSelfSchemeLink(String schemeUrl) {
   try {
-    _jsWindowOpen(url, '_blank');
+    final doc = _jsDocument;
+    final body = doc?.body;
+    if (doc != null && body != null) {
+      final a = doc.createElement('a');
+      a.setAttribute('href', schemeUrl);
+      a.setAttribute('target', '_self');
+      a.setAttribute('rel', 'noopener');
+      a.setAttribute('style', 'display:none');
+      body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    }
+    _jsWindowOpen(schemeUrl, '_self');
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+bool launchPhoneDialer(String rawPhone) {
+  final clean = sanitizePhoneForDialer(rawPhone);
+  if (clean.isEmpty) return false;
+  return _clickSelfSchemeLink('tel:$clean');
+}
+
+bool openExternalUrl(String url) {
+  final clean = url.trim();
+  if (clean.isEmpty) return false;
+  final lower = clean.toLowerCase();
+  if (lower.startsWith('tel:')) {
+    return launchPhoneDialer(clean);
+  }
+  if (lower.startsWith('mailto:') || lower.startsWith('sms:')) {
+    return _clickSelfSchemeLink(clean);
+  }
+  try {
+    _jsWindowOpen(clean, '_blank');
     return true;
   } catch (_) {
     return false;

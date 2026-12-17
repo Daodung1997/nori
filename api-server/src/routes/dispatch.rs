@@ -456,7 +456,11 @@ fn row_to_booking_dto(
     let ui_type = map_ui_rental_type(&rtype);
     let is_walk_in = r.get::<i64, _>("is_walk_in") != 0;
     let pname: String = r.get("passenger_name");
-    let gphone: String = r.get("guest_phone");
+    let gphone: String = r
+        .try_get::<String, _>("resolved_guest_phone")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| r.get("guest_phone"));
     let gemail: String = r.get("guest_email");
     let glang: String = r.get("guest_lang");
     let sdate: String = r.get("start_date");
@@ -581,6 +585,7 @@ async fn query_bookings_for_date(
         "SELECT b.*, br.code AS branch_code,
                 br.name_vi AS branch_name_vi, br.name_ja AS branch_name_ja, br.name_en AS branch_name_en,
                 c.name AS customer_name,
+                COALESCE(NULLIF(b.guest_phone, ''), NULLIF(ra.phone, ''), NULLIF(c.phone, ''), '') AS resolved_guest_phone,
                 COALESCE(c.driver_notes_vi, '') AS driver_notes_vi,
                 COALESCE(c.driver_notes_ja, '') AS driver_notes_ja,
                 COALESCE(c.driver_notes_en, '') AS driver_notes_en,
@@ -592,6 +597,7 @@ async fn query_bookings_for_date(
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
          LEFT JOIN customer_profiles c ON c.id = b.customer_profile_id
+         LEFT JOIN accounts ra ON ra.id = b.requester_account_id
          LEFT JOIN vehicles v ON v.id = b.vehicle_id
          LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
          LEFT JOIN accounts da ON da.id = dp.account_id
@@ -3185,6 +3191,38 @@ async fn create_booking(
     let final_d_lat = d_lat.or_else(|| url_dest.map(|c| c.0));
     let final_d_lng = d_lng.or_else(|| url_dest.map(|c| c.1));
 
+    let mut effective_guest_phone = req.guest_phone.as_deref().unwrap_or("").trim().to_string();
+    if effective_guest_phone.is_empty() {
+        if let Some(acc_id) = req_acc {
+            if let Ok(Some(p)) = crate::db::query_scalar::<_, String>(
+                "SELECT COALESCE(phone, '') FROM accounts WHERE id = ?",
+            )
+            .bind(acc_id)
+            .fetch_optional(&state.db)
+            .await
+            {
+                if !p.trim().is_empty() {
+                    effective_guest_phone = p.trim().to_string();
+                }
+            }
+        }
+    }
+    if effective_guest_phone.is_empty() {
+        if let Some(cp_id) = req.customer_profile_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Ok(Some(p)) = crate::db::query_scalar::<_, String>(
+                "SELECT COALESCE(phone, '') FROM customer_profiles WHERE id = ?",
+            )
+            .bind(cp_id)
+            .fetch_optional(&state.db)
+            .await
+            {
+                if !p.trim().is_empty() {
+                    effective_guest_phone = p.trim().to_string();
+                }
+            }
+        }
+    }
+
     crate::db::query(
         "INSERT INTO bookings (
             id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
@@ -3205,7 +3243,7 @@ async fn create_booking(
     .bind(rtype)
     .bind(if req.is_walk_in { 1 } else { 0 })
     .bind(req.passenger_name.trim())
-    .bind(req.guest_phone.as_deref().unwrap_or(""))
+    .bind(&effective_guest_phone)
     .bind(req.guest_email.as_deref().unwrap_or(""))
     .bind(glang)
     .bind(sd)
@@ -4719,7 +4757,9 @@ async fn get_driver_schedule_and_history(
 
     let rows = crate::db::query(
         "SELECT b.id, b.booking_no, b.start_date, b.end_date, b.start_time, b.end_time,
-                b.passenger_name, b.is_walk_in, b.guest_phone, b.rental_type,
+                b.passenger_name, b.is_walk_in,
+                COALESCE(NULLIF(b.guest_phone, ''), NULLIF(ra.phone, ''), NULLIF(c.phone, ''), '') AS guest_phone,
+                b.rental_type,
                 b.status, b.trip_step, b.payment_type, b.cash_amount_vnd,
                 b.route_vi, b.route_ja, b.route_en, b.gps_service_km,
                 b.vehicle_id, COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS model_name,
@@ -4729,6 +4769,7 @@ async fn get_driver_schedule_and_history(
          LEFT JOIN vehicles v ON v.id = b.vehicle_id
          LEFT JOIN contracts ct ON ct.id = b.contract_id
          LEFT JOIN customer_profiles c ON c.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
+         LEFT JOIN accounts ra ON ra.id = b.requester_account_id
          WHERE b.driver_id = ?
            AND b.status NOT IN ('DRAFT', 'PENDING_CORP', 'REJECTED', 'CANCELLED')
            AND NOT (
@@ -4763,6 +4804,7 @@ async fn get_driver_schedule_and_history(
             "customer_name": r.get::<String, _>("customer_name"),
             "is_walk_in": r.get::<i64, _>("is_walk_in") != 0,
             "guest_phone": r.get::<String, _>("guest_phone"),
+            "guestPhone": r.get::<String, _>("guest_phone"),
             "rental_type": r.get::<String, _>("rental_type").to_lowercase(),
             "status": r.get::<String, _>("status").to_lowercase(),
             "trip_step": tstep,

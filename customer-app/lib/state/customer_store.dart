@@ -485,6 +485,9 @@ class CustomerStore extends ChangeNotifier {
       }
     }
     _seenChatMsgIds.add(msg.id);
+    if (msg.sender != 'cus' && msg.needsLiveTranslationFor(_lang)) {
+      ensureChatMessageTranslated(msg);
+    }
 
     if (msg.sender != 'cus' && !alreadyHad) {
       final viewingRoom = _currentScreen == CustomerScreenId.scrCus009
@@ -3747,7 +3750,42 @@ class CustomerStore extends ChangeNotifier {
       }
       return a.$1.compareTo(b.$1);
     });
-    return indexed.map((e) => e.$2).toList();
+    final sorted = indexed.map((e) => e.$2).toList();
+    if (!NoriCustomerApiClient.isTestEnv) {
+      for (final m in sorted) {
+        if (m.sender != 'cus' && m.needsLiveTranslationFor(_lang)) {
+          ensureChatMessageTranslated(m);
+        }
+      }
+    }
+    return sorted;
+  }
+
+  final Set<String> _translatingChatMsgIds = <String>{};
+
+  void ensureChatMessageTranslated(ChatMessage msg) {
+    if (_disposed || NoriCustomerApiClient.isTestEnv || msg.id.isEmpty) return;
+    if (_translatingChatMsgIds.contains(msg.id)) return;
+    _translatingChatMsgIds.add(msg.id);
+    unawaited(
+      NoriTranslator.translateMessageRemote(
+        msg.originalText,
+        fallbackLang: msg.origLang,
+      ).then((payload) {
+        _translatingChatMsgIds.remove(msg.id);
+        if (_disposed || payload == null) return;
+        final idx = _chatMessages.indexWhere((m) => m.id == msg.id);
+        if (idx < 0) return;
+        final cur = _chatMessages[idx];
+        _chatMessages[idx] = cur.copyWith(
+          origLang: payload.origLang,
+          vi: payload.vi,
+          ja: payload.ja,
+          en: payload.en,
+        );
+        notifyListeners();
+      }),
+    );
   }
 
   void sendChatMessage({

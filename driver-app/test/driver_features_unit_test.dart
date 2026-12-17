@@ -869,6 +869,85 @@ void main() {
       );
       expect(afterCache.hasUnresolvedStops, isFalse);
       expect(afterCache.midWaypoints[1].lat, closeTo(20.99812, 0.0001));
+
+      final tr1 = NoriI18n.translateMessage(
+        'What is your name ?',
+        fallbackLang: 'vi',
+      );
+      expect(tr1.origLang, 'en');
+      expect(tr1.vi, 'Tên bạn là gì?');
+      expect(tr1.ja, 'お名前は何ですか？');
+
+      final tr2 = NoriI18n.translateMessage(
+        'What is this ?',
+        fallbackLang: 'vi',
+      );
+      expect(tr2.origLang, 'en');
+      expect(tr2.vi, 'Đây là cái gì?');
+      expect(
+        NoriI18n.stripPlaceholderPrefix(
+          '[Dịch tự động EN→VI] What is your name ?',
+        ),
+        'What is your name ?',
+      );
+    },
+  );
+
+  testWidgets(
+    'Driver App shows Passenger Phone + Call Passenger below Name-Dept on SCR_DRV_004 and persistent SOS Dispatch button across all screens',
+    (tester) async {
+      testDialedPhones.clear();
+      expect(sanitizePhoneForDialer('0901-234-567'), '0901234567');
+
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      // 1. SOS Emergency Dispatch icon is visible on SCR_DRV_001 Login
+      expect(
+        find.byKey(const ValueKey('btn_drv_emergency_sos')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('btn_drv_emergency_sos')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_emergency_sos')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('btn_drv_sos_dial_primary')));
+      await tester.pumpAndSettle();
+      expect(testDialedPhones.last, '02438881111');
+
+      // 2. Navigate to SCR_DRV_004 Home (corporate booking BK-101 Tanaka Kenji)
+      store.navigateTo('SCR_DRV_004');
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('👤 Tanaka Kenji'), findsOneWidget);
+      expect(find.textContaining('📞 0901234567'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('btn_drv_call_passenger')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('btn_drv_call_passenger')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('btn_drv_call_passenger')));
+      await tester.pumpAndSettle();
+      expect(testDialedPhones.last, '0901234567');
+
+      // 3. Verify SOS icon remains visible across SCR_DRV_005, SCR_DRV_006, SCR_DRV_007
+      for (final scrId in ['SCR_DRV_005', 'SCR_DRV_006', 'SCR_DRV_007']) {
+        store.navigateTo(scrId);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('btn_drv_emergency_sos')),
+          findsOneWidget,
+        );
+      }
+
+      store.dispose();
     },
   );
 }

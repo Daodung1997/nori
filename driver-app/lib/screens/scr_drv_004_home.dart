@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
 import '../models/nori_models.dart';
+import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
 import '../widgets/driver_route_map_widget.dart';
 import '../widgets/nori_card_and_badge.dart';
@@ -53,64 +54,23 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     };
   }
 
-  void _openWalkInCallDialog(BuildContext context, Booking cur) {
-    final phone = cur.guestPhone.isNotEmpty ? cur.guestPhone : '—';
-    showDialog<void>(
-      context: context,
-      builder: (dlgCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          title: Text(
-            '📞 ${store.bi('Liên hệ khách vãng lai', 'ビジター顧客へ電話連絡', 'Call Walk-in Passenger')}',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '👤 ${cur.passenger}',
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              SelectableText(
-                'tel:$phone',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                  color: NoriColors.primary,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: phone));
-                if (dlgCtx.mounted) Navigator.of(dlgCtx).pop();
-                store.emitToast(
-                  store.bi(
-                    '📋 Đã sao chép số điện thoại $phone.',
-                    '📋 電話番号 $phone をコピーしました。',
-                    '📋 Copied phone number $phone.',
-                  ),
-                );
-              },
-              child: Text(store.bi('Sao chép SĐT', '番号コピー', 'Copy Phone')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dlgCtx).pop(),
-              style: FilledButton.styleFrom(backgroundColor: NoriColors.teal),
-              child: Text(store.bi('Đóng', '閉じる', 'Close')),
-            ),
-          ],
-        );
-      },
+  void _callPassengerDirectly(Booking cur) {
+    final raw = cur.guestPhone.trim();
+    final phone = (raw.isNotEmpty && raw != '—') ? raw : '024-3888-1111';
+    final pax = cur.passenger.isNotEmpty
+        ? cur.passenger
+        : store.bi('Khách hàng', 'お客様', 'Passenger');
+    final opened = launchPhoneDialer(phone);
+    if (!opened) {
+      Clipboard.setData(ClipboardData(text: phone));
+    }
+    store.emitToast(
+      store.bi(
+        '📞 Đang mở cuộc gọi tới khách hàng $pax ($phone)...',
+        '📞 お客様 $pax ($phone) へ電話アプリを起動中...',
+        '📞 Opening Phone app to call passenger $pax ($phone)...',
+      ),
+      forceType: NoriMsgType.info,
     );
   }
 
@@ -458,44 +418,88 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                             ),
                           ),
                           const SizedBox(height: 3),
-                          if (cur.isWalkIn)
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 4,
-                              children: [
-                                InkWell(
-                                  key: const ValueKey('lnk_walkin_phone'),
-                                  onTap: () =>
-                                      _openWalkInCallDialog(context, cur),
-                                  child: Text(
-                                    '📞 ${cur.guestPhone}',
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      color: NoriColors.primary,
-                                      fontWeight: FontWeight.w800,
-                                      decoration: TextDecoration.underline,
+                          Text(
+                            cur.isWalkIn
+                                ? '🏷️ ${store.bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)')} · ${cur.dept(store.lang)}'
+                                : '🏢 ${contract?.name ?? store.bi('Khách hàng đặt xe', '予約顧客', 'Booked Customer')} · ${cur.dept(store.lang)}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: NoriColors.textMuted,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 7),
+                          Builder(
+                            builder: (_) {
+                              final rawPaxPhone = cur.guestPhone.trim();
+                              final paxPhoneDisplay =
+                                  (rawPaxPhone.isNotEmpty && rawPaxPhone != '—')
+                                      ? rawPaxPhone
+                                      : '024-3888-1111';
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: InkWell(
+                                      key: cur.isWalkIn
+                                          ? const ValueKey('lnk_walkin_phone')
+                                          : const ValueKey('lnk_drv_passenger_phone'),
+                                      onTap: () => _callPassengerDirectly(cur),
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 2.5,
+                                        ),
+                                        child: Text(
+                                          '📞 $paxPhoneDisplay',
+                                          style: const TextStyle(
+                                            fontSize: 12.8,
+                                            color: NoriColors.primary,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                                Text(
-                                  '· ${store.bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)')}',
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    color: NoriColors.textMuted,
-                                    fontWeight: FontWeight.w500,
+                                  const SizedBox(width: 8),
+                                  OutlinedButton.icon(
+                                    key: const ValueKey('btn_drv_call_passenger'),
+                                    onPressed: () => _callPassengerDirectly(cur),
+                                    icon: const Icon(
+                                      Icons.phone_in_talk_rounded,
+                                      size: 14,
+                                    ),
+                                    label: Text(
+                                      store.bi(
+                                        'Gọi khách hàng',
+                                        '乗客へ電話',
+                                        'Call Passenger',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: const Size(0, 29),
+                                      foregroundColor: NoriColors.tealDark,
+                                      backgroundColor: NoriColors.tealLight,
+                                      side: const BorderSide(
+                                        color: NoriColors.teal,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ],
-                            )
-                          else
-                            Text(
-                              '🏢 ${contract?.name ?? ''} · ${cur.dept(store.lang)}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                color: NoriColors.textMuted,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
+                                ],
+                              );
+                            },
+                          ),
                           const SizedBox(height: 8),
                           const Divider(color: NoriColors.divider, height: 1),
                           const SizedBox(height: 8),

@@ -171,13 +171,13 @@
                 </span>
                 <span>↗</span>
               </a>
-              <div v-if="!isAdminMsg(m) && m.orig_lang !== lang" class="chat-orig">
-                🌐 ({{ m.orig_lang.toUpperCase() }}) {{ m.orig_text }}
+              <div v-if="!isAdminMsg(m) && effectiveOrigLang(m) !== lang && displayBubbleText(m) !== m.orig_text" class="chat-orig">
+                🌐 ({{ effectiveOrigLang(m).toUpperCase() }}) {{ m.orig_text }}
               </div>
             </div>
             <div class="chat-meta flex flex-wrap items-center gap-x-2 gap-y-0.5" :class="isAdminMsg(m) ? 'justify-end' : 'justify-start'">
               <span>
-                {{ senderLabel(m) }} · {{ m.time }}<template v-if="!isAdminMsg(m) && m.orig_lang !== lang">{{ bi(' · Tự động dịch', ' · 自動翻訳', ' · Auto-translated') }}</template>
+                {{ senderLabel(m) }} · {{ m.time }}<template v-if="!isAdminMsg(m) && effectiveOrigLang(m) !== lang && displayBubbleText(m) !== m.orig_text">{{ bi(' · Tự động dịch', ' · 自動翻訳', ' · Auto-translated') }}</template>
               </span>
               <span
                 class="inline-flex items-center gap-0.5 font-bold"
@@ -340,6 +340,13 @@ import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import { soundEnabledRef, toggleNoriAlertSound } from '~/lib/noriSound'
+import {
+  detectChatSourceLang,
+  fetchLiveChatTranslation,
+  isPlaceholderTranslation,
+  stripPlaceholderTranslation,
+  type ChatLangCode
+} from '~/lib/chatTranslation'
 
 interface ChatRoomDto {
   id: string
@@ -406,6 +413,8 @@ const composerWrapRef = ref<HTMLElement | null>(null)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let chatPollTimer: ReturnType<typeof setInterval> | null = null
 const recentSentCache = new Map<string, { msg: ChatMessageDto, expiresAt: number }>()
+const liveTranslations = ref<Record<string, string>>({})
+const attemptedLiveKeys = new Set<string>()
 
 function parseMsgEpochMs(rawTs?: string): number | null {
   const s = String(rawTs || '').trim()
@@ -875,15 +884,57 @@ function isAdminMsg(m: ChatMessageDto): boolean {
   return m.sender_role === 'ADMIN' || m.is_own_message
 }
 
+function effectiveOrigLang(m: ChatMessageDto): ChatLangCode {
+  return detectChatSourceLang(m.orig_text, m.orig_lang)
+}
+
+function ensureLiveMessageTranslation(m: ChatMessageDto, targetLang: ChatLangCode): void {
+  const srcLang = effectiveOrigLang(m)
+  if (srcLang === targetLang) return
+  const cacheKey = `${m.id}:${targetLang}`
+  if (liveTranslations.value[cacheKey] || attemptedLiveKeys.has(cacheKey)) return
+  attemptedLiveKeys.add(cacheKey)
+  void fetchLiveChatTranslation(m.orig_text, srcLang, targetLang).then((translated) => {
+    if (translated && translated !== stripPlaceholderTranslation(m.orig_text)) {
+      liveTranslations.value = {
+        ...liveTranslations.value,
+        [cacheKey]: translated
+      }
+    }
+  })
+}
+
 function lastMessageText(r: ChatRoomDto): string {
-  if (lang.value === 'ja') return r.last_message_ja || r.last_message_vi || '—'
-  if (lang.value === 'en') return r.last_message_en || r.last_message_vi || '—'
-  return r.last_message_vi || '—'
+  const raw = lang.value === 'ja'
+    ? (r.last_message_ja || r.last_message_vi || '—')
+    : lang.value === 'en'
+      ? (r.last_message_en || r.last_message_vi || '—')
+      : (r.last_message_vi || '—')
+  return stripPlaceholderTranslation(raw) || '—'
 }
 
 function displayBubbleText(m: ChatMessageDto): string {
-  if (isAdminMsg(m)) return m.orig_text
-  return m.translations?.[lang.value] || m.display_text || m.orig_text
+  if (isAdminMsg(m)) return stripPlaceholderTranslation(m.orig_text) || m.orig_text
+  const targetLang: ChatLangCode = lang.value === 'ja' ? 'ja' : lang.value === 'en' ? 'en' : 'vi'
+  const srcLang = effectiveOrigLang(m)
+  if (srcLang === targetLang) {
+    return stripPlaceholderTranslation(m.orig_text) || m.orig_text
+  }
+
+  const liveHit = liveTranslations.value[`${m.id}:${targetLang}`]
+  if (liveHit) return liveHit
+
+  const serverCandidate = m.translations?.[targetLang] || m.display_text || ''
+  if (
+    serverCandidate
+    && !isPlaceholderTranslation(serverCandidate)
+    && serverCandidate.trim() !== m.orig_text.trim()
+  ) {
+    return serverCandidate
+  }
+
+  ensureLiveMessageTranslation(m, targetLang)
+  return stripPlaceholderTranslation(serverCandidate) || m.orig_text
 }
 
 function senderLabel(m: ChatMessageDto): string {
@@ -1164,7 +1215,7 @@ async function sendMsg(txt: string): Promise<void> {
       `/chat/rooms/${encodeURIComponent(room.id)}/messages`,
       {
         method: 'POST',
-        body: { text: clean, orig_lang: lang.value }
+        body: { text: clean, orig_lang: detectChatSourceLang(clean, lang.value) }
       }
     )
     if (status === 200 && envelope.ok && envelope.data) {

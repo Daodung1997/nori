@@ -180,6 +180,19 @@ pub async fn init_state_with_schema(
         String::new()
     };
 
+    let _ = sqlx::query(
+        "UPDATE bookings b
+         SET guest_phone = COALESCE(
+             NULLIF((SELECT a.phone FROM accounts a WHERE a.id = b.requester_account_id LIMIT 1), ''),
+             NULLIF((SELECT cp.phone FROM customer_profiles cp WHERE cp.id = b.customer_profile_id LIMIT 1), ''),
+             NULLIF((SELECT cp2.phone FROM contracts ct JOIN customer_profiles cp2 ON cp2.id = ct.customer_profile_id WHERE ct.id = b.contract_id LIMIT 1), ''),
+             b.guest_phone
+         )
+         WHERE COALESCE(b.guest_phone, '') = ''",
+    )
+    .execute(&pool)
+    .await;
+
     let jwt_access_expires_minutes: i64 = env::var("JWT_ACCESS_EXPIRES_MINUTES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -192,6 +205,20 @@ pub async fn init_state_with_schema(
         .unwrap_or(30);
 
     let (ws_tx, _) = broadcast::channel::<WsEvent>(256);
+    let translator: Arc<dyn domain::translation::TranslationAdapter> =
+        Arc::new(NoriDictionaryTranslator);
+    if isolated_schema.is_none() {
+        let heal_pool = pool.clone();
+        let heal_tr = translator.clone();
+        tokio::spawn(async move {
+            let _ = domain::translation::heal_placeholder_chat_translations(
+                &heal_pool,
+                heal_tr.as_ref(),
+            )
+            .await;
+        });
+    }
+
     Ok(AppState {
         db: pool,
         jwt_secret,
@@ -201,7 +228,7 @@ pub async fn init_state_with_schema(
         demo_today,
         last_live_seeded_date: Arc::new(std::sync::Mutex::new(initial_seeded_date)),
         ws_tx,
-        translator: Arc::new(NoriDictionaryTranslator),
+        translator,
         rate_limiter: AuthRateLimiter::default(),
     })
 }

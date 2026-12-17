@@ -108,11 +108,16 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         app_notif_rows,
     ) = tokio::try_join!(
         crate::db::query(
-            "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+            "SELECT b.*,
+                    COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a_req.phone, ''), NULLIF(cp_req.phone, ''), '') AS resolved_passenger_phone,
+                    COALESCE(a_req.dept_vi, '') AS dept_name,
+                    COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                     (SELECT COUNT(*) FROM monthly_off_schedules mo
                      WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
              FROM bookings b
              LEFT JOIN contracts ct ON ct.id = b.contract_id
+             LEFT JOIN accounts a_req ON a_req.id = b.requester_account_id
+             LEFT JOIN customer_profiles cp_req ON cp_req.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
              WHERE b.status != 'CANCELLED'
              ORDER BY
                CASE
@@ -547,7 +552,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
             "userId": r.get::<Option<String>, _>("requester_account_id"),
             "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
-            "guestPhone": r.get::<String, _>("guest_phone"),
+            "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
             "guestEmail": r.get::<String, _>("guest_email"),
             "guestLang": r.get::<String, _>("guest_lang"),
             "passenger": r.get::<String, _>("passenger_name"),
@@ -717,21 +722,25 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         let tr_vi: Option<String> = r.get("tr_vi");
         let tr_ja: Option<String> = r.get("tr_ja");
         let tr_en: Option<String> = r.get("tr_en");
+        let real_olang = crate::domain::translation::detect_source_lang(&otext, &olang).to_string();
+        let clean_tr = |opt: Option<String>| -> Option<String> {
+            opt.filter(|s| !s.trim().is_empty() && !crate::domain::translation::is_placeholder_translation(s))
+        };
 
-        let vi = if olang == "vi" {
+        let vi = if real_olang == "vi" {
             otext.clone()
         } else {
-            tr_vi.unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
+            clean_tr(tr_vi).unwrap_or_else(|| state.translator.translate(&otext, &real_olang, "vi"))
         };
-        let ja = if olang == "ja" {
+        let ja = if real_olang == "ja" {
             otext.clone()
         } else {
-            tr_ja.unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
+            clean_tr(tr_ja).unwrap_or_else(|| state.translator.translate(&otext, &real_olang, "ja"))
         };
-        let en = if olang == "en" {
+        let en = if real_olang == "en" {
             otext.clone()
         } else {
-            tr_en.unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"))
+            clean_tr(tr_en).unwrap_or_else(|| state.translator.translate(&otext, &real_olang, "en"))
         };
 
         let fmt_opt_vn = |opt: Option<String>| -> Option<String> {
@@ -746,7 +755,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "roomId": r.get::<String, _>("room_id"),
             "sender": r.get::<String, _>("sender_role").to_lowercase(),
             "senderName": r.get::<String, _>("sender_name"),
-            "origLang": olang,
+            "origLang": real_olang,
             "origText": otext,
             "createdAt": created_at,
             "time": hhmm,
@@ -1321,6 +1330,7 @@ async fn build_mobile_screen_sync_payload(
         let bk_rows = if is_drv {
             crate::db::query(
                 "SELECT b.*,
+                        COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a.phone, ''), NULLIF(cp.phone, ''), '') AS resolved_passenger_phone,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
@@ -1328,6 +1338,7 @@ async fn build_mobile_screen_sync_payload(
                  FROM bookings b
                  LEFT JOIN accounts a ON a.id = b.requester_account_id
                  LEFT JOIN contracts ct ON ct.id = b.contract_id
+                 LEFT JOIN customer_profiles cp ON cp.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
                  WHERE b.status != 'CANCELLED' AND b.driver_id = ?
                  ORDER BY
                    CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0 WHEN b.start_date > ? THEN 1 ELSE 2 END ASC,
@@ -1343,6 +1354,7 @@ async fn build_mobile_screen_sync_payload(
         } else if is_cus {
             crate::db::query(
                 "SELECT b.*,
+                        COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a.phone, ''), NULLIF(cp.phone, ''), '') AS resolved_passenger_phone,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
@@ -1350,6 +1362,7 @@ async fn build_mobile_screen_sync_payload(
                  FROM bookings b
                  LEFT JOIN accounts a ON a.id = b.requester_account_id
                  LEFT JOIN contracts ct ON ct.id = b.contract_id
+                 LEFT JOIN customer_profiles cp ON cp.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
                  WHERE b.status != 'CANCELLED'
                    AND (
                        (? != '' AND (b.customer_profile_id = ? OR ct.customer_profile_id = ?))
@@ -1432,7 +1445,7 @@ async fn build_mobile_screen_sync_payload(
                 "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
                 "userId": r.get::<Option<String>, _>("requester_account_id"),
                 "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
-                "guestPhone": r.get::<String, _>("guest_phone"),
+                "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
                 "guestEmail": r.get::<String, _>("guest_email"),
                 "guestLang": r.get::<String, _>("guest_lang"),
                 "passenger": r.get::<String, _>("passenger_name"),
@@ -2206,27 +2219,41 @@ async fn build_mobile_screen_sync_payload(
                 let tr_vi: Option<String> = r.get("tr_vi");
                 let tr_ja: Option<String> = r.get("tr_ja");
                 let tr_en: Option<String> = r.get("tr_en");
-                let vi = if olang == "vi" {
-                    otext.clone()
-                } else {
-                    tr_vi.unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
+                let real_olang =
+                    crate::domain::translation::detect_source_lang(&otext, &olang).to_string();
+                let clean_tr = |opt: Option<String>| -> Option<String> {
+                    opt.filter(|s| {
+                        !s.trim().is_empty()
+                            && !crate::domain::translation::is_placeholder_translation(s)
+                    })
                 };
-                let ja = if olang == "ja" {
+                let vi = if real_olang == "vi" {
                     otext.clone()
                 } else {
-                    tr_ja.unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
+                    clean_tr(tr_vi).unwrap_or_else(|| {
+                        state.translator.translate(&otext, &real_olang, "vi")
+                    })
                 };
-                let en = if olang == "en" {
+                let ja = if real_olang == "ja" {
                     otext.clone()
                 } else {
-                    tr_en.unwrap_or_else(|| state.translator.translate(&otext, &olang, "en"))
+                    clean_tr(tr_ja).unwrap_or_else(|| {
+                        state.translator.translate(&otext, &real_olang, "ja")
+                    })
+                };
+                let en = if real_olang == "en" {
+                    otext.clone()
+                } else {
+                    clean_tr(tr_en).unwrap_or_else(|| {
+                        state.translator.translate(&otext, &real_olang, "en")
+                    })
                 };
                 chat_messages.push(json!({
                     "id": r.get::<String, _>("id"),
                     "roomId": rid,
                     "sender": r.get::<String, _>("sender_role").to_lowercase(),
                     "senderName": r.get::<String, _>("sender_name"),
-                    "origLang": olang,
+                    "origLang": real_olang,
                     "origText": otext,
                     "createdAt": created_at,
                     "time": hhmm,

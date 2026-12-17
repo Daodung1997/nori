@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineNuxtConfig({
   compatibilityDate: '2026-07-01',
   srcDir: 'src/',
+  serverDir: 'src/server',
   ssr: false,
   devtools: { enabled: process.env.NODE_ENV !== 'production' },
 

@@ -15,7 +15,10 @@ use uuid::Uuid;
 
 use crate::{
     auth_guard::{verify_active_jwt, AuthUser, Claims},
-    domain::translation::ensure_viewport_translations,
+    domain::translation::{
+        detect_source_lang, ensure_viewport_translations, is_placeholder_translation,
+        strip_placeholder_prefix,
+    },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
 };
@@ -561,20 +564,27 @@ async fn list_chat_rooms(
             let tr_ja: Option<String> = r.get("lm_tr_ja");
             let tr_en: Option<String> = r.get("lm_tr_en");
             ltime = format_vn_hhmm(&cat);
-            lvi = if olang == "vi" {
-                otext.clone()
-            } else {
-                tr_vi.unwrap_or_else(|| state.translator.translate(&otext, &olang, "vi"))
+            let clean_opt = |opt: Option<String>| -> Option<String> {
+                opt.filter(|s| !s.trim().is_empty() && !is_placeholder_translation(s))
             };
-            lja = if olang == "ja" {
-                otext.clone()
+            let real_olang = detect_source_lang(&otext, &olang);
+            lvi = if real_olang == "vi" {
+                strip_placeholder_prefix(&otext)
             } else {
-                tr_ja.unwrap_or_else(|| state.translator.translate(&otext, &olang, "ja"))
+                clean_opt(tr_vi)
+                    .unwrap_or_else(|| state.translator.translate(&otext, real_olang, "vi"))
             };
-            len = if olang == "en" {
-                otext
+            lja = if real_olang == "ja" {
+                strip_placeholder_prefix(&otext)
             } else {
-                tr_en.unwrap_or_else(|| state.translator.translate(&lvi, "vi", "en"))
+                clean_opt(tr_ja)
+                    .unwrap_or_else(|| state.translator.translate(&otext, real_olang, "ja"))
+            };
+            len = if real_olang == "en" {
+                strip_placeholder_prefix(&otext)
+            } else {
+                clean_opt(tr_en)
+                    .unwrap_or_else(|| state.translator.translate(&otext, real_olang, "en"))
             };
         }
 
@@ -918,7 +928,8 @@ async fn get_room_messages(
             let is_own = sender_acc.as_deref() == Some(auth.0.sub.as_str())
                 || (auth.0.role == "R01" && srole == "ADMIN");
             let orig_text: String = r.get("orig_text");
-            let orig_lang: String = r.get("orig_lang");
+            let raw_orig_lang: String = r.get("orig_lang");
+            let orig_lang = detect_source_lang(&orig_text, &raw_orig_lang).to_string();
             let mut tmap = trans_map.remove(&mid).unwrap_or_default();
             tmap.entry(orig_lang.clone()).or_insert_with(|| orig_text.clone());
             for tl in ["vi", "ja", "en"] {
@@ -997,7 +1008,7 @@ async fn send_room_message(
         _ => "CUS",
     };
 
-    let orig_lang = match req
+    let fallback_lang = match req
         .orig_lang
         .as_deref()
         .unwrap_or(&auth.0.ui_lang)
@@ -1008,6 +1019,7 @@ async fn send_room_message(
         "en" => "en",
         _ => "vi",
     };
+    let orig_lang = detect_source_lang(trimmed, fallback_lang);
 
     let msg_id = format!("MSG-{}", Uuid::new_v4());
     let now_str = Utc::now().to_rfc3339();
@@ -1040,19 +1052,31 @@ async fn send_room_message(
 
     let mut translations = std::collections::HashMap::new();
     translations.insert(orig_lang.to_string(), trimmed.to_string());
-    for target in ["vi", "ja", "en"] {
-        if target != orig_lang {
-            let tr = state.translator.translate(trimmed, orig_lang, target);
-            crate::db::query(
-                "INSERT INTO chat_message_translations (message_id, lang, translated_text) VALUES (?, ?, ?)",
-            )
-            .bind(&msg_id)
-            .bind(target)
-            .bind(&tr)
-            .execute(&state.db)
-            .await?;
-            translations.insert(target.to_string(), tr);
+    let targets: Vec<&'static str> = ["vi", "ja", "en"]
+        .into_iter()
+        .filter(|t| *t != orig_lang)
+        .collect();
+    let translated_pairs = futures_util::future::join_all(targets.into_iter().map(|target| {
+        let translator = state.translator.clone();
+        async move {
+            let tr = translator.translate_async(trimmed, orig_lang, target).await;
+            (target, tr)
         }
+    }))
+    .await;
+
+    for (target, tr) in translated_pairs {
+        crate::db::query(
+            "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+             VALUES (?, ?, ?)
+             ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
+        )
+        .bind(&msg_id)
+        .bind(target)
+        .bind(&tr)
+        .execute(&state.db)
+        .await?;
+        translations.insert(target.to_string(), tr);
     }
 
     match sender_role {

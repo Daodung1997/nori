@@ -928,8 +928,9 @@ class _ChatBubbleRow extends StatelessWidget {
 
     final primaryText = message.textFor(uiLang);
     final origText = message.originalText;
+    final effOrigLang = message.effectiveOrigLang;
     final showOriginalBlock =
-        message.origLang != uiLang.code && origText != primaryText;
+        effOrigLang != uiLang.code && origText != primaryText;
     final showTranslatedMeta = !isMe && showOriginalBlock;
 
     final bubbleBg = isMe
@@ -954,9 +955,9 @@ class _ChatBubbleRow extends StatelessWidget {
 
     final trSuffix = showTranslatedMeta
         ? store.bi(
-            ' · Tự động dịch từ ${message.origLang.toUpperCase()}',
-            ' · ${message.origLang.toUpperCase()}より自動翻訳',
-            ' · Auto-translated from ${message.origLang.toUpperCase()}',
+            ' · Tự động dịch từ ${effOrigLang.toUpperCase()}',
+            ' · ${effOrigLang.toUpperCase()}より自動翻訳',
+            ' · Auto-translated from ${effOrigLang.toUpperCase()}',
           )
         : '';
 

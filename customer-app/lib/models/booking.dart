@@ -36,6 +36,7 @@ class Booking {
     this.tripStep = 'waiting',
     this.fromCustomerRequest = false,
     this.userId = '',
+    this.guestPhone = '',
   });
 
   final String id;
@@ -72,6 +73,7 @@ class Booking {
   final String tripStep;
   final bool fromCustomerRequest;
   final String userId;
+  final String guestPhone;
 
   String deptFor(AppLang lang) => bi(lang, deptVi, deptJa, deptEn);
   String routeFor(AppLang lang) => bi(lang, routeVi, routeJa, routeEn);
@@ -84,6 +86,7 @@ class Booking {
     bool? fromCustomerRequest,
     String? vehicleId,
     String? driverId,
+    String? guestPhone,
   }) {
     return Booking(
       id: id,
@@ -119,6 +122,8 @@ class Booking {
       status: status ?? this.status,
       tripStep: tripStep,
       fromCustomerRequest: fromCustomerRequest ?? this.fromCustomerRequest,
+      userId: userId,
+      guestPhone: guestPhone ?? this.guestPhone,
     );
   }
 
@@ -159,6 +164,7 @@ class Booking {
       tripStep: (json['tripStep'] ?? 'waiting').toString(),
       fromCustomerRequest: json['fromCustomerRequest'] == true,
       userId: (json['userId'] ?? json['requester_account_id'] ?? '').toString(),
+      guestPhone: (json['guestPhone'] ?? json['guest_phone'] ?? '').toString(),
     );
   }
 
@@ -196,6 +202,7 @@ class Booking {
         'status': status,
         'tripStep': tripStep,
         'fromCustomerRequest': fromCustomerRequest,
+        'guestPhone': guestPhone,
       };
 }
 

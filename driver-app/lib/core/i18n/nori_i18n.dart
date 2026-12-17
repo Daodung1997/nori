@@ -2,6 +2,8 @@
 /// screen catalog, and smart 3-way chat translator for NORI Driver App.
 library;
 
+import 'dart:convert';
+
 import '../../services/nori_transport.dart';
 
 enum AppLang {
@@ -536,6 +538,51 @@ class NoriI18n {
       'お客様を目的地まで安全・定刻通りにお送りいたしました。',
       'I have dropped the passenger off safely and on time at the destination.',
     ],
+    [
+      'Tên bạn là gì?',
+      'お名前は何ですか？',
+      'What is your name?',
+    ],
+    [
+      'Đây là cái gì?',
+      'これは何ですか？',
+      'What is this?',
+    ],
+    [
+      'Bạn đang ở đâu?',
+      '今どこにいますか？',
+      'Where are you?',
+    ],
+    [
+      'Xin chào!',
+      'こんにちは！',
+      'Hello!',
+    ],
+    [
+      'Chào buổi sáng!',
+      'おはようございます！',
+      'Good morning!',
+    ],
+    [
+      'Cảm ơn bạn!',
+      'ありがとうございます！',
+      'Thank you!',
+    ],
+    [
+      'Vâng, tôi đã hiểu.',
+      'はい、承知いたしました。',
+      'Yes, understood.',
+    ],
+    [
+      'Vui lòng đợi một chút nhé.',
+      '少々お待ちください。',
+      'Please wait a moment.',
+    ],
+    [
+      'Tôi đã tới nơi rồi.',
+      '到着しました。',
+      'I have arrived.',
+    ],
   ];
 
   static final RegExp _jaRegex = RegExp(
@@ -549,49 +596,127 @@ class NoriI18n {
     r'[A-Za-zÀ-ỹ\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]',
   );
 
+  static const Set<String> _enMarkers = <String>{
+    'what', 'where', 'when', 'who', 'why', 'how', 'which', 'please', 'thank',
+    'thanks', 'hello', 'hi', 'hey', 'sorry', 'excuse', 'your', 'my', 'you',
+    'we', 'they', 'this', 'that', 'here', 'there', 'are', 'is', 'am', 'was',
+    'were', 'have', 'has', 'can', 'could', 'would', 'will', 'driver', 'car',
+    'vehicle', 'lobby', 'gate', 'pickup', 'drop', 'late', 'wait', 'waiting',
+    'arrive', 'arrived', 'coming', 'going', 'ready', 'minute', 'minutes',
+    'name', 'time', 'location', 'route', 'good', 'morning', 'yes', 'need',
+  };
+
+  static const Set<String> _viAsciiMarkers = <String>{
+    'anh', 'chi', 'em', 'toi', 'minh', 'vang', 'da', 'nhe', 'nha', 'chua',
+    'roi', 'khong', 'duoc', 'cam', 'xin', 'chao', 'sanh', 'cong', 'xe', 'don',
+    'tra', 'phut', 'gio', 'dang', 'o', 'dau', 'may', 'xuong', 'len', 'nho',
+  };
+
+  static bool isPlaceholderTranslation(String txt) {
+    final t = txt.trim();
+    if (t.isEmpty) return false;
+    if (t.startsWith('[Dịch tự động ') ||
+        t.startsWith('【自動翻訳') ||
+        t.startsWith('[Auto ')) {
+      return true;
+    }
+    return RegExp(r'^\[[A-Z]{2}→[A-Z]{2}\]\s').hasMatch(t);
+  }
+
+  static String stripPlaceholderPrefix(String txt) {
+    final t = txt.trim();
+    if (t.isEmpty) return '';
+    if (t.startsWith('【自動翻訳')) {
+      final idx = t.indexOf('】');
+      if (idx >= 0) return t.substring(idx + 1).trim();
+    }
+    if (isPlaceholderTranslation(t)) {
+      final idx = t.indexOf(']');
+      if (idx >= 0) return t.substring(idx + 1).trim();
+    }
+    return t;
+  }
+
+  static String detectSourceLang(String text, {String? fallbackLang}) {
+    final clean = stripPlaceholderPrefix(text);
+    final def =
+        (fallbackLang == 'ja' || fallbackLang == 'en' || fallbackLang == 'vi')
+            ? fallbackLang!
+            : 'vi';
+    if (clean.isEmpty) return def;
+    if (_jaRegex.hasMatch(clean)) return 'ja';
+    if (_viRegex.hasMatch(clean)) return 'vi';
+
+    final tokens = clean
+        .toLowerCase()
+        .split(RegExp(r'[^a-z]+'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return def;
+
+    var enHits = 0;
+    var viHits = 0;
+    for (final w in tokens) {
+      if (_enMarkers.contains(w)) enHits++;
+      if (_viAsciiMarkers.contains(w)) viHits++;
+    }
+    if (enHits > viHits && enHits >= 1) return 'en';
+    if (viHits > enHits && viHits >= 1) return 'vi';
+    return def;
+  }
+
+  static String _normPhraseKey(String s) {
+    return s
+        .trim()
+        .replaceAll(RegExp(r'[.!?。！？\s]+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .toLowerCase();
+  }
+
+  static final Map<String, TranslatedPayload> _remoteCache =
+      <String, TranslatedPayload>{};
+
   static TranslatedPayload translateMessage(
     String rawText, {
     String? fallbackLang,
   }) {
-    final clean = rawText.trim();
-    final defLang = (fallbackLang == 'ja' || fallbackLang == 'en' || fallbackLang == 'vi')
-        ? fallbackLang!
-        : 'vi';
+    final clean = stripPlaceholderPrefix(rawText);
+    final oLang = detectSourceLang(clean, fallbackLang: fallbackLang);
     if (clean.isEmpty || !_hasLetterRegex.hasMatch(clean)) {
       return TranslatedPayload(
-        origLang: defLang,
+        origLang: oLang,
         vi: clean,
         ja: clean,
         en: clean,
       );
     }
 
+    final normClean = _normPhraseKey(clean);
     for (final triple in _dictPairs) {
       final vi = triple[0];
       final ja = triple[1];
       final en = triple[2];
-      if (clean.toLowerCase() == vi.toLowerCase()) {
+      if (normClean == _normPhraseKey(vi)) {
         return TranslatedPayload(origLang: 'vi', vi: vi, ja: ja, en: en);
       }
-      if (clean == ja) {
+      if (clean == ja || normClean == _normPhraseKey(ja)) {
         return TranslatedPayload(origLang: 'ja', vi: vi, ja: ja, en: en);
       }
-      if (clean.toLowerCase() == en.toLowerCase()) {
+      if (normClean == _normPhraseKey(en)) {
         return TranslatedPayload(origLang: 'en', vi: vi, ja: ja, en: en);
       }
     }
 
     final gpsIdx = clean.indexOf('https://maps.google.com/?q=');
-    final gmapIdx = gpsIdx >= 0 ? gpsIdx : clean.indexOf('https://www.google.com/maps');
+    final gmapIdx =
+        gpsIdx >= 0 ? gpsIdx : clean.indexOf('https://www.google.com/maps');
     if (gmapIdx >= 0) {
       final after = clean.substring(gmapIdx);
       final wsMatch = RegExp(r'\s').firstMatch(after);
-      final gpsUrl = wsMatch != null ? after.substring(0, wsMatch.start) : after;
+      final gpsUrl =
+          wsMatch != null ? after.substring(0, wsMatch.start) : after;
       final note = wsMatch != null ? after.substring(wsMatch.start).trim() : '';
       final suffix = note.isEmpty ? '' : ' $note';
-      final oLang = _jaRegex.hasMatch(clean)
-          ? 'ja'
-          : (_viRegex.hasMatch(clean) ? 'vi' : defLang);
       return TranslatedPayload(
         origLang: oLang,
         vi: oLang == 'vi' ? clean : '📍 Vị trí GPS chia sẻ: $gpsUrl$suffix',
@@ -600,53 +725,116 @@ class NoriI18n {
       );
     }
 
-    if (_jaRegex.hasMatch(clean)) {
-      var vi = clean
-          .replaceAll('おはようございます', 'Chào buổi sáng')
-          .replaceAll('こんにちは', 'Xin chào')
-          .replaceAll('ありがとうございます', 'Cảm ơn anh')
-          .replaceAll('ロビー', 'sảnh lễ tân')
-          .replaceAll('到着', 'đến nơi')
-          .replaceAll('遅れます', 'sẽ đến trễ một chút')
-          .replaceAll('お願いします', 'nhờ anh hỗ trợ nhé');
-      if (vi == clean) vi = '[Dịch tự động JA→VI] $clean';
-      final en = '[Auto JA→EN] $clean';
-      return TranslatedPayload(origLang: 'ja', vi: vi, ja: clean, en: en);
+    final cached = _remoteCache['$oLang:$clean'];
+    if (cached != null) return cached;
+
+    if (oLang == 'ja') {
+      final vi = clean
+          .replaceAll('おはようございます', 'Chào buổi sáng ')
+          .replaceAll('こんにちは', 'Xin chào ')
+          .replaceAll('ありがとうございます', 'Cảm ơn ')
+          .replaceAll('ロビー', ' sảnh ')
+          .replaceAll('到着', ' đến nơi ')
+          .replaceAll('遅れます', ' sẽ đến trễ ')
+          .replaceAll('お願いします', ' nhờ hỗ trợ nhé')
+          .trim();
+      return TranslatedPayload(origLang: 'ja', vi: vi, ja: clean, en: clean);
     }
 
-    if (_viRegex.hasMatch(clean)) {
-      return TranslatedPayload(
-        origLang: 'vi',
-        vi: clean,
-        ja: '【自動翻訳 VI→JA】$clean',
-        en: '[Auto VI→EN] $clean',
-      );
-    }
-
-    final resolvedLang = fallbackLang != null && fallbackLang.isNotEmpty
-        ? defLang
-        : 'en';
-    if (resolvedLang == 'vi') {
-      return TranslatedPayload(
-        origLang: 'vi',
-        vi: clean,
-        ja: '【自動翻訳 VI→JA】$clean',
-        en: '[Auto VI→EN] $clean',
-      );
-    }
-    if (resolvedLang == 'ja') {
-      return TranslatedPayload(
-        origLang: 'ja',
-        vi: '[Dịch tự động JA→VI] $clean',
-        ja: clean,
-        en: '[Auto JA→EN] $clean',
-      );
-    }
     return TranslatedPayload(
-      origLang: 'en',
-      vi: '[Dịch tự động EN→VI] $clean',
-      ja: '【自動翻訳 EN→JA】$clean',
+      origLang: oLang,
+      vi: clean,
+      ja: clean,
       en: clean,
     );
+  }
+
+  static Future<TranslatedPayload?> translateMessageRemote(
+    String rawText, {
+    String? fallbackLang,
+  }) async {
+    final clean = stripPlaceholderPrefix(rawText);
+    final oLang = detectSourceLang(clean, fallbackLang: fallbackLang);
+    if (clean.isEmpty || !_hasLetterRegex.hasMatch(clean) || isFlutterTestEnv) {
+      return null;
+    }
+
+    final cacheKey = '$oLang:$clean';
+    final cached = _remoteCache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final uri = Uri.parse(
+        'https://nori-web-admin.vercel.app/api/translate?text=${Uri.encodeQueryComponent(clean)}&from=${Uri.encodeQueryComponent(oLang)}&all=1',
+      );
+      final res = await transportHttpRequest(
+        method: 'GET',
+        uri: uri,
+        headers: const <String, String>{'Accept': 'application/json'},
+        timeout: const Duration(seconds: 4),
+      );
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final tr = decoded['translations'];
+          if (tr is Map) {
+            final detLang = (decoded['orig_lang'] ?? oLang).toString();
+            final payload = TranslatedPayload(
+              origLang: detLang,
+              vi: stripPlaceholderPrefix((tr['vi'] ?? clean).toString()),
+              ja: stripPlaceholderPrefix((tr['ja'] ?? clean).toString()),
+              en: stripPlaceholderPrefix((tr['en'] ?? clean).toString()),
+            );
+            if (_remoteCache.length > 500) _remoteCache.clear();
+            _remoteCache[cacheKey] = payload;
+            return payload;
+          }
+        }
+      }
+    } catch (_) {}
+
+    Future<String> fetchMm(String target) async {
+      if (target == oLang) return clean;
+      try {
+        final uri = Uri.parse(
+          'https://api.mymemory.translated.net/get?q=${Uri.encodeQueryComponent(clean)}&langpair=${Uri.encodeQueryComponent('$oLang|$target')}',
+        );
+        final res = await transportHttpRequest(
+          method: 'GET',
+          uri: uri,
+          headers: const <String, String>{'Accept': 'application/json'},
+          timeout: const Duration(seconds: 4),
+        );
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map && decoded['responseData'] is Map) {
+            final out =
+                (decoded['responseData']['translatedText'] ?? '').toString().trim();
+            if (out.isNotEmpty && !out.startsWith('MYMEMORY WARNING')) {
+              return stripPlaceholderPrefix(out);
+            }
+          }
+        }
+      } catch (_) {}
+      return clean;
+    }
+
+    final results = await Future.wait(<Future<String>>[
+      fetchMm('vi'),
+      fetchMm('ja'),
+      fetchMm('en'),
+    ]);
+    final payload = TranslatedPayload(
+      origLang: oLang,
+      vi: results[0],
+      ja: results[1],
+      en: results[2],
+    );
+    if (payload.vi != clean || payload.ja != clean || payload.en != clean) {
+      if (_remoteCache.length > 500) _remoteCache.clear();
+      _remoteCache[cacheKey] = payload;
+      return payload;
+    }
+    return null;
   }
 }

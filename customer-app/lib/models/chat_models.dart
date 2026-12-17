@@ -101,6 +101,10 @@ class ChatMessage {
   final String? readByDrvTime;
 
   ChatMessage copyWith({
+    String? origLang,
+    String? vi,
+    String? ja,
+    String? en,
     String? readByAdminTime,
     String? readByCusTime,
     String? readByDrvTime,
@@ -109,11 +113,11 @@ class ChatMessage {
       id: id,
       roomId: roomId,
       sender: sender,
-      origLang: origLang,
+      origLang: origLang ?? this.origLang,
       time: time,
-      vi: vi,
-      ja: ja,
-      en: en,
+      vi: vi ?? this.vi,
+      ja: ja ?? this.ja,
+      en: en ?? this.en,
       origText: origText,
       createdAt: createdAt,
       senderName: senderName,
@@ -123,7 +127,26 @@ class ChatMessage {
     );
   }
 
-  String textFor(AppLang lang) => bi(lang, vi, ja, en);
+  String get effectiveOrigLang =>
+      NoriTranslator.detectSourceLang(originalText, fallbackLang: origLang);
+
+  String rawTextFor(AppLang lang) => bi(lang, vi, ja, en);
+
+  String textFor(AppLang lang) {
+    final raw = rawTextFor(lang);
+    final stripped = NoriTranslator.stripPlaceholderPrefix(raw);
+    return stripped.isNotEmpty ? stripped : NoriTranslator.stripPlaceholderPrefix(originalText);
+  }
+
+  bool needsLiveTranslationFor(AppLang lang) {
+    final src = effectiveOrigLang;
+    if (src == lang.code) return false;
+    final raw = rawTextFor(lang).trim();
+    if (raw.isEmpty || NoriTranslator.isPlaceholderTranslation(raw)) {
+      return true;
+    }
+    return raw == originalText.trim();
+  }
 
   String get originalText {
     if (origText.isNotEmpty) return origText;

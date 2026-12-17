@@ -13,6 +13,7 @@ import 'screens/scr_drv_007_settings.dart';
 import 'state/driver_store.dart';
 import 'widgets/driver_route_map_widget.dart';
 import 'widgets/nori_driver_biometric_overlay.dart';
+import 'widgets/nori_driver_emergency_overlay.dart';
 import 'widgets/nori_driver_notifications_overlay.dart';
 
 void main() {
@@ -205,6 +206,9 @@ class _NoriDriverAppState extends State<NoriDriverApp>
                   child: Stack(
                     children: [
                       Positioned.fill(child: _buildActiveScreen()),
+                      Positioned.fill(
+                        child: NoriDriverEmergencyOverlay(store: _store),
+                      ),
                       Positioned(
                         top: 0,
                         left: 0,

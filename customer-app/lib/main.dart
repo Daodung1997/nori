@@ -19,6 +19,7 @@ import 'state/customer_store.dart';
 import 'widgets/live_gps_map_widget.dart';
 import 'widgets/nori_biometric_permission_overlay.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
+import 'widgets/nori_emergency_dispatch_overlay.dart';
 import 'widgets/nori_notifications_overlay.dart';
 
 void main() {
@@ -239,6 +240,9 @@ class _NoriCustomerShell extends StatelessWidget {
         child: Stack(
           children: [
             Positioned.fill(child: _buildActiveScreen(screen)),
+            const Positioned.fill(
+              child: NoriEmergencyDispatchOverlay(),
+            ),
             const Positioned(
               top: 0,
               left: 0,

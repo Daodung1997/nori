@@ -22,8 +22,48 @@ Map<String, String>? get mapTileHttpHeaders => const {
       'Accept': 'image/png,image/jpeg,image/*;q=0.9',
     };
 
+final List<String> testDialedPhones = <String>[];
+
+String sanitizePhoneForDialer(String rawPhone) {
+  var s = rawPhone.trim();
+  if (s.toLowerCase().startsWith('tel:')) {
+    s = s.substring(4).trim();
+  }
+  final hasPlus = s.startsWith('+');
+  final digits = s.replaceAll(RegExp(r'[^0-9*#]'), '');
+  if (digits.length < 3) return '';
+  return hasPlus ? '+$digits' : digits;
+}
+
+bool launchPhoneDialer(String rawPhone) {
+  final clean = sanitizePhoneForDialer(rawPhone);
+  if (clean.isEmpty) return false;
+  if (isFlutterTestEnv) {
+    testDialedPhones.add(clean);
+    return true;
+  }
+  if (Platform.isAndroid || Platform.isIOS) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>('dialPhone', <String, dynamic>{'phone': clean})
+          .catchError(
+            (_) => _kLauncherChannel.invokeMethod<bool>(
+              'openUrl',
+              <String, dynamic>{'url': 'tel:$clean'},
+            ),
+          )
+          .catchError((_) => false),
+    );
+    return true;
+  }
+  return false;
+}
+
 bool openExternalUrl(String url) {
   if (isFlutterTestEnv || url.trim().isEmpty) return false;
+  if (url.trim().toLowerCase().startsWith('tel:')) {
+    return launchPhoneDialer(url);
+  }
   if (Platform.isAndroid || Platform.isIOS) {
     unawaited(
       _kLauncherChannel

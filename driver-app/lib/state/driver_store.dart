@@ -375,6 +375,9 @@ class DriverStore extends ChangeNotifier {
       }
     }
     _seenChatMsgIds.add(msg.id);
+    if (msg.sender != 'drv' && msg.needsLiveTranslationFor(_lang)) {
+      ensureChatMessageTranslated(msg);
+    }
 
     if (msg.sender != 'drv' && !alreadyHad) {
       final viewingRoom =
@@ -2881,7 +2884,42 @@ class DriverStore extends ChangeNotifier {
       }
       return a.$1.compareTo(b.$1);
     });
-    return indexed.map((e) => e.$2).toList();
+    final sorted = indexed.map((e) => e.$2).toList();
+    if (!NoriDriverApiClient.isTestEnv) {
+      for (final m in sorted) {
+        if (!m.isDriver && m.needsLiveTranslationFor(_lang)) {
+          ensureChatMessageTranslated(m);
+        }
+      }
+    }
+    return sorted;
+  }
+
+  final Set<String> _translatingChatMsgIds = <String>{};
+
+  void ensureChatMessageTranslated(ChatMessage msg) {
+    if (_disposed || NoriDriverApiClient.isTestEnv || msg.id.isEmpty) return;
+    if (_translatingChatMsgIds.contains(msg.id)) return;
+    _translatingChatMsgIds.add(msg.id);
+    unawaited(
+      NoriI18n.translateMessageRemote(
+        msg.originalText,
+        fallbackLang: msg.origLang,
+      ).then((payload) {
+        _translatingChatMsgIds.remove(msg.id);
+        if (_disposed || payload == null) return;
+        final idx = _chatMessages.indexWhere((m) => m.id == msg.id);
+        if (idx < 0) return;
+        final cur = _chatMessages[idx];
+        _chatMessages[idx] = cur.copyWith(
+          origLang: payload.origLang,
+          vi: payload.vi,
+          ja: payload.ja,
+          en: payload.en,
+        );
+        notifyListeners();
+      }),
+    );
   }
 
   void sendDriverChatMessage(String roomId, String rawText) {

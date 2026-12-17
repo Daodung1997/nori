@@ -668,6 +668,78 @@ void main() {
         tf.controller?.text,
         'Theo lộ trình hiện tại khoảng mấy giờ chúng ta tới nơi vậy anh?',
       );
+
+      final tr1 = NoriTranslator.translateMessage(
+        'What is your name ?',
+        fallbackLang: 'vi',
+      );
+      expect(tr1.origLang, 'en');
+      expect(tr1.vi, 'Tên bạn là gì?');
+      expect(tr1.ja, 'お名前は何ですか？');
+
+      final tr2 = NoriTranslator.translateMessage(
+        'What is this ?',
+        fallbackLang: 'vi',
+      );
+      expect(tr2.origLang, 'en');
+      expect(tr2.vi, 'Đây là cái gì?');
+      expect(
+        NoriTranslator.stripPlaceholderPrefix(
+          '[Dịch tự động EN→VI] What is your name ?',
+        ),
+        'What is your name ?',
+      );
+    },
+  );
+
+  testWidgets(
+    'Native phone dialer launches for Call Driver, Call Passenger below Name-Dept, and persistent SOS Dispatch button across all screens',
+    (tester) async {
+      testDialedPhones.clear();
+      expect(sanitizePhoneForDialer('0901-234-567'), '0901234567');
+      expect(sanitizePhoneForDialer('tel:+84 24 3888 1111'), '+842438881111');
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      // 1. SOS Emergency Dispatch button is visible even on auth login screen SCR_CUS_001
+      expect(find.byKey(const Key('btn_cus_emergency_sos')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_cus_emergency_sos')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_emergency_sos')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_cus_sos_dial_primary')));
+      await tester.pumpAndSettle();
+      expect(testDialedPhones.last, '02438881111');
+
+      // 2. Log in to SCR_CUS_005 Home and verify SOS icon + Call Driver + Call Passenger below Name-Dept
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      store.loginWithCredentials('0901234567', 'Nori2026');
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('btn_cus_emergency_sos')), findsOneWidget);
+      expect(find.byKey(const Key('btn_cus_call_driver')), findsOneWidget);
+      expect(find.byKey(const Key('btn_cus_call_passenger')), findsNothing);
+
+      await tester.ensureVisible(find.byKey(const Key('btn_cus_call_driver')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_cus_call_driver')));
+      await tester.pumpAndSettle();
+      expect(testDialedPhones.last, '0912345678');
+
+      // 3. Verify SOS icon remains visible across Booking, History, Chat, and Settings screens
+      for (final scr in [
+        CustomerScreenId.scrCus006,
+        CustomerScreenId.scrCus007,
+        CustomerScreenId.scrCus009,
+        CustomerScreenId.scrCus010,
+      ]) {
+        store.navigate(scr);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('btn_cus_emergency_sos')), findsOneWidget);
+      }
     },
   );
 }

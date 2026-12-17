@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../models/models.dart';
 import '../services/nori_api_client.dart';
+import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
 import '../widgets/live_gps_map_widget.dart';
 import '../widgets/monthly_off_dialog.dart';
@@ -511,14 +513,27 @@ class ScrCus005Home extends StatelessWidget {
                   isSubAssigned: isSubAssigned,
                   activeLeave: activeLeave,
                   onCallDriver: () {
-                    final phone = driver?.phone ?? '1900-6868';
-                    final name = driver?.name ?? 'Driver';
+                    final rawDrvPhone = (driver?.phone ?? '').trim();
+                    final phone = (rawDrvPhone.isNotEmpty && rawDrvPhone != '—')
+                        ? rawDrvPhone
+                        : '024-3888-1111';
+                    final name = driver?.name ??
+                        bi(
+                          lang,
+                          'Tổng đài Điều phối',
+                          '配車デスク',
+                          'Dispatch Desk',
+                        );
+                    final opened = launchPhoneDialer(phone);
+                    if (!opened) {
+                      Clipboard.setData(ClipboardData(text: phone));
+                    }
                     store.emitToast(
                       bi(
                         lang,
-                        '📞 Đang gọi cho tài xế $name ($phone)...',
-                        '📞 運転手 $name ($phone) へ発信中...',
-                        '📞 Calling driver $name ($phone)...',
+                        '📞 Đang mở ứng dụng Gọi điện tới $name ($phone)...',
+                        '📞 $name ($phone) へ電話アプリを起動中...',
+                        '📞 Opening Phone app to call $name ($phone)...',
                       ),
                       forceType: NoriMsgType.info,
                     );
@@ -914,20 +929,28 @@ class _TodayDriverCard extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        '📞 $phoneText',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: NoriTheme.textBody,
+                      child: InkWell(
+                        onTap: onCallDriver,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            '📞 $phoneText',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: NoriTheme.primary,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                     OutlinedButton.icon(
+                      key: const Key('btn_cus_call_driver'),
                       onPressed: onCallDriver,
                       icon: const Icon(Icons.phone_in_talk_outlined, size: 14),
                       label: Text(
-                        bi(lang, 'Gọi tài xế', '電話する', 'Call Driver'),
+                        bi(lang, 'Gọi tài xế', '運転手へ電話', 'Call Driver'),
                         style: const TextStyle(
                             fontSize: 11.5, fontWeight: FontWeight.w700),
                       ),

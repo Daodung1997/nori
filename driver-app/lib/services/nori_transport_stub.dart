@@ -11,6 +11,26 @@ Map<String, String>? get mapTileHttpHeaders => null;
 
 bool openExternalUrl(String url) => false;
 
+final List<String> testDialedPhones = <String>[];
+
+String sanitizePhoneForDialer(String rawPhone) {
+  var s = rawPhone.trim();
+  if (s.toLowerCase().startsWith('tel:')) {
+    s = s.substring(4).trim();
+  }
+  final hasPlus = s.startsWith('+');
+  final digits = s.replaceAll(RegExp(r'[^0-9*#]'), '');
+  if (digits.length < 3) return '';
+  return hasPlus ? '+$digits' : digits;
+}
+
+bool launchPhoneDialer(String rawPhone) {
+  final clean = sanitizePhoneForDialer(rawPhone);
+  if (clean.isEmpty) return false;
+  testDialedPhones.add(clean);
+  return false;
+}
+
 final Map<String, String> _stubKvStore = <String, String>{};
 
 String? readLocalKV(String key) => _stubKvStore[key];

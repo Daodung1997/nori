@@ -19,11 +19,50 @@ class MainActivity : FlutterActivity() {
             "vn.nori.app/launcher"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "dialPhone" -> {
+                    val rawPhone = call.argument<String>("phone") ?: ""
+                    val hasPlus = rawPhone.trim().startsWith("+")
+                    val digitsOnly = rawPhone.replace(Regex("[^0-9*#]"), "")
+                    val clean = if (hasPlus && digitsOnly.isNotEmpty()) "+$digitsOnly" else digitsOnly
+                    if (clean.isNotEmpty()) {
+                        try {
+                            val dialIntent = Intent(
+                                Intent.ACTION_DIAL,
+                                Uri.fromParts("tel", clean, null)
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(dialIntent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            try {
+                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("tel:$clean")).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(fallback)
+                                result.success(true)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
                 "openUrl" -> {
                     val rawUrl = call.argument<String>("url")
                     if (!rawUrl.isNullOrBlank()) {
                         try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                            val trimmed = rawUrl.trim()
+                            val intent = if (trimmed.startsWith("tel:", ignoreCase = true)) {
+                                val rawNum = trimmed.substring(4).trim()
+                                val plus = rawNum.startsWith("+")
+                                val digits = rawNum.replace(Regex("[^0-9*#]"), "")
+                                val cleanNum = if (plus && digits.isNotEmpty()) "+$digits" else digits
+                                Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", cleanNum, null))
+                            } else {
+                                Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+                            }.apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(intent)

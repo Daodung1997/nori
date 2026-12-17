@@ -26,6 +26,13 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>tel</string>
+		<string>telprompt</string>
+		<string>comgooglemaps</string>
+		<string>https</string>
+	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Cho phép NORI Partner sử dụng Face ID / Touch ID để đăng nhập nhanh và bảo mật tài khoản của bạn.</string>
 	<key>NSAppTransportSecurity</key>

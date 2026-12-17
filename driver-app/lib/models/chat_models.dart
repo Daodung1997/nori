@@ -98,6 +98,10 @@ class ChatMessage {
   final String? readByDrvTime;
 
   ChatMessage copyWith({
+    String? origLang,
+    String? vi,
+    String? ja,
+    String? en,
     String? readByAdminTime,
     String? readByCusTime,
     String? readByDrvTime,
@@ -106,11 +110,11 @@ class ChatMessage {
       id: id,
       roomId: roomId,
       sender: sender,
-      origLang: origLang,
+      origLang: origLang ?? this.origLang,
       time: time,
-      vi: vi,
-      ja: ja,
-      en: en,
+      vi: vi ?? this.vi,
+      ja: ja ?? this.ja,
+      en: en ?? this.en,
       origText: origText,
       createdAt: createdAt,
       senderName: senderName,
@@ -124,11 +128,32 @@ class ChatMessage {
   bool get isAdmin => sender == 'admin';
   bool get isCustomer => sender == 'cus';
 
-  String textFor(AppLang lang) => switch (lang) {
+  String get effectiveOrigLang =>
+      NoriI18n.detectSourceLang(originalText, fallbackLang: origLang);
+
+  String rawTextFor(AppLang lang) => switch (lang) {
         AppLang.vi => vi,
         AppLang.ja => ja,
         AppLang.en => en,
       };
+
+  String textFor(AppLang lang) {
+    final raw = rawTextFor(lang);
+    final stripped = NoriI18n.stripPlaceholderPrefix(raw);
+    return stripped.isNotEmpty
+        ? stripped
+        : NoriI18n.stripPlaceholderPrefix(originalText);
+  }
+
+  bool needsLiveTranslationFor(AppLang lang) {
+    final src = effectiveOrigLang;
+    if (src == lang.code) return false;
+    final raw = rawTextFor(lang).trim();
+    if (raw.isEmpty || NoriI18n.isPlaceholderTranslation(raw)) {
+      return true;
+    }
+    return raw == originalText.trim();
+  }
 
   String get originalText {
     if (origText.isNotEmpty) return origText;

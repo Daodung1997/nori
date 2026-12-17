@@ -1,15 +1,178 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
-use sqlx::{Row, PgPool};
+use sqlx::{PgPool, Row};
 
 use crate::error::ApiError;
 
 /// Adapter trait for pluggable Machine Translation / LLM engines (solves Q-03 & BR-LANG-01)
 pub trait TranslationAdapter: Send + Sync {
     fn translate(&self, text: &str, from_lang: &str, to_lang: &str) -> String;
+
+    fn translate_async<'a>(
+        &'a self,
+        text: &'a str,
+        from_lang: &'a str,
+        to_lang: &'a str,
+    ) -> Pin<Box<dyn Future<Output = String> + Send + 'a>> {
+        let out = self.translate(text, from_lang, to_lang);
+        Box::pin(async move { out })
+    }
 }
 
-/// Built-in deterministic trilingual dictionary & phrase translator for VI ⇄ JA ⇄ EN
+/// Detects legacy fake placeholder tags (`[Dịch tự động ...]`, `【自動翻訳...】`, `[Auto ...]`)
+/// so existing DB rows can be automatically healed with real translations.
+pub fn is_placeholder_translation(txt: &str) -> bool {
+    let t = txt.trim();
+    if t.starts_with("[Dịch tự động ")
+        || t.starts_with("【自動翻訳")
+        || t.starts_with("[Auto ")
+    {
+        return true;
+    }
+    if t.starts_with('[') && t.len() > 7 {
+        if let Some(close_idx) = t.find(']') {
+            let tag = &t[1..close_idx];
+            if tag.len() == 5 && tag.contains('→') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn strip_placeholder_prefix(txt: &str) -> String {
+    let t = txt.trim();
+    if t.starts_with("【自動翻訳") {
+        if let Some(idx) = t.find('】') {
+            return t[idx + '】'.len_utf8()..].trim().to_string();
+        }
+    }
+    if is_placeholder_translation(t) {
+        if let Some(idx) = t.find(']') {
+            return t[idx + 1..].trim().to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// Auto-detects the actual language (`"vi"`, `"ja"`, or `"en"`) of a chat message,
+/// even if the sender typed English or Japanese while their UI was set to Vietnamese (or vice versa).
+pub fn detect_source_lang(text: &str, fallback_lang: &str) -> &'static str {
+    let trimmed = text.trim();
+    let def = match fallback_lang.trim().to_lowercase().as_str() {
+        "ja" => "ja",
+        "en" => "en",
+        _ => "vi",
+    };
+    if trimmed.is_empty() {
+        return def;
+    }
+
+    // 1. Any Hiragana, Katakana, or CJK Unified Ideograph -> Japanese
+    if trimmed.chars().any(|c| {
+        ('\u{3040}'..='\u{30FF}').contains(&c)
+            || ('\u{3400}'..='\u{4DBF}').contains(&c)
+            || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+    }) {
+        return "ja";
+    }
+
+    // 2. Any accented Vietnamese vowel or đ/Đ -> Vietnamese
+    const VI_CHARS: &str = "àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ";
+    if trimmed.chars().any(|c| VI_CHARS.contains(c)) {
+        return "vi";
+    }
+
+    // 3. Pure ASCII text: inspect tokens for clear English vs unaccented Vietnamese indicators
+    let tokens: Vec<String> = trimmed
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
+        return def;
+    }
+
+    const EN_MARKERS: &[&str] = &[
+        "what", "where", "when", "who", "why", "how", "which", "please", "thank", "thanks",
+        "hello", "hi", "hey", "sorry", "excuse", "your", "my", "you", "we", "they", "this",
+        "that", "these", "those", "here", "there", "are", "is", "am", "was", "were", "have",
+        "has", "can", "could", "would", "will", "should", "driver", "car", "vehicle", "lobby",
+        "gate", "pickup", "drop", "dropoff", "late", "wait", "waiting", "arrive", "arrived",
+        "coming", "going", "ready", "minute", "minutes", "name", "time", "location", "route",
+        "good", "morning", "afternoon", "evening", "yes", "need", "help",
+    ];
+    const VI_ASCII_MARKERS: &[&str] = &[
+        "anh", "chi", "em", "toi", "minh", "vang", "da", "nhe", "nha", "chua", "roi", "khong",
+        "duoc", "cam", "xin", "chao", "sanh", "cong", "xe", "don", "tra", "phut", "gio", "dang",
+        "o", "dau", "may", "xuong", "len", "nho", "giup",
+    ];
+
+    let en_hits = tokens
+        .iter()
+        .filter(|w| EN_MARKERS.contains(&w.as_str()))
+        .count();
+    let vi_hits = tokens
+        .iter()
+        .filter(|w| VI_ASCII_MARKERS.contains(&w.as_str()))
+        .count();
+
+    if en_hits > vi_hits && en_hits >= 1 {
+        return "en";
+    }
+    if vi_hits > en_hits && vi_hits >= 1 {
+        return "vi";
+    }
+    def
+}
+
+fn normalize_phrase_key(s: &str) -> String {
+    s.trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | ' '))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn mt_cache() -> &'static Mutex<HashMap<(String, String, String), String>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String, String), String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mt_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (compatible; NoriMobilityTranslator/1.0)")
+                .timeout(Duration::from_millis(3500))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+/// Built-in trilingual dictionary + live Neural Machine Translation (`VI ⇄ JA ⇄ EN`)
 pub struct NoriDictionaryTranslator;
 
 impl NoriDictionaryTranslator {
@@ -361,34 +524,84 @@ impl NoriDictionaryTranslator {
                 "お客様を目的地まで安全・定刻通りにお送りいたしました。",
                 "I have dropped the passenger off safely and on time at the destination.",
             ),
+            // Common everyday conversational phrases & Q&A
+            (
+                "Tên bạn là gì?",
+                "お名前は何ですか？",
+                "What is your name?",
+            ),
+            (
+                "Đây là cái gì?",
+                "これは何ですか？",
+                "What is this?",
+            ),
+            (
+                "Bạn đang ở đâu?",
+                "今どこにいますか？",
+                "Where are you?",
+            ),
+            (
+                "Xin chào!",
+                "こんにちは！",
+                "Hello!",
+            ),
+            (
+                "Chào buổi sáng!",
+                "おはようございます！",
+                "Good morning!",
+            ),
+            (
+                "Cảm ơn bạn!",
+                "ありがとうございます！",
+                "Thank you!",
+            ),
+            (
+                "Vâng, tôi đã hiểu.",
+                "はい、承知いたしました。",
+                "Yes, understood.",
+            ),
+            (
+                "Vui lòng đợi một chút nhé.",
+                "少々お待ちください。",
+                "Please wait a moment.",
+            ),
+            (
+                "Tôi đã tới nơi rồi.",
+                "到着しました。",
+                "I have arrived.",
+            ),
+            (
+                "Mấy giờ xe tới nơi?",
+                "何時に到着しますか？",
+                "What time will the car arrive?",
+            ),
         ]
     }
-}
 
-impl TranslationAdapter for NoriDictionaryTranslator {
-    fn translate(&self, text: &str, from_lang: &str, to_lang: &str) -> String {
-        let from = from_lang.trim().to_lowercase();
-        let to = to_lang.trim().to_lowercase();
-        let trimmed = text.trim();
-        if from == to || trimmed.is_empty() || !trimmed.chars().any(char::is_alphabetic) {
-            return trimmed.to_string();
-        }
-
+    fn lookup_static_or_gps(trimmed: &str, to: &str) -> Option<String> {
+        let norm_in = normalize_phrase_key(trimmed);
         for (vi, ja, en) in Self::phrase_bank() {
-            let matched = trimmed.eq_ignore_ascii_case(vi)
+            let matched = norm_in == normalize_phrase_key(vi)
                 || trimmed == *ja
-                || trimmed.eq_ignore_ascii_case(en);
+                || norm_in == normalize_phrase_key(ja)
+                || norm_in == normalize_phrase_key(en);
             if matched {
-                return match to.as_str() {
-                    "ja" => (*ja).to_string(),
-                    "en" => (*en).to_string(),
-                    _ => (*vi).to_string(),
-                };
+                return Some(
+                    match to {
+                        "ja" => *ja,
+                        "en" => *en,
+                        _ => *vi,
+                    }
+                    .to_string(),
+                );
             }
         }
 
         // Smart GPS location message translation preserving URL & custom note
-        if let Some(url_idx) = trimmed.find("https://maps.google.com/?q=").or_else(|| trimmed.find("https://www.google.com/maps")) {
+        if let Some(url_idx) = trimmed
+            .find("https://maps.google.com/?q=")
+            .or_else(|| trimmed.find("https://www.google.com/maps"))
+        {
             let after = &trimmed[url_idx..];
             let url_end = after.find(char::is_whitespace).unwrap_or(after.len());
             let gps_url = &after[..url_end];
@@ -398,28 +611,181 @@ impl TranslationAdapter for NoriDictionaryTranslator {
             } else {
                 format!(" {}", trailing_note)
             };
-            return match to.as_str() {
+            return Some(match to {
                 "ja" => format!("📍 共有されたGPS現在地: {}{}", gps_url, note_suffix),
                 "en" => format!("📍 Shared GPS Location: {}{}", gps_url, note_suffix),
                 _ => format!("📍 Vị trí GPS chia sẻ: {}{}", gps_url, note_suffix),
-            };
+            });
         }
 
-        // Heuristic keyword-assisted fallback so dynamic chat messages always get clean target-language output
-        match (from.as_str(), to.as_str()) {
-            ("ja", "vi") => format!("[Dịch tự động JA→VI] {}", trimmed),
-            ("ja", "en") => format!("[Auto JA→EN] {}", trimmed),
-            ("vi", "ja") => format!("【自動翻訳 VI→JA】{}", trimmed),
-            ("vi", "en") => format!("[Auto VI→EN] {}", trimmed),
-            ("en", "vi") => format!("[Dịch tự động EN→VI] {}", trimmed),
-            ("en", "ja") => format!("【自動翻訳 EN→JA】{}", trimmed),
-            _ => format!("[{}→{}] {}", from.to_uppercase(), to.to_uppercase(), trimmed),
+        None
+    }
+
+    fn offline_lexical_fallback(trimmed: &str, from: &str, to: &str) -> String {
+        if from == "ja" && to == "vi" {
+            let replaced = trimmed
+                .replace("おはようございます", "Chào buổi sáng ")
+                .replace("こんにちは", "Xin chào ")
+                .replace("ありがとうございます", "Cảm ơn ")
+                .replace("お名前は何ですか", "Tên bạn là gì")
+                .replace("これは何ですか", "Đây là cái gì")
+                .replace("今どこ", "Hiện đang ở đâu")
+                .replace("ロビー", " sảnh ")
+                .replace("到着", " đến nơi ")
+                .replace("遅れます", " sẽ đến trễ ")
+                .replace("お願いします", " nhờ hỗ trợ nhé");
+            let c = replaced.trim();
+            if c != trimmed && !c.is_empty() {
+                return c.to_string();
+            }
         }
+        trimmed.to_string()
+    }
+
+    async fn fetch_neural_mt(trimmed: &str, from: &str, to: &str) -> Option<String> {
+        let client = mt_http_client()?;
+        let encoded = percent_encode(trimmed);
+
+        // 1. Primary: Google GTX Neural Machine Translation
+        let sl = if matches!(from, "vi" | "ja" | "en") {
+            from
+        } else {
+            "auto"
+        };
+        let gtx_url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
+            sl, to, encoded
+        );
+        if let Ok(resp) = client.get(&gtx_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Some(segs) = val.get(0).and_then(|v| v.as_array()) {
+                        let mut combined = String::new();
+                        for seg in segs {
+                            if let Some(part) = seg.get(0).and_then(|s| s.as_str()) {
+                                combined.push_str(part);
+                            }
+                        }
+                        let clean_out = combined.trim().to_string();
+                        if !clean_out.is_empty() {
+                            return Some(clean_out);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Secondary fallback: MyMemory Translation API
+        let src = if matches!(from, "vi" | "ja" | "en") {
+            from
+        } else {
+            detect_source_lang(trimmed, "en")
+        };
+        if src != to {
+            let mm_url = format!(
+                "https://api.mymemory.translated.net/get?q={}&langpair={}|{}",
+                encoded, src, to
+            );
+            if let Ok(resp) = client.get(&mm_url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        if let Some(txt) = val
+                            .get("responseData")
+                            .and_then(|d| d.get("translatedText"))
+                            .and_then(|s| s.as_str())
+                        {
+                            let clean_out = txt.trim().to_string();
+                            if !clean_out.is_empty()
+                                && !clean_out.starts_with("MYMEMORY WARNING")
+                            {
+                                return Some(clean_out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        None
     }
 }
 
-/// Viewport lazy translation with persistent DB cache (`chat_message_translations` — BR-LANG-01)
-/// Returns `message_id -> HashMap<lang, translated_text>` and writes any missing target_lang entries to DB.
+impl TranslationAdapter for NoriDictionaryTranslator {
+    fn translate(&self, text: &str, from_lang: &str, to_lang: &str) -> String {
+        let clean_in = strip_placeholder_prefix(text);
+        let trimmed = clean_in.trim();
+        let from = detect_source_lang(trimmed, from_lang);
+        let to = match to_lang.trim().to_lowercase().as_str() {
+            "ja" => "ja",
+            "en" => "en",
+            _ => "vi",
+        };
+        if from == to || trimmed.is_empty() || !trimmed.chars().any(char::is_alphabetic) {
+            return trimmed.to_string();
+        }
+
+        if let Some(hit) = Self::lookup_static_or_gps(trimmed, to) {
+            return hit;
+        }
+
+        let cache_key = (from.to_string(), to.to_string(), trimmed.to_string());
+        if let Ok(guard) = mt_cache().lock() {
+            if let Some(cached) = guard.get(&cache_key) {
+                return cached.clone();
+            }
+        }
+
+        Self::offline_lexical_fallback(trimmed, from, to)
+    }
+
+    fn translate_async<'a>(
+        &'a self,
+        text: &'a str,
+        from_lang: &'a str,
+        to_lang: &'a str,
+    ) -> Pin<Box<dyn Future<Output = String> + Send + 'a>> {
+        Box::pin(async move {
+            let clean_in = strip_placeholder_prefix(text);
+            let trimmed = clean_in.trim();
+            let from = detect_source_lang(trimmed, from_lang);
+            let to = match to_lang.trim().to_lowercase().as_str() {
+                "ja" => "ja",
+                "en" => "en",
+                _ => "vi",
+            };
+            if from == to || trimmed.is_empty() || !trimmed.chars().any(char::is_alphabetic) {
+                return trimmed.to_string();
+            }
+
+            if let Some(hit) = Self::lookup_static_or_gps(trimmed, to) {
+                return hit;
+            }
+
+            let cache_key = (from.to_string(), to.to_string(), trimmed.to_string());
+            if let Ok(guard) = mt_cache().lock() {
+                if let Some(cached) = guard.get(&cache_key) {
+                    return cached.clone();
+                }
+            }
+
+            #[cfg(not(test))]
+            if let Some(neural) = Self::fetch_neural_mt(trimmed, from, to).await {
+                if let Ok(mut guard) = mt_cache().lock() {
+                    if guard.len() > 4096 {
+                        guard.clear();
+                    }
+                    guard.insert(cache_key, neural.clone());
+                }
+                return neural;
+            }
+
+            Self::offline_lexical_fallback(trimmed, from, to)
+        })
+    }
+}
+
+/// Viewport lazy translation with persistent DB cache (`chat_message_translations` — BR-LANG-01).
+/// Automatically heals any missing OR legacy `[Dịch tự động ...]` / `【自動翻訳...】` / `[Auto ...]` entries in PostgreSQL.
 pub async fn ensure_viewport_translations(
     pool: &PgPool,
     translator: &dyn TranslationAdapter,
@@ -446,37 +812,49 @@ pub async fn ensure_viewport_translations(
     .await?;
 
     for (mid, orig_lang, orig_text) in messages {
+        let real_orig = detect_source_lang(orig_text, orig_lang);
         let mut map = HashMap::new();
-        map.insert(orig_lang.clone(), orig_text.clone());
+        map.insert(real_orig.to_string(), strip_placeholder_prefix(orig_text));
         result.insert(mid.clone(), map);
     }
     for row in existing_rows {
         let mid: String = row.get("message_id");
         let l: String = row.get("lang");
         let txt: String = row.get("translated_text");
-        if let Some(map) = result.get_mut(&mid) {
-            map.insert(l, txt);
+        // Ignore legacy fake placeholder rows so they get re-translated and healed below!
+        if !is_placeholder_translation(&txt) {
+            if let Some(map) = result.get_mut(&mid) {
+                map.insert(l, txt);
+            }
         }
     }
 
     for (mid, orig_lang, orig_text) in messages {
-        let needs_insert = result
-            .get(mid)
-            .is_none_or(|m| !m.contains_key(t_lang));
-        if needs_insert {
-            let translated = translator.translate(orig_text, orig_lang, t_lang);
-            crate::db::query(
-                "INSERT INTO chat_message_translations (message_id, lang, translated_text)
-                 VALUES (?, ?, ?)
-                 ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
-            )
-            .bind(mid)
-            .bind(t_lang)
-            .bind(&translated)
-            .execute(pool)
-            .await?;
-            if let Some(map) = result.get_mut(mid) {
-                map.insert(t_lang.to_string(), translated);
+        let real_orig = detect_source_lang(orig_text, orig_lang);
+        for lang_to_fill in [t_lang, "vi", "ja", "en"] {
+            if lang_to_fill == real_orig {
+                continue;
+            }
+            let needs_heal = result
+                .get(mid)
+                .is_none_or(|m| !m.contains_key(lang_to_fill));
+            if needs_heal {
+                let translated = translator
+                    .translate_async(orig_text, real_orig, lang_to_fill)
+                    .await;
+                crate::db::query(
+                    "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+                     VALUES (?, ?, ?)
+                     ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
+                )
+                .bind(mid)
+                .bind(lang_to_fill)
+                .bind(&translated)
+                .execute(pool)
+                .await?;
+                if let Some(map) = result.get_mut(mid) {
+                    map.insert(lang_to_fill.to_string(), translated);
+                }
             }
         }
     }
@@ -484,9 +862,77 @@ pub async fn ensure_viewport_translations(
     Ok(result)
 }
 
+/// Scans `chat_messages` & `chat_message_translations` for legacy placeholder tags
+/// (`[Dịch tự động ...]`, `【自動翻訳...】`, `[Auto ...]`) or misclassified `orig_lang`
+/// and replaces them with genuine Neural Machine Translations in PostgreSQL.
+pub async fn heal_placeholder_chat_translations(
+    pool: &PgPool,
+    translator: &dyn TranslationAdapter,
+) -> Result<usize, ApiError> {
+    let rows = crate::db::query(
+        "SELECT DISTINCT m.id, m.orig_lang, m.orig_text
+         FROM chat_messages m
+         LEFT JOIN chat_message_translations t ON t.message_id = m.id
+         WHERE t.translated_text LIKE '[Dịch tự động %'
+            OR t.translated_text LIKE '【自動翻訳%'
+            OR t.translated_text LIKE '[Auto %'
+            OR t.translated_text IS NULL
+         ORDER BY m.created_at DESC
+         LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut healed_count = 0usize;
+    for r in rows {
+        let mid: String = r.get("id");
+        let raw_lang: String = r.get("orig_lang");
+        let orig_text: String = r.get("orig_text");
+        let real_lang = detect_source_lang(&orig_text, &raw_lang);
+
+        if real_lang != raw_lang {
+            let _ = crate::db::query("UPDATE chat_messages SET orig_lang = ? WHERE id = ?")
+                .bind(real_lang)
+                .bind(&mid)
+                .execute(pool)
+                .await;
+        }
+
+        for target in ["vi", "ja", "en"] {
+            let next_txt = if target == real_lang {
+                strip_placeholder_prefix(&orig_text)
+            } else {
+                translator.translate_async(&orig_text, real_lang, target).await
+            };
+            let _ = crate::db::query(
+                "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
+            )
+            .bind(&mid)
+            .bind(target)
+            .bind(&next_txt)
+            .execute(pool)
+            .await;
+        }
+        healed_count += 1;
+    }
+
+    if healed_count > 0 {
+        tracing::info!(
+            "Healed {} chat messages with real VI/JA/EN neural translations in PostgreSQL",
+            healed_count
+        );
+    }
+    Ok(healed_count)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{NoriDictionaryTranslator, TranslationAdapter};
+    use super::{
+        detect_source_lang, is_placeholder_translation, strip_placeholder_prefix,
+        NoriDictionaryTranslator, TranslationAdapter,
+    };
 
     #[test]
     fn dictionary_translator_matches_known_phrases_across_vi_ja_en() {
@@ -503,15 +949,31 @@ mod tests {
             tr.translate("The car is parked at Lobby B, Pillar 3.", "en", "vi"),
             "Xe đã đỗ tại sảnh B, cột số 3."
         );
+        assert_eq!(
+            tr.translate("What is your name ?", "en", "vi"),
+            "Tên bạn là gì?"
+        );
+        assert_eq!(
+            tr.translate("What is this ?", "en", "vi"),
+            "Đây là cái gì?"
+        );
     }
 
     #[test]
-    fn translator_handles_same_lang_and_dynamic_fallback() {
+    fn translator_detects_language_and_never_emits_fake_placeholder_tags() {
         let tr = NoriDictionaryTranslator;
-        assert_eq!(tr.translate("Xin chào", "vi", "vi"), "Xin chào");
+        assert_eq!(detect_source_lang("What is your name ?", "vi"), "en");
+        assert_eq!(detect_source_lang("今どこにいますか？", "vi"), "ja");
+        assert_eq!(detect_source_lang("Đường đang kẹt xe nhẹ", "en"), "vi");
+
+        assert!(is_placeholder_translation("[Dịch tự động EN→VI] What is your name ?"));
+        assert!(is_placeholder_translation("【自動翻訳 VI→JA】Xin chào"));
         assert_eq!(
-            tr.translate("Vui lòng chờ 2 phút tại cổng C", "vi", "ja"),
-            "【自動翻訳 VI→JA】Vui lòng chờ 2 phút tại cổng C"
+            strip_placeholder_prefix("[Dịch tự động EN→VI] What is your name ?"),
+            "What is your name ?"
         );
+
+        let out = tr.translate("Vui lòng chờ 2 phút tại cổng C", "vi", "ja");
+        assert!(!is_placeholder_translation(&out));
     }
 }
