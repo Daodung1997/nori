@@ -22,6 +22,47 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
   bool _sharingGps = false;
 
   static const List<_CusQuickPromptDef> _customerQuickPrompts = [
+    // 0. Giao tiếp trực tiếp trên xe (In-Car Voice Conversation)
+    _CusQuickPromptDef(
+      cat: 'incar',
+      forTrip: true,
+      forSupport: false,
+      vi: 'Nhờ anh cho xe dừng ở phía trước để tôi xuống nhé.',
+      ja: 'この先で車を停めて降ろしてください。',
+      en: 'Please pull over ahead and drop me off here.',
+    ),
+    _CusQuickPromptDef(
+      cat: 'incar',
+      forTrip: true,
+      forSupport: false,
+      vi: 'Nhờ anh chỉnh điều hòa mát hơn một chút giúp tôi nhé.',
+      ja: 'エアコンをもう少し涼しくしていただけますか？',
+      en: 'Could you please make the air conditioning a little cooler?',
+    ),
+    _CusQuickPromptDef(
+      cat: 'incar',
+      forTrip: true,
+      forSupport: false,
+      vi: 'Nhờ anh ghé cửa hàng tiện lợi gần nhất khoảng 5 phút nhé.',
+      ja: '近くのコンビニに5分ほど寄っていただけますか？',
+      en: 'Could we stop by a nearby convenience store for about 5 minutes?',
+    ),
+    _CusQuickPromptDef(
+      cat: 'incar',
+      forTrip: true,
+      forSupport: false,
+      vi: 'Tôi đang có cuộc gọi, nhờ anh giảm nhỏ âm lượng nhạc giúp nhé.',
+      ja: '電話中ですので、音楽の音量を少し下げていただけますか？',
+      en: 'I am on a call; could you please lower the music volume a bit?',
+    ),
+    _CusQuickPromptDef(
+      cat: 'incar',
+      forTrip: true,
+      forSupport: false,
+      vi: 'Nhờ anh chạy chậm lại một chút giúp tôi nhé.',
+      ja: 'もう少しゆっくり走っていただけますか？',
+      en: 'Could you please drive a little slower?',
+    ),
     // 1. Điểm đón (Pickup Point)
     _CusQuickPromptDef(
       cat: 'pickup',
@@ -205,12 +246,59 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
     ),
   ];
 
+  Map<String, String>? _matchExactPromptTrilingual(String rawText) {
+    final t = rawText.trim();
+    if (t.isEmpty) return null;
+    for (final p in _customerQuickPrompts) {
+      if (p.vi.trim() == t || p.ja.trim() == t || p.en.trim() == t) {
+        return <String, String>{'vi': p.vi, 'ja': p.ja, 'en': p.en};
+      }
+    }
+    return null;
+  }
+
+  String _langFlagTag(String code) {
+    switch (code.toLowerCase()) {
+      case 'ja':
+        return '🇯🇵 JA';
+      case 'en':
+        return '🇬🇧 EN';
+      default:
+        return '🇻🇳 VI';
+    }
+  }
+
+  void _speakComposerText(
+    CustomerStore store, {
+    required bool isPrivateSupport,
+    required String? driverId,
+  }) {
+    final clean = _msgCtrl.text.trim();
+    if (clean.isEmpty) return;
+    final targetLang = store.resolveComposerTtsLang(
+      isSupportRoom: isPrivateSupport,
+      driverId: driverId,
+    );
+    store.speakChatPhrase(
+      rawText: clean,
+      targetLang: targetLang,
+      sourceKey: 'composer',
+      exactTrilingual: _matchExactPromptTrilingual(clean),
+    );
+  }
+
   Future<void> _openQuickPromptPicker(
     BuildContext context,
+    CustomerStore store,
     AppLang lang,
     bool isPrivateSupport,
+    String? driverId,
   ) async {
-    final chosen = await showModalBottomSheet<String>(
+    final targetVoiceLang = store.resolveComposerTtsLang(
+      isSupportRoom: isPrivateSupport,
+      driverId: driverId,
+    );
+    final chosen = await showModalBottomSheet<({String text, bool speakNow})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -219,10 +307,20 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
         lang: lang,
         isPrivateSupport: isPrivateSupport,
         prompts: _customerQuickPrompts,
+        ttsEnabled: store.ttsEnabled,
+        targetVoiceLang: targetVoiceLang,
       ),
     );
-    if (chosen != null && chosen.isNotEmpty && mounted) {
-      _insertQuickPromptForEdit(chosen);
+    if (chosen != null && chosen.text.isNotEmpty && mounted) {
+      _insertQuickPromptForEdit(chosen.text);
+      if (store.ttsEnabled &&
+          (chosen.speakNow || store.ttsAutoSpeakQuickSelect)) {
+        _speakComposerText(
+          store,
+          isPrivateSupport: isPrivateSupport,
+          driverId: driverId,
+        );
+      }
     }
   }
 
@@ -591,122 +689,395 @@ class _ScrCus009ChatState extends State<ScrCus009Chat> {
 
         // Minimalist Unified Input Composer (hidden if viewing locked 3-party tab without a group)
         if (isPrivate || hasTripGroup)
-          Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-          decoration: const BoxDecoration(
-            color: NoriTheme.surface,
-            border: Border(top: BorderSide(color: NoriTheme.border)),
-          ),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF8FAFC),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: const Color(0xFFCBD5E1)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('inp_cus_chat_text'),
-                    controller: _msgCtrl,
-                    focusNode: _msgFocus,
-                    onSubmitted: (v) => _send(store, v),
-                    style: const TextStyle(fontSize: 13.5),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 9),
-                      hintText: bi(
-                        lang,
-                        'Nhập tin nhắn...',
-                        'メッセージを入力...',
-                        'Type a message...',
-                      ),
-                      hintStyle: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF94A3B8),
-                      ),
-                    ),
-                  ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _msgCtrl,
+            builder: (context, composerVal, _) {
+              final hasDraft = composerVal.text.trim().isNotEmpty;
+              final targetVoiceLang = store.resolveComposerTtsLang(
+                isSupportRoom: isPrivate,
+                driverId: activeBk?.driverId,
+              );
+              final isComposerSpeaking = (store.isTtsSpeaking ||
+                      store.isTtsTranslating) &&
+                  store.activeTtsSourceKey == 'composer';
+              final showLiveBanner = store.ttsEnabled &&
+                  (store.isTtsSpeaking || store.isTtsTranslating) &&
+                  store.activeTtsPreviewText.isNotEmpty;
+
+              return Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+                decoration: const BoxDecoration(
+                  color: NoriTheme.surface,
+                  border: Border(top: BorderSide(color: NoriTheme.border)),
                 ),
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: IconButton(
-                    key: const Key('sel_cus_quick_prompt'),
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: bi(
-                      lang,
-                      'Câu chat nhanh (tìm & chọn để sửa)',
-                      '定型文を検索して選択・編集',
-                      'Quick prompts (search & tap to edit)',
-                    ),
-                    onPressed: () =>
-                        _openQuickPromptPicker(context, lang, isPrivate),
-                    icon: const Icon(
-                      Icons.quickreply_outlined,
-                      size: 18,
-                      color: Color(0xFF64748B),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: IconButton(
-                    key: const Key('btn_cus_share_gps'),
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: bi(
-                      lang,
-                      'Chia sẻ vị trí GPS',
-                      'GPS現在地を共有',
-                      'Share GPS Location',
-                    ),
-                    onPressed: _sharingGps
-                        ? null
-                        : () => _insertGpsIntoInput(store, activeBk),
-                    icon: _sharingGps
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(
-                            Icons.my_location_rounded,
-                            size: 18,
-                            color: Color(0xFF64748B),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (showLiveBanner)
+                      Container(
+                        key: const Key('bnr_cus_tts_live'),
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBFDBFE)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 16,
+                              color: NoriTheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: const Color(0xFF93C5FD),
+                                ),
+                              ),
+                              child: Text(
+                                _langFlagTag(store.activeTtsLangCode),
+                                style: const TextStyle(
+                                  fontSize: 10.2,
+                                  fontWeight: FontWeight.w800,
+                                  color: NoriTheme.primaryDark,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                store.activeTtsPreviewText,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.8,
+                                  fontWeight: FontWeight.w600,
+                                  color: NoriTheme.primaryDark,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              key: const Key('btn_cus_tts_stop_banner'),
+                              onTap: store.stopSpeakingChat,
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  bi(lang, '⏹ Dừng', '⏹ 停止', '⏹ Stop'),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriTheme.danger,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (store.ttsEnabled && hasDraft)
+                      Padding(
+                        padding: const EdgeInsets.only(
+                          left: 4,
+                          right: 4,
+                          bottom: 5,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.record_voice_over_rounded,
+                              size: 13.5,
+                              color: NoriTheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                bi(
+                                  lang,
+                                  'Phát âm trên xe: ${_langFlagTag(targetVoiceLang)}${store.ttsVoiceMode == 'auto' ? ' (Tự động theo người nghe)' : ''}',
+                                  '車内音声読み上げ: ${_langFlagTag(targetVoiceLang)}${store.ttsVoiceMode == 'auto' ? '（相手言語に自動翻訳）' : ''}',
+                                  'In-car voice: ${_langFlagTag(targetVoiceLang)}${store.ttsVoiceMode == 'auto' ? ' (Auto for listener)' : ''}',
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: NoriTheme.textSub,
+                                ),
+                              ),
+                            ),
+                            PopupMenuButton<String>(
+                              key: const Key('sel_cus_tts_quick_lang'),
+                              tooltip: bi(
+                                lang,
+                                'Đổi nhanh ngôn ngữ giọng đọc',
+                                '読み上げ言語を切替',
+                                'Switch spoken voice language',
+                              ),
+                              onSelected: store.setTtsVoiceMode,
+                              itemBuilder: (_) => [
+                                PopupMenuItem(
+                                  value: 'auto',
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '🔄 Tự động theo Tài xế / người nghe',
+                                      '🔄 相手の言語に自動翻訳',
+                                      '🔄 Auto (Driver / Listener)',
+                                    ),
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'vi',
+                                  child: Text(
+                                    '🇻🇳 Tiếng Việt (VI)',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'ja',
+                                  child: Text(
+                                    '🇯🇵 Tiếng Nhật (JA)',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'en',
+                                  child: Text(
+                                    '🇬🇧 Tiếng Anh (EN)',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                              ],
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: NoriTheme.primaryLight,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: NoriTheme.primaryBorder,
+                                  ),
+                                ),
+                                child: Text(
+                                  bi(lang, 'Đổi giọng ▾', '言語切替 ▾', 'Voice ▾'),
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: NoriTheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('inp_cus_chat_text'),
+                              controller: _msgCtrl,
+                              focusNode: _msgFocus,
+                              onSubmitted: (v) => _send(store, v),
+                              style: const TextStyle(fontSize: 13.5),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding:
+                                    const EdgeInsets.symmetric(vertical: 9),
+                                hintText: bi(
+                                  lang,
+                                  'Nhập tin nhắn...',
+                                  'メッセージを入力...',
+                                  'Type a message...',
+                                ),
+                                hintStyle: const TextStyle(
+                                  fontSize: 13,
+                                  color: Color(0xFF94A3B8),
+                                ),
+                              ),
+                            ),
                           ),
-                  ),
-                ),
-                const SizedBox(width: 2),
-                SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Material(
-                    color: NoriTheme.primary,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      key: const Key('btn_cus_send_chat'),
-                      customBorder: const CircleBorder(),
-                      onTap: () => _send(store, _msgCtrl.text),
-                      child: const Icon(
-                        Icons.send_rounded,
-                        size: 16,
-                        color: Colors.white,
+                          if (store.ttsEnabled &&
+                              (hasDraft || isComposerSpeaking))
+                            Padding(
+                              padding: const EdgeInsets.only(right: 2),
+                              child: InkWell(
+                                key: const Key('btn_cus_speak_input'),
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () {
+                                  if (isComposerSpeaking) {
+                                    store.stopSpeakingChat();
+                                  } else {
+                                    _speakComposerText(
+                                      store,
+                                      isPrivateSupport: isPrivate,
+                                      driverId: activeBk?.driverId,
+                                    );
+                                  }
+                                },
+                                child: Container(
+                                  height: 28,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isComposerSpeaking
+                                        ? const Color(0xFFFEE2E2)
+                                        : NoriTheme.primaryLight,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: isComposerSpeaking
+                                          ? const Color(0xFFFCA5A5)
+                                          : NoriTheme.primaryBorder,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        isComposerSpeaking
+                                            ? Icons.stop_rounded
+                                            : Icons.volume_up_rounded,
+                                        size: 15,
+                                        color: isComposerSpeaking
+                                            ? NoriTheme.danger
+                                            : NoriTheme.primary,
+                                      ),
+                                      const SizedBox(width: 2.5),
+                                      Text(
+                                        targetVoiceLang.toUpperCase(),
+                                        style: TextStyle(
+                                          fontSize: 10.2,
+                                          fontWeight: FontWeight.w800,
+                                          color: isComposerSpeaking
+                                              ? NoriTheme.danger
+                                              : NoriTheme.primaryDark,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          SizedBox(
+                            width: 30,
+                            height: 32,
+                            child: IconButton(
+                              key: const Key('sel_cus_quick_prompt'),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: bi(
+                                lang,
+                                'Câu chat nhanh (tìm & chọn để sửa / đọc)',
+                                '定型文を検索して選択・音声読み上げ',
+                                'Quick prompts (search, edit & speak)',
+                              ),
+                              onPressed: () => _openQuickPromptPicker(
+                                context,
+                                store,
+                                lang,
+                                isPrivate,
+                                activeBk?.driverId,
+                              ),
+                              icon: const Icon(
+                                Icons.quickreply_outlined,
+                                size: 18,
+                                color: Color(0xFF64748B),
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 30,
+                            height: 32,
+                            child: IconButton(
+                              key: const Key('btn_cus_share_gps'),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: bi(
+                                lang,
+                                'Chia sẻ vị trí GPS',
+                                'GPS現在地を共有',
+                                'Share GPS Location',
+                              ),
+                              onPressed: _sharingGps
+                                  ? null
+                                  : () => _insertGpsIntoInput(store, activeBk),
+                              icon: _sharingGps
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.my_location_rounded,
+                                      size: 18,
+                                      color: Color(0xFF64748B),
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: Material(
+                              color: NoriTheme.primary,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                key: const Key('btn_cus_send_chat'),
+                                customBorder: const CircleBorder(),
+                                onTap: () => _send(store, _msgCtrl.text),
+                                child: const Icon(
+                                  Icons.send_rounded,
+                                  size: 16,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
-        ),
       ],
     );
   }
@@ -1151,11 +1522,15 @@ class _CusQuickPromptSearchSheet extends StatefulWidget {
     required this.lang,
     required this.isPrivateSupport,
     required this.prompts,
+    required this.ttsEnabled,
+    required this.targetVoiceLang,
   });
 
   final AppLang lang;
   final bool isPrivateSupport;
   final List<_CusQuickPromptDef> prompts;
+  final bool ttsEnabled;
+  final String targetVoiceLang;
 
   @override
   State<_CusQuickPromptSearchSheet> createState() =>
@@ -1175,6 +1550,8 @@ class _CusQuickPromptSearchSheetState
 
   String _catBadge(String cat) {
     switch (cat) {
+      case 'incar':
+        return bi(widget.lang, 'Trên xe', '車内', 'In-Car');
       case 'pickup':
         return bi(widget.lang, 'Điểm đón', '迎車', 'Pickup');
       case 'time':
@@ -1209,6 +1586,7 @@ class _CusQuickPromptSearchSheetState
 
     final cats = <(String, String)>[
       ('all', bi(lang, 'Tất cả', 'すべて', 'All')),
+      ('incar', bi(lang, '🚘 Trên xe', '🚘 車内会話', '🚘 In-Car')),
       ('pickup', bi(lang, '📍 Điểm đón', '📍 迎車', '📍 Pickup')),
       ('time', bi(lang, '⏰ Thời gian', '⏰ 時間', '⏰ Time')),
       ('location', bi(lang, '📡 Vị trí', '📡 位置', '📡 Location')),
@@ -1404,45 +1782,78 @@ class _CusQuickPromptSearchSheetState
                       itemBuilder: (ctx, i) {
                         final item = filtered[i];
                         final phrase = item.textFor(lang);
+                        final targetPreview = widget.targetVoiceLang == 'ja'
+                            ? item.ja
+                            : (widget.targetVoiceLang == 'en'
+                                ? item.en
+                                : item.vi);
+                        final showCrossSub = widget.ttsEnabled &&
+                            widget.targetVoiceLang != lang.code &&
+                            targetPreview != phrase;
                         return InkWell(
-                          onTap: () => Navigator.of(context).pop(phrase),
+                          key: Key('opt_cus_quick_prompt_$i'),
+                          onTap: () => Navigator.of(context).pop(
+                            (text: phrase, speakNow: false),
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
-                              vertical: 10,
+                              vertical: 9,
                             ),
                             child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 Container(
-                                  margin: const EdgeInsets.only(top: 1),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 6,
                                     vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFF1F5F9),
+                                    color: item.cat == 'incar'
+                                        ? NoriTheme.primaryLight
+                                        : const Color(0xFFF1F5F9),
                                     borderRadius: BorderRadius.circular(5),
                                   ),
                                   child: Text(
                                     _catBadge(item.cat),
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w700,
-                                      color: Color(0xFF475569),
+                                      color: item.cat == 'incar'
+                                          ? NoriTheme.primary
+                                          : const Color(0xFF475569),
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: Text(
-                                    phrase,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      height: 1.35,
-                                      color: NoriTheme.text,
-                                      fontWeight: FontWeight.w500,
-                                    ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        phrase,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          height: 1.35,
+                                          color: NoriTheme.text,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                      if (showCrossSub) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '[${widget.targetVoiceLang.toUpperCase()}] $targetPreview',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: NoriTheme.primary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
                               ],

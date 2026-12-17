@@ -162,7 +162,7 @@
     (function () {
       try {
         var buildKey = 'nori_cus_pwa_ver';
-        var buildVer = '20261216-v5';
+        var buildVer = '20261217-v7';
         if (window.localStorage && localStorage.getItem(buildKey) !== buildVer) {
           localStorage.setItem(buildKey, buildVer);
           if (window.fetch) {
@@ -191,6 +191,15 @@
       if (!window.AudioContext && window.webkitAudioContext) {
         window.AudioContext = window.webkitAudioContext;
       }
+
+      try {
+        if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+          window.speechSynthesis.getVoices();
+          window.speechSynthesis.onvoiceschanged = function () {
+            window.speechSynthesis.getVoices();
+          };
+        }
+      } catch (_) {}
 
       window.noriRequestWebAuthnBiometric = async function (mode, userId, userName, rpName) {
         try {

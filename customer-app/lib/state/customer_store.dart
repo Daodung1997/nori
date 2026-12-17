@@ -61,6 +61,7 @@ class CustomerStore extends ChangeNotifier {
     if (NoriCustomerApiClient.isTestEnv && _api.httpTransportOverride == null) {
       _api.clearDeviceBiometricEnrollment();
     }
+    _loadPersistedTtsSettings();
     _applySnapshot(_repository.loadInitialData());
     if (!NoriCustomerApiClient.isTestEnv) {
       unawaited(initRemoteSync());
@@ -158,6 +159,239 @@ class CustomerStore extends ChangeNotifier {
   bool _soundEnabled = true;
   bool get soundEnabled => _soundEnabled;
 
+  // --- In-Car & Chat Voice Readout (TTS) Settings & Playback State ---
+  bool _ttsEnabled = true;
+  String _ttsVoiceMode = 'auto'; // auto | ui | vi | ja | en
+  double _ttsSpeechRate = 1.0; // 0.85 | 1.0 | 1.15
+  bool _ttsAutoSpeakQuickSelect = false;
+  bool _ttsAutoReadIncoming = false;
+
+  bool _isTtsSpeaking = false;
+  bool _isTtsTranslating = false;
+  String _activeTtsSourceKey = '';
+  String _activeTtsPreviewText = '';
+  String _activeTtsLangCode = 'vi';
+  int _ttsRequestSeq = 0;
+
+  bool get ttsEnabled => _ttsEnabled;
+  String get ttsVoiceMode => _ttsVoiceMode;
+  double get ttsSpeechRate => _ttsSpeechRate;
+  bool get ttsAutoSpeakQuickSelect => _ttsAutoSpeakQuickSelect;
+  bool get ttsAutoReadIncoming => _ttsAutoReadIncoming;
+  bool get isTtsSpeaking => _isTtsSpeaking;
+  bool get isTtsTranslating => _isTtsTranslating;
+  String get activeTtsSourceKey => _activeTtsSourceKey;
+  String get activeTtsPreviewText => _activeTtsPreviewText;
+  String get activeTtsLangCode => _activeTtsLangCode;
+
+  void _loadPersistedTtsSettings() {
+    if (NoriCustomerApiClient.isTestEnv) return;
+    final en = readLocalKV('nori_cus_tts_enabled');
+    if (en != null) _ttsEnabled = en != '0';
+    final mode = readLocalKV('nori_cus_tts_voice_mode');
+    if (mode != null &&
+        const {'auto', 'ui', 'vi', 'ja', 'en'}.contains(mode)) {
+      _ttsVoiceMode = mode;
+    }
+    final rateRaw = double.tryParse(readLocalKV('nori_cus_tts_rate') ?? '');
+    if (rateRaw != null && rateRaw >= 0.7 && rateRaw <= 1.35) {
+      _ttsSpeechRate = rateRaw;
+    }
+    _ttsAutoSpeakQuickSelect = readLocalKV('nori_cus_tts_auto_select') == '1';
+    _ttsAutoReadIncoming = readLocalKV('nori_cus_tts_auto_incoming') == '1';
+  }
+
+  void setTtsEnabled(bool value) {
+    if (_ttsEnabled == value) return;
+    _ttsEnabled = value;
+    if (!value) {
+      stopSpeakingChat(notify: false);
+    }
+    writeLocalKV('nori_cus_tts_enabled', value ? '1' : '0');
+    notifyListeners();
+  }
+
+  void setTtsVoiceMode(String mode) {
+    if (!const {'auto', 'ui', 'vi', 'ja', 'en'}.contains(mode)) return;
+    if (_ttsVoiceMode == mode) return;
+    _ttsVoiceMode = mode;
+    writeLocalKV('nori_cus_tts_voice_mode', mode);
+    notifyListeners();
+  }
+
+  void setTtsSpeechRate(double rate) {
+    final clamped = rate.clamp(0.75, 1.25).toDouble();
+    if ((_ttsSpeechRate - clamped).abs() < 0.01) return;
+    _ttsSpeechRate = clamped;
+    writeLocalKV('nori_cus_tts_rate', clamped.toStringAsFixed(2));
+    notifyListeners();
+  }
+
+  void setTtsAutoSpeakQuickSelect(bool value) {
+    if (_ttsAutoSpeakQuickSelect == value) return;
+    _ttsAutoSpeakQuickSelect = value;
+    writeLocalKV('nori_cus_tts_auto_select', value ? '1' : '0');
+    notifyListeners();
+  }
+
+  void setTtsAutoReadIncoming(bool value) {
+    if (_ttsAutoReadIncoming == value) return;
+    _ttsAutoReadIncoming = value;
+    writeLocalKV('nori_cus_tts_auto_incoming', value ? '1' : '0');
+    notifyListeners();
+  }
+
+  /// Resolves the target spoken language for composer / quick-select speech.
+  /// In `auto` mode on Customer App, detects the assigned driver's language
+  /// (from live chat messages or `Driver.appLang`, defaulting to `vi`) so any
+  /// phrase selected/typed in VI, JA, or EN is spoken in the driver's language.
+  String resolveComposerTtsLang({
+    bool isSupportRoom = false,
+    String? driverId,
+  }) {
+    switch (_ttsVoiceMode) {
+      case 'vi':
+        return 'vi';
+      case 'ja':
+        return 'ja';
+      case 'en':
+        return 'en';
+      case 'ui':
+        return _lang.code;
+      default:
+        if (isSupportRoom) {
+          final supRoom = activeSupportChatRoomId;
+          if (supRoom.isNotEmpty) {
+            final msgs = messagesForRoom(supRoom);
+            for (var i = msgs.length - 1; i >= 0; i--) {
+              if (msgs[i].sender == 'admin') {
+                final al = msgs[i].effectiveOrigLang.toLowerCase();
+                if (al == 'vi' || al == 'ja' || al == 'en') return al;
+                break;
+              }
+            }
+          }
+          return 'vi';
+        }
+        final roomId = activeTripChatRoomId;
+        if (roomId.isNotEmpty) {
+          final msgs = messagesForRoom(roomId);
+          for (var i = msgs.length - 1; i >= 0; i--) {
+            if (msgs[i].sender == 'drv') {
+              final dl = msgs[i].effectiveOrigLang.toLowerCase();
+              if (dl == 'vi' || dl == 'ja' || dl == 'en') return dl;
+              break;
+            }
+          }
+        }
+        final effDrvId = (driverId != null && driverId.isNotEmpty)
+            ? driverId
+            : (hasTodayTrip ? activeHomeBooking.driverId : '');
+        if (effDrvId.isNotEmpty) {
+          final drv = driverById(effDrvId);
+          final drvLang = (drv?.appLang ?? '').trim().toLowerCase();
+          if (drvLang == 'vi' || drvLang == 'ja' || drvLang == 'en') {
+            return drvLang;
+          }
+        }
+        return 'vi';
+    }
+  }
+
+  void stopSpeakingChat({bool notify = true}) {
+    _ttsRequestSeq++;
+    stopTtsPhrase();
+    final changed = _isTtsSpeaking ||
+        _isTtsTranslating ||
+        _activeTtsPreviewText.isNotEmpty;
+    _isTtsSpeaking = false;
+    _isTtsTranslating = false;
+    _activeTtsSourceKey = '';
+    _activeTtsPreviewText = '';
+    if (notify && changed && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> speakChatPhrase({
+    required String rawText,
+    required String targetLang,
+    String sourceKey = 'composer',
+    Map<String, String>? exactTrilingual,
+  }) async {
+    final trimmed = sanitizeTextForTts(rawText);
+    if (trimmed.isEmpty) return;
+
+    if ((_isTtsSpeaking || _isTtsTranslating) &&
+        _activeTtsSourceKey == sourceKey) {
+      stopSpeakingChat();
+      return;
+    }
+
+    stopSpeakingChat(notify: false);
+    final reqId = ++_ttsRequestSeq;
+    final normTarget = targetLang.toLowerCase().startsWith('ja')
+        ? 'ja'
+        : (targetLang.toLowerCase().startsWith('en') ? 'en' : 'vi');
+
+    String spokenText = trimmed;
+    final exactHit = exactTrilingual?[normTarget]?.trim();
+    if (exactHit != null && exactHit.isNotEmpty) {
+      spokenText = sanitizeTextForTts(exactHit);
+    } else {
+      final detected = NoriTranslator.detectSourceLang(
+        trimmed,
+        fallbackLang: _lang.code,
+      );
+      if (detected != normTarget) {
+        _isTtsTranslating = true;
+        _activeTtsSourceKey = sourceKey;
+        _activeTtsLangCode = normTarget;
+        _activeTtsPreviewText = trimmed;
+        notifyListeners();
+
+        final remote = await NoriTranslator.translateMessageRemote(
+          trimmed,
+          fallbackLang: _lang.code,
+        );
+        if (_disposed || reqId != _ttsRequestSeq) return;
+        final payload = remote ??
+            NoriTranslator.translateMessage(
+              trimmed,
+              fallbackLang: _lang.code,
+            );
+        final candidate = normTarget == 'ja'
+            ? payload.ja
+            : (normTarget == 'en' ? payload.en : payload.vi);
+        if (candidate.trim().isNotEmpty) {
+          spokenText = sanitizeTextForTts(candidate);
+        }
+      }
+    }
+
+    if (_disposed || reqId != _ttsRequestSeq || spokenText.isEmpty) return;
+    _isTtsTranslating = false;
+    _isTtsSpeaking = true;
+    _activeTtsSourceKey = sourceKey;
+    _activeTtsLangCode = normTarget;
+    _activeTtsPreviewText = spokenText;
+    notifyListeners();
+
+    await speakTtsPhrase(
+      text: spokenText,
+      langCode: normTarget,
+      rate: _ttsSpeechRate,
+    );
+
+    if (_disposed || reqId != _ttsRequestSeq) return;
+    _isTtsSpeaking = false;
+    _activeTtsSourceKey = '';
+    if (NoriCustomerApiClient.isTestEnv) {
+      _activeTtsPreviewText = spokenText;
+    }
+    notifyListeners();
+  }
+
   void toggleAlertSound() {
     _soundEnabled = !_soundEnabled;
     if (_soundEnabled && !NoriCustomerApiClient.isTestEnv) {
@@ -183,6 +417,7 @@ class CustomerStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    stopTtsPhrase();
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _api.dispose();

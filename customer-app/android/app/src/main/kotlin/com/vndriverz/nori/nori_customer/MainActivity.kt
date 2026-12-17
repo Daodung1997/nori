@@ -3,15 +3,114 @@ package com.vndriverz.nori.nori_customer
 import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
 
 class MainActivity : FlutterActivity() {
+    private var ttsEngine: TextToSpeech? = null
+    private var ttsInitialized = false
+    private var pendingSpeech: Triple<String, String, Float>? = null
+    private var fallbackPlayer: MediaPlayer? = null
+
+    private fun stopFallbackPlayer() {
+        fallbackPlayer?.let { player ->
+            try {
+                if (player.isPlaying) player.stop()
+            } catch (_: Exception) {}
+            try {
+                player.release()
+            } catch (_: Exception) {}
+        }
+        fallbackPlayer = null
+    }
+
+    private fun playCloudFallbackTts(text: String, lang: String, rate: Float) {
+        stopFallbackPlayer()
+        try {
+            val url =
+                "https://nori-web-admin.vercel.app/api/tts?lang=${Uri.encode(lang)}&rate=$rate&text=${Uri.encode(text)}"
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(url)
+                setOnPreparedListener { player ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            player.playbackParams = player.playbackParams.setSpeed(rate)
+                        } catch (_: Exception) {}
+                    }
+                    player.start()
+                }
+                setOnCompletionListener { player ->
+                    try {
+                        player.release()
+                    } catch (_: Exception) {}
+                    if (fallbackPlayer === player) fallbackPlayer = null
+                }
+                setOnErrorListener { player, _, _ ->
+                    try {
+                        player.release()
+                    } catch (_: Exception) {}
+                    if (fallbackPlayer === player) fallbackPlayer = null
+                    true
+                }
+            }
+            fallbackPlayer = mp
+            mp.prepareAsync()
+        } catch (_: Exception) {}
+    }
+
+    private fun dispatchNativeOrCloudSpeech(text: String, lang: String, rate: Float) {
+        val engine = ttsEngine
+        if (engine == null || !ttsInitialized) {
+            playCloudFallbackTts(text, lang, rate)
+            return
+        }
+        val locale = when {
+            lang.startsWith("ja", ignoreCase = true) -> Locale.JAPAN
+            lang.startsWith("en", ignoreCase = true) -> Locale.US
+            else -> Locale("vi", "VN")
+        }
+        val avail = engine.setLanguage(locale)
+        if (avail == TextToSpeech.LANG_MISSING_DATA || avail == TextToSpeech.LANG_NOT_SUPPORTED) {
+            playCloudFallbackTts(text, lang, rate)
+            return
+        }
+        engine.setSpeechRate(rate)
+        val res = engine.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "nori_tts_${System.currentTimeMillis()}"
+        )
+        if (res != TextToSpeech.SUCCESS) {
+            playCloudFallbackTts(text, lang, rate)
+        }
+    }
+
+    override fun onDestroy() {
+        stopFallbackPlayer()
+        try {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
+        } catch (_: Exception) {}
+        ttsEngine = null
+        ttsInitialized = false
+        super.onDestroy()
+    }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(
@@ -82,6 +181,54 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                }
+                "speakTts" -> {
+                    val text = (call.argument<String>("text") ?: "").trim()
+                    val lang = (call.argument<String>("lang") ?: "vi").trim().lowercase()
+                    val rate = (call.argument<Double>("rate") ?: 1.0).toFloat().coerceIn(0.65f, 1.45f)
+                    if (text.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    stopFallbackPlayer()
+                    try {
+                        ttsEngine?.stop()
+                    } catch (_: Exception) {}
+                    if (ttsEngine == null) {
+                        pendingSpeech = Triple(text, lang, rate)
+                        ttsEngine = TextToSpeech(applicationContext) { status ->
+                            if (status == TextToSpeech.SUCCESS) {
+                                ttsInitialized = true
+                                val queued = pendingSpeech
+                                pendingSpeech = null
+                                if (queued != null) {
+                                    dispatchNativeOrCloudSpeech(queued.first, queued.second, queued.third)
+                                }
+                            } else {
+                                ttsInitialized = false
+                                val queued = pendingSpeech
+                                pendingSpeech = null
+                                if (queued != null) {
+                                    playCloudFallbackTts(queued.first, queued.second, queued.third)
+                                }
+                            }
+                        }
+                        result.success(true)
+                    } else if (!ttsInitialized) {
+                        pendingSpeech = Triple(text, lang, rate)
+                        result.success(true)
+                    } else {
+                        dispatchNativeOrCloudSpeech(text, lang, rate)
+                        result.success(true)
+                    }
+                }
+                "stopTts" -> {
+                    pendingSpeech = null
+                    stopFallbackPlayer()
+                    try {
+                        ttsEngine?.stop()
+                    } catch (_: Exception) {}
+                    result.success(true)
                 }
                 "authenticateBiometric" -> {
                     val title = call.argument<String>("title") ?: "Xác thực sinh trắc học"

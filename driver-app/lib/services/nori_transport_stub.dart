@@ -12,6 +12,36 @@ Map<String, String>? get mapTileHttpHeaders => null;
 bool openExternalUrl(String url) => false;
 
 final List<String> testDialedPhones = <String>[];
+final List<({String text, String lang, double rate})> testSpokenPhrases =
+    <({String text, String lang, double rate})>[];
+
+String sanitizeTextForTts(String rawText) {
+  return rawText
+      .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '')
+      .replaceAll(RegExp(r'^\[(?:VI|JA|EN)\]\s*', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
+        '',
+      )
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+void stopTtsPhrase() {}
+
+Future<bool> speakTtsPhrase({
+  required String text,
+  required String langCode,
+  double rate = 1.0,
+}) async {
+  final clean = sanitizeTextForTts(text);
+  if (clean.isEmpty) return false;
+  final normLang = langCode.trim().toLowerCase().startsWith('ja')
+      ? 'ja'
+      : (langCode.trim().toLowerCase().startsWith('en') ? 'en' : 'vi');
+  testSpokenPhrases.add((text: clean, lang: normLang, rate: rate));
+  return true;
+}
 
 String sanitizePhoneForDialer(String rawPhone) {
   var s = rawPhone.trim();

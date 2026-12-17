@@ -519,6 +519,334 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                     ),
                     const SizedBox(height: 12),
 
+                    // 2B. Voice Readout & In-Car Speech (TTS) Settings Card
+                    NoriCard(
+                      key: const ValueKey('crd_drv_tts_settings'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _store.bi(
+                                        '🗣️ Đọc giọng nói câu Chat & Giao tiếp trên xe',
+                                        '🗣️ チャット音声読み上げ・車内会話',
+                                        '🗣️ Voice Readout & In-Car Speech',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 13.8,
+                                        fontWeight: FontWeight.w800,
+                                        color: NoriColors.tealDark,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      _store.bi(
+                                        'Chọn câu Tiếng Việt/Anh nhưng Khách là người Nhật → tự dịch & phát giọng Tiếng Nhật cho khách nghe trên xe (và ngược lại)',
+                                        '定型文や入力文をお客様の言語（日本語・英語・ベトナム語）へ自動翻訳して音声で伝えます',
+                                        'Select phrases in VI/EN and automatically speak aloud in the passenger\'s language (JA/EN/VI) in the car',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 11.4,
+                                        color: NoriColors.textSub,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                key: const ValueKey('tgl_drv_tts_enabled'),
+                                value: _store.ttsEnabled,
+                                activeThumbColor: Colors.white,
+                                activeTrackColor: NoriColors.teal,
+                                onChanged: _store.setTtsEnabled,
+                              ),
+                            ],
+                          ),
+                          if (_store.ttsEnabled) ...[
+                            const SizedBox(height: 10),
+                            const Divider(color: NoriColors.divider, height: 1),
+                            const SizedBox(height: 10),
+                            Text(
+                              _store.bi(
+                                'Ngôn ngữ giọng đọc (ô nhập & câu chat nhanh)',
+                                '読み上げ音声の言語（入力欄・定型文）',
+                                'Spoken Voice Language (Input & Quick Prompts)',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: NoriColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            DropdownButtonFormField<String>(
+                              key: const ValueKey('sel_drv_tts_voice_mode'),
+                              initialValue: _store.ttsVoiceMode,
+                              isExpanded: true,
+                              items: [
+                                DropdownMenuItem(
+                                  value: 'auto',
+                                  child: Text(
+                                    _store.bi(
+                                      '🔄 Tự động theo ngôn ngữ Khách trên xe (VI ⇄ JA ⇄ EN)',
+                                      '🔄 お客様の言語へ自動翻訳して読み上げ (VI ⇄ JA ⇄ EN)',
+                                      '🔄 Auto-translate to Passenger Language (VI ⇄ JA ⇄ EN)',
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12.8,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'ui',
+                                  child: Text(
+                                    _store.bi(
+                                      '📱 Đọc theo ngôn ngữ hiển thị App (${_store.lang.code.toUpperCase()})',
+                                      '📱 アプリ表示言語で読み上げ (${_store.lang.code.toUpperCase()})',
+                                      '📱 Same as App Display Language (${_store.lang.code.toUpperCase()})',
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12.8,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'ja',
+                                  child: Text(
+                                    _store.bi(
+                                      '🇯🇵 Luôn phát Tiếng Nhật (JA)',
+                                      '🇯🇵 常に日本語 (JA) で読み上げ',
+                                      '🇯🇵 Always speak Japanese (JA)',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12.8,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'en',
+                                  child: Text(
+                                    _store.bi(
+                                      '🇬🇧 Luôn phát Tiếng Anh (EN)',
+                                      '🇬🇧 常に英語 (EN) で読み上げ',
+                                      '🇬🇧 Always speak English (EN)',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12.8,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'vi',
+                                  child: Text(
+                                    _store.bi(
+                                      '🇻🇳 Luôn phát Tiếng Việt (VI)',
+                                      '🇻🇳 常にベトナム語 (VI) で読み上げ',
+                                      '🇻🇳 Always speak Vietnamese (VI)',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12.8,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (val) {
+                                if (val != null) _store.setTtsVoiceMode(val);
+                              },
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      (
+                                        0.85,
+                                        _store.bi(
+                                          'Chậm rõ',
+                                          'ゆっくり',
+                                          'Clear 0.85x',
+                                        ),
+                                      ),
+                                      (
+                                        1.0,
+                                        _store.bi(
+                                          'Chuẩn 1.0x',
+                                          '標準 1.0x',
+                                          'Normal 1.0x',
+                                        ),
+                                      ),
+                                      (
+                                        1.15,
+                                        _store.bi(
+                                          'Nhanh',
+                                          '速め',
+                                          'Fast 1.15x',
+                                        ),
+                                      ),
+                                    ].map((opt) {
+                                      final active =
+                                          (_store.ttsSpeechRate - opt.$1).abs() <
+                                              0.05;
+                                      return InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: () =>
+                                            _store.setTtsSpeechRate(opt.$1),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 9,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: active
+                                                ? NoriColors.tealLight
+                                                : NoriColors.phoneBg,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: active
+                                                  ? NoriColors.teal
+                                                  : NoriColors.inputBorder,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            opt.$2,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: active
+                                                  ? FontWeight.w800
+                                                  : FontWeight.w600,
+                                              color: active
+                                                  ? NoriColors.tealDark
+                                                  : NoriColors.textSub,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  height: 32,
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey('btn_drv_tts_test'),
+                                    onPressed: () {
+                                      final bk = _store.activeBooking;
+                                      final roomId =
+                                          _store.resolveRoomIdForBooking(bk.id);
+                                      final target =
+                                          _store.resolveComposerTtsLang(
+                                        roomId: roomId,
+                                        isAdminRoom: false,
+                                        booking: bk,
+                                        passengerHint: bk.passenger,
+                                      );
+                                      _store.speakChatPhrase(
+                                        rawText: _store.bi(
+                                          'Xin mời quý khách thắt dây an toàn, chúng ta bắt đầu xuất phát ạ.',
+                                          'シートベルトをお締めください。それでは出発いたします。',
+                                          'Please fasten your seatbelt; we are departing now.',
+                                        ),
+                                        targetLang: target,
+                                        sourceKey: 'settings_test',
+                                        exactTrilingual: const {
+                                          'vi':
+                                              'Xin mời quý khách thắt dây an toàn, chúng ta bắt đầu xuất phát ạ.',
+                                          'ja':
+                                              'シートベルトをお締めください。それでは出発いたします。',
+                                          'en':
+                                              'Please fasten your seatbelt; we are departing now.',
+                                        },
+                                      );
+                                    },
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      foregroundColor: NoriColors.tealDark,
+                                      side: const BorderSide(
+                                        color: NoriColors.tealBorder,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      _store.isTtsSpeaking &&
+                                              _store.activeTtsSourceKey ==
+                                                  'settings_test'
+                                          ? Icons.stop_circle_outlined
+                                          : Icons.volume_up_rounded,
+                                      size: 15,
+                                    ),
+                                    label: Text(
+                                      _store.isTtsSpeaking &&
+                                              _store.activeTtsSourceKey ==
+                                                  'settings_test'
+                                          ? _store.bi('Dừng', '停止', 'Stop')
+                                          : _store.bi('Nghe thử', '試聴', 'Test'),
+                                      style: const TextStyle(
+                                        fontSize: 11.8,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            const Divider(color: NoriColors.divider, height: 1),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _store.bi(
+                                      'Tự động đọc ngay khi chọn câu chat nhanh',
+                                      '定型文を選択したら自動で読み上げる',
+                                      'Auto-speak immediately when selecting quick phrase',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12.6,
+                                      fontWeight: FontWeight.w600,
+                                      color: NoriColors.text,
+                                    ),
+                                  ),
+                                ),
+                                Switch(
+                                  key: const ValueKey(
+                                    'tgl_drv_tts_auto_select',
+                                  ),
+                                  value: _store.ttsAutoSpeakQuickSelect,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: NoriColors.teal,
+                                  onChanged: _store.setTtsAutoSpeakQuickSelect,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
                     // 3. Change Password Card (Email OTP + Live Password Rules)
                     NoriCard(
                       child: Column(

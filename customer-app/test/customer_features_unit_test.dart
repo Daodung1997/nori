@@ -645,7 +645,7 @@ void main() {
       await tester.tap(find.byKey(const Key('sel_cus_quick_prompt')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('dlg_cus_quick_prompt')), findsOneWidget);
-      expect(find.textContaining('(22)'), findsOneWidget);
+      expect(find.textContaining('(27)'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('inp_cus_quick_prompt_search')),
@@ -740,6 +740,84 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('btn_cus_emergency_sos')), findsOneWidget);
       }
+    },
+  );
+
+  testWidgets(
+    'Cross-language TTS settings & chat voice readout: JA/EN customer phrase speaks VI for Vietnamese driver and chat bubbles support voice readout',
+    (tester) async {
+      testSpokenPhrases.clear();
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      store.loginWithCredentials('0901234567', 'Nori2026');
+      store.dismissPostLoginBiometricPrompt();
+      // Japanese passenger Tanaka sets UI language to JA
+      store.setLang(AppLang.ja);
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.maybeOf(innerCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Open quick-prompt sheet (displayed in Japanese), pick In-Car drop-off phrase
+      await tester.tap(find.byKey(const Key('sel_cus_quick_prompt')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_quick_prompt')), findsOneWidget);
+
+      final jaPhraseFinder = find.text('この先で車を停めて降ろしてください。');
+      expect(jaPhraseFinder, findsOneWidget);
+      await tester.tap(jaPhraseFinder);
+      await tester.pumpAndSettle();
+
+      // Input box contains Japanese text for customer to review/edit, while Speak button shows VI target ONLY in input box (no speak icons on chat bubbles)
+      expect(find.text('読上'), findsNothing);
+      final tf = tester.widget<TextField>(
+        find.byKey(const Key('inp_cus_chat_text')),
+      );
+      expect(tf.controller?.text, 'この先で車を停めて降ろしてください。');
+      expect(find.byKey(const Key('btn_cus_speak_input')), findsOneWidget);
+
+      // Tap speaker icon inside input box -> translates JA -> VI and speaks Vietnamese for driver
+      await tester.tap(find.byKey(const Key('btn_cus_speak_input')));
+      await tester.pumpAndSettle();
+      expect(testSpokenPhrases, isNotEmpty);
+      expect(testSpokenPhrases.last.lang, 'vi');
+      expect(
+        testSpokenPhrases.last.text,
+        'Nhờ anh cho xe dừng ở phía trước để tôi xuống nhé.',
+      );
+
+      // Switch Customer UI to English (EN) -> select English phrase -> still speaks VI for Vietnamese driver
+      store.setLang(AppLang.en);
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.maybeOf(innerCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sel_cus_quick_prompt')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Please pull over ahead and drop me off here.'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_cus_speak_input')));
+      await tester.pumpAndSettle();
+      expect(testSpokenPhrases.last.lang, 'vi');
+      expect(
+        testSpokenPhrases.last.text,
+        'Nhờ anh cho xe dừng ở phía trước để tôi xuống nhé.',
+      );
+
+      // Verify Settings screen TTS controls (CRD + disabling hides speaker button)
+      store.navigate(CustomerScreenId.scrCus010);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('crd_cus_tts_settings')), findsOneWidget);
+      expect(find.byKey(const Key('tgl_cus_tts_enabled')), findsOneWidget);
+
+      store.setTtsEnabled(false);
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('btn_cus_speak_input')), findsNothing);
     },
   );
 }

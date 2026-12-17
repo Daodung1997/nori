@@ -110,6 +110,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         crate::db::query(
             "SELECT b.*,
                     COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a_req.phone, ''), NULLIF(cp_req.phone, ''), '') AS resolved_passenger_phone,
+                    COALESCE(NULLIF(a_req.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                     COALESCE(a_req.dept_vi, '') AS dept_name,
                     COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                     (SELECT COUNT(*) FROM monthly_off_schedules mo
@@ -554,7 +555,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
             "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
             "guestEmail": r.get::<String, _>("guest_email"),
-            "guestLang": r.get::<String, _>("guest_lang"),
+            "guestLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")),
             "passenger": r.get::<String, _>("passenger_name"),
             "dept_vi": dept_label,
             "dept_ja": dept_label,
@@ -580,7 +581,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "paymentNote_vi": pnote_vi,
             "paymentNote_ja": pnote_ja,
             "paymentNote_en": pnote_en,
-            "reqLang": r.get::<String, _>("guest_lang").to_uppercase(),
+            "reqLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")).to_uppercase(),
             "colorState": r.get::<String, _>("color_state").to_lowercase(),
             "mailSent": r.get::<i64, _>("mail_sent") != 0,
             "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,
@@ -1331,6 +1332,7 @@ async fn build_mobile_screen_sync_payload(
             crate::db::query(
                 "SELECT b.*,
                         COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a.phone, ''), NULLIF(cp.phone, ''), '') AS resolved_passenger_phone,
+                        COALESCE(NULLIF(a.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
@@ -1355,6 +1357,7 @@ async fn build_mobile_screen_sync_payload(
             crate::db::query(
                 "SELECT b.*,
                         COALESCE(NULLIF(b.guest_phone, ''), NULLIF(a.phone, ''), NULLIF(cp.phone, ''), '') AS resolved_passenger_phone,
+                        COALESCE(NULLIF(a.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
@@ -1447,7 +1450,7 @@ async fn build_mobile_screen_sync_payload(
                 "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
                 "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
                 "guestEmail": r.get::<String, _>("guest_email"),
-                "guestLang": r.get::<String, _>("guest_lang"),
+                "guestLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")),
                 "passenger": r.get::<String, _>("passenger_name"),
                 "dept_vi": dept_label,
                 "dept_ja": dept_label,
@@ -1473,7 +1476,7 @@ async fn build_mobile_screen_sync_payload(
                 "paymentNote_vi": pnote_vi,
                 "paymentNote_ja": pnote_ja,
                 "paymentNote_en": pnote_en,
-                "reqLang": r.get::<String, _>("guest_lang").to_uppercase(),
+                "reqLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")).to_uppercase(),
                 "colorState": r.get::<String, _>("color_state").to_lowercase(),
                 "mailSent": r.get::<i64, _>("mail_sent") != 0,
                 "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,

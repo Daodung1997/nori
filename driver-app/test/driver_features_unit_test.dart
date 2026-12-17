@@ -594,7 +594,7 @@ void main() {
         find.byKey(const ValueKey('dlg_drv_quick_prompt')),
         findsOneWidget,
       );
-      expect(find.textContaining('(22)'), findsOneWidget);
+      expect(find.textContaining('(26)'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const ValueKey('inp_drv_quick_prompt_search')),
@@ -1004,6 +1004,125 @@ void main() {
           findsOneWidget,
         );
       }
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'Cross-language TTS settings & chat voice readout: VI/EN driver phrase speaks JA for Japanese guest, EN for English guest, and VI for Vietnamese guest',
+    (tester) async {
+      testSpokenPhrases.clear();
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      // 1. Driver UI = Vietnamese (VI), active trip BK-101 passenger = Tanaka Kenji (Japanese guest)
+      final innerCtx = tester.element(find.byType(Scaffold));
+      store.setLang(AppLang.vi);
+      store.selectBooking('BK-101');
+      store.selectChatRoom('ROOM-TRIP-101');
+      store.navigateTo('SCR_DRV_006');
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.maybeOf(innerCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('sel_drv_quick_prompt')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_quick_prompt')),
+        findsOneWidget,
+      );
+
+      const viInCar =
+          'Xin mời anh/chị thắt dây an toàn, chúng ta bắt đầu xuất phát ạ.';
+      await tester.tap(find.text(viInCar));
+      await tester.pumpAndSettle();
+
+      // Input holds Vietnamese text for driver to edit, speak button targets Japanese (JA) ONLY in input box (no speak icons on chat bubbles)
+      expect(find.text('Đọc'), findsNothing);
+      final tfVi = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_chat_text')),
+      );
+      expect(tfVi.controller?.text, viInCar);
+      expect(
+        find.byKey(const ValueKey('btn_drv_speak_input')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('btn_drv_speak_input')));
+      await tester.pumpAndSettle();
+      expect(testSpokenPhrases, isNotEmpty);
+      expect(testSpokenPhrases.last.lang, 'ja');
+      expect(
+        testSpokenPhrases.last.text,
+        'シートベルトをお締めください。それでは出発いたします。',
+      );
+
+      // 2. Driver UI = English (EN) while passenger is still Japanese (Tanaka Kenji) -> still speaks Japanese (JA)
+      store.setLang(AppLang.en);
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.maybeOf(innerCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('sel_drv_quick_prompt')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Please fasten your seatbelt; we are departing now.'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('btn_drv_speak_input')));
+      await tester.pumpAndSettle();
+      expect(testSpokenPhrases.last.lang, 'ja');
+      expect(
+        testSpokenPhrases.last.text,
+        'シートベルトをお締めください。それでは出発いたします。',
+      );
+
+      // 3. Switch to English guest (Mr. Arino) while Driver UI = VI -> speaks English (EN)
+      store.setLang(AppLang.vi);
+      final enTarget = store.resolveComposerTtsLang(
+        roomId: 'ROOM-TRIP-105',
+        isAdminRoom: false,
+        passengerHint: 'Mr. Arino',
+      );
+      expect(enTarget, 'en');
+
+      // 4. Vietnamese passenger (Phạm Thu Hà) while Driver UI = EN -> speaks Vietnamese (VI)
+      store.setLang(AppLang.en);
+      final viTarget = store.resolveComposerTtsLang(
+        roomId: 'ROOM-CUSTOM-VI',
+        isAdminRoom: false,
+        passengerHint: 'Phạm Thu Hà',
+      );
+      expect(viTarget, 'vi');
+
+      // 5. Verify Settings screen TTS controls + auto-speak on quick select
+      store.setLang(AppLang.vi);
+      store.navigateTo('SCR_DRV_007');
+      await tester.pumpAndSettle();
+      ScaffoldMessenger.maybeOf(innerCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('crd_drv_tts_settings')),
+        findsOneWidget,
+      );
+      store.setTtsAutoSpeakQuickSelect(true);
+
+      store.navigateTo('SCR_DRV_006');
+      await tester.pumpAndSettle();
+      final countBefore = testSpokenPhrases.length;
+      await tester.tap(find.byKey(const ValueKey('sel_drv_quick_prompt')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Nhiệt độ điều hòa trong xe hiện tại đã vừa ý anh/chị chưa ạ?'),
+      );
+      await tester.pumpAndSettle();
+      expect(testSpokenPhrases.length, countBefore + 1);
+      expect(testSpokenPhrases.last.lang, 'ja');
+      expect(
+        testSpokenPhrases.last.text,
+        '車内のエアコンの温度はいかがでしょうか？',
+      );
 
       store.dispose();
     },

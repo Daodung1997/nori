@@ -23,6 +23,92 @@ Map<String, String>? get mapTileHttpHeaders => const {
     };
 
 final List<String> testDialedPhones = <String>[];
+final List<({String text, String lang, double rate})> testSpokenPhrases =
+    <({String text, String lang, double rate})>[];
+
+String sanitizeTextForTts(String rawText) {
+  return rawText
+      .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '')
+      .replaceAll(RegExp(r'^\[(?:VI|JA|EN)\]\s*', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
+        '',
+      )
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+Completer<bool>? _activeIoTtsCompleter;
+Timer? _activeIoTtsTimer;
+
+void stopTtsPhrase() {
+  _activeIoTtsTimer?.cancel();
+  _activeIoTtsTimer = null;
+  final c = _activeIoTtsCompleter;
+  _activeIoTtsCompleter = null;
+  if (c != null && !c.isCompleted) {
+    c.complete(false);
+  }
+  if (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS)) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>('stopTts')
+          .catchError((_) => false),
+    );
+  }
+}
+
+Future<bool> speakTtsPhrase({
+  required String text,
+  required String langCode,
+  double rate = 1.0,
+}) async {
+  final clean = sanitizeTextForTts(text);
+  if (clean.isEmpty) return false;
+  final normLang = langCode.trim().toLowerCase().startsWith('ja')
+      ? 'ja'
+      : (langCode.trim().toLowerCase().startsWith('en') ? 'en' : 'vi');
+  final safeRate = rate.clamp(0.65, 1.45).toDouble();
+
+  stopTtsPhrase();
+
+  if (isFlutterTestEnv) {
+    testSpokenPhrases.add((text: clean, lang: normLang, rate: safeRate));
+    return true;
+  }
+
+  if (Platform.isAndroid || Platform.isIOS) {
+    final completer = Completer<bool>();
+    _activeIoTtsCompleter = completer;
+    try {
+      final ok = await _kLauncherChannel.invokeMethod<bool>(
+        'speakTts',
+        <String, dynamic>{
+          'text': clean,
+          'lang': normLang,
+          'rate': safeRate,
+        },
+      );
+      if (ok != true) {
+        if (!completer.isCompleted) completer.complete(false);
+        return false;
+      }
+      final estMs = ((clean.runes.length * 92) / safeRate)
+          .round()
+          .clamp(1300, 9500);
+      _activeIoTtsTimer = Timer(Duration(milliseconds: estMs), () {
+        if (!completer.isCompleted) {
+          completer.complete(true);
+        }
+      });
+      return await completer.future;
+    } catch (_) {
+      if (!completer.isCompleted) completer.complete(false);
+      return false;
+    }
+  }
+  return false;
+}
 
 String sanitizePhoneForDialer(String rawPhone) {
   var s = rawPhone.trim();

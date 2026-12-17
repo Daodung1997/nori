@@ -526,6 +526,313 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                 ),
                 const SizedBox(height: 12),
 
+                // Voice Readout & In-Car Speech (TTS) Settings Card
+                NoriCard(
+                  key: const Key('crd_cus_tts_settings'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  bi(
+                                    lang,
+                                    '🗣️ Đọc giọng nói câu Chat & Giao tiếp trên xe',
+                                    '🗣️ チャット音声読み上げ・車内会話',
+                                    '🗣️ Voice Readout & In-Car Speech',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 13.8,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriTheme.primaryDark,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  bi(
+                                    lang,
+                                    'Đọc to câu chọn từ mẫu nhanh / ô chat để nói trực tiếp với Tài xế trên xe mà không cần nhắn qua lại',
+                                    '定型文や入力文を音声で読み上げ、車内で運転手へ直接伝えます',
+                                    'Speak selected quick phrases or chat messages aloud directly to your driver in the car',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 11.4,
+                                    color: NoriTheme.textSub,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            key: const Key('tgl_cus_tts_enabled'),
+                            value: store.ttsEnabled,
+                            activeTrackColor: NoriTheme.primary,
+                            onChanged: store.setTtsEnabled,
+                          ),
+                        ],
+                      ),
+                      if (store.ttsEnabled) ...[
+                        const SizedBox(height: 10),
+                        const Divider(height: 1, color: Color(0xFFEEF2F6)),
+                        const SizedBox(height: 10),
+                        NoriFieldLabel(
+                          label: bi(
+                            lang,
+                            'Ngôn ngữ giọng đọc (ô nhập & câu chat nhanh)',
+                            '読み上げ音声の言語（入力欄・定型文）',
+                            'Spoken Voice Language (Input & Quick Prompts)',
+                          ),
+                        ),
+                        DropdownButtonFormField<String>(
+                          key: const Key('sel_cus_tts_voice_mode'),
+                          initialValue: store.ttsVoiceMode,
+                          isExpanded: true,
+                          items: [
+                            DropdownMenuItem(
+                              value: 'auto',
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '🔄 Tự động theo ngôn ngữ Tài xế / người nghe (VI ⇄ JA ⇄ EN)',
+                                  '🔄 運転手・相手の言語へ自動翻訳して読み上げ (VI ⇄ JA ⇄ EN)',
+                                  '🔄 Auto-translate to Driver / Listener Language (VI ⇄ JA ⇄ EN)',
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'ui',
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '📱 Đọc theo ngôn ngữ hiển thị App (${lang.code.toUpperCase()})',
+                                  '📱 アプリ表示言語で読み上げ (${lang.code.toUpperCase()})',
+                                  '📱 Same as App Display Language (${lang.code.toUpperCase()})',
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'vi',
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '🇻🇳 Luôn phát Tiếng Việt (VI)',
+                                  '🇻🇳 常にベトナム語 (VI) で読み上げ',
+                                  '🇻🇳 Always speak Vietnamese (VI)',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'ja',
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '🇯🇵 Luôn phát Tiếng Nhật (JA)',
+                                  '🇯🇵 常に日本語 (JA) で読み上げ',
+                                  '🇯🇵 Always speak Japanese (JA)',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: 'en',
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '🇬🇧 Luôn phát Tiếng Anh (EN)',
+                                  '🇬🇧 常に英語 (EN) で読み上げ',
+                                  '🇬🇧 Always speak English (EN)',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) store.setTtsVoiceMode(val);
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          bi(
+                            lang,
+                            '💡 Chế độ Tự động: Chọn câu bằng Tiếng Nhật/Anh nhưng Tài xế là người Việt → máy tự dịch & phát Tiếng Việt (và ngược lại với mọi ngôn ngữ).',
+                            '💡 自動モード：日本語や英語の定型文を選んでも、運転手がベトナム人の場合はベトナム語音声で読み上げます（逆も同様）。',
+                            '💡 Auto mode: Select a phrase in JA/EN while riding with a Vietnamese driver → speaks Vietnamese aloud (and vice versa).',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 11.2,
+                            color: NoriTheme.primaryDark,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  (0.85, bi(lang, 'Chậm rõ', 'ゆっくり', 'Clear 0.85x')),
+                                  (1.0, bi(lang, 'Chuẩn 1.0x', '標準 1.0x', 'Normal 1.0x')),
+                                  (1.15, bi(lang, 'Nhanh', '速め', 'Fast 1.15x')),
+                                ].map((opt) {
+                                  final active =
+                                      (store.ttsSpeechRate - opt.$1).abs() < 0.05;
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => store.setTtsSpeechRate(opt.$1),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: active
+                                            ? NoriTheme.primaryLight
+                                            : const Color(0xFFF8FAFC),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: active
+                                              ? NoriTheme.primary
+                                              : NoriTheme.border,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        opt.$2,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: active
+                                              ? FontWeight.w800
+                                              : FontWeight.w600,
+                                          color: active
+                                              ? NoriTheme.primary
+                                              : NoriTheme.textSub,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              height: 32,
+                              child: OutlinedButton.icon(
+                                key: const Key('btn_cus_tts_test'),
+                                onPressed: () {
+                                  final target = store.resolveComposerTtsLang();
+                                  store.speakChatPhrase(
+                                    rawText: bi(
+                                      lang,
+                                      'Xin chào tài xế, vui lòng cho tôi dừng xe ở phía trước nhé.',
+                                      '運転手さん、この先で車を停めて降ろしてください。',
+                                      'Hello driver, please pull over ahead and drop me off.',
+                                    ),
+                                    targetLang: target,
+                                    sourceKey: 'settings_test',
+                                    exactTrilingual: const {
+                                      'vi':
+                                          'Xin chào tài xế, vui lòng cho tôi dừng xe ở phía trước nhé.',
+                                      'ja': '運転手さん、この先で車を停めて降ろしてください。',
+                                      'en':
+                                          'Hello driver, please pull over ahead and drop me off.',
+                                    },
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  foregroundColor: NoriTheme.primary,
+                                  side: const BorderSide(
+                                    color: NoriTheme.primaryBorder,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: Icon(
+                                  store.isTtsSpeaking &&
+                                          store.activeTtsSourceKey ==
+                                              'settings_test'
+                                      ? Icons.stop_circle_outlined
+                                      : Icons.volume_up_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  store.isTtsSpeaking &&
+                                          store.activeTtsSourceKey ==
+                                              'settings_test'
+                                      ? bi(lang, 'Dừng', '停止', 'Stop')
+                                      : bi(lang, 'Nghe thử', '試聴', 'Test'),
+                                  style: const TextStyle(
+                                    fontSize: 11.8,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Divider(height: 1, color: Color(0xFFEEF2F6)),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bi(
+                                  lang,
+                                  'Tự động đọc ngay khi chọn câu chat nhanh',
+                                  '定型文を選択したら自動で読み上げる',
+                                  'Auto-speak immediately when selecting quick phrase',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.6,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            Switch(
+                              key: const Key('tgl_cus_tts_auto_select'),
+                              value: store.ttsAutoSpeakQuickSelect,
+                              activeTrackColor: NoriTheme.primary,
+                              onChanged: store.setTtsAutoSpeakQuickSelect,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+
                 // Change Password Card
                 NoriCard(
                   child: Column(

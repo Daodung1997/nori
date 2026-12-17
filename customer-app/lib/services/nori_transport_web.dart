@@ -216,6 +216,204 @@ bool get isAndroidPlatform => false;
 Map<String, String>? get mapTileHttpHeaders => null;
 
 final List<String> testDialedPhones = <String>[];
+final List<({String text, String lang, double rate})> testSpokenPhrases =
+    <({String text, String lang, double rate})>[];
+
+@JS('window.speechSynthesis')
+external _JSSpeechSynthesis? get _jsSpeechSynthesis;
+
+extension type _JSSpeechSynthesis._(JSObject _) implements JSObject {
+  external JSArray<_JSSpeechVoice> getVoices();
+  external void speak(_JSSpeechUtterance utterance);
+  external void cancel();
+}
+
+extension type _JSSpeechVoice._(JSObject _) implements JSObject {
+  external String get lang;
+  external String get name;
+}
+
+@JS('SpeechSynthesisUtterance')
+extension type _JSSpeechUtterance._(JSObject _) implements JSObject {
+  external factory _JSSpeechUtterance(String text);
+  external set lang(String value);
+  external set rate(double value);
+  external set voice(_JSSpeechVoice? value);
+  external set onend(JSFunction? fn);
+  external set onerror(JSFunction? fn);
+}
+
+@JS('Audio')
+extension type _JSHtmlAudio._(JSObject _) implements JSObject {
+  external factory _JSHtmlAudio([String src]);
+  external set playbackRate(double value);
+  external set onended(JSFunction? fn);
+  external set onerror(JSFunction? fn);
+  external JSPromise<JSAny?> play();
+  external void pause();
+}
+
+String sanitizeTextForTts(String rawText) {
+  return rawText
+      .replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '')
+      .replaceAll(RegExp(r'^\[(?:VI|JA|EN)\]\s*', caseSensitive: false), '')
+      .replaceAll(
+        RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true),
+        '',
+      )
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+Completer<bool>? _activeWebTtsCompleter;
+Timer? _activeWebTtsTimer;
+_JSHtmlAudio? _activeWebTtsAudio;
+
+void stopTtsPhrase() {
+  _activeWebTtsTimer?.cancel();
+  _activeWebTtsTimer = null;
+  try {
+    final aud = _activeWebTtsAudio;
+    _activeWebTtsAudio = null;
+    if (aud != null) {
+      aud.onended = null;
+      aud.onerror = null;
+      aud.pause();
+    }
+  } catch (_) {}
+  try {
+    _jsSpeechSynthesis?.cancel();
+  } catch (_) {}
+  final c = _activeWebTtsCompleter;
+  _activeWebTtsCompleter = null;
+  if (c != null && !c.isCompleted) {
+    c.complete(false);
+  }
+}
+
+Future<bool> speakTtsPhrase({
+  required String text,
+  required String langCode,
+  double rate = 1.0,
+}) async {
+  final clean = sanitizeTextForTts(text);
+  if (clean.isEmpty) return false;
+  final normLang = langCode.trim().toLowerCase().startsWith('ja')
+      ? 'ja'
+      : (langCode.trim().toLowerCase().startsWith('en') ? 'en' : 'vi');
+  final bcp47 = normLang == 'ja'
+      ? 'ja-JP'
+      : (normLang == 'en' ? 'en-US' : 'vi-VN');
+  final safeRate = rate.clamp(0.65, 1.45).toDouble();
+
+  stopTtsPhrase();
+
+  final completer = Completer<bool>();
+  _activeWebTtsCompleter = completer;
+
+  void finish(bool ok) {
+    _activeWebTtsTimer?.cancel();
+    _activeWebTtsTimer = null;
+    if (!completer.isCompleted) {
+      completer.complete(ok);
+    }
+  }
+
+  final safetyMs = ((clean.runes.length * 145) / safeRate)
+      .round()
+      .clamp(3500, 14000);
+  _activeWebTtsTimer = Timer(Duration(milliseconds: safetyMs), () {
+    finish(true);
+  });
+
+  void playCloudAudioUrl(String url, {String? fallbackUrl}) {
+    try {
+      final audio = _JSHtmlAudio(url);
+      _activeWebTtsAudio = audio;
+      audio.playbackRate = safeRate;
+      audio.onended = ((JSObject _) {
+        finish(true);
+      }).toJS;
+      audio.onerror = ((JSObject _) {
+        if (fallbackUrl != null && fallbackUrl != url) {
+          playCloudAudioUrl(fallbackUrl);
+        } else {
+          finish(false);
+        }
+      }).toJS;
+      unawaited(
+        audio.play().toDart.catchError((_) {
+          if (fallbackUrl != null && fallbackUrl != url) {
+            playCloudAudioUrl(fallbackUrl);
+          } else {
+            finish(false);
+          }
+          return null;
+        }),
+      );
+    } catch (_) {
+      finish(false);
+    }
+  }
+
+  void startCloudFallback() {
+    final q =
+        'lang=${Uri.encodeQueryComponent(normLang)}&rate=${Uri.encodeQueryComponent(safeRate.toStringAsFixed(2))}&text=${Uri.encodeQueryComponent(clean)}';
+    const prodUrl = 'https://nori-web-admin.vercel.app/api/tts';
+    final host = Uri.base.host;
+    if (host == 'localhost' || host == '127.0.0.1') {
+      playCloudAudioUrl(
+        'http://$host:3001/api/tts?$q',
+        fallbackUrl: '$prodUrl?$q',
+      );
+    } else {
+      playCloudAudioUrl('$prodUrl?$q');
+    }
+  }
+
+  try {
+    final synth = _jsSpeechSynthesis;
+    if (synth != null) {
+      final voices = synth.getVoices().toDart;
+      _JSSpeechVoice? bestVoice;
+      for (final v in voices) {
+        final vLang = v.lang.toLowerCase();
+        if (vLang.startsWith(normLang)) {
+          bestVoice ??= v;
+          final vName = v.name.toLowerCase();
+          if (vName.contains('google') ||
+              vName.contains('natural') ||
+              vName.contains('linh') ||
+              vName.contains('hoaimy') ||
+              vName.contains('kyoko') ||
+              vName.contains('samantha')) {
+            bestVoice = v;
+            break;
+          }
+        }
+      }
+      if (bestVoice != null) {
+        final u = _JSSpeechUtterance(clean);
+        u.lang = bcp47;
+        u.rate = safeRate;
+        u.voice = bestVoice;
+        u.onend = ((JSObject _) {
+          finish(true);
+        }).toJS;
+        u.onerror = ((JSObject _) {
+          startCloudFallback();
+        }).toJS;
+        synth.speak(u);
+        return await completer.future;
+      }
+    }
+  } catch (_) {
+    // fall through to neural cloud audio
+  }
+
+  startCloudFallback();
+  return await completer.future;
+}
 
 String sanitizePhoneForDialer(String rawPhone) {
   var s = rawPhone.trim();
