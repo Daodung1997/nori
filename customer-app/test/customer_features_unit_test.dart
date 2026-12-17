@@ -327,7 +327,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('lbl_cus_version_status')), findsOneWidget);
-    expect(find.textContaining('v1.0.7'), findsWidgets);
+    expect(find.textContaining('v1.0.8'), findsWidgets);
   });
 
   testWidgets('SCR_CUS_005 Home & Map render cleanly for non-BK-101/103 scenarios and dart:io tile headers carry compliant User-Agent', (tester) async {

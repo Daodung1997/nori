@@ -68,7 +68,7 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-APP_VERSION="${APP_VERSION:-1.0.7}"
+APP_VERSION="${APP_VERSION:-1.0.8}"
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
 DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
@@ -156,14 +156,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 8 (${BUILD_TIME}): Thêm popup Chọn trên Maps & Mở Map để chọn lộ trình đa điểm trực tiếp kèm tọa độ GPS, bản đồ miễn phí không cần API key, tự động tạo link Google Maps đa chặng và 20 câu chat nhanh có tìm kiếm."
+  "Bản phát hành v${APP_VERSION} Build 9 (${BUILD_TIME}): Đường bộ ô tô thực tế (OSRM/Valhalla) trên popup Chọn trên Maps, ô nhập lộ trình dạng Textarea 3-5 dòng thoáng gọn, bỏ nút Mở Map dư thừa, thu gọn xe thành hình ô tô 2D xoay theo hướng chạy và chấm tròn điểm dừng A/1..N/B hiện chi tiết khi hover hoặc chạm."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 8 (${BUILD_TIME}): Tối ưu tải thông tin lái xe & ca chạy ngay tức thì ở lần đăng nhập đầu tiên, hiển thị đánh dấu đa điểm dừng trên bản đồ dẫn đường không cần API key và bổ sung 20 câu chat nhanh có tìm kiếm."
+  "Bản phát hành v${APP_VERSION} Build 9 (${BUILD_TIME}): Tối ưu bản đồ lộ trình GPS thu gọn xe thành hình ô tô 2D xoay theo hướng chạy thực tế, chấm tròn điểm đón/điểm dừng/điểm đến A/1..N/B không che bản đồ và hiển thị chi tiết khi hover hoặc chạm."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
