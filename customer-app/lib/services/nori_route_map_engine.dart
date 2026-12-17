@@ -581,7 +581,7 @@ class NoriRouteMapEngine {
     );
 
     final parts = protected
-        .split(RegExp(r'\s*(?:→|↔|->|=>|—|–|-|;)\s*'))
+        .split(RegExp(r'\s*(?:→|↔|->|=>|—|–|-|;|\r?\n)\s*'))
         .map((s) => s.replaceAll('__HYPHEN__', '-').trim())
         .where((s) => s.isNotEmpty)
         .toList();

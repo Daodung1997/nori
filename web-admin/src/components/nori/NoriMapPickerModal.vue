@@ -286,6 +286,37 @@
                 >
                   <Crosshair class="w-4 h-4" />
                 </button>
+                <button
+                  v-if="effectiveRoutingWaypoints.length >= 2"
+                  type="button"
+                  data-testid="btn_map_fit_route"
+                  class="w-8 h-8 rounded-lg bg-white/95 border border-slate-300 shadow-sm flex items-center justify-center text-emerald-700 hover:bg-emerald-50 font-bold cursor-pointer"
+                  :title="bi('Xem toàn tuyến đường bộ ô tô', '車ルート全体を表示', 'Fit full car driving route')"
+                  @click="fitRouteBounds"
+                >
+                  <Maximize2 class="w-4 h-4" />
+                </button>
+              </div>
+
+              <!-- Bottom-left live Car Driving Road Route summary pill -->
+              <div
+                v-if="effectiveRoutingWaypoints.length >= 2 && (carRoute.distanceKm > 0 || routingLoading)"
+                data-testid="lbl_car_route_summary"
+                class="pointer-events-none absolute left-2.5 bottom-2 inline-flex items-center gap-1.5 rounded-lg bg-blue-950/90 border border-blue-400/40 px-2.5 py-1 text-[11px] font-bold text-white shadow-md backdrop-blur-xs"
+              >
+                <Loader2 v-if="routingLoading" class="w-3.5 h-3.5 animate-spin text-sky-300" />
+                <span v-else>🚗</span>
+                <span>
+                  {{
+                    routingLoading && carRoute.distanceKm <= 0
+                      ? bi('Đang tính đường bộ ô tô...', '車ルートを計算中...', 'Calculating car road route...')
+                      : bi(
+                          `Đường bộ ô tô: ${carRoute.distanceKm.toFixed(1)} km · ~${carRoute.durationMin} phút`,
+                          `車ルート: ${carRoute.distanceKm.toFixed(1)} km · 約${carRoute.durationMin}分`,
+                          `Car road: ${carRoute.distanceKm.toFixed(1)} km · ~${carRoute.durationMin} min`
+                        )
+                  }}
+                </span>
               </div>
 
               <!-- Bottom-right attribution -->
@@ -374,7 +405,7 @@
             @click="confirmSelection(false)"
           >
             <Check class="w-4 h-4 shrink-0" />
-            <span>{{ bi('✅ Chọn điểm này', '✅ この場所を選択', '✅ Use This Location') }}</span>
+            <span>{{ bi('Chọn điểm này', 'この場所を選択', 'Use This Location') }}</span>
           </button>
         </div>
       </div>
@@ -384,12 +415,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Check, Crosshair, ExternalLink, Loader2, MapPin, Minus, Plus, Search, X } from 'lucide-vue-next'
+import { Check, Crosshair, ExternalLink, Loader2, MapPin, Maximize2, Minus, Plus, Search, X } from 'lucide-vue-next'
 import {
   applyPickedStopToRoute,
   buildSinglePointGoogleMapsUrl,
   cacheResolvedCoordinate,
   extractCoordsFromMapsInput,
+  fetchMultiStopCarRoadRoute,
   isVietnamCoord,
   localPlaceSuggestions,
   matchPlaceCoordinate,
@@ -398,6 +430,7 @@ import {
   reverseGeocodeVietnam,
   sanitizeStopLabelForRoute,
   searchVietnamPlaceSuggestions,
+  type CarDrivingRouteResult,
   type MapPickerSlotTarget,
   type PlaceSuggestionItem
 } from '~/lib/multiStopRoute'
@@ -440,10 +473,21 @@ const camera = reactive({
 const pinWrapRef = ref<HTMLDivElement | null>(null)
 const mapCanvasRef = ref<HTMLCanvasElement | null>(null)
 
+const coordCacheTick = ref(0)
+const routingLoading = ref(false)
+const carRoute = reactive<CarDrivingRouteResult>({
+  points: [],
+  distanceKm: 0,
+  durationMin: 0,
+  isRealRoad: false
+})
+
 const currentStops = computed(() => parseMultiStopRoute(props.routeValue).stops)
 
-const resolvedRoutePins = computed(() =>
-  currentStops.value.map((st, idx) => {
+const resolvedRoutePins = computed(() => {
+  // Depend on coordCacheTick so newly geocoded stops trigger immediate recomputation
+  void coordCacheTick.value
+  return currentStops.value.map((st, idx) => {
     const pt = matchPlaceCoordinate(st)
     return {
       index: idx,
@@ -451,7 +495,47 @@ const resolvedRoutePins = computed(() =>
       coord: pt
     }
   })
-)
+})
+
+const activeEditingIndex = computed<number>(() => {
+  const stopsLen = currentStops.value.length
+  const slot = activeSlot.value
+  if (slot.kind === 'pickup') {
+    return stopsLen > 0 ? 0 : -1
+  }
+  if (slot.kind === 'dropoff') {
+    return stopsLen >= 2 ? stopsLen - 1 : -1
+  }
+  if (slot.kind === 'index') {
+    return slot.index >= 0 && slot.index < stopsLen ? slot.index : -1
+  }
+  return -1
+})
+
+const effectiveRoutingWaypoints = computed<Array<{ lat: number; lng: number }>>(() => {
+  const pins = resolvedRoutePins.value
+  const activeIdx = activeEditingIndex.value
+  const activeCoord = isVietnamCoord(pickedPoint.lat, pickedPoint.lng)
+    ? { lat: pickedPoint.lat, lng: pickedPoint.lng }
+    : null
+
+  const out: Array<{ lat: number; lng: number }> = []
+  for (const p of pins) {
+    if (p.index === activeIdx && activeCoord) {
+      out.push(activeCoord)
+    } else if (p.coord) {
+      out.push(p.coord)
+    }
+  }
+  if (activeIdx === -1 && activeCoord) {
+    if (activeSlot.value.kind === 'pickup') {
+      out.unshift(activeCoord)
+    } else {
+      out.push(activeCoord)
+    }
+  }
+  return out
+})
 
 const modalTitle = computed(() => {
   if (activeSlot.value.kind === 'pickup') {
@@ -600,6 +684,142 @@ let searchDebounce: ReturnType<typeof setTimeout> | null = null
 let hideAcTimer: ReturnType<typeof setTimeout> | null = null
 let activeSearchAbort: AbortController | null = null
 let activeReverseAbort: AbortController | null = null
+let routeFetchTimer: ReturnType<typeof setTimeout> | null = null
+let activeRouteAbort: AbortController | null = null
+let lastRouteKey = ''
+
+async function ensureExistingStopsGeocoded(): Promise<void> {
+  const stops = currentStops.value
+  if (stops.length === 0 || typeof fetch === 'undefined') return
+  let added = false
+  await Promise.all(
+    stops.map(async st => {
+      if (!matchPlaceCoordinate(st) && st.trim().length >= 2) {
+        const hits = await searchVietnamPlaceSuggestions(st, undefined, 2)
+        const best = hits.find(h => h.isLiveGeocode) || hits[0]
+        if (best) {
+          cacheResolvedCoordinate(st, best.lat, best.lng)
+          added = true
+        }
+      }
+    })
+  )
+  if (added) {
+    coordCacheTick.value += 1
+    scheduleCarRoadRouteRefresh(false)
+    requestCanvasDraw()
+  }
+}
+
+function fitRouteBounds(): void {
+  const pts = carRoute.points.length >= 2 ? carRoute.points : effectiveRoutingWaypoints.value
+  if (pts.length === 0) return
+  if (pts.length === 1) {
+    camera.lat = pts[0]!.lat
+    camera.lng = pts[0]!.lng
+    camera.zoom = 14
+    requestCanvasDraw()
+    return
+  }
+
+  let minLat = pts[0]!.lat
+  let maxLat = pts[0]!.lat
+  let minLng = pts[0]!.lng
+  let maxLng = pts[0]!.lng
+  for (const p of pts) {
+    if (p.lat < minLat) minLat = p.lat
+    if (p.lat > maxLat) maxLat = p.lat
+    if (p.lng < minLng) minLng = p.lng
+    if (p.lng > maxLng) maxLng = p.lng
+  }
+
+  const usableW = Math.max(140, logicalWidth - 120)
+  const usableH = Math.max(120, logicalHeight - 110)
+  let bestZoom = 9
+  for (let z = 15; z >= 8; z--) {
+    const p1 = latLngToWorld(maxLat, minLng, z)
+    const p2 = latLngToWorld(minLat, maxLng, z)
+    if (Math.abs(p2.wx - p1.wx) <= usableW && Math.abs(p2.wy - p1.wy) <= usableH) {
+      bestZoom = z
+      break
+    }
+  }
+  const tl = latLngToWorld(maxLat, minLng, bestZoom)
+  const br = latLngToWorld(minLat, maxLng, bestZoom)
+  const center = worldToLatLng((tl.wx + br.wx) / 2, (tl.wy + br.wy) / 2, bestZoom)
+  camera.lat = center.lat
+  camera.lng = center.lng
+  camera.zoom = bestZoom
+  requestCanvasDraw()
+}
+
+function scheduleCarRoadRouteRefresh(immediate = false, autoFit = false): void {
+  const wps = effectiveRoutingWaypoints.value
+  if (wps.length < 2) {
+    lastRouteKey = ''
+    carRoute.points = []
+    carRoute.distanceKm = 0
+    carRoute.durationMin = 0
+    carRoute.isRealRoad = false
+    routingLoading.value = false
+    requestCanvasDraw()
+    return
+  }
+
+  const key = wps.map(p => `${p.lng.toFixed(4)},${p.lat.toFixed(4)}`).join(';')
+  if (key === lastRouteKey && carRoute.points.length >= 2) {
+    if (autoFit) fitRouteBounds()
+    return
+  }
+
+  if (routeFetchTimer) clearTimeout(routeFetchTimer)
+  if (activeRouteAbort) activeRouteAbort.abort()
+
+  const runFetch = async () => {
+    const ctrl = new AbortController()
+    activeRouteAbort = ctrl
+    routingLoading.value = true
+    requestCanvasDraw()
+    try {
+      const res = await fetchMultiStopCarRoadRoute(wps, ctrl.signal)
+      if (!ctrl.signal.aborted) {
+        lastRouteKey = key
+        carRoute.points = res.points
+        carRoute.distanceKm = res.distanceKm
+        carRoute.durationMin = res.durationMin
+        carRoute.isRealRoad = res.isRealRoad
+        routingLoading.value = false
+        if (autoFit) {
+          fitRouteBounds()
+        } else {
+          requestCanvasDraw()
+        }
+      }
+    } catch {
+      if (!ctrl.signal.aborted) {
+        routingLoading.value = false
+        requestCanvasDraw()
+      }
+    }
+  }
+
+  if (immediate) {
+    void runFetch()
+  } else {
+    routeFetchTimer = setTimeout(() => {
+      void runFetch()
+    }, 160)
+  }
+}
+
+watch(
+  effectiveRoutingWaypoints,
+  () => {
+    if (!props.open) return
+    scheduleCarRoadRouteRefresh(pointerState.draggingPin ? false : true, false)
+  },
+  { deep: true }
+)
 
 function openSuggestions(): void {
   if (hideAcTimer) clearTimeout(hideAcTimer)
@@ -998,31 +1218,85 @@ function drawCanvas(): void {
     }
   }
 
-  // 3. Draw existing route stops & preview corridor line
-  const previewPoints: Array<{ x: number; y: number }> = []
-  const existingPins = resolvedRoutePins.value
-  for (const p of existingPins) {
-    if (!p.coord) continue
-    const scr = latLngToScreen(p.coord.lat, p.coord.lng, vw, vh)
-    previewPoints.push(scr)
-  }
+  // 3. Draw Car Driving Road Polyline (OSRM / Valhalla real road geometry + direction arrows)
+  const roadLatLngs =
+    carRoute.points.length >= 2 ? carRoute.points : effectiveRoutingWaypoints.value
+  const roadScreenPts = roadLatLngs.map(pt => latLngToScreen(pt.lat, pt.lng, vw, vh))
 
-  if (previewPoints.length >= 2) {
+  if (roadScreenPts.length >= 2) {
     ctx.save()
-    ctx.beginPath()
-    ctx.moveTo(previewPoints[0]!.x, previewPoints[0]!.y)
-    for (let i = 1; i < previewPoints.length; i++) {
-      ctx.lineTo(previewPoints[i]!.x, previewPoints[i]!.y)
+    if (!carRoute.isRealRoad && routingLoading.value) {
+      // Provisional guide line for ~150ms while real car road geometry loads
+      ctx.beginPath()
+      ctx.moveTo(roadScreenPts[0]!.x, roadScreenPts[0]!.y)
+      for (let i = 1; i < roadScreenPts.length; i++) {
+        ctx.lineTo(roadScreenPts[i]!.x, roadScreenPts[i]!.y)
+      }
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.75)'
+      ctx.lineWidth = 4
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.setLineDash([8, 6])
+      ctx.stroke()
+    } else {
+      // Outer white contrast halo (stands out on both Street & Satellite layers)
+      ctx.beginPath()
+      ctx.moveTo(roadScreenPts[0]!.x, roadScreenPts[0]!.y)
+      for (let i = 1; i < roadScreenPts.length; i++) {
+        ctx.lineTo(roadScreenPts[i]!.x, roadScreenPts[i]!.y)
+      }
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
+      ctx.lineWidth = 9
+      ctx.stroke()
+
+      // Deep navy road casing
+      ctx.strokeStyle = '#1E3A8A'
+      ctx.lineWidth = 6.8
+      ctx.stroke()
+
+      // Vibrant royal-blue car route fill
+      ctx.strokeStyle = '#2563EB'
+      ctx.lineWidth = 4.4
+      ctx.stroke()
+
+      // White directional chevrons along the car driving direction
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)'
+      ctx.lineWidth = 1.8
+      let distSinceArrow = 24
+      for (let i = 0; i < roadScreenPts.length - 1; i++) {
+        const a = roadScreenPts[i]!
+        const b = roadScreenPts[i + 1]!
+        const segLen = Math.hypot(b.x - a.x, b.y - a.y)
+        if (segLen < 2) continue
+        const angle = Math.atan2(b.y - a.y, b.x - a.x)
+        let cursor = 56 - distSinceArrow
+        while (cursor <= segLen) {
+          if (cursor >= 0) {
+            const t = cursor / segLen
+            const cx = a.x + (b.x - a.x) * t
+            const cy = a.y + (b.y - a.y) * t
+            const wing = 3.8
+            ctx.beginPath()
+            ctx.moveTo(cx - wing * Math.cos(angle - 0.65), cy - wing * Math.sin(angle - 0.65))
+            ctx.lineTo(cx, cy)
+            ctx.lineTo(cx - wing * Math.cos(angle + 0.65), cy - wing * Math.sin(angle + 0.65))
+            ctx.stroke()
+          }
+          cursor += 56
+        }
+        distSinceArrow = (distSinceArrow + segLen) % 56
+      }
     }
-    ctx.strokeStyle = 'rgba(29, 78, 216, 0.72)'
-    ctx.lineWidth = 3.5
-    ctx.setLineDash([7, 5])
-    ctx.stroke()
     ctx.restore()
   }
 
+  // 4. Draw non-active existing route stop pins (skip activeEditingIndex so labels never double-stack!)
+  const existingPins = resolvedRoutePins.value
+  const editingIdx = activeEditingIndex.value
   for (const p of existingPins) {
-    if (!p.coord) continue
+    if (!p.coord || p.index === editingIdx) continue
     const scr = latLngToScreen(p.coord.lat, p.coord.lng, vw, vh)
     const color =
       p.index === 0
@@ -1039,7 +1313,7 @@ function drawCanvas(): void {
     drawPinMarker(ctx, scr.x, scr.y, color, `${prefix}${p.label}`, false)
   }
 
-  // 4. Active draggable pin
+  // 5. Active draggable pin
   const activeScr = latLngToScreen(pickedPoint.lat, pickedPoint.lng, vw, vh)
   const activeColor = isSlotActive('pickup')
     ? '#059669'
@@ -1156,6 +1430,7 @@ watch(
   () => props.open,
   isOpen => {
     if (!isOpen) return
+    lastRouteKey = ''
     const stops = currentStops.value
     const defaultSlot: MapPickerSlotTarget =
       props.initialSlot ??
@@ -1166,8 +1441,10 @@ watch(
           : { kind: 'pickup' })
     hydrateSlotState(defaultSlot)
 
-    nextTick(() => {
+    nextTick(async () => {
       syncCanvasSize()
+      await ensureExistingStopsGeocoded()
+      scheduleCarRoadRouteRefresh(true, stops.length >= 2)
       requestCanvasDraw()
       if (import.meta.client && pinWrapRef.value && typeof ResizeObserver !== 'undefined') {
         resizeObs?.disconnect()
@@ -1185,8 +1462,10 @@ watch(
 onBeforeUnmount(() => {
   if (searchDebounce) clearTimeout(searchDebounce)
   if (hideAcTimer) clearTimeout(hideAcTimer)
+  if (routeFetchTimer) clearTimeout(routeFetchTimer)
   if (activeSearchAbort) activeSearchAbort.abort()
   if (activeReverseAbort) activeReverseAbort.abort()
+  if (activeRouteAbort) activeRouteAbort.abort()
   if (rafId !== null && import.meta.client) {
     window.cancelAnimationFrame(rafId)
   }

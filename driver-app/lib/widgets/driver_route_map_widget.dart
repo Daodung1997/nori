@@ -56,6 +56,9 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
   int? _userZoom;
   int _pinchStartZoom = 13;
   String _routeKey = '';
+  String? _hoveredMarkerId;
+  String? _tappedMarkerId;
+  bool _panDidMove = false;
 
   DrivingRouteGeometry get _serviceRoute =>
       _routeOptions[_selectedRouteIndex.clamp(0, _routeOptions.length - 1)];
@@ -104,6 +107,8 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
     if (resetCamera) {
       _userCenter = null;
       _userZoom = null;
+      _hoveredMarkerId = null;
+      _tappedMarkerId = null;
     }
 
     if (!isFlutterTestEnv) {
@@ -450,6 +455,58 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
           final pickupPx = project(_stops.pickup);
           final dropoffPx = project(_stops.dropoff);
           final carPx = project(navState.carPos);
+          final traveledOffsets = navState.traveledPoly.map(project).toList();
+          final activeOffsets = navState.activePoly.map(project).toList();
+          final carHeadingRad =
+              _computeCarHeadingRad(activeOffsets, traveledOffsets);
+
+          final markerEntries = <_DrvMapMarkerMeta>[
+            for (var i = 0; i < _stops.midWaypoints.length; i++)
+              _DrvMapMarkerMeta(
+                id: 'wp_$i',
+                pos: project(_stops.midWaypoints[i]),
+                accentColor: const Color(0xFFD97706),
+                title:
+                    '🟠 ${_bi('Điểm đi qua', '経由地', 'Waypoint')} ${i + 1}',
+                subtitle: (i < _stops.midLabels.length &&
+                        _stops.midLabels[i].trim().isNotEmpty)
+                    ? _stops.midLabels[i].trim()
+                    : '${_bi('Điểm dừng', '経由', 'Stop')} ${i + 1}',
+              ),
+            _DrvMapMarkerMeta(
+              id: 'pickup',
+              pos: pickupPx,
+              accentColor: const Color(0xFF15803D),
+              title: '🟢 ${_bi('Điểm đón', '迎車地点', 'Pickup')}',
+              subtitle: _stops.pickupLabel,
+            ),
+            _DrvMapMarkerMeta(
+              id: 'dropoff',
+              pos: dropoffPx,
+              accentColor: const Color(0xFFDC2626),
+              title: '🏁 ${_bi('Điểm đến', '目的地', 'Drop-off')}',
+              subtitle: _stops.dropoffLabel,
+            ),
+            _DrvMapMarkerMeta(
+              id: 'car',
+              pos: carPx,
+              accentColor: NoriColors.teal,
+              title:
+                  '🚘 ${widget.plate.isNotEmpty ? widget.plate : 'NORI'}',
+              subtitle: '${navState.statusLeft} · ${navState.statusRight}',
+            ),
+          ];
+
+          final activeMarkerId = _hoveredMarkerId ?? _tappedMarkerId;
+          _DrvMapMarkerMeta? activeCalloutMeta;
+          if (activeMarkerId != null) {
+            for (final m in markerEntries) {
+              if (m.id == activeMarkerId) {
+                activeCalloutMeta = m;
+                break;
+              }
+            }
+          }
 
           return Stack(
             clipBehavior: Clip.hardEdge,
@@ -480,8 +537,13 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                           instance
                             ..onStart = (_) {
                               _pinchStartZoom = zoom;
+                              _panDidMove = false;
                             }
                             ..onUpdate = (ScaleUpdateDetails details) {
+                              if (details.focalPointDelta.distance > 2.5 ||
+                                  (details.scale - 1.0).abs() > 0.04) {
+                                _panDidMove = true;
+                              }
                               var nextZoom = zoom;
                               if (details.pointerCount >= 2 &&
                                   (details.scale - 1.0).abs() > 0.12) {
@@ -506,6 +568,11 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                       .clamp(-179.9, 179.9),
                                 );
                               });
+                            }
+                            ..onEnd = (_) {
+                              if (!_panDidMove && _tappedMarkerId != null) {
+                                setState(() => _tappedMarkerId = null);
+                              }
                             };
                         },
                       ),
@@ -532,66 +599,12 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                 alternateOffsets: altRoute != null
                                     ? altRoute.points.map(project).toList()
                                     : const <Offset>[],
-                                traveledOffsets:
-                                    navState.traveledPoly.map(project).toList(),
-                                activeOffsets:
-                                    navState.activePoly.map(project).toList(),
+                                traveledOffsets: traveledOffsets,
+                                activeOffsets: activeOffsets,
                                 isCompleted:
                                     widget.booking.tripStep == TripStep.done,
                               ),
                             ),
-                          ),
-                        ),
-                        for (var i = 0; i < _stops.midWaypoints.length; i++)
-                          _buildMarker(
-                            pos: project(_stops.midWaypoints[i]),
-                            vw: vw,
-                            vh: vh,
-                            child: _DriverPin(
-                              icon: '🟠',
-                              label: () {
-                                final raw = i < _stops.midLabels.length
-                                    ? _stops.midLabels[i].trim()
-                                    : '';
-                                final shortLbl = raw.length > 14
-                                    ? '${raw.substring(0, 13)}…'
-                                    : raw;
-                                return shortLbl.isNotEmpty
-                                    ? '${i + 1}. $shortLbl'
-                                    : '${_bi('Dừng', '経由', 'Stop')} ${i + 1}';
-                              }(),
-                              bgColor: const Color(0xFFD97706),
-                            ),
-                          ),
-                        _buildMarker(
-                          pos: pickupPx,
-                          vw: vw,
-                          vh: vh,
-                          child: _DriverPin(
-                            icon: '🟢',
-                            label: _bi('Đón', '迎車', 'Pickup'),
-                            bgColor: const Color(0xFF15803D),
-                          ),
-                        ),
-                        _buildMarker(
-                          pos: dropoffPx,
-                          vw: vw,
-                          vh: vh,
-                          child: _DriverPin(
-                            icon: '🏁',
-                            label: _bi('Đến', '到着', 'Drop-off'),
-                            bgColor: const Color(0xFFDC2626),
-                          ),
-                        ),
-                        _buildMarker(
-                          pos: carPx,
-                          vw: vw,
-                          vh: vh,
-                          isCar: true,
-                          child: _DriverVehiclePin(
-                            plate: widget.plate.isNotEmpty
-                                ? widget.plate
-                                : 'NORI',
                           ),
                         ),
                       ],
@@ -599,6 +612,84 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                   ),
                 ),
               ),
+
+              // Compact Interactive Stop Pins (Waypoints 1..N, Pickup A, Drop-off B)
+              for (var i = 0; i < _stops.midWaypoints.length; i++)
+                _buildInteractiveMarker(
+                  markerId: 'wp_$i',
+                  markerKey: ValueKey('pin_drv_map_wp_$i'),
+                  pos: project(_stops.midWaypoints[i]),
+                  vw: vw,
+                  vh: vh,
+                  hitSize: 20,
+                  tooltip:
+                      '${_bi('Điểm đi qua', '経由地', 'Waypoint')} ${i + 1}: ${(i < _stops.midLabels.length && _stops.midLabels[i].trim().isNotEmpty) ? _stops.midLabels[i].trim() : '${i + 1}'}',
+                  child: _DriverPin(
+                    shortCode: '${i + 1}',
+                    bgColor: const Color(0xFFD97706),
+                    diameter: 18,
+                    highlighted: activeMarkerId == 'wp_$i',
+                  ),
+                ),
+
+              _buildInteractiveMarker(
+                markerId: 'pickup',
+                markerKey: const ValueKey('pin_drv_map_pickup'),
+                pos: pickupPx,
+                vw: vw,
+                vh: vh,
+                hitSize: 22,
+                tooltip:
+                    '${_bi('Điểm đón', '迎車地点', 'Pickup')}: ${_stops.pickupLabel}',
+                child: _DriverPin(
+                  shortCode: 'A',
+                  bgColor: const Color(0xFF15803D),
+                  diameter: 20,
+                  highlighted: activeMarkerId == 'pickup',
+                ),
+              ),
+
+              _buildInteractiveMarker(
+                markerId: 'dropoff',
+                markerKey: const ValueKey('pin_drv_map_dropoff'),
+                pos: dropoffPx,
+                vw: vw,
+                vh: vh,
+                hitSize: 22,
+                tooltip:
+                    '${_bi('Điểm đến', '目的地', 'Drop-off')}: ${_stops.dropoffLabel}',
+                child: _DriverPin(
+                  shortCode: 'B',
+                  bgColor: const Color(0xFFDC2626),
+                  diameter: 20,
+                  highlighted: activeMarkerId == 'dropoff',
+                ),
+              ),
+
+              // Sleek Top-Down Rotated Car Icon on Road (Hover or Tap reveals Plate & Live Status)
+              _buildInteractiveMarker(
+                markerId: 'car',
+                markerKey: const ValueKey('pin_drv_map_car'),
+                pos: carPx,
+                vw: vw,
+                vh: vh,
+                hitSize: 24,
+                tooltip:
+                    '🚘 ${widget.plate.isNotEmpty ? widget.plate : 'NORI'} · ${navState.statusLeft}',
+                child: _DriverVehiclePin(
+                  headingRad: carHeadingRad,
+                  bodyColor: NoriColors.teal,
+                  highlighted: activeMarkerId == 'car',
+                ),
+              ),
+
+              // Floating Hover / Tap Info Callout Bubble
+              if (activeCalloutMeta != null)
+                _buildMarkerCallout(
+                  meta: activeCalloutMeta,
+                  vw: vw,
+                  vh: vh,
+                ),
               if (altRoute != null && altRoute.corridorAnchorPoint != null)
                 Builder(
                   builder: (_) {
@@ -1126,20 +1217,153 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
     );
   }
 
-  Widget _buildMarker({
+  static double _computeCarHeadingRad(
+    List<Offset> activeOffsets,
+    List<Offset> traveledOffsets,
+  ) {
+    if (activeOffsets.length >= 2) {
+      final origin = activeOffsets.first;
+      for (var i = 1; i < activeOffsets.length; i++) {
+        final d = activeOffsets[i] - origin;
+        if (d.distance >= 2.5) {
+          return math.atan2(d.dy, d.dx) + math.pi / 2.0;
+        }
+      }
+    }
+    if (traveledOffsets.length >= 2) {
+      final tip = traveledOffsets.last;
+      for (var i = traveledOffsets.length - 2; i >= 0; i--) {
+        final d = tip - traveledOffsets[i];
+        if (d.distance >= 2.5) {
+          return math.atan2(d.dy, d.dx) + math.pi / 2.0;
+        }
+      }
+    }
+    return 0.0;
+  }
+
+  Widget _buildInteractiveMarker({
+    required String markerId,
+    required Key markerKey,
     required Offset pos,
     required double vw,
     required double vh,
+    required double hitSize,
+    required String tooltip,
     required Widget child,
-    bool isCar = false,
   }) {
-    if (pos.dx < -40 || pos.dx > vw + 40 || pos.dy < -40 || pos.dy > vh + 40) {
+    if (pos.dx < -24 || pos.dx > vw + 24 || pos.dy < -24 || pos.dy > vh + 24) {
       return const SizedBox.shrink();
     }
+    final half = hitSize / 2.0;
     return Positioned(
-      left: pos.dx - (isCar ? 54.0 : 34.0),
-      top: pos.dy - (isCar ? 30.0 : 28.0),
-      child: IgnorePointer(child: child),
+      left: pos.dx - half,
+      top: pos.dy - half,
+      width: hitSize,
+      height: hitSize,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hoveredMarkerId = markerId),
+        onExit: (_) {
+          if (_hoveredMarkerId == markerId) {
+            setState(() => _hoveredMarkerId = null);
+          }
+        },
+        child: GestureDetector(
+          key: markerKey,
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            setState(() {
+              _tappedMarkerId = (_tappedMarkerId == markerId) ? null : markerId;
+            });
+          },
+          child: Semantics(
+            label: tooltip,
+            button: true,
+            child: Center(child: child),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMarkerCallout({
+    required _DrvMapMarkerMeta meta,
+    required double vw,
+    required double vh,
+  }) {
+    if (meta.pos.dx < -20 ||
+        meta.pos.dx > vw + 20 ||
+        meta.pos.dy < -20 ||
+        meta.pos.dy > vh + 20) {
+      return const SizedBox.shrink();
+    }
+    const maxW = 206.0;
+    final left = (meta.pos.dx - maxW / 2.0)
+        .clamp(8.0, math.max(8.0, vw - maxW - 8.0))
+        .toDouble();
+    final showBelow = meta.pos.dy < 64.0;
+    final top = (showBelow
+            ? (meta.pos.dy + 16.0).clamp(8.0, math.max(8.0, vh - 56.0))
+            : (meta.pos.dy - 54.0).clamp(6.0, math.max(6.0, vh - 56.0)))
+        .toDouble();
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: math.min(maxW, math.max(120.0, vw - 16.0)),
+      child: IgnorePointer(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: Container(
+            key: const ValueKey('callout_drv_map_marker'),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
+            decoration: BoxDecoration(
+              color: const Color(0xF20F172A),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: meta.accentColor.withValues(alpha: 0.85),
+                width: 1.2,
+              ),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x4D0F172A),
+                  blurRadius: 8,
+                  offset: Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  meta.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 1.5),
+                Text(
+                  meta.subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFE2E8F0),
+                    fontSize: 9.8,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1434,104 +1658,231 @@ class _DriverRoutePolylinePainter extends CustomPainter {
   bool shouldRepaint(covariant _DriverRoutePolylinePainter oldDelegate) => true;
 }
 
-class _DriverPin extends StatelessWidget {
-  const _DriverPin({
-    required this.icon,
-    required this.label,
-    required this.bgColor,
+class _DrvMapMarkerMeta {
+  const _DrvMapMarkerMeta({
+    required this.id,
+    required this.pos,
+    required this.accentColor,
+    required this.title,
+    required this.subtitle,
   });
 
-  final String icon;
-  final String label;
+  final String id;
+  final Offset pos;
+  final Color accentColor;
+  final String title;
+  final String subtitle;
+}
+
+class _DriverPin extends StatelessWidget {
+  const _DriverPin({
+    required this.shortCode,
+    required this.bgColor,
+    this.diameter = 20,
+    this.highlighted = false,
+  });
+
+  final String shortCode;
   final Color bgColor;
+  final double diameter;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white, width: 1.5),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x40000000),
-                blurRadius: 6,
-                offset: Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Text(
-            '$icon $label',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
+    final effSize = highlighted ? diameter + 3.0 : diameter;
+    return Container(
+      width: effSize,
+      height: effSize,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bgColor,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white,
+          width: highlighted ? 2.2 : 1.8,
         ),
-        Container(
-          width: 6,
-          height: 6,
-          decoration: BoxDecoration(
-            color: bgColor,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: highlighted
+                ? bgColor.withValues(alpha: 0.55)
+                : const Color(0x3D0F172A),
+            blurRadius: highlighted ? 7 : 4,
+            offset: const Offset(0, 1.5),
           ),
+        ],
+      ),
+      child: Text(
+        shortCode,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: diameter <= 18 ? 9.0 : 9.8,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
         ),
-      ],
+      ),
     );
   }
 }
 
 class _DriverVehiclePin extends StatelessWidget {
-  const _DriverVehiclePin({required this.plate});
+  const _DriverVehiclePin({
+    required this.headingRad,
+    required this.bodyColor,
+    this.highlighted = false,
+  });
 
-  final String plate;
+  final double headingRad;
+  final Color bodyColor;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            color: NoriColors.tealDark,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white, width: 2),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x550F172A),
-                blurRadius: 10,
-                offset: Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Text(
-            '🚘 $plate',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
+    return SizedBox(
+      width: 30,
+      height: 30,
+      child: CustomPaint(
+        painter: _DrvTopDownCarPainter(
+          headingRad: headingRad,
+          bodyColor: bodyColor,
+          highlighted: highlighted,
         ),
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: NoriColors.teal,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 1.8),
-          ),
-        ),
-      ],
+      ),
     );
   }
+}
+
+class _DrvTopDownCarPainter extends CustomPainter {
+  const _DrvTopDownCarPainter({
+    required this.headingRad,
+    required this.bodyColor,
+    required this.highlighted,
+  });
+
+  final double headingRad;
+  final Color bodyColor;
+  final bool highlighted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2.0, size.height / 2.0);
+
+    canvas.drawCircle(
+      center,
+      highlighted ? 14.5 : 12.0,
+      Paint()
+        ..color = bodyColor.withValues(alpha: highlighted ? 0.28 : 0.16),
+    );
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(headingRad);
+
+    const halfW = 6.2;
+    const halfH = 11.2;
+
+    final shadowRect = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-halfW - 0.6, -halfH + 0.8, halfW + 0.6, halfH + 1.4),
+      const Radius.circular(4.2),
+    );
+    canvas.drawRRect(
+      shadowRect,
+      Paint()
+        ..color = const Color(0x470F172A)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.2),
+    );
+
+    final mirrorPaint = Paint()..color = Colors.white;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(-halfW - 1.7, -4.4, -halfW + 0.2, -2.0),
+        const Radius.circular(1.0),
+      ),
+      mirrorPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(halfW - 0.2, -4.4, halfW + 1.7, -2.0),
+        const Radius.circular(1.0),
+      ),
+      mirrorPaint,
+    );
+
+    final outerChassis = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-halfW - 1.1, -halfH - 1.1, halfW + 1.1, halfH + 1.1),
+      const Radius.circular(4.4),
+    );
+    canvas.drawRRect(outerChassis, Paint()..color = Colors.white);
+
+    final bodyChassis = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-halfW, -halfH, halfW, halfH),
+      const Radius.circular(3.5),
+    );
+    canvas.drawRRect(bodyChassis, Paint()..color = bodyColor);
+
+    final windshield = Path()
+      ..moveTo(-4.4, -5.6)
+      ..lineTo(4.4, -5.6)
+      ..lineTo(3.7, -1.8)
+      ..lineTo(-3.7, -1.8)
+      ..close();
+    canvas.drawPath(windshield, Paint()..color = const Color(0xFF0F172A));
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(-3.7, -1.5, 3.7, 4.4),
+        const Radius.circular(1.4),
+      ),
+      Paint()..color = Colors.white.withValues(alpha: 0.26),
+    );
+
+    final rearGlass = Path()
+      ..moveTo(-3.6, 4.9)
+      ..lineTo(3.6, 4.9)
+      ..lineTo(4.1, 7.6)
+      ..lineTo(-4.1, 7.6)
+      ..close();
+    canvas.drawPath(rearGlass, Paint()..color = const Color(0xFF0F172A));
+
+    final headlightPaint = Paint()..color = const Color(0xFFFEF9C3);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(-4.8, -halfH + 0.5, -2.2, -halfH + 1.8),
+        const Radius.circular(0.8),
+      ),
+      headlightPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(2.2, -halfH + 0.5, 4.8, -halfH + 1.8),
+        const Radius.circular(0.8),
+      ),
+      headlightPaint,
+    );
+
+    final tailPaint = Paint()..color = const Color(0xFFF87171);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(-4.6, halfH - 1.7, -2.2, halfH - 0.6),
+        const Radius.circular(0.7),
+      ),
+      tailPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(2.2, halfH - 1.7, 4.6, halfH - 0.6),
+        const Radius.circular(0.7),
+      ),
+      tailPaint,
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DrvTopDownCarPainter oldDelegate) =>
+      oldDelegate.headingRad != headingRad ||
+      oldDelegate.bodyColor != bodyColor ||
+      oldDelegate.highlighted != highlighted;
 }
 
 class _DrvZoomBtn extends StatelessWidget {

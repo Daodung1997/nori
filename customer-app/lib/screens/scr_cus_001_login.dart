@@ -609,36 +609,40 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      _CustomerBiometricPill(
-                        buttonKey: const Key('btn_face_id'),
-                        enabled: bioEnabled,
-                        icon: CustomPaint(
-                          size: const Size(19, 19),
-                          painter: _FaceIdVectorPainter(
-                            color: bioEnabled
-                                ? NoriTheme.primaryDark
-                                : NoriTheme.textSub,
+                      Flexible(
+                        child: _CustomerBiometricPill(
+                          buttonKey: const Key('btn_face_id'),
+                          enabled: bioEnabled,
+                          icon: CustomPaint(
+                            size: const Size(19, 19),
+                            painter: _FaceIdVectorPainter(
+                              color: bioEnabled
+                                  ? NoriTheme.primaryDark
+                                  : NoriTheme.textSub,
+                            ),
                           ),
+                          label: 'Face ID',
+                          onTap: () =>
+                              _handleBiometric(store, isFingerprint: false),
                         ),
-                        label: 'Face ID',
-                        onTap: () =>
-                            _handleBiometric(store, isFingerprint: false),
                       ),
                       const SizedBox(width: 10),
-                      _CustomerBiometricPill(
-                        buttonKey: const Key('btn_fingerprint'),
-                        enabled: bioEnabled,
-                        icon: CustomPaint(
-                          size: const Size(19, 19),
-                          painter: _FingerprintVectorPainter(
-                            color: bioEnabled
-                                ? NoriTheme.primaryDark
-                                : NoriTheme.textSub,
+                      Flexible(
+                        child: _CustomerBiometricPill(
+                          buttonKey: const Key('btn_fingerprint'),
+                          enabled: bioEnabled,
+                          icon: CustomPaint(
+                            size: const Size(19, 19),
+                            painter: _FingerprintVectorPainter(
+                              color: bioEnabled
+                                  ? NoriTheme.primaryDark
+                                  : NoriTheme.textSub,
+                            ),
                           ),
+                          label: bi(lang, 'Vân tay', '指紋認証', 'Touch ID'),
+                          onTap: () =>
+                              _handleBiometric(store, isFingerprint: true),
                         ),
-                        label: bi(lang, 'Vân tay', '指紋認証', 'Touch ID'),
-                        onTap: () =>
-                            _handleBiometric(store, isFingerprint: true),
                       ),
                     ],
                   ),
@@ -840,13 +844,17 @@ class _CustomerBiometricPill extends StatelessWidget {
             children: [
               icon,
               const SizedBox(width: 7),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.8,
-                  fontWeight: FontWeight.w700,
-                  color: fgColor,
-                  letterSpacing: -0.1,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w700,
+                    color: fgColor,
+                    letterSpacing: -0.1,
+                  ),
                 ),
               ),
             ],

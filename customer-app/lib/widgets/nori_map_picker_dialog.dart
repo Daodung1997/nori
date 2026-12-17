@@ -72,9 +72,51 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
 
   Timer? _searchDebounce;
   int _reverseSeq = 0;
+  int _routeSeq = 0;
+  bool _routingLoading = false;
+  DrivingRouteGeometry? _carRoute;
+  double _lastViewportW = 360;
+  double _lastViewportH = 235;
+  String? _hoveredPickerPin;
 
   List<String> get _currentStops =>
       NoriRouteMapEngine.parseRouteStopsAndPurpose(_routeText).stops;
+
+  int get _activeEditingIndex {
+    final len = _currentStops.length;
+    if (_slotKind == 'pickup') return len > 0 ? 0 : -1;
+    if (_slotKind == 'dropoff') return len >= 2 ? len - 1 : -1;
+    if (_slotKind == 'index') {
+      return (_slotIndex >= 0 && _slotIndex < len) ? _slotIndex : -1;
+    }
+    return -1;
+  }
+
+  List<LatLngPoint> get _effectiveWaypoints {
+    final stops = _currentStops;
+    final editIdx = _activeEditingIndex;
+    final activeOk = NoriRouteMapEngine.isValidVietnamCoord(
+      _pickedPoint.lat,
+      _pickedPoint.lng,
+    );
+    final out = <LatLngPoint>[];
+    for (var i = 0; i < stops.length; i++) {
+      if (i == editIdx && activeOk) {
+        out.add(_pickedPoint);
+      } else {
+        final pt = NoriRouteMapEngine.matchPlaceCoordinate(stops[i]);
+        if (pt != null) out.add(pt);
+      }
+    }
+    if (editIdx == -1 && activeOk) {
+      if (_slotKind == 'pickup') {
+        out.insert(0, _pickedPoint);
+      } else {
+        out.add(_pickedPoint);
+      }
+    }
+    return out;
+  }
 
   String get _langCode => switch (widget.lang) {
         AppLang.ja => 'ja',
@@ -95,7 +137,83 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
         (stops.isEmpty
             ? 'pickup'
             : (stops.length == 1 ? 'dropoff' : 'pickup'));
-    _hydrateSlot(initKind, index: widget.initialSlotIndex);
+    _hydrateSlot(initKind, index: widget.initialSlotIndex, autoFit: stops.length >= 2);
+    unawaited(_ensureExistingStopsGeocoded(autoFit: stops.length >= 2));
+  }
+
+  Future<void> _ensureExistingStopsGeocoded({bool autoFit = false}) async {
+    if (isFlutterTestEnv) return;
+    final stops = _currentStops;
+    var updated = false;
+    for (final st in stops) {
+      if (NoriRouteMapEngine.matchPlaceCoordinate(st) == null &&
+          st.trim().length >= 2) {
+        final pt = await NoriRouteMapEngine.geocodeAddressInVietnam(
+          st,
+          branch: widget.branch,
+        );
+        if (pt != null) updated = true;
+      }
+    }
+    if (updated && mounted) {
+      setState(() {});
+      unawaited(_refreshCarDrivingRoute(autoFit: autoFit));
+    }
+  }
+
+  void _fitRouteBounds() {
+    final pts = (_carRoute != null && _carRoute!.points.length >= 2)
+        ? _carRoute!.points
+        : _effectiveWaypoints;
+    if (pts.isEmpty) return;
+    if (pts.length == 1) {
+      setState(() {
+        _cameraCenter = pts.first;
+        _zoom = 14;
+      });
+      return;
+    }
+    final fitted = MercatorProjection.fitBounds(
+      pts,
+      viewportWidth: _lastViewportW,
+      viewportHeight: _lastViewportH,
+      padding: 40,
+      minZoom: 8,
+      maxZoom: 15,
+    );
+    setState(() {
+      _cameraCenter = fitted.center;
+      _zoom = fitted.zoom;
+    });
+  }
+
+  Future<void> _refreshCarDrivingRoute({bool autoFit = false}) async {
+    final wps = _effectiveWaypoints;
+    if (wps.length < 2) {
+      if (mounted) {
+        setState(() {
+          _carRoute = null;
+          _routingLoading = false;
+        });
+      }
+      return;
+    }
+
+    final seq = ++_routeSeq;
+    setState(() {
+      _routingLoading = true;
+      _carRoute ??= NoriRouteMapEngine.buildFallbackGeometry(wps);
+    });
+
+    final geom = await NoriRouteMapEngine.fetchDrivingRoute(wps);
+    if (!mounted || seq != _routeSeq) return;
+    setState(() {
+      _carRoute = geom;
+      _routingLoading = false;
+    });
+    if (autoFit) {
+      _fitRouteBounds();
+    }
   }
 
   @override
@@ -105,7 +223,7 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
     super.dispose();
   }
 
-  void _hydrateSlot(String kind, {int index = 0}) {
+  void _hydrateSlot(String kind, {int index = 0, bool autoFit = false}) {
     final stops = _currentStops;
     String curLabel = '';
     if (kind == 'pickup') {
@@ -161,6 +279,8 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
 
     if (curLabel.isNotEmpty && matched == null) {
       unawaited(_resolveTypedQuery(curLabel));
+    } else {
+      unawaited(_refreshCarDrivingRoute(autoFit: autoFit));
     }
   }
 
@@ -266,6 +386,7 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
       _cameraCenter = item.point;
       _zoom = 15;
     });
+    unawaited(_refreshCarDrivingRoute());
   }
 
   Future<void> _resolveTypedQuery(String raw) async {
@@ -298,6 +419,7 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
           _cameraCenter = top.point;
           _zoom = 15;
         });
+        unawaited(_refreshCarDrivingRoute());
       } else {
         setState(() {
           _pickedLabel = NoriRouteMapEngine.sanitizeStopLabelForRoute(clean);
@@ -325,6 +447,7 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
       _reverseLoading = true;
       _showSuggestions = false;
     });
+    unawaited(_refreshCarDrivingRoute());
 
     final rev = await NoriRouteMapEngine.reverseGeocodeInVietnam(
       pt,
@@ -812,6 +935,8 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
                       builder: (ctx, constraints) {
                         final vw = math.max(220.0, constraints.maxWidth);
                         final vh = math.max(180.0, constraints.maxHeight);
+                        _lastViewportW = vw;
+                        _lastViewportH = vh;
                         final zD = _zoom.toDouble();
                         final centerWx = MercatorProjection.lonToWorldX(
                           _cameraCenter.lng,
@@ -822,33 +947,102 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
                           zD,
                         );
 
-                        final existingStopOffsets = <Offset>[];
+                        final editIdx = _activeEditingIndex;
+                        final roadLatLngs = (_carRoute != null &&
+                                _carRoute!.points.length >= 2)
+                            ? _carRoute!.points
+                            : _effectiveWaypoints;
+                        final roadOffsets = [
+                          for (final pt in roadLatLngs)
+                            _latLngToScreen(pt, vw, vh),
+                        ];
+
                         final existingMarkers = <Widget>[];
+                        ({Offset pos, Color color, String text})? hoveredMeta;
                         for (var i = 0; i < stops.length; i++) {
+                          if (i == editIdx) continue;
                           final pt = NoriRouteMapEngine.matchPlaceCoordinate(
                             stops[i],
                           );
                           if (pt == null) continue;
                           final off = _latLngToScreen(pt, vw, vh);
-                          existingStopOffsets.add(off);
-                          if (off.dx >= -30 &&
-                              off.dx <= vw + 30 &&
-                              off.dy >= -30 &&
-                              off.dy <= vh + 30) {
-                            final pinColor = i == 0
+                          if (off.dx >= -24 &&
+                              off.dx <= vw + 24 &&
+                              off.dy >= -24 &&
+                              off.dy <= vh + 24) {
+                            final isFirst = i == 0;
+                            final isLast =
+                                i == stops.length - 1 && stops.length > 1;
+                            final pinColor = isFirst
                                 ? const Color(0xFF059669)
-                                : (i == stops.length - 1 && stops.length > 1
+                                : (isLast
                                     ? const Color(0xFFE11D48)
                                     : const Color(0xFFD97706));
+                            final code =
+                                isFirst ? 'A' : (isLast ? 'B' : '$i');
+                            final pinId = 'stop_$i';
+                            final labelPrefix = isFirst
+                                ? '🟢 ${bi(lang, 'Điểm đón', '迎車', 'Pickup')}'
+                                : (isLast
+                                    ? '🏁 ${bi(lang, 'Điểm đến', '目的地', 'Drop-off')}'
+                                    : '🟠 ${bi(lang, 'Điểm', '経由', 'Stop')} $i');
+                            if (_hoveredPickerPin == pinId) {
+                              hoveredMeta = (
+                                pos: off,
+                                color: pinColor,
+                                text: '$labelPrefix: ${stops[i]}',
+                              );
+                            }
                             existingMarkers.add(
                               Positioned(
                                 left: off.dx - 11,
-                                top: off.dy - 22,
-                                child: IgnorePointer(
-                                  child: Icon(
-                                    Icons.location_on,
-                                    size: 22,
-                                    color: pinColor,
+                                top: off.dy - 11,
+                                width: 22,
+                                height: 22,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  onEnter: (_) => setState(
+                                    () => _hoveredPickerPin = pinId,
+                                  ),
+                                  onExit: (_) {
+                                    if (_hoveredPickerPin == pinId) {
+                                      setState(() => _hoveredPickerPin = null);
+                                    }
+                                  },
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _hydrateSlot('index', index: i),
+                                    child: Center(
+                                      child: Container(
+                                        width: 18,
+                                        height: 18,
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: pinColor,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 1.8,
+                                          ),
+                                          boxShadow: const [
+                                            BoxShadow(
+                                              color: Color(0x3D0F172A),
+                                              blurRadius: 4,
+                                              offset: Offset(0, 1.5),
+                                            ),
+                                          ],
+                                        ),
+                                        child: Text(
+                                          code,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w900,
+                                            height: 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -863,6 +1057,13 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
                             : (_isSlotActive('dropoff')
                                 ? const Color(0xFFE11D48)
                                 : NoriTheme.primary);
+                        if (_hoveredPickerPin == 'active') {
+                          hoveredMeta = (
+                            pos: activeOff,
+                            color: activeColor,
+                            text: '📍 $displayPicked',
+                          );
+                        }
 
                         return Stack(
                           children: [
@@ -907,41 +1108,96 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
                                         satellite: _satelliteMode,
                                       ),
                                     ),
-                                    if (existingStopOffsets.length >= 2)
-                                      Positioned.fill(
-                                        child: CustomPaint(
-                                          painter: _DashedRoutePreviewPainter(
-                                            points: existingStopOffsets,
-                                          ),
-                                        ),
-                                      ),
-                                    ...existingMarkers,
-                                    if (activeOff.dx >= -40 &&
-                                        activeOff.dx <= vw + 40 &&
-                                        activeOff.dy >= -40 &&
-                                        activeOff.dy <= vh + 40)
-                                      Positioned(
-                                        left: activeOff.dx - 18,
-                                        top: activeOff.dy - 34,
-                                        child: IgnorePointer(
-                                          child: Icon(
-                                            Icons.location_pin,
-                                            size: 36,
-                                            color: activeColor,
-                                            shadows: const [
-                                              Shadow(
-                                                color: Color(0x66000000),
-                                                blurRadius: 6,
-                                                offset: Offset(0, 2),
+                                      if (roadOffsets.length >= 2)
+                                        Positioned.fill(
+                                          child: IgnorePointer(
+                                            child: CustomPaint(
+                                              painter: _CarRoadPolylinePainter(
+                                                points: roadOffsets,
+                                                provisional: _routingLoading &&
+                                                    (_carRoute == null ||
+                                                        !_carRoute!.fromOsrm),
                                               ),
-                                            ],
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
+                              ...existingMarkers,
+                              if (activeOff.dx >= -30 &&
+                                  activeOff.dx <= vw + 30 &&
+                                  activeOff.dy >= -30 &&
+                                  activeOff.dy <= vh + 30)
+                                Positioned(
+                                  left: activeOff.dx - 13,
+                                  top: activeOff.dy - 24,
+                                  width: 26,
+                                  height: 26,
+                                  child: MouseRegion(
+                                    onEnter: (_) => setState(
+                                      () => _hoveredPickerPin = 'active',
+                                    ),
+                                    onExit: (_) {
+                                      if (_hoveredPickerPin == 'active') {
+                                        setState(
+                                          () => _hoveredPickerPin = null,
+                                        );
+                                      }
+                                    },
+                                    child: IgnorePointer(
+                                      child: Icon(
+                                        Icons.location_pin,
+                                        size: 26,
+                                        color: activeColor,
+                                        shadows: const [
+                                          Shadow(
+                                            color: Color(0x55000000),
+                                            blurRadius: 5,
+                                            offset: Offset(0, 1.5),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (hoveredMeta != null)
+                                Positioned(
+                                  left: (hoveredMeta.pos.dx - 92).clamp(
+                                    8.0,
+                                    math.max(8.0, vw - 192.0),
+                                  ),
+                                  top: hoveredMeta.pos.dy >= 52
+                                      ? hoveredMeta.pos.dy - 40
+                                      : hoveredMeta.pos.dy + 16,
+                                  width: math.min(184.0, vw - 16.0),
+                                  child: IgnorePointer(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xF20F172A),
+                                        borderRadius: BorderRadius.circular(7),
+                                        border: Border.all(
+                                          color: hoveredMeta.color,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        hoveredMeta.text,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
 
                             // Top-left instruction pill
                             Positioned(
@@ -1005,9 +1261,63 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
                                       () => _cameraCenter = _pickedPoint,
                                     ),
                                   ),
+                                  if (_effectiveWaypoints.length >= 2) ...[
+                                    const SizedBox(height: 4),
+                                    _MapCtrlBtn(
+                                      btnKey:
+                                          const Key('btn_cus_map_fit_route'),
+                                      icon: Icons.fit_screen_outlined,
+                                      color: const Color(0xFF059669),
+                                      onTap: _fitRouteBounds,
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
+
+                            // Bottom-left Car Driving Road Route summary pill
+                            if (_effectiveWaypoints.length >= 2 &&
+                                (_carRoute != null || _routingLoading))
+                              Positioned(
+                                left: 8,
+                                bottom: 8,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    key: const Key('lbl_cus_car_route_summary'),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xE6172554),
+                                      borderRadius: BorderRadius.circular(7),
+                                      border: Border.all(
+                                        color: const Color(0x6660A5FA),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      _carRoute != null
+                                          ? bi(
+                                              lang,
+                                              '🚗 Đường bộ ô tô: ${_carRoute!.distanceKm.toStringAsFixed(1)} km · ~${_carRoute!.durationMinutes} phút',
+                                              '🚗 車ルート: ${_carRoute!.distanceKm.toStringAsFixed(1)} km · 約${_carRoute!.durationMinutes}分',
+                                              '🚗 Car road: ${_carRoute!.distanceKm.toStringAsFixed(1)} km · ~${_carRoute!.durationMinutes} min',
+                                            )
+                                          : bi(
+                                              lang,
+                                              '🚗 Đang tính đường bộ ô tô...',
+                                              '🚗 車ルートを計算中...',
+                                              '🚗 Calculating car road...',
+                                            ),
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                           ],
                         );
                       },
@@ -1378,40 +1688,128 @@ class _PickerGridBackdropPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class _DashedRoutePreviewPainter extends CustomPainter {
-  const _DashedRoutePreviewPainter({required this.points});
+class _CarRoadPolylinePainter extends CustomPainter {
+  const _CarRoadPolylinePainter({
+    required this.points,
+    this.provisional = false,
+  });
 
   final List<Offset> points;
+  final bool provisional;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (points.length < 2) return;
-    final paint = Paint()
-      ..color = const Color(0xB81D4ED8)
-      ..strokeWidth = 3.2
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
 
-    for (var i = 0; i < points.length - 1; i++) {
-      var a = points[i];
-      final b = points[i + 1];
-      var dist = (b - a).distance;
-      if (dist < 1) continue;
-      final dir = (b - a) / dist;
-      var draw = true;
-      while (dist > 0) {
-        final seg = math.min(dist, draw ? 7.0 : 5.0);
-        final next = a + dir * seg;
-        if (draw) {
-          canvas.drawLine(a, next, paint);
+    if (provisional) {
+      final dashPaint = Paint()
+        ..color = const Color(0xCC2563EB)
+        ..strokeWidth = 3.8
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+
+      for (var i = 0; i < points.length - 1; i++) {
+        var a = points[i];
+        final b = points[i + 1];
+        var dist = (b - a).distance;
+        if (dist < 1) continue;
+        final dir = (b - a) / dist;
+        var draw = true;
+        while (dist > 0) {
+          final seg = math.min(dist, draw ? 8.0 : 6.0);
+          final next = a + dir * seg;
+          if (draw) canvas.drawLine(a, next, dashPaint);
+          a = next;
+          dist -= seg;
+          draw = !draw;
         }
-        a = next;
-        dist -= seg;
-        draw = !draw;
       }
+      canvas.restore();
+      return;
     }
+
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+    for (var i = 1; i < points.length; i++) {
+      path.lineTo(points[i].dx, points[i].dy);
+    }
+
+    // 1. White contrast halo
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // 2. Deep navy road casing
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF1E3A8A)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // 3. Vibrant royal-blue car route fill
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF2563EB)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.2
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // 4. White directional chevrons along the road direction
+    final arrowPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.94)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    var distSinceLast = 22.0;
+    for (var i = 0; i < points.length - 1; i++) {
+      final a = points[i];
+      final b = points[i + 1];
+      final seg = (b - a).distance;
+      if (seg < 2.0) continue;
+      final angle = math.atan2(b.dy - a.dy, b.dx - a.dx);
+      var cursor = 54.0 - distSinceLast;
+      while (cursor <= seg) {
+        if (cursor >= 0) {
+          final t = cursor / seg;
+          final cx = a.dx + (b.dx - a.dx) * t;
+          final cy = a.dy + (b.dy - a.dy) * t;
+          const wing = 3.5;
+          final chev = Path()
+            ..moveTo(
+              cx - wing * math.cos(angle - 0.65),
+              cy - wing * math.sin(angle - 0.65),
+            )
+            ..lineTo(cx, cy)
+            ..lineTo(
+              cx - wing * math.cos(angle + 0.65),
+              cy - wing * math.sin(angle + 0.65),
+            );
+          canvas.drawPath(chev, arrowPaint);
+        }
+        cursor += 54.0;
+      }
+      distSinceLast = (distSinceLast + seg) % 54.0;
+    }
+
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _DashedRoutePreviewPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _CarRoadPolylinePainter oldDelegate) => true;
 }

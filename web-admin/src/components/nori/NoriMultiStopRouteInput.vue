@@ -136,15 +136,6 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            data-testid="btn_open_map_picker"
-            class="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 transition-colors cursor-pointer"
-            @click="openMapPicker()"
-          >
-            <MapPin class="w-3 h-3" />
-            <span>{{ bi('Mở Map để chọn', 'マップを開いて選択', 'Open Map Picker') }}</span>
-          </button>
-          <button
-            type="button"
             data-testid="btn_disp_regen_maps"
             class="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 transition-colors cursor-pointer"
             @click="regenerateMapsUrl"

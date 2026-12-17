@@ -391,4 +391,73 @@ void main() {
       expect(mapsTf.controller?.text, contains('destination=21.19820,105.96150'));
     },
   );
+
+  testWidgets(
+    'SCR_CUS_006 route textarea (3-5 lines) handles long multi-line addresses on 360px mobile without overflow or pushing buttons down',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      final routeFinder = find.byKey(const Key('inp_pickup_drop'));
+      final pickMapFinder = find.byKey(const Key('btn_cus_pick_map'));
+      expect(find.byKey(const Key('btn_cus_open_map_picker')), findsNothing);
+      await tester.ensureVisible(routeFinder);
+
+      final routeTf = tester.widget<TextField>(routeFinder);
+      expect(routeTf.minLines, equals(3));
+      expect(routeTf.maxLines, equals(5));
+      expect(routeTf.keyboardType, equals(TextInputType.multiline));
+
+      // Verify button stays pinned in header above full-width textarea before & after long address
+      final btnTopBefore = tester.getTopLeft(pickMapFinder).dy;
+      final tfTopBefore = tester.getTopLeft(routeFinder).dy;
+      expect(btnTopBefore, lessThan(tfTopBefore));
+
+      await tester.enterText(
+        routeFinder,
+        'Tòa nhà Lotte Center, Số 54 Đường Liễu Giai, Phường Cống Vị, Quận Ba Đình, Hà Nội\n'
+        'Khu Công Nghiệp Yên Phong Mở Rộng, Huyện Yên Phong, Tỉnh Bắc Ninh\n'
+        'Khu Công Nghiệp Thăng Long, Xã Kim Chung, Huyện Đông Anh, Hà Nội (Đón đoàn chuyên gia khảo sát)',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      final btnTopAfter = tester.getTopLeft(pickMapFinder).dy;
+      final tfTopAfter = tester.getTopLeft(routeFinder).dy;
+      expect(btnTopAfter, equals(btnTopBefore));
+      expect(btnTopAfter, lessThan(tfTopAfter));
+
+      // Submit and verify multiline newlines normalize cleanly to ' -> '
+      final freeChip = find.textContaining('11:30–13:15');
+      await tester.ensureVisible(freeChip);
+      await tester.tap(freeChip);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_booking'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      final newest = store.bookings.first;
+      expect(newest.routeVi, isNot(contains('\n')));
+      expect(
+        newest.routeVi,
+        contains('Tòa nhà Lotte Center, Số 54 Đường Liễu Giai, Phường Cống Vị, Quận Ba Đình, Hà Nội -> Khu Công Nghiệp Yên Phong Mở Rộng'),
+      );
+    },
+  );
 }

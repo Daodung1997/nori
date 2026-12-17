@@ -19,6 +19,13 @@ export interface ReverseGeocodeResult {
   lng: number
 }
 
+export interface CarDrivingRouteResult {
+  points: Array<{ lat: number; lng: number }>
+  distanceKm: number
+  durationMin: number
+  isRealRoad: boolean
+}
+
 interface LandmarkEntry {
   keys: string[]
   name: string
@@ -593,4 +600,195 @@ export function removeStopFromRoute(currentRoute: string, index: number): string
   if (index < 0 || index >= stops.length) return currentRoute
   const next = stops.filter((_, idx) => idx !== index)
   return composeMultiStopRoute(next, purposeNote)
+}
+
+/* ---------------- Multi-Stop Car Driving Road Routing (OSRM + FOSSGIS + Valhalla Auto) ---------------- */
+const carRouteCache = new Map<string, CarDrivingRouteResult>()
+
+interface OsrmMultiRouteDto {
+  code?: string
+  routes?: Array<{
+    distance?: number
+    duration?: number
+    geometry?: {
+      coordinates?: Array<[number, number]>
+    }
+  }>
+}
+
+interface ValhallaMultiRouteDto {
+  trip?: {
+    summary?: {
+      length?: number
+      time?: number
+    }
+    legs?: Array<{
+      shape?: string
+    }>
+  }
+}
+
+function decodeValhallaPolyline6(encoded: string): Array<{ lat: number; lng: number }> {
+  const pts: Array<{ lat: number; lng: number }> = []
+  let index = 0
+  let lat = 0
+  let lng = 0
+  const len = encoded.length
+
+  while (index < len) {
+    let b = 0
+    let shift = 0
+    let result = 0
+    do {
+      b = encoded.charCodeAt(index++) - 63
+      result |= (b & 0x1f) << shift
+      shift += 5
+    } while (b >= 0x20 && index < len)
+    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1
+    lat += dlat
+
+    shift = 0
+    result = 0
+    do {
+      b = encoded.charCodeAt(index++) - 63
+      result |= (b & 0x1f) << shift
+      shift += 5
+    } while (b >= 0x20 && index < len)
+    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1
+    lng += dlng
+
+    pts.push({ lat: lat / 1e6, lng: lng / 1e6 })
+  }
+  return pts
+}
+
+function haversineTotalKm(waypoints: Array<{ lat: number; lng: number }>): number {
+  let sum = 0
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i]!
+    const b = waypoints[i + 1]!
+    const toRad = (d: number) => (d * Math.PI) / 180
+    const dLat = toRad(b.lat - a.lat)
+    const dLng = toRad(b.lng - a.lng)
+    const s =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2)
+    sum += 6371 * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s))
+  }
+  return sum
+}
+
+export async function fetchMultiStopCarRoadRoute(
+  waypoints: Array<{ lat: number; lng: number }>,
+  signal?: AbortSignal
+): Promise<CarDrivingRouteResult> {
+  const valid = waypoints.filter(p => isVietnamCoord(p.lat, p.lng))
+  if (valid.length < 2) {
+    return {
+      points: valid,
+      distanceKm: 0,
+      durationMin: 0,
+      isRealRoad: false
+    }
+  }
+
+  const cacheKey = valid.map(p => `${p.lng.toFixed(4)},${p.lat.toFixed(4)}`).join(';')
+  const cached = carRouteCache.get(cacheKey)
+  if (cached) return cached
+
+  if (typeof fetch !== 'undefined') {
+    const coordPath = valid.map(p => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(';')
+    const osrmBases = [
+      'https://router.project-osrm.org/route/v1/driving',
+      'https://routing.openstreetmap.de/routed-car/route/v1/driving'
+    ]
+
+    for (const base of osrmBases) {
+      if (signal?.aborted) break
+      try {
+        const resp = await fetch(`${base}/${coordPath}?overview=full&geometries=geojson`, {
+          headers: { Accept: 'application/json' },
+          signal
+        })
+        if (resp.ok) {
+          const data = (await resp.json()) as OsrmMultiRouteDto
+          const r0 = data.code === 'Ok' ? data.routes?.[0] : undefined
+          const coords = r0?.geometry?.coordinates
+          if (coords && coords.length >= 2) {
+            const pts = coords
+              .map(c => ({ lat: Number(c[1]), lng: Number(c[0]) }))
+              .filter(p => isVietnamCoord(p.lat, p.lng))
+            if (pts.length >= 2) {
+              const built: CarDrivingRouteResult = {
+                points: pts,
+                distanceKm: Math.max(0.2, Number(((r0?.distance ?? 0) / 1000).toFixed(1))),
+                durationMin: Math.max(1, Math.round((r0?.duration ?? 60) / 60)),
+                isRealRoad: true
+              }
+              carRouteCache.set(cacheKey, built)
+              return built
+            }
+          }
+        }
+      } catch {
+        if (signal?.aborted) break
+      }
+    }
+
+    // 3rd fallback: Valhalla OpenStreetMap car (`costing: 'auto'`) multi-leg route
+    if (!signal?.aborted) {
+      try {
+        const resp = await fetch('https://valhalla1.openstreetmap.de/route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            locations: valid.map(p => ({ lat: p.lat, lon: p.lng })),
+            costing: 'auto',
+            directions_options: { units: 'kilometers' }
+          }),
+          signal
+        })
+        if (resp.ok) {
+          const vData = (await resp.json()) as ValhallaMultiRouteDto
+          const legs = vData.trip?.legs ?? []
+          const mergedPts: Array<{ lat: number; lng: number }> = []
+          for (const leg of legs) {
+            if (!leg.shape) continue
+            const decoded = decodeValhallaPolyline6(leg.shape)
+            for (const pt of decoded) {
+              if (
+                mergedPts.length === 0 ||
+                Math.hypot(
+                  mergedPts[mergedPts.length - 1]!.lat - pt.lat,
+                  mergedPts[mergedPts.length - 1]!.lng - pt.lng
+                ) > 0.00003
+              ) {
+                mergedPts.push(pt)
+              }
+            }
+          }
+          if (mergedPts.length >= 2) {
+            const built: CarDrivingRouteResult = {
+              points: mergedPts,
+              distanceKm: Math.max(0.2, Number((vData.trip?.summary?.length ?? 1).toFixed(1))),
+              durationMin: Math.max(1, Math.round((vData.trip?.summary?.time ?? 120) / 60)),
+              isRealRoad: true
+            }
+            carRouteCache.set(cacheKey, built)
+            return built
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+  }
+
+  const approxKm = Number((haversineTotalKm(valid) * 1.28).toFixed(1))
+  return {
+    points: valid,
+    distanceKm: Math.max(0.3, approxKm),
+    durationMin: Math.max(2, Math.round((approxKm / 34) * 60)),
+    isRealRoad: false
+  }
 }

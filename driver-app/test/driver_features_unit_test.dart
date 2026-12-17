@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -272,6 +273,38 @@ void main() {
     await tester.tap(opt1);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+
+    // Verify compact car & stop pins (<= 32x32) do not show bulky callout until hovered or tapped
+    final carPin = find.byKey(const ValueKey('pin_drv_map_car'));
+    final pickupPin = find.byKey(const ValueKey('pin_drv_map_pickup'));
+    final dropoffPin = find.byKey(const ValueKey('pin_drv_map_dropoff'));
+    expect(carPin, findsOneWidget);
+    expect(pickupPin, findsOneWidget);
+    expect(dropoffPin, findsOneWidget);
+    expect(tester.getSize(carPin).width, lessThanOrEqualTo(32));
+    expect(tester.getSize(pickupPin).width, lessThanOrEqualTo(28));
+    expect(find.byKey(const ValueKey('callout_drv_map_marker')), findsNothing);
+
+    // Hover mouse over compact car pin -> floating callout reveals vehicle plate
+    await tester.ensureVisible(carPin);
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(carPin));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('callout_drv_map_marker')), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('callout_drv_map_marker')), findsNothing);
+
+    // Tap compact dropoff pin -> floating callout reveals destination info; tap again dismisses
+    await tester.tap(dropoffPin);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('callout_drv_map_marker')), findsOneWidget);
+    await tester.tap(dropoffPin);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('callout_drv_map_marker')), findsNothing);
 
     // Open Fullscreen Map on Driver App and collapse back cleanly
     final fullBtn = find.byKey(const ValueKey('btn_drv_map_fullscreen'));

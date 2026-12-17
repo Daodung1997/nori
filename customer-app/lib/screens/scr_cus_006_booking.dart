@@ -247,6 +247,12 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
             branch: store.currentUser.branch,
           );
 
+    final normalizedRoute = _routeCtrl.text
+        .trim()
+        .replaceAll(RegExp(r'\s*(?:->|→)\s*\r?\n\s*'), ' -> ')
+        .replaceAll(RegExp(r'\s*\r?\n\s*(?:->|→)\s*'), ' -> ')
+        .replaceAll(RegExp(r'\s*\r?\n+\s*'), ' -> ');
+
     // Per SPEC SCR_CUS_006 Sheet 38: auto-route by role (R04 -> R03 approval; R03/R05 -> Dispatch Drafts)
     final isR04Staff = store.currentUser.role == 'R04';
     final res = store.submitSelfBooking(
@@ -256,7 +262,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       seats: _seats,
       vehicleId: '',
       driverId: '',
-      route: _routeCtrl.text,
+      route: normalizedRoute,
       mapsUrl: effectiveMapsUrl,
       deptNote: store.currentUser.deptFor(store.lang),
       isSharedCarMode: isR04Staff,
@@ -648,84 +654,121 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Ô 1: Lộ trình đón -> trả (1 ô text cách nhau bởi -> hoặc -, kèm nút Chọn trên Maps)
-                      NoriFieldLabel(
-                        label: bi(
-                          lang,
-                          'Điểm đón → Điểm đến & Ghi chú mục đích',
-                          '乗降場所・利用目的',
-                          'Pickup → Drop-off & Purpose',
-                        ),
-                        requiredField: true,
-                      ),
+                      // Ô 1: Lộ trình đón -> trả (Dạng Textarea rộng 100% chiều ngang, nút Chọn trên Maps cố định góc phải tiêu đề)
                       Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           Expanded(
-                            child: TextField(
-                              key: const Key('inp_pickup_drop'),
-                              controller: _routeCtrl,
-                              maxLength: 255,
-                              onChanged: (val) {
-                                setState(() {
-                                  _routeTouched = true;
-                                  _validationError = null;
-                                });
-                                _syncMapsUrlFromRoute(
-                                  val,
-                                  store.currentUser.branch,
-                                );
-                              },
-                              decoration: InputDecoration(
-                                counterText: '',
-                                errorText: _routeInlineError(store),
-                                hintText: bi(
+                            child: RichText(
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              text: TextSpan(
+                                text: bi(
                                   lang,
-                                  'VD: Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
-                                  '例: ロッテセンター -> イエンフォン - タンロン工業団地（打合せ）',
-                                  'e.g. Lotte Center -> Yen Phong IP - Thang Long IP (Meeting)',
+                                  'Điểm đón → Điểm đến & Ghi chú mục đích',
+                                  '乗降場所・利用目的',
+                                  'Pickup → Drop-off & Purpose',
                                 ),
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: NoriTheme.textBody,
+                                ),
+                                children: const [
+                                  TextSpan(
+                                    text: ' *',
+                                    style: TextStyle(
+                                      color: NoriTheme.danger,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
-                          SizedBox(
-                            height: 44,
-                            child: OutlinedButton.icon(
-                              key: const Key('btn_cus_pick_map'),
-                              onPressed: () => _openMapPicker(store),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor: const Color(0xFFEFF6FF),
-                                foregroundColor: const Color(0xFF1D4ED8),
-                                side: const BorderSide(
-                                  color: Color(0xFFBFDBFE),
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8),
+                          InkWell(
+                            key: const Key('btn_cus_pick_map'),
+                            onTap: () => _openMapPicker(store),
+                            borderRadius: BorderRadius.circular(7),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(
+                                  color: const Color(0xFFBFDBFE),
                                 ),
                               ),
-                              icon: const Icon(
-                                Icons.location_on_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                bi(
-                                  lang,
-                                  'Chọn trên Maps',
-                                  'マップ選択',
-                                  'Pick on Map',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.location_on_outlined,
+                                    size: 14,
+                                    color: Color(0xFF1D4ED8),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    bi(
+                                      lang,
+                                      'Chọn trên Maps',
+                                      'マップ選択',
+                                      'Pick on Map',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF1D4ED8),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const Key('inp_pickup_drop'),
+                        controller: _routeCtrl,
+                        minLines: 3,
+                        maxLines: 5,
+                        maxLength: 255,
+                        keyboardType: TextInputType.multiline,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          height: 1.4,
+                        ),
+                        onChanged: (val) {
+                          setState(() {
+                            _routeTouched = true;
+                            _validationError = null;
+                          });
+                          _syncMapsUrlFromRoute(
+                            val,
+                            store.currentUser.branch,
+                          );
+                        },
+                        decoration: InputDecoration(
+                          counterText: '',
+                          alignLabelWithHint: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          errorText: _routeInlineError(store),
+                          hintMaxLines: 3,
+                          hintText: bi(
+                            lang,
+                            'VD: Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
+                            '例: ロッテセンター -> イエンフォン - タンロン工業団地（打合せ）',
+                            'e.g. Lotte Center -> Yen Phong IP - Thang Long IP (Meeting)',
+                          ),
+                        ),
                       ),
                       Builder(
                         builder: (_) {
@@ -757,9 +800,12 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                     ),
                                     borderRadius: BorderRadius.circular(5),
                                     child: Container(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 168,
+                                      ),
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 6,
-                                        vertical: 2,
+                                        vertical: 2.5,
                                       ),
                                       decoration: BoxDecoration(
                                         color: i == 0
@@ -780,6 +826,8 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                       ),
                                       child: Text(
                                         '${i == 0 ? '🟢' : (i == previewStops.length - 1 && previewStops.length > 1 ? '🏁' : '🟠 $i.')} ${previewStops[i]}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           fontSize: 10.8,
                                           fontWeight: FontWeight.w700,
@@ -808,7 +856,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 7,
-                                      vertical: 2,
+                                      vertical: 2.5,
                                     ),
                                     decoration: BoxDecoration(
                                       color: const Color(0xFFEFF6FF),
@@ -821,15 +869,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                       previewStops.length <= 1
                                           ? bi(
                                               lang,
-                                              '🏁 + Chọn Điểm trả trên Maps',
-                                              '🏁 + 降車地をマップ選択',
-                                              '🏁 + Pick Drop-off on Map',
+                                              '🏁 + Điểm trả',
+                                              '🏁 + 降車地',
+                                              '🏁 + Drop-off',
                                             )
                                           : bi(
                                               lang,
-                                              '＋ Thêm điểm trên Maps',
-                                              '＋ 経由地をマップ追加',
-                                              '＋ Add Stop on Map',
+                                              '＋ Thêm điểm',
+                                              '＋ 経由地',
+                                              '＋ Add Stop',
                                             ),
                                       style: const TextStyle(
                                         fontSize: 10.5,
@@ -846,150 +894,123 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Ô 2: Link Google Maps lộ trình (Tự động sinh khi Ô 1 hoặc Map thay đổi)
-                      Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 6,
-                        runSpacing: 4,
+                      // Ô 2: Link Google Maps lộ trình (Tiêu đề + nhóm nút nằm gọn trên 1 hàng ngang)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              NoriFieldLabel(
-                                label: bi(
-                                  lang,
-                                  '🗺️ Link Google Maps lộ trình',
-                                  '🗺️ Googleマップ経路URL',
-                                  '🗺️ Google Maps Route Link',
-                                ),
-                              ),
-                              if (_geocodingMaps) ...[
-                                const SizedBox(width: 6),
-                                const SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '🗺️ Link Google Maps',
+                                      '🗺️ マップ経路URL',
+                                      '🗺️ Google Maps Link',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: NoriTheme.textBody,
+                                    ),
                                   ),
                                 ),
+                                if (_geocodingMaps) ...[
+                                  const SizedBox(width: 5),
+                                  const SizedBox(
+                                    width: 11,
+                                    height: 11,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                    ),
+                                  ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              InkWell(
-                                key: const Key('btn_cus_open_map_picker'),
-                                onTap: () => _openMapPicker(store),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            key: const Key('btn_cus_regen_maps'),
+                            onTap: () {
+                              setState(() => _manualMapsPinned = false);
+                              _syncMapsUrlFromRoute(
+                                _routeCtrl.text,
+                                store.currentUser.branch,
+                                force: true,
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEFF6FF),
                                 borderRadius: BorderRadius.circular(6),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFEEF2FF),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: const Color(0xFFC7D2FE),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    bi(
-                                      lang,
-                                      '📍 Mở Map để chọn',
-                                      '📍 マップを開く',
-                                      '📍 Open Map',
-                                    ),
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF4338CA),
-                                    ),
-                                  ),
+                                border: Border.all(
+                                  color: const Color(0xFFBFDBFE),
                                 ),
                               ),
-                              InkWell(
-                                key: const Key('btn_cus_regen_maps'),
-                                onTap: () {
-                                  setState(() => _manualMapsPinned = false);
-                                  _syncMapsUrlFromRoute(
-                                    _routeCtrl.text,
-                                    store.currentUser.branch,
-                                    force: true,
-                                  );
-                                },
-                                borderRadius: BorderRadius.circular(6),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFEFF6FF),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: const Color(0xFFBFDBFE),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    bi(
-                                      lang,
-                                      '🔄 Tự tạo từ lộ trình',
-                                      '🔄 ルートから自動生成',
-                                      '🔄 Generate from route',
-                                    ),
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF1D4ED8),
-                                    ),
-                                  ),
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '🔄 Tự tạo',
+                                  '🔄 自動生成',
+                                  '🔄 Sync',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF1D4ED8),
                                 ),
                               ),
-                              if (_mapsUrlCtrl.text
-                                  .trim()
-                                  .startsWith('http'))
-                                InkWell(
-                                  key: const Key('btn_cus_preview_maps'),
-                                  onTap: () {
-                                    openExternalUrl(_mapsUrlCtrl.text.trim());
-                                  },
+                            ),
+                          ),
+                          if (_mapsUrlCtrl.text
+                              .trim()
+                              .startsWith('http')) ...[
+                            const SizedBox(width: 5),
+                            InkWell(
+                              key: const Key('btn_cus_preview_maps'),
+                              onTap: () {
+                                openExternalUrl(_mapsUrlCtrl.text.trim());
+                              },
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFECFDF5),
                                   borderRadius: BorderRadius.circular(6),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFECFDF5),
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(
-                                        color: const Color(0xFFA7F3D0),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      bi(
-                                        lang,
-                                        '↗ Xem bản đồ',
-                                        '↗ 地図を開く',
-                                        '↗ Preview',
-                                      ),
-                                      style: const TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF047857),
-                                      ),
-                                    ),
+                                  border: Border.all(
+                                    color: const Color(0xFFA7F3D0),
                                   ),
                                 ),
-                            ],
-                          ),
+                                child: Text(
+                                  bi(
+                                    lang,
+                                    '↗ Xem',
+                                    '↗ 開く',
+                                    '↗ Open',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF047857),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 5),
+                      const SizedBox(height: 6),
                       TextField(
                         key: const Key('inp_cus_maps_url'),
                         controller: _mapsUrlCtrl,
