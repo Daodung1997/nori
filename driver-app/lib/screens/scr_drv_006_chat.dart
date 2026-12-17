@@ -124,50 +124,208 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
     return '';
   }
 
-  List<String> _quickReplies(bool isAdminRoom, AppLang lang) {
-    if (isAdminRoom) {
-      return switch (lang) {
-        AppLang.vi => const [
-            'Admin ơi, nhờ hỗ trợ xác nhận thông tin chuyến tiếp theo giúp em ạ.',
-            'Em đã thu đủ tiền mặt của khách và đang về bãi ạ.',
-          ],
-        AppLang.ja => const [
-            '管理者様、次の便の詳細確認をお願いできますでしょうか。',
-            '現金回収を完了し、車庫へ戻っております。',
-          ],
-        AppLang.en => const [
-            'Hi Admin, please help confirm the details for my next trip.',
-            'Cash collected and heading back to the depot.',
-          ],
-      };
-    }
+  static const List<_DrvQuickPromptDef> _driverQuickPrompts = [
+    // 1. Điểm đón (Pickup Point)
+    _DrvQuickPromptDef(
+      cat: 'pickup',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Tôi đã đến điểm đón trước sảnh ạ.',
+      ja: '正面ロビーの迎車場所に到着しました。',
+      en: 'I have arrived at the main lobby pickup point.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'pickup',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Xe đã đỗ tại sảnh B, cột số 3.',
+      ja: '車はBロビーの3番柱に停車しています。',
+      en: 'The car is parked at Lobby B, Pillar 3.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'pickup',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Anh/chị vui lòng đợi ở cổng chính giúp em nhé.',
+      ja: '正門の前でお待ちいただけますでしょうか。',
+      en: 'Could you please wait in front of the main gate?',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'pickup',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Anh/chị hiện đang đứng ở sảnh nào để em đánh xe qua đón ạ?',
+      ja: 'お迎えに伺いますので、現在どちらのロビーにいらっしゃいますか？',
+      en: 'Which lobby are you currently at so I can pull the car over?',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'pickup',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Đã rõ, tôi đang đỗ chờ ở bãi đón Quốc tế T2.',
+      ja: '了解しました。国際線T2ターミナルの待機エリアでお待ちしています。',
+      en: 'Understood, I am waiting at the T2 International pickup zone.',
+    ),
+    // 2. Thời gian (Pickup & Waiting Time)
+    _DrvQuickPromptDef(
+      cat: 'time',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Dạ em đã sẵn sàng tại điểm hẹn, khi nào xong việc anh/chị cứ xuống nhé.',
+      ja: '待機場所に到着しております。ご用件が済みましたらいつでもお越しください。',
+      en: 'I am ready at the meeting point; please come down whenever you finish.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'time',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Đường đang kẹt xe nhẹ, em đến trễ khoảng 5 phút ạ.',
+      ja: '少し渋滞しているため、到着が5分ほど遅れます。',
+      en: 'There is light traffic, so I will be about 5 minutes late.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'time',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Dạ vâng, em vẫn đang đỗ xe chờ anh/chị tại sảnh ạ.',
+      ja: 'かしこまりました。引き続きロビー前にて待機しております。',
+      en: 'Understood, I am still parked and waiting for you at the lobby.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'time',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Khoảng mấy giờ anh/chị xuống sảnh để em bật điều hòa xe trước ạ?',
+      ja: '事前にエアコンを入れておきますので、何時ごろ降りられますでしょうか？',
+      en: 'Around what time will you come down so I can pre-cool the car?',
+    ),
+    // 3. Vị trí (Live GPS & Vehicle Visibility)
+    _DrvQuickPromptDef(
+      cat: 'location',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Em đang di chuyển trên đường tới điểm đón, em gửi vị trí GPS nhé.',
+      ja: '現在迎車場所へ向かっております。GPS現在地を共有します。',
+      en: 'I am on my way to the pickup point; sharing my live GPS location.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'location',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Xe em đang bật đèn cảnh báo ngay trước cửa sảnh chính ạ.',
+      ja: '正面ロビー入口のすぐ前でハザードランプを点灯して停車しています。',
+      en: 'My car is parked right outside the main lobby with hazard lights on.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'location',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Nhờ anh/chị chia sẻ vị trí GPS hiện tại để em tìm điểm đón nhanh hơn nhé.',
+      ja: '正確な場所を確認するため、現在地のGPSを共有していただけますでしょうか。',
+      en: 'Could you share your current GPS location so I can find you faster?',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'location',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Em hiện còn cách điểm đón khoảng 1 km, sắp tới nơi rồi ạ.',
+      ja: '迎車場所まで残り約1kmです。まもなく到着いたします。',
+      en: 'I am about 1 km away from the pickup point and arriving shortly.',
+    ),
+    // 4. Điểm trả & Lộ trình (Drop-off Point & Route)
+    _DrvQuickPromptDef(
+      cat: 'dropoff',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Cho em xác nhận điểm trả hôm nay vẫn theo lộ trình đã đặt đúng không ạ?',
+      ja: '本日の降車場所はご予約通りのルートでよろしいでしょうか？',
+      en: "May I confirm if today's drop-off point follows the booked route?",
+    ),
+    _DrvQuickPromptDef(
+      cat: 'dropoff',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Anh/chị muốn em trả tại cổng chính hay vào thẳng sảnh tòa nhà ạ?',
+      ja: '降車は正門前とビル正面ロビーのどちらがよろしいでしょうか？',
+      en: 'Would you prefer to be dropped off at the main gate or inside the building lobby?',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'dropoff',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Dạ đã rõ, em sẽ đi lộ trình cao tốc và trả đúng điểm anh/chị yêu cầu ạ.',
+      ja: 'かしこまりました。高速道路ルートで指定の降車場所へ向かいます。',
+      en: 'Understood, I will take the expressway and drop you off at your requested spot.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'dropoff',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Quý khách vui lòng kiểm tra lại hành lý cá nhân trước khi xuống xe nhé.',
+      ja: 'お降りの際はお忘れ物がないかご確認ください。',
+      en: 'Please check your personal belongings before exiting the vehicle.',
+    ),
+    // 5. Thời gian đến nơi & Báo cáo Điều phối (ETA & Dispatch)
+    _DrvQuickPromptDef(
+      cat: 'eta',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Khoảng 3–5 phút nữa xe em sẽ tới điểm đón ạ.',
+      ja: 'あと3〜5分ほどで迎車場所に到着いたします。',
+      en: 'I will arrive at the pickup point in about 3–5 minutes.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'eta',
+      forTrip: true,
+      forAdmin: false,
+      vi: 'Đường thông thoáng, dự kiến khoảng 20 phút nữa chúng ta sẽ tới nơi ạ.',
+      ja: '道路は順調で、あと約20分で目的地に到着予定です。',
+      en: 'Traffic is clear; we expect to reach the destination in about 20 minutes.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'eta',
+      forTrip: true,
+      forAdmin: true,
+      vi: 'Em đã trả khách đến nơi an toàn và đúng giờ rồi ạ.',
+      ja: 'お客様を目的地まで安全・定刻通りにお送りいたしました。',
+      en: 'I have dropped the passenger off safely and on time at the destination.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'eta',
+      forTrip: false,
+      forAdmin: true,
+      vi: 'Admin ơi, nhờ hỗ trợ xác nhận thông tin chuyến tiếp theo giúp em ạ.',
+      ja: '管理者様、次の便の詳細確認をお願いできますでしょうか。',
+      en: 'Hi Admin, please help confirm the details for my next trip.',
+    ),
+    _DrvQuickPromptDef(
+      cat: 'eta',
+      forTrip: false,
+      forAdmin: true,
+      vi: 'Em đã thu đủ tiền mặt của khách và đang về bãi ạ.',
+      ja: '現金回収を完了し、車庫へ戻っております。',
+      en: 'Cash collected and heading back to the depot.',
+    ),
+  ];
 
-    return switch (lang) {
-      AppLang.vi => const [
-          'Tôi đã đến điểm đón trước sảnh ạ.',
-          'Xe đã đỗ tại sảnh B, cột số 3.',
-          'Đường đang kẹt xe nhẹ, em đến trễ khoảng 5 phút ạ.',
-          'Anh/chị vui lòng đợi ở cổng chính giúp em nhé.',
-          'Đã rõ, tôi đang đỗ chờ ở bãi đón Quốc tế T2.',
-          'Quý khách vui lòng kiểm tra lại hành lý cá nhân trước khi xuống xe nhé.',
-        ],
-      AppLang.ja => const [
-          '正面ロビーの迎車場所に到着しました。',
-          '車はBロビーの3番柱に停車しています。',
-          '少し渋滞しているため、到着が5分ほど遅れます。',
-          '正門の前でお待ちいただけますでしょうか。',
-          '了解しました。国際線T2ターミナルの待機エリアでお待ちしています。',
-          'お降りの際はお忘れ物がないかご確認ください。',
-        ],
-      AppLang.en => const [
-          'I have arrived at the main lobby pickup point.',
-          'The car is parked at Lobby B, Pillar 3.',
-          'There is light traffic, so I will be about 5 minutes late.',
-          'Could you please wait in front of the main gate?',
-          'Understood, I am waiting at the T2 International pickup zone.',
-          'Please check your personal belongings before exiting the vehicle.',
-        ],
-    };
+  Future<void> _openDriverQuickPromptPicker(
+    BuildContext context,
+    bool isAdminRoom,
+  ) async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 480),
+      builder: (sheetCtx) => _DrvQuickPromptSearchSheet(
+        store: _store,
+        isAdminRoom: isAdminRoom,
+        prompts: _driverQuickPrompts,
+      ),
+    );
+    if (chosen != null && chosen.isNotEmpty && mounted) {
+      _insertQuickPromptForEdit(chosen);
+    }
   }
 
   String _passengerNameForRoom(String roomId) {
@@ -234,7 +392,6 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
       }
       _scrollToBottom();
     }
-    final quickChips = _quickReplies(isAdminRoom, lang);
     final passengerName = !isAdminRoom && chatTrips.isNotEmpty
         ? selectedTrip.passenger
         : _passengerNameForRoom(effectiveRoomId);
@@ -532,55 +689,21 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                         ),
                       ),
                     ),
-                    PopupMenuButton<String>(
-                      key: const ValueKey('sel_drv_quick_prompt'),
-                      tooltip: _store.bi(
-                        'Câu nhắc thường dùng (chọn để sửa)',
-                        '定型文を選択して編集',
-                        'Quick prompts (tap to edit)',
-                      ),
-                      offset: const Offset(0, -180),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      onSelected: _insertQuickPromptForEdit,
-                      itemBuilder: (ctx) => quickChips
-                          .map(
-                            (q) => PopupMenuItem<String>(
-                              value: q,
-                              height: 40,
-                              child: Row(
-                                children: [
-                                  const Text(
-                                    '› ',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w800,
-                                      color: NoriColors.teal,
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: Text(
-                                      q,
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
+                    SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: IconButton(
+                        key: const ValueKey('sel_drv_quick_prompt'),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        tooltip: _store.bi(
+                          'Câu chat nhanh (tìm & chọn để sửa)',
+                          '定型文を検索して選択・編集',
+                          'Quick prompts (search & tap to edit)',
                         ),
-                        child: const Icon(
+                        onPressed: () =>
+                            _openDriverQuickPromptPicker(context, isAdminRoom),
+                        icon: const Icon(
                           Icons.quickreply_outlined,
                           size: 18,
                           color: Color(0xFF64748B),
@@ -1030,4 +1153,360 @@ class _ChatDashedDividerPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ChatDashedDividerPainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+class _DrvQuickPromptDef {
+  const _DrvQuickPromptDef({
+    required this.cat,
+    required this.forTrip,
+    required this.forAdmin,
+    required this.vi,
+    required this.ja,
+    required this.en,
+  });
+
+  final String cat; // pickup | time | location | dropoff | eta
+  final bool forTrip;
+  final bool forAdmin;
+  final String vi;
+  final String ja;
+  final String en;
+
+  String textFor(DriverStore store) => store.bi(vi, ja, en);
+}
+
+String _foldDrvViSearch(String raw) {
+  final s = raw.toLowerCase().trim();
+  const map = <String, String>{
+    'à': 'a', 'á': 'a', 'ạ': 'a', 'ả': 'a', 'ã': 'a',
+    'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ậ': 'a', 'ẩ': 'a', 'ẫ': 'a',
+    'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ặ': 'a', 'ẳ': 'a', 'ẵ': 'a',
+    'è': 'e', 'é': 'e', 'ẹ': 'e', 'ẻ': 'e', 'ẽ': 'e',
+    'ê': 'e', 'ề': 'e', 'ế': 'e', 'ệ': 'e', 'ể': 'e', 'ễ': 'e',
+    'ì': 'i', 'í': 'i', 'ị': 'i', 'ỉ': 'i', 'ĩ': 'i',
+    'ò': 'o', 'ó': 'o', 'ọ': 'o', 'ỏ': 'o', 'õ': 'o',
+    'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ộ': 'o', 'ổ': 'o', 'ỗ': 'o',
+    'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ợ': 'o', 'ở': 'o', 'ỡ': 'o',
+    'ù': 'u', 'ú': 'u', 'ụ': 'u', 'ủ': 'u', 'ũ': 'u',
+    'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ự': 'u', 'ử': 'u', 'ữ': 'u',
+    'ỳ': 'y', 'ý': 'y', 'ỵ': 'y', 'ỷ': 'y', 'ỹ': 'y',
+    'đ': 'd',
+  };
+  final buf = StringBuffer();
+  for (final rune in s.runes) {
+    final ch = String.fromCharCode(rune);
+    buf.write(map[ch] ?? ch);
+  }
+  return buf.toString();
+}
+
+class _DrvQuickPromptSearchSheet extends StatefulWidget {
+  const _DrvQuickPromptSearchSheet({
+    required this.store,
+    required this.isAdminRoom,
+    required this.prompts,
+  });
+
+  final DriverStore store;
+  final bool isAdminRoom;
+  final List<_DrvQuickPromptDef> prompts;
+
+  @override
+  State<_DrvQuickPromptSearchSheet> createState() =>
+      _DrvQuickPromptSearchSheetState();
+}
+
+class _DrvQuickPromptSearchSheetState
+    extends State<_DrvQuickPromptSearchSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _cat = 'all';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  String _catBadge(String cat) {
+    final s = widget.store;
+    switch (cat) {
+      case 'pickup':
+        return s.bi('Điểm đón', '迎車', 'Pickup');
+      case 'time':
+        return s.bi('Thời gian', '時間', 'Time');
+      case 'location':
+        return s.bi('Vị trí', '位置', 'Location');
+      case 'dropoff':
+        return s.bi('Điểm trả', '降車', 'Drop-off');
+      default:
+        return s.bi('Đến nơi', '到着', 'ETA');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.store;
+    final kw = _foldDrvViSearch(_searchCtrl.text);
+    final filtered = widget.prompts.where((p) {
+      if (_cat != 'all' && p.cat != _cat) return false;
+      if (kw.isEmpty) return true;
+      final hay =
+          _foldDrvViSearch('${p.vi} ${p.ja} ${p.en} ${_catBadge(p.cat)}');
+      return hay.contains(kw);
+    }).toList()
+      ..sort((a, b) {
+        final aRel = (widget.isAdminRoom ? a.forAdmin : a.forTrip) ? 0 : 1;
+        final bRel = (widget.isAdminRoom ? b.forAdmin : b.forTrip) ? 0 : 1;
+        return aRel.compareTo(bRel);
+      });
+
+    final cats = <(String, String)>[
+      ('all', s.bi('Tất cả', 'すべて', 'All')),
+      ('pickup', s.bi('📍 Điểm đón', '📍 迎車', '📍 Pickup')),
+      ('time', s.bi('⏰ Thời gian', '⏰ 時間', '⏰ Time')),
+      ('location', s.bi('📡 Vị trí', '📡 位置', '📡 Location')),
+      ('dropoff', s.bi('🏁 Điểm trả', '🏁 降車', '🏁 Drop-off')),
+      ('eta', s.bi('⏱️ Đến nơi', '⏱️ 到着', '⏱️ ETA')),
+    ];
+
+    final maxH = (MediaQuery.of(context).size.height * 0.68).clamp(320.0, 480.0);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        key: const ValueKey('dlg_drv_quick_prompt'),
+        height: maxH,
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 8, bottom: 4),
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFCBD5E1),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 10, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.bi(
+                        '⚡ Câu chat nhanh (${filtered.length})',
+                        '⚡ 定型文 (${filtered.length})',
+                        '⚡ Quick Prompts (${filtered.length})',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: NoriColors.text,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    s.bi('Chọn để sửa', '選択して編集', 'Tap to edit'),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: NoriColors.textSub,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: TextField(
+                key: const ValueKey('inp_drv_quick_prompt_search'),
+                controller: _searchCtrl,
+                onChanged: (_) => setState(() {}),
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  prefixIcon: const Icon(
+                    Icons.search_rounded,
+                    size: 18,
+                    color: Color(0xFF64748B),
+                  ),
+                  prefixIconConstraints:
+                      const BoxConstraints(minWidth: 34, minHeight: 32),
+                  suffixIcon: _searchCtrl.text.isNotEmpty
+                      ? IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.clear_rounded, size: 16),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                  suffixIconConstraints:
+                      const BoxConstraints(minWidth: 32, minHeight: 32),
+                  hintText: s.bi(
+                    'Tìm điểm đón, giờ, vị trí, điểm trả, đến nơi...',
+                    '迎車・時間・位置・降車・到着時刻で検索...',
+                    'Search pickup, time, location, drop-off, ETA...',
+                  ),
+                  hintStyle: const TextStyle(
+                    fontSize: 12.5,
+                    color: Color(0xFF94A3B8),
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: NoriColors.teal),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 30,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: cats.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (ctx, i) {
+                  final c = cats[i];
+                  final active = _cat == c.$1;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(15),
+                    onTap: () => setState(() => _cat = c.$1),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: active
+                            ? NoriColors.tealLight
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(15),
+                        border: Border.all(
+                          color: active
+                              ? NoriColors.tealBorder
+                              : const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      child: Text(
+                        c.$2,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w600,
+                          color: active
+                              ? NoriColors.tealDark
+                              : NoriColors.textSub,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Divider(height: 1, color: NoriColors.border),
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          s.bi(
+                            'Không tìm thấy câu chat nhanh phù hợp.',
+                            '一致する定型文が見つかりません。',
+                            'No matching quick prompts found.',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: NoriColors.textSub,
+                          ),
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) =>
+                          const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                      itemBuilder: (ctx, i) {
+                        final item = filtered[i];
+                        final phrase = item.textFor(s);
+                        return InkWell(
+                          onTap: () => Navigator.of(context).pop(phrase),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  margin: const EdgeInsets.only(top: 1),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriColors.tealLight,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    _catBadge(item.cat),
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: NoriColors.tealDark,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    phrase,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      height: 1.35,
+                                      color: NoriColors.text,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

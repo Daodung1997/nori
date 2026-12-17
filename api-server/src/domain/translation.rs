@@ -155,6 +155,212 @@ impl NoriDictionaryTranslator {
                 "ありがとうございます。本日もよろしくお願いいたします！",
                 "Thank you, have a great day!",
             ),
+            // Extended Web Admin, Customer & Driver Quick Prompts (Pickup, Time, Location, Drop-off, ETA)
+            (
+                "Điều phối đã cập nhật điểm đón mới cho tài xế trên hệ thống.",
+                "新しい迎車場所をシステム上で運転手へ共有いたしました。",
+                "Dispatch has updated the new pickup location for the driver.",
+            ),
+            (
+                "Tài xế vui lòng di chuyển tới đúng sảnh/cổng chính để đón khách nhé.",
+                "運転手さんは指定のロビー・正門前でのお迎えをお願いします。",
+                "Driver, please proceed directly to the designated lobby/main gate for pickup.",
+            ),
+            (
+                "Xe đã tới điểm đón và đang chờ quý khách tại sảnh chính ạ.",
+                "車両が迎車場所に到着し、正面ロビーでお待ちしております。",
+                "The vehicle has arrived at the pickup point and is waiting at the main lobby.",
+            ),
+            (
+                "Điểm đón hạn chế đỗ lâu, nhờ quý khách chuẩn bị ra sảnh giúp tài xế nhé.",
+                "迎車場所は駐停車制限があるため、お早めにロビーへお越しいただけますでしょうか。",
+                "Stopping is restricted at the pickup zone; please head to the lobby when ready.",
+            ),
+            (
+                "Nhờ quý khách xác nhận lại giờ đón mong muốn giúp Điều phối nhé.",
+                "ご希望のお迎え時刻をご確認いただけますでしょうか。",
+                "Could you please confirm your preferred pickup time for Dispatch?",
+            ),
+            (
+                "Điều phối đã báo tài xế điều chỉnh giờ đón theo yêu cầu của quý khách.",
+                "ご要望通りお迎え時刻の変更を運転手へ伝達いたしました。",
+                "Dispatch has instructed the driver to adjust the pickup time as requested.",
+            ),
+            (
+                "Tài xế vui lòng xuất phát sớm 10 phút để đảm bảo đúng giờ đón khách nhé.",
+                "定刻通りお迎えできるよう、10分早めの出発をお願いします。",
+                "Driver, please depart 10 minutes early to ensure an on-time pickup.",
+            ),
+            (
+                "Tài xế vui lòng gửi vị trí GPS hiện tại vào nhóm để khách tiện theo dõi nhé.",
+                "お客様が確認できるよう、現在地のGPSをグループに共有してください。",
+                "Driver, please share your live GPS location in the group for the passenger.",
+            ),
+            (
+                "Nhờ quý khách bấm nút chia sẻ vị trí GPS để tài xế tới đón chính xác ạ.",
+                "正確な迎車のため、GPS位置情報の共有ボタンを押していただけますでしょうか。",
+                "Could you tap the GPS share icon so the driver can locate you accurately?",
+            ),
+            (
+                "Điều phối đang theo dõi GPS, xe hiện cách điểm đón khoảng 1,5 km ạ.",
+                "GPSで確認したところ、車両は現在迎車場所から約1.5kmの地点にいます。",
+                "Dispatch checked GPS: the vehicle is currently about 1.5 km from the pickup point.",
+            ),
+            (
+                "Nhờ quý khách xác nhận lại điểm trả khách hôm nay có thay đổi gì không ạ?",
+                "本日の降車場所に変更がないかご確認いただけますでしょうか。",
+                "Could you confirm if there are any changes to today's drop-off location?",
+            ),
+            (
+                "Điều phối đã cập nhật điểm trả mới và thông báo cho tài xế rồi ạ.",
+                "新しい降車場所を更新し、運転手へ連絡いたしました。",
+                "Dispatch has updated the new drop-off location and notified the driver.",
+            ),
+            (
+                "Tài xế lưu ý trả khách đúng cổng khu công nghiệp / tòa nhà theo lộ trình nhé.",
+                "指定ルート通り、工業団地・ビルの指定ゲートでの降車をお願いします。",
+                "Driver, please drop the passenger off at the designated building/IP gate per route.",
+            ),
+            (
+                "Nếu cần ghé thêm điểm dừng trên đường về, quý khách cứ nhắn vào nhóm nhé.",
+                "途中の立ち寄り先がございましたら、こちらのグループへお知らせください。",
+                "If you need an extra stop along the way, please feel free to message here.",
+            ),
+            (
+                "Tài xế báo giúp Điều phối dự kiến mấy giờ xe sẽ tới nơi nhé.",
+                "到着予定時刻（ETA）を配車デスクまでお知らせください。",
+                "Driver, please update Dispatch with your estimated time of arrival (ETA).",
+            ),
+            (
+                "Tuyến đường đang hơi đông xe, thời gian đến nơi dự kiến chậm thêm khoảng 10 phút ạ.",
+                "道路がやや混雑しており、到着予定時刻が約10分遅れる見込みです。",
+                "Traffic is slightly heavy; estimated arrival time is delayed by about 10 minutes.",
+            ),
+            (
+                "Anh đang đỗ xe ở sảnh nào / cột số mấy vậy ạ?",
+                "現在どのロビー・何番柱に停車されていますか？",
+                "Which lobby or pillar number are you currently parked at?",
+            ),
+            (
+                "Hôm nay vui lòng đổi điểm đón sang sảnh phụ giúp tôi nhé.",
+                "本日はサブエントランス（副玄関）へ迎車場所の変更をお願いします。",
+                "Please change today's pickup point to the side entrance.",
+            ),
+            (
+                "Anh hiện đang đi tới đoạn nào rồi ạ?",
+                "現在どのあたりを走行中でしょうか？",
+                "Where are you currently along the route?",
+            ),
+            (
+                "Nhờ anh gửi vị trí GPS hiện tại của xe giúp tôi nhé.",
+                "車両の現在地GPSを共有していただけますでしょうか。",
+                "Could you please share the vehicle's current GPS location?",
+            ),
+            (
+                "Tôi đang đứng chờ ngay trước cửa sảnh, tôi gửi vị trí GPS nhé.",
+                "ロビー入口の前で待っています。GPS現在地を送信します。",
+                "I am waiting right outside the lobby entrance; sharing my GPS location.",
+            ),
+            (
+                "Tôi chưa nhìn thấy xe, nhờ anh bật đèn cảnh báo giúp tôi nhé.",
+                "車が見当たらないため、ハザードランプを点灯していただけますか？",
+                "I cannot spot the car yet; could you turn on your hazard lights?",
+            ),
+            (
+                "Hôm nay vui lòng trả tôi tại cổng chính khu công nghiệp / văn phòng nhé.",
+                "本日は工業団地・オフィスの正門で降車をお願いします。",
+                "Please drop me off at the main gate of the industrial park / office today.",
+            ),
+            (
+                "Trên đường về nhờ anh ghé qua điểm này khoảng 5 phút giúp tôi nhé.",
+                "帰路の途中で5分ほど立ち寄りをお願いできますでしょうか。",
+                "Could we make a quick 5-minute stop along the way back?",
+            ),
+            (
+                "Tôi muốn đổi điểm trả khách hôm nay, nhờ Điều phối & tài xế hỗ trợ nhé.",
+                "本日の降車場所を変更したいのですが、ご対応いただけますでしょうか。",
+                "I would like to change today's drop-off location; please assist.",
+            ),
+            (
+                "Khoảng mấy phút nữa xe tới điểm đón vậy anh?",
+                "あと何分ほどで迎車場所に到着されますか？",
+                "About how many minutes until the car reaches the pickup point?",
+            ),
+            (
+                "Theo lộ trình hiện tại khoảng mấy giờ chúng ta tới nơi vậy anh?",
+                "現在のルートだと何時ごろ目的地に到着予定でしょうか？",
+                "With the current route, around what time will we arrive at the destination?",
+            ),
+            (
+                "Anh/chị hiện đang đứng ở sảnh nào để em đánh xe qua đón ạ?",
+                "お迎えに伺いますので、現在どちらのロビーにいらっしゃいますか？",
+                "Which lobby are you currently at so I can pull the car over?",
+            ),
+            (
+                "Dạ em đã sẵn sàng tại điểm hẹn, khi nào xong việc anh/chị cứ xuống nhé.",
+                "待機場所に到着しております。ご用件が済みましたらいつでもお越しください。",
+                "I am ready at the meeting point; please come down whenever you finish.",
+            ),
+            (
+                "Dạ vâng, em vẫn đang đỗ xe chờ anh/chị tại sảnh ạ.",
+                "かしこまりました。引き続きロビー前にて待機しております。",
+                "Understood, I am still parked and waiting for you at the lobby.",
+            ),
+            (
+                "Khoảng mấy giờ anh/chị xuống sảnh để em bật điều hòa xe trước ạ?",
+                "事前にエアコンを入れておきますので、何時ごろ降りられますでしょうか？",
+                "Around what time will you come down so I can pre-cool the car?",
+            ),
+            (
+                "Em đang di chuyển trên đường tới điểm đón, em gửi vị trí GPS nhé.",
+                "現在迎車場所へ向かっております。GPS現在地を共有します。",
+                "I am on my way to the pickup point; sharing my live GPS location.",
+            ),
+            (
+                "Xe em đang bật đèn cảnh báo ngay trước cửa sảnh chính ạ.",
+                "正面ロビー入口のすぐ前でハザードランプを点灯して停車しています。",
+                "My car is parked right outside the main lobby with hazard lights on.",
+            ),
+            (
+                "Nhờ anh/chị chia sẻ vị trí GPS hiện tại để em tìm điểm đón nhanh hơn nhé.",
+                "正確な場所を確認するため、現在地のGPSを共有していただけますでしょうか。",
+                "Could you share your current GPS location so I can find you faster?",
+            ),
+            (
+                "Em hiện còn cách điểm đón khoảng 1 km, sắp tới nơi rồi ạ.",
+                "迎車場所まで残り約1kmです。まもなく到着いたします。",
+                "I am about 1 km away from the pickup point and arriving shortly.",
+            ),
+            (
+                "Cho em xác nhận điểm trả hôm nay vẫn theo lộ trình đã đặt đúng không ạ?",
+                "本日の降車場所はご予約通りのルートでよろしいでしょうか？",
+                "May I confirm if today's drop-off point follows the booked route?",
+            ),
+            (
+                "Anh/chị muốn em trả tại cổng chính hay vào thẳng sảnh tòa nhà ạ?",
+                "降車は正門前とビル正面ロビーのどちらがよろしいでしょうか？",
+                "Would you prefer to be dropped off at the main gate or inside the building lobby?",
+            ),
+            (
+                "Dạ đã rõ, em sẽ đi lộ trình cao tốc và trả đúng điểm anh/chị yêu cầu ạ.",
+                "かしこまりました。高速道路ルートで指定の降車場所へ向かいます。",
+                "Understood, I will take the expressway and drop you off at your requested spot.",
+            ),
+            (
+                "Khoảng 3–5 phút nữa xe em sẽ tới điểm đón ạ.",
+                "あと3〜5分ほどで迎車場所に到着いたします。",
+                "I will arrive at the pickup point in about 3–5 minutes.",
+            ),
+            (
+                "Đường thông thoáng, dự kiến khoảng 20 phút nữa chúng ta sẽ tới nơi ạ.",
+                "道路は順調で、あと約20分で目的地に到着予定です。",
+                "Traffic is clear; we expect to reach the destination in about 20 minutes.",
+            ),
+            (
+                "Em đã trả khách đến nơi an toàn và đúng giờ rồi ạ.",
+                "お客様を目的地まで安全・定刻通りにお送りいたしました。",
+                "I have dropped the passenger off safely and on time at the destination.",
+            ),
         ]
     }
 }

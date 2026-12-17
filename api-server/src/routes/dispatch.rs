@@ -157,6 +157,12 @@ pub struct BookingDto {
     pub route_vi: String,
     pub route_ja: String,
     pub route_en: String,
+    pub pickup_text: String,
+    pub pickup_lat: Option<f64>,
+    pub pickup_lng: Option<f64>,
+    pub dropoff_text: String,
+    pub dropoff_lat: Option<f64>,
+    pub dropoff_lng: Option<f64>,
     pub maps_url: String,
     #[serde(rename = "mapsUrl")]
     pub maps_url_camel: String,
@@ -470,6 +476,9 @@ fn row_to_booking_dto(
     let pay: String = r.get("payment_type");
     let cash: i64 = r.get("cash_amount_vnd");
     let flight: String = r.get("flight_info");
+    let route_vi_val: String = r.get("route_vi");
+    let (pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng) =
+        extract_or_derive_pickup_dropoff(&r, &route_vi_val);
     let maps: String = r.get("maps_url");
     let msent = r.get::<i64, _>("mail_sent") != 0;
 
@@ -540,9 +549,15 @@ fn row_to_booking_dto(
         cash_amount_camel: cash,
         flight_info: flight.clone(),
         flight_info_camel: flight,
-        route_vi: r.get("route_vi"),
+        route_vi: route_vi_val,
         route_ja: r.get("route_ja"),
         route_en: r.get("route_en"),
+        pickup_text,
+        pickup_lat,
+        pickup_lng,
+        dropoff_text,
+        dropoff_lat,
+        dropoff_lng,
         maps_url: maps.clone(),
         maps_url_camel: maps,
         driver_notes_vi: r.get("driver_notes_vi"),
@@ -2809,6 +2824,9 @@ async fn get_booking(
     }
 
     let rtype: String = r.get("rental_type");
+    let route_vi_val: String = r.get("route_vi");
+    let (pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng) =
+        extract_or_derive_pickup_dropoff(&r, &route_vi_val);
     Ok(api_ok(serde_json::json!({
         "id": r.get::<String, _>("id"),
         "booking_no": r.get::<String, _>("booking_no"),
@@ -2844,9 +2862,15 @@ async fn get_booking(
         "payment_type": r.get::<String, _>("payment_type").to_lowercase(),
         "cash_amount_vnd": r.get::<i64, _>("cash_amount_vnd"),
         "flight_info": r.get::<String, _>("flight_info"),
-        "route_vi": r.get::<String, _>("route_vi"),
+        "route_vi": route_vi_val,
         "route_ja": r.get::<String, _>("route_ja"),
         "route_en": r.get::<String, _>("route_en"),
+        "pickup_text": pickup_text,
+        "pickup_lat": pickup_lat,
+        "pickup_lng": pickup_lng,
+        "dropoff_text": dropoff_text,
+        "dropoff_lat": dropoff_lat,
+        "dropoff_lng": dropoff_lng,
         "maps_url": r.get::<String, _>("maps_url"),
         "mail_sent": r.get::<i64, _>("mail_sent") != 0,
     })))
@@ -2880,6 +2904,12 @@ pub struct UpsertBookingReq {
     pub payment_type: Option<String>, // INVOICE | CASH
     pub cash_amount_vnd: Option<i64>,
     pub flight_info: Option<String>,
+    pub pickup_text: Option<String>,
+    pub pickup_lat: Option<f64>,
+    pub pickup_lng: Option<f64>,
+    pub dropoff_text: Option<String>,
+    pub dropoff_lat: Option<f64>,
+    pub dropoff_lng: Option<f64>,
     pub route_vi: Option<String>,
     pub maps_url: Option<String>,
 }
@@ -3107,12 +3137,53 @@ async fn create_booking(
     let id = format!("BK-{}", Uuid::new_v4());
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
     let rtype = rtype_norm;
-    let route = req.route_vi.as_deref().unwrap_or("");
+    let pickup_txt = req.pickup_text.as_deref().unwrap_or("").trim().to_string();
+    let dropoff_txt = req.dropoff_text.as_deref().unwrap_or("").trim().to_string();
+    let p_lat = req.pickup_lat.filter(|v| v.is_finite());
+    let p_lng = req.pickup_lng.filter(|v| v.is_finite());
+    let d_lat = req.dropoff_lat.filter(|v| v.is_finite());
+    let d_lng = req.dropoff_lng.filter(|v| v.is_finite());
+
+    let composed_route = if !pickup_txt.is_empty() && !dropoff_txt.is_empty() {
+        format!("{} → {}", pickup_txt, dropoff_txt)
+    } else if !pickup_txt.is_empty() {
+        pickup_txt.clone()
+    } else if !dropoff_txt.is_empty() {
+        dropoff_txt.clone()
+    } else {
+        req.route_vi.as_deref().unwrap_or("").trim().to_string()
+    };
+    let route = composed_route.as_str();
+    let (final_pickup_txt, final_dropoff_txt) = if pickup_txt.is_empty() && dropoff_txt.is_empty() && !route.is_empty() {
+        let stops = split_multi_stop_route(route);
+        let p = stops.first().cloned().unwrap_or_default();
+        let d = if stops.len() > 1 { stops[1..].join(" → ") } else { String::new() };
+        (p, d)
+    } else {
+        (pickup_txt, dropoff_txt)
+    };
+
     let glang = match req.guest_lang.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
         Some("ja") => "ja",
         Some("en") => "en",
         _ => "vi",
     };
+
+    let effective_maps_url = build_maps_url_for_pickup_dropoff(
+        req.maps_url.as_deref(),
+        &final_pickup_txt,
+        p_lat,
+        p_lng,
+        &final_dropoff_txt,
+        d_lat,
+        d_lng,
+        route,
+    );
+    let (url_orig, url_dest) = parse_origin_dest_coords_from_maps_url(&effective_maps_url);
+    let final_p_lat = p_lat.or_else(|| url_orig.map(|c| c.0));
+    let final_p_lng = p_lng.or_else(|| url_orig.map(|c| c.1));
+    let final_d_lat = d_lat.or_else(|| url_dest.map(|c| c.0));
+    let final_d_lng = d_lng.or_else(|| url_dest.map(|c| c.1));
 
     crate::db::query(
         "INSERT INTO bookings (
@@ -3120,8 +3191,10 @@ async fn create_booking(
             rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
             start_date, end_date, start_time, end_time, requested_seats,
             driver_id, vehicle_id, is_substitute_bu, color_state, status, trip_step,
-            payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', ?, ?, ?, ?, ?, ?, ?)",
+            payment_type, cash_amount_vnd, flight_info,
+            pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
+            route_vi, route_ja, route_en, maps_url
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&booking_no)
@@ -3148,10 +3221,16 @@ async fn create_booking(
     .bind(payment_type)
     .bind(cash_amt)
     .bind(req.flight_info.as_deref().unwrap_or(""))
+    .bind(&final_pickup_txt)
+    .bind(final_p_lat)
+    .bind(final_p_lng)
+    .bind(&final_dropoff_txt)
+    .bind(final_d_lat)
+    .bind(final_d_lng)
     .bind(route)
     .bind(route)
     .bind(route)
-    .bind(req.maps_url.as_deref().unwrap_or(""))
+    .bind(&effective_maps_url)
     .execute(&state.db)
     .await?;
 
@@ -3374,7 +3453,35 @@ async fn update_booking(
         (st, col, "MSG-WEB-S01")
     };
 
-    let route_vi = req.route_vi.as_deref().unwrap_or(&orig_route_vi);
+    let has_explicit_endpoints = req.pickup_text.is_some() || req.dropoff_text.is_some();
+    let pickup_txt = req.pickup_text.as_deref().unwrap_or("").trim().to_string();
+    let dropoff_txt = req.dropoff_text.as_deref().unwrap_or("").trim().to_string();
+    let p_lat = req.pickup_lat.filter(|v| v.is_finite());
+    let p_lng = req.pickup_lng.filter(|v| v.is_finite());
+    let d_lat = req.dropoff_lat.filter(|v| v.is_finite());
+    let d_lng = req.dropoff_lng.filter(|v| v.is_finite());
+
+    let composed_route = if has_explicit_endpoints {
+        if !pickup_txt.is_empty() && !dropoff_txt.is_empty() {
+            format!("{} → {}", pickup_txt, dropoff_txt)
+        } else if !pickup_txt.is_empty() {
+            pickup_txt.clone()
+        } else {
+            dropoff_txt.clone()
+        }
+    } else {
+        req.route_vi.as_deref().unwrap_or(&orig_route_vi).trim().to_string()
+    };
+    let route_vi = composed_route.as_str();
+    let (final_pickup_txt, final_dropoff_txt) = if !has_explicit_endpoints && !route_vi.is_empty() {
+        let stops = split_multi_stop_route(route_vi);
+        let p = stops.first().cloned().unwrap_or_default();
+        let d = if stops.len() > 1 { stops[1..].join(" → ") } else { String::new() };
+        (p, d)
+    } else {
+        (pickup_txt, dropoff_txt)
+    };
+
     let (route_ja, route_en) = if route_vi == orig_route_vi {
         (orig_route_ja.as_str(), orig_route_en.as_str())
     } else {
@@ -3391,6 +3498,22 @@ async fn update_booking(
         _ => orig_guest_lang.as_str(),
     };
 
+    let effective_maps_url = build_maps_url_for_pickup_dropoff(
+        req.maps_url.as_deref(),
+        &final_pickup_txt,
+        p_lat,
+        p_lng,
+        &final_dropoff_txt,
+        d_lat,
+        d_lng,
+        route_vi,
+    );
+    let (url_orig, url_dest) = parse_origin_dest_coords_from_maps_url(&effective_maps_url);
+    let final_p_lat = p_lat.or_else(|| url_orig.map(|c| c.0));
+    let final_p_lng = p_lng.or_else(|| url_orig.map(|c| c.1));
+    let final_d_lat = d_lat.or_else(|| url_dest.map(|c| c.0));
+    let final_d_lng = d_lng.or_else(|| url_dest.map(|c| c.1));
+
     crate::db::query(
         "UPDATE bookings
          SET branch_id = ?, contract_id = ?, customer_profile_id = ?, requester_account_id = ?,
@@ -3400,6 +3523,8 @@ async fn update_booking(
              requested_seats = ?, driver_id = ?, vehicle_id = ?,
              is_substitute_bu = ?, color_state = ?, status = ?,
              payment_type = ?, cash_amount_vnd = ?, flight_info = ?,
+             pickup_text = ?, pickup_lat = ?, pickup_lng = ?,
+             dropoff_text = ?, dropoff_lat = ?, dropoff_lng = ?,
              route_vi = ?, route_ja = ?, route_en = ?, maps_url = ?
          WHERE id = ?",
     )
@@ -3426,10 +3551,16 @@ async fn update_booking(
     .bind(payment_type)
     .bind(req.cash_amount_vnd.unwrap_or(0))
     .bind(req.flight_info.as_deref().unwrap_or(""))
+    .bind(&final_pickup_txt)
+    .bind(final_p_lat)
+    .bind(final_p_lng)
+    .bind(&final_dropoff_txt)
+    .bind(final_d_lat)
+    .bind(final_d_lng)
     .bind(route_vi)
     .bind(route_ja)
     .bind(route_en)
-    .bind(req.maps_url.as_deref().unwrap_or(""))
+    .bind(&effective_maps_url)
     .bind(&id)
     .execute(&state.db)
     .await?;
@@ -3526,6 +3657,13 @@ pub struct CustomerBookingReq {
     pub requested_seats: Option<i64>,
     pub flight_info: Option<String>,
     pub route_vi: String,
+    pub maps_url: Option<String>,
+    pub pickup_text: Option<String>,
+    pub pickup_lat: Option<f64>,
+    pub pickup_lng: Option<f64>,
+    pub dropoff_text: Option<String>,
+    pub dropoff_lat: Option<f64>,
+    pub dropoff_lng: Option<f64>,
     pub purpose: Option<String>,
 }
 
@@ -3612,14 +3750,64 @@ async fn customer_request_booking(
     let booking_no = next_booking_no(&state.db, "BK", sd).await?;
     let id = format!("BK-{}", Uuid::new_v4());
     let branch_id = resolve_branch_id(&state.db, None).await?;
+    let clean_route = req.route_vi.trim();
+    let stops = split_multi_stop_route(clean_route);
+    let cus_pickup_txt = req
+        .pickup_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| stops.first().cloned().unwrap_or_default());
+    let cus_dropoff_txt = req
+        .dropoff_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if stops.len() > 1 {
+                stops[1..].join(" → ")
+            } else {
+                String::new()
+            }
+        });
+
+    let effective_maps_url = resolve_or_generate_multi_stop_maps_url(
+        req.maps_url.as_deref(),
+        clean_route,
+    );
+    let (url_orig, url_dest) = parse_origin_dest_coords_from_maps_url(&effective_maps_url);
+    let cus_p_lat = req
+        .pickup_lat
+        .filter(|v| v.is_finite())
+        .or_else(|| url_orig.map(|c| c.0))
+        .or_else(|| match_landmark_coord(&cus_pickup_txt).map(|m| m.0 .0));
+    let cus_p_lng = req
+        .pickup_lng
+        .filter(|v| v.is_finite())
+        .or_else(|| url_orig.map(|c| c.1))
+        .or_else(|| match_landmark_coord(&cus_pickup_txt).map(|m| m.0 .1));
+    let cus_d_lat = req
+        .dropoff_lat
+        .filter(|v| v.is_finite())
+        .or_else(|| url_dest.map(|c| c.0))
+        .or_else(|| match_landmark_coord(&cus_dropoff_txt).map(|m| m.0 .0));
+    let cus_d_lng = req
+        .dropoff_lng
+        .filter(|v| v.is_finite())
+        .or_else(|| url_dest.map(|c| c.1))
+        .or_else(|| match_landmark_coord(&cus_dropoff_txt).map(|m| m.0 .1));
 
     crate::db::query(
         "INSERT INTO bookings (
             id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
             rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
             purpose, start_date, end_date, start_time, end_time, requested_seats,
-            color_state, status, trip_step, payment_type, flight_info, route_vi, route_ja, route_en, from_customer_request
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YELLOW', ?, 'WAITING', 'INVOICE', ?, ?, ?, ?, 1)",
+            color_state, status, trip_step, payment_type, flight_info,
+            pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
+            route_vi, route_ja, route_en, maps_url, from_customer_request
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'YELLOW', ?, 'WAITING', 'INVOICE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
     )
     .bind(&id)
     .bind(&booking_no)
@@ -3640,9 +3828,16 @@ async fn customer_request_booking(
     .bind(req.requested_seats.unwrap_or(7))
     .bind(status)
     .bind(req.flight_info.as_deref().unwrap_or(""))
-    .bind(req.route_vi.trim())
-    .bind(req.route_vi.trim())
-    .bind(req.route_vi.trim())
+    .bind(&cus_pickup_txt)
+    .bind(cus_p_lat)
+    .bind(cus_p_lng)
+    .bind(&cus_dropoff_txt)
+    .bind(cus_d_lat)
+    .bind(cus_d_lng)
+    .bind(clean_route)
+    .bind(clean_route)
+    .bind(clean_route)
+    .bind(&effective_maps_url)
     .execute(&state.db)
     .await?;
 
@@ -5235,23 +5430,43 @@ fn match_landmark_coord(
     let norm = strip_vi_lower(segment);
     let landmarks: &[(&[&str], (f64, f64), &str, &str, &str)] = &[
         (&["noi bai", "san bay", "airport"], (21.2187, 105.8042), "Sân bay Nội Bài T2", "ノイバイ空港T2", "Noi Bai Airport T2"),
-        (&["thang long ii", "hung yen"], (20.9235, 106.0512), "KCN Thăng Long II (Hưng Yên)", "タンロンII工業団地", "Thang Long II IP"),
-        (&["thang long", "dong anh"], (21.1186, 105.7812), "KCN Thăng Long (Đông Anh)", "タンロン工業団地", "Thang Long IP"),
-        (&["dao tan", "myrcella", "metropolis", "lieu giai", "lotte"], (21.0332, 105.8124), "Đào Tấn · Liễu Giai", "ダオタン・リウザイ", "Dao Tan · Lieu Giai"),
+        (&["thang long iii", "thang long 3"], (21.2985, 105.6512), "KCN Thăng Long III (Vĩnh Phúc)", "タンロンIII工業団地", "Thang Long III IP"),
+        (&["thang long ii", "thang long 2", "yen my", "pho noi"], (20.9235, 106.0512), "KCN Thăng Long II (Hưng Yên)", "タンロンII工業団地", "Thang Long II IP"),
+        (&["thang long", "dong anh", "kim chung"], (21.1186, 105.7812), "KCN Thăng Long (Đông Anh)", "タンロン工業団地", "Thang Long IP"),
+        (&["lotte", "54 lieu giai"], (21.0321, 105.8126), "Lotte Center Hà Nội", "ロッテセンター", "Lotte Center Hanoi"),
+        (&["metropolis", "29 lieu giai", "lieu giai"], (21.0315, 105.8138), "Vinhomes Metropolis Liễu Giai", "メトロポリス・リウザイ", "Vinhomes Metropolis"),
+        (&["dao tan", "myrcella"], (21.0342, 105.8112), "Myrcella Đào Tấn", "ダオタン Myrcella", "Myrcella Dao Tan"),
         (&["linh lang", "azumaya", "phan ke binh"], (21.0357, 105.8095), "Azumaya Linh Lang", "アズマヤ・リンラン", "Azumaya Linh Lang"),
-        (&["kim ma", "lancaster", "nui truc"], (21.0313, 105.8194), "Kim Mã · Ba Đình", "キムマー・バーディン", "Kim Ma · Ba Dinh"),
-        (&["du parc", "nikko", "tran nhan tong"], (21.0185, 105.8427), "Trần Nhân Tông · Hai Bà Trưng", "チャンニャントン", "Tran Nhan Tong"),
-        (&["hoan kiem", "pho co", "capital place"], (21.0285, 105.8542), " Trung tâm Hoàn Kiếm", "ホアンキエム中心部", "Hoan Kiem Center"),
-        (&["tay ho", "ciputra", "fraser", "xuan dieu"], (21.0662, 105.8215), "Tây Hồ · Ciputra", "タイホー・シプトラ", "Tay Ho · Ciputra"),
-        (&["my dinh", "keangnam", "pham hung", "roygent"], (21.0195, 105.7818), "Mỹ Đình · Cầu Giấy", "ミーディン・カウザイ", "My Dinh · Cau Giay"),
+        (&["kim ma", "lancaster", "nui truc", "daeha"], (21.0313, 105.8194), "Kim Mã · Ba Đình", "キムマー・バーディン", "Kim Ma · Ba Dinh"),
+        (&["du parc", "nikko", "tran nhan tong"], (21.0185, 105.8427), "Hotel du Parc · Trần Nhân Tông", "デュパルク・チャンニャントン", "Hotel du Parc"),
+        (&["ba trieu", "vincom ba trieu", "hai ba trung"], (21.0114, 105.8492), "Vincom Bà Triệu · Hai Bà Trưng", "ビンコム・バーチュウ", "Vincom Ba Trieu"),
+        (&["hoan kiem", "pho co", "capital place", "trang tien", "nha hat lon"], (21.0285, 105.8542), "Trung tâm Hoàn Kiếm", "ホアンキエム中心部", "Hoan Kiem Center"),
+        (&["tay ho", "ciputra", "fraser", "xuan dieu", "quang an"], (21.0662, 105.8215), "Tây Hồ · Ciputra", "タイホー・シプトラ", "Tay Ho · Ciputra"),
+        (&["keangnam", "pham hung"], (21.0168, 105.7838), "Keangnam Landmark 72", "カンナム72", "Keangnam Landmark 72"),
+        (&["my dinh", "roygent", "the manor", "me tri"], (21.0195, 105.7783), "Mỹ Đình · Mễ Trì", "ミーディン", "My Dinh"),
+        (&["cau giay", "duy tan", "dich vong", "indochina", "xuan thuy"], (21.0308, 105.7828), "Cầu Giấy · Duy Tân", "カウザイ・ズイタン", "Cau Giay · Duy Tan"),
+        (&["tran duy hung", "grand plaza", "trung hoa"], (21.0079, 105.7998), "Trần Duy Hưng · Trung Hòa", "チャンズイフン", "Tran Duy Hung"),
+        (&["nguyen chi thanh", "lang ha", "dong da"], (21.0198, 105.8091), "Nguyễn Chí Thanh · Láng Hạ", "グエンチータン", "Nguyen Chi Thanh"),
+        (&["thanh xuan", "royal city", "nguyen trai"], (21.0028, 105.8152), "Royal City · Thanh Xuân", "ロイヤルシティ", "Royal City · Thanh Xuan"),
         (&["truong quoc te nhat ban", "ha dong", "to huu"], (20.9845, 105.7695), "Trường QT Nhật Bản (Hà Đông)", "ハノイ日本人学校", "Japanese Int'l School"),
+        (&["long bien", "aeon long bien", "savico", "gia lam", "times city"], (21.0272, 105.8992), "Long Biên · AEON Mall", "ロンビエン", "Long Bien"),
+        (&["quang minh", "me linh"], (21.1842, 105.7584), "KCN Quang Minh (Mê Linh)", "クアンミン工業団地", "Quang Minh IP"),
+        (&["noi bai ip", "soc son"], (21.2335, 105.8260), "KCN Nội Bài (Sóc Sơn)", "ノイバイ工業団地", "Noi Bai IP"),
         (&["hoa lac"], (21.0067, 105.5339), "KCNC Hòa Lạc", "ホアラックハイテクパーク", "Hoa Lac Hi-Tech Park"),
-        (&["que vo", "bac ninh", "vsip bac ninh", "tien son"], (21.1578, 106.1322), "KCN Quế Võ (Bắc Ninh)", "クエヴォ工業団地", "Que Vo IP (Bac Ninh)"),
-        (&["binh xuyen", "vinh phuc"], (21.2680, 105.6610), "KCN Bình Xuyên (Vĩnh Phúc)", "ビンフック工業団地", "Binh Xuyen IP"),
-        (&["dong van", "ha nam"], (20.6425, 105.9189), "KCN Đồng Văn III (Hà Nam)", "ドンバンIII工業団地", "Dong Van III IP"),
+        (&["yen phong"], (21.1982, 105.9615), "KCN Yên Phong (Bắc Ninh)", "イエンフォン工業団地", "Yen Phong IP"),
+        (&["vsip bac ninh", "tien son", "tu son"], (21.0885, 105.9682), "KCN VSIP / Tiên Sơn (Bắc Ninh)", "VSIPバクニン", "VSIP Bac Ninh IP"),
+        (&["que vo", "bac ninh"], (21.1578, 106.1322), "KCN Quế Võ (Bắc Ninh)", "クエヴォ工業団地", "Que Vo IP (Bac Ninh)"),
+        (&["quang chau", "van trung", "dinh tram", "bac giang"], (21.2392, 106.1245), "KCN Quang Châu · Bắc Giang", "クアンチャウ工業団地", "Quang Chau IP"),
+        (&["binh xuyen", "ba thien", "khai quang", "vinh yen", "vinh phuc"], (21.2680, 105.6610), "KCN Bình Xuyên · Vĩnh Phúc", "ビンフック工業団地", "Binh Xuyen IP"),
+        (&["yen binh", "diem thuy", "song cong", "thai nguyen"], (21.4395, 105.8825), "KCN Yên Bình · Thái Nguyên", "イエンビン工業団地", "Yen Binh IP"),
+        (&["dai an", "phuc dien", "tan truong", "hai duong"], (20.9462, 106.2835), "KCN Đại An · Hải Dương", "ダイアン工業団地", "Dai An IP (Hai Duong)"),
+        (&["dong van", "chau son", "phu ly", "ha nam"], (20.6425, 105.9189), "KCN Đồng Văn (Hà Nam)", "ドンバン工業団地", "Dong Van IP (Ha Nam)"),
         (&["vsip hai phong", "thuy nguyen"], (20.9125, 106.6710), "KCN VSIP Hải Phòng", "VSIPハイフォン", "VSIP Hai Phong"),
-        (&["dinh vu", "trang due", "nomura"], (20.8354, 106.7621), "KCN Đình Vũ · Hải Phòng", "ディンヴー工業団地", "Dinh Vu IP (Hai Phong)"),
-        (&["avani", "hai phong", "hong bang", "lach tray"], (20.8615, 106.6835), "Trung tâm Hải Phòng", "ハイフォン中心部", "Hai Phong Center"),
+        (&["trang due", "an duong"], (20.8672, 106.5825), "KCN Tràng Duệ (Hải Phòng)", "チャンドゥエ工業団地", "Trang Due IP"),
+        (&["nomura"], (20.9102, 106.5784), "KCN Nomura (Hải Phòng)", "野村ハイフォン工業団地", "Nomura Hai Phong IP"),
+        (&["dinh vu", "deep c", "cat hai"], (20.8354, 106.7621), "KCN Đình Vũ · Deep C (Hải Phòng)", "ディンヴー工業団地", "Dinh Vu IP (Hai Phong)"),
+        (&["avani", "hai phong", "hong bang", "lach tray", "ngo quyen"], (20.8615, 106.6835), "Trung tâm Hải Phòng", "ハイフォン中心部", "Hai Phong Center"),
+        (&["hung yen"], (20.9280, 106.0540), "Trung tâm / KCN Hưng Yên", "フンイエン", "Hung Yen"),
     ];
 
     for (keys, pt, vi, ja, en) in landmarks {
@@ -5260,6 +5475,279 @@ fn match_landmark_coord(
         }
     }
     None
+}
+
+fn clean_route_stop_segment(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(open_idx) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && open_idx >= 3 {
+            let inside = strip_vi_lower(&trimmed[open_idx + 1..trimmed.len() - 1]);
+            // Keep geographic province hints in parentheses, strip trip purpose notes
+            let is_geo_hint = [
+                "ha noi", "hai phong", "bac ninh", "hung yen", "vinh phuc", "ha nam",
+                "hai duong", "bac giang", "thai nguyen", "quang ninh", "dong anh",
+                "ha dong", "soc son", "me linh",
+            ]
+            .iter()
+            .any(|g| inside.contains(g));
+            if !is_geo_hint {
+                return trimmed[..open_idx].trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn split_multi_stop_route(route_text: &str) -> Vec<String> {
+    let protected = route_text
+        .replace("Hi-Tech", "Hi__HYPHEN__Tech")
+        .replace("hi-tech", "hi__HYPHEN__tech")
+        .replace("HI-TECH", "HI__HYPHEN__TECH");
+    let normalized = protected
+        .replace("->", "→")
+        .replace("=>", "→")
+        .replace("↔", "→")
+        .replace('—', "→")
+        .replace('–', "→")
+        .replace('-', "→")
+        .replace(';', "→");
+    normalized
+        .split('→')
+        .map(|s| clean_route_stop_segment(&s.replace("__HYPHEN__", "-")))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn url_encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b',' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                out.push('%');
+                out.push_str(&format!("{:02X}", other));
+            }
+        }
+    }
+    out
+}
+
+fn encode_stop_for_google_maps(stop: &str) -> String {
+    // 1. Explicit coordinate pair "21.0321, 105.8126"
+    let parts: Vec<&str> = stop.split(',').collect();
+    if parts.len() == 2 {
+        if let (Ok(lat), Ok(lng)) = (parts[0].trim().parse::<f64>(), parts[1].trim().parse::<f64>()) {
+            if (8.0..=24.0).contains(&lat) && (102.0..=110.5).contains(&lng) {
+                return format!("{:.5},{:.5}", lat, lng);
+            }
+        }
+    }
+    // 2. Known Northern Vietnam KCN / Landmark / District coordinate
+    if let Some(((lat, lng), _, _, _)) = match_landmark_coord(stop) {
+        return format!("{:.5},{:.5}", lat, lng);
+    }
+    // 3. Arbitrary street/building text -> encode full Vietnamese address query
+    let norm = strip_vi_lower(stop);
+    let with_country = if norm.contains("viet nam") || norm.contains("vietnam") {
+        stop.to_string()
+    } else {
+        format!("{}, Việt Nam", stop)
+    };
+    url_encode_query_value(&with_country)
+}
+
+pub fn resolve_or_generate_multi_stop_maps_url(
+    raw_maps_url: Option<&str>,
+    route_text: &str,
+) -> String {
+    if let Some(existing) = raw_maps_url.map(str::trim).filter(|u| {
+        !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://"))
+    }) {
+        return existing.to_string();
+    }
+    let stops = split_multi_stop_route(route_text);
+    if stops.is_empty() {
+        return String::new();
+    }
+    if stops.len() == 1 {
+        let q = encode_stop_for_google_maps(&stops[0]);
+        return format!("https://www.google.com/maps/search/?api=1&query={}", q);
+    }
+    let origin = encode_stop_for_google_maps(&stops[0]);
+    let dest = encode_stop_for_google_maps(&stops[stops.len() - 1]);
+    if stops.len() == 2 {
+        return format!(
+            "https://www.google.com/maps/dir/?api=1&origin={}&destination={}&travelmode=driving",
+            origin, dest
+        );
+    }
+    let waypoints = stops[1..stops.len() - 1]
+        .iter()
+        .map(|s| encode_stop_for_google_maps(s))
+        .collect::<Vec<_>>()
+        .join("%7C");
+    format!(
+        "https://www.google.com/maps/dir/?api=1&origin={}&destination={}&waypoints={}&travelmode=driving",
+        origin, dest, waypoints
+    )
+}
+
+pub(crate) fn parse_coord_pair_token(raw: &str) -> Option<(f64, f64)> {
+    let cleaned = raw.trim().replace("%2C", ",").replace("%2c", ",");
+    let mut parts = cleaned.split(',');
+    let lat = parts.next()?.trim().parse::<f64>().ok()?;
+    let lng = parts.next()?.trim().parse::<f64>().ok()?;
+    if parts.next().is_none() && (8.0..=24.0).contains(&lat) && (102.0..=110.5).contains(&lng) {
+        Some((lat, lng))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_origin_dest_coords_from_maps_url(
+    maps_url: &str,
+) -> (Option<(f64, f64)>, Option<(f64, f64)>) {
+    let clean = maps_url.trim();
+    if clean.is_empty() {
+        return (None, None);
+    }
+    let mut origin_pt: Option<(f64, f64)> = None;
+    let mut dest_pt: Option<(f64, f64)> = None;
+
+    if let Some(q_idx) = clean.find('?') {
+        let qs = &clean[q_idx + 1..];
+        for kv in qs.split('&') {
+            if let Some((k, v)) = kv.split_once('=') {
+                match k {
+                    "origin" => {
+                        origin_pt = parse_coord_pair_token(v);
+                    }
+                    "destination" => {
+                        dest_pt = parse_coord_pair_token(v);
+                    }
+                    "query" | "q" if origin_pt.is_none() => {
+                        origin_pt = parse_coord_pair_token(v);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (origin_pt, dest_pt)
+}
+
+pub(crate) fn extract_or_derive_pickup_dropoff(
+    r: &sqlx::postgres::PgRow,
+    route_vi: &str,
+) -> (String, Option<f64>, Option<f64>, String, Option<f64>, Option<f64>) {
+    let db_pickup = r
+        .try_get::<String, _>("pickup_text")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let db_dropoff = r
+        .try_get::<String, _>("dropoff_text")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let maps_url_str = r.try_get::<String, _>("maps_url").unwrap_or_default();
+    let (url_orig, url_dest) = parse_origin_dest_coords_from_maps_url(&maps_url_str);
+
+    let mut p_lat = r
+        .try_get::<Option<f64>, _>("pickup_lat")
+        .ok()
+        .flatten()
+        .or_else(|| url_orig.map(|c| c.0));
+    let mut p_lng = r
+        .try_get::<Option<f64>, _>("pickup_lng")
+        .ok()
+        .flatten()
+        .or_else(|| url_orig.map(|c| c.1));
+    let mut d_lat = r
+        .try_get::<Option<f64>, _>("dropoff_lat")
+        .ok()
+        .flatten()
+        .or_else(|| url_dest.map(|c| c.0));
+    let mut d_lng = r
+        .try_get::<Option<f64>, _>("dropoff_lng")
+        .ok()
+        .flatten()
+        .or_else(|| url_dest.map(|c| c.1));
+
+    let (pickup_text, dropoff_text) = if db_pickup.is_empty() && db_dropoff.is_empty() {
+        let stops = split_multi_stop_route(route_vi);
+        let p = stops.first().cloned().unwrap_or_default();
+        let d = if stops.len() > 1 {
+            stops[1..].join(" → ")
+        } else {
+            String::new()
+        };
+        (p, d)
+    } else {
+        (db_pickup, db_dropoff)
+    };
+
+    if (p_lat.is_none() || p_lng.is_none()) && !pickup_text.is_empty() {
+        if let Some(((lat, lng), _, _, _)) = match_landmark_coord(&pickup_text) {
+            p_lat = Some(lat);
+            p_lng = Some(lng);
+        }
+    }
+    if (d_lat.is_none() || d_lng.is_none()) && !dropoff_text.is_empty() {
+        if let Some(((lat, lng), _, _, _)) = match_landmark_coord(&dropoff_text) {
+            d_lat = Some(lat);
+            d_lng = Some(lng);
+        }
+    }
+
+    (pickup_text, p_lat, p_lng, dropoff_text, d_lat, d_lng)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_maps_url_for_pickup_dropoff(
+    raw_maps_url: Option<&str>,
+    pickup_txt: &str,
+    p_lat: Option<f64>,
+    p_lng: Option<f64>,
+    dropoff_txt: &str,
+    d_lat: Option<f64>,
+    d_lng: Option<f64>,
+    route_text: &str,
+) -> String {
+    if let Some(existing) = raw_maps_url.map(str::trim).filter(|u| {
+        !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://"))
+    }) {
+        return existing.to_string();
+    }
+
+    let origin_tok = match (p_lat, p_lng) {
+        (Some(lat), Some(lng)) if (8.0..=24.0).contains(&lat) && (102.0..=110.5).contains(&lng) => {
+            Some(format!("{:.5},{:.5}", lat, lng))
+        }
+        _ if !pickup_txt.trim().is_empty() => Some(encode_stop_for_google_maps(pickup_txt.trim())),
+        _ => None,
+    };
+
+    let dest_tok = match (d_lat, d_lng) {
+        (Some(lat), Some(lng)) if (8.0..=24.0).contains(&lat) && (102.0..=110.5).contains(&lng) => {
+            Some(format!("{:.5},{:.5}", lat, lng))
+        }
+        _ if !dropoff_txt.trim().is_empty() => Some(encode_stop_for_google_maps(dropoff_txt.trim())),
+        _ => None,
+    };
+
+    match (origin_tok, dest_tok) {
+        (Some(o), Some(d)) => format!(
+            "https://www.google.com/maps/dir/?api=1&origin={}&destination={}&travelmode=driving",
+            o, d
+        ),
+        (Some(o), None) => format!("https://www.google.com/maps/search/?api=1&query={}", o),
+        (None, Some(d)) => format!("https://www.google.com/maps/search/?api=1&query={}", d),
+        (None, None) => resolve_or_generate_multi_stop_maps_url(None, route_text),
+    }
 }
 
 fn branch_depot_hub(branch_code: &str) -> (f64, f64, &'static str, &'static str, &'static str) {
@@ -6816,5 +7304,45 @@ async fn notify_booking_lifecycle_event(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_stop_route_parser_splits_stops_and_strips_purpose_notes_only() {
+        let stops = split_multi_stop_route(
+            "Lotte Center -> KCN Yên Phong (Bắc Ninh) - 18 Tam Trinh → KCNC Hòa Lạc Hi-Tech (Họp đối tác)",
+        );
+        assert_eq!(
+            stops,
+            vec![
+                "Lotte Center",
+                "KCN Yên Phong (Bắc Ninh)",
+                "18 Tam Trinh",
+                "KCNC Hòa Lạc Hi-Tech",
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_generates_multi_stop_google_maps_directions_url_when_missing() {
+        let preserved = resolve_or_generate_multi_stop_maps_url(
+            Some("https://maps.google.com/?q=Custom"),
+            "Lotte -> KCN Thăng Long",
+        );
+        assert_eq!(preserved, "https://maps.google.com/?q=Custom");
+
+        let generated = resolve_or_generate_multi_stop_maps_url(
+            None,
+            "Lotte Center → 18 Tam Trinh, Hoàng Mai → Keangnam → KCN Thăng Long (Họp khách)",
+        );
+        assert!(generated.starts_with("https://www.google.com/maps/dir/?api=1&origin=21.03210,105.81260"));
+        assert!(generated.contains("&destination=21.11860,105.78120"));
+        assert!(generated.contains("&waypoints="));
+        assert!(generated.contains("18+Tam+Trinh"));
+        assert!(generated.contains("21.01680,105.78380"));
     }
 }

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::{env, str::FromStr, sync::Arc};
 
 use axum::{

@@ -7,6 +7,7 @@ import '../core/theme/nori_theme.dart';
 import '../models/models.dart';
 import '../repositories/customer_repository.dart';
 import '../services/nori_api_client.dart';
+import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 
 class ToastEvent {
@@ -3297,6 +3298,7 @@ class CustomerStore extends ChangeNotifier {
     required String vehicleId,
     required String driverId,
     required String route,
+    String mapsUrl = '',
     String flightInfo = '',
     required String deptNote,
     required bool isSharedCarMode,
@@ -3347,6 +3349,12 @@ class CustomerStore extends ChangeNotifier {
     final optId = NoriCustomerApiClient.isTestEnv
         ? 'BK-${110 + _bookings.length + 1}'
         : 'OPT-BK-${DateTime.now().millisecondsSinceEpoch}';
+    final resolvedMapsUrl = mapsUrl.trim().isNotEmpty
+        ? mapsUrl.trim()
+        : NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+            NoriRouteMapEngine.parseRouteStopsAndPurpose(route).stops,
+            branch: _currentUser.branch,
+          );
     final newBooking = Booking(
       id: optId,
       bookingNo: bookingNo,
@@ -3365,7 +3373,7 @@ class CustomerStore extends ChangeNotifier {
       deptEn: deptNote.trim().isNotEmpty
           ? deptNote.trim()
           : (isSharedCarMode ? _currentUser.deptEn : 'Customer App Request'),
-      branch: 'HN',
+      branch: _currentUser.branch.isNotEmpty ? _currentUser.branch : 'HN',
       type: isSharedCarMode ? 'shared' : 'spot',
       vehicleId: vehicleId,
       driverId: driverId,
@@ -3373,6 +3381,7 @@ class CustomerStore extends ChangeNotifier {
       routeVi: route.trim(),
       routeJa: route.trim(),
       routeEn: route.trim(),
+      mapsUrl: resolvedMapsUrl,
       flightInfo: flightInfo.trim(),
       colorState: 'yellow',
       limitKm: isSharedCarMode ? (activeSharedContract?.limitKm ?? 120) : 100,
@@ -3395,6 +3404,7 @@ class CustomerStore extends ChangeNotifier {
           requestedSeats: seats,
           flightInfo: flightInfo.trim().isNotEmpty ? flightInfo.trim() : null,
           routeVi: route.trim(),
+          mapsUrl: resolvedMapsUrl.isNotEmpty ? resolvedMapsUrl : null,
           purpose: deptNote.trim().isNotEmpty ? deptNote.trim() : null,
         );
         if (res.ok) {

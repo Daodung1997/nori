@@ -688,6 +688,7 @@ class NoriCustomerApiClient {
     required int requestedSeats,
     String? flightInfo,
     required String routeVi,
+    String? mapsUrl,
     String? purpose,
   }) async {
     if (!hasSessionCredentials) {
@@ -707,6 +708,7 @@ class NoriCustomerApiClient {
         'requested_seats': requestedSeats,
         'flight_info': ?flightInfo,
         'route_vi': routeVi,
+        'maps_url': ?mapsUrl,
         'purpose': ?purpose,
       },
     );

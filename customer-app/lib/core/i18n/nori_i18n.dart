@@ -452,6 +452,61 @@ class NoriTranslator {
       '迅速なご対応ありがとうございます！',
       'Thank you for the quick support, Admin!',
     ],
+    [
+      'Anh đang đỗ xe ở sảnh nào / cột số mấy vậy ạ?',
+      '現在どのロビー・何番柱に停車されていますか？',
+      'Which lobby or pillar number are you currently parked at?',
+    ],
+    [
+      'Hôm nay vui lòng đổi điểm đón sang sảnh phụ giúp tôi nhé.',
+      '本日はサブエントランス（副玄関）へ迎車場所の変更をお願いします。',
+      "Please change today's pickup point to the side entrance.",
+    ],
+    [
+      'Anh hiện đang đi tới đoạn nào rồi ạ?',
+      '現在どのあたりを走行中でしょうか？',
+      'Where are you currently along the route?',
+    ],
+    [
+      'Nhờ anh gửi vị trí GPS hiện tại của xe giúp tôi nhé.',
+      '車両の現在地GPSを共有していただけますでしょうか。',
+      "Could you please share the vehicle's current GPS location?",
+    ],
+    [
+      'Tôi đang đứng chờ ngay trước cửa sảnh, tôi gửi vị trí GPS nhé.',
+      'ロビー入口の前で待っています。GPS現在地を送信します。',
+      'I am waiting right outside the lobby entrance; sharing my GPS location.',
+    ],
+    [
+      'Tôi chưa nhìn thấy xe, nhờ anh bật đèn cảnh báo giúp tôi nhé.',
+      '車が見当たらないため、ハザードランプを点灯していただけますか？',
+      'I cannot spot the car yet; could you turn on your hazard lights?',
+    ],
+    [
+      'Hôm nay vui lòng trả tôi tại cổng chính khu công nghiệp / văn phòng nhé.',
+      '本日は工業団地・オフィスの正門で降車をお願いします。',
+      'Please drop me off at the main gate of the industrial park / office today.',
+    ],
+    [
+      'Trên đường về nhờ anh ghé qua điểm này khoảng 5 phút giúp tôi nhé.',
+      '帰路の途中で5分ほど立ち寄りをお願いできますでしょうか。',
+      'Could we make a quick 5-minute stop along the way back?',
+    ],
+    [
+      'Tôi muốn đổi điểm trả khách hôm nay, nhờ Điều phối & tài xế hỗ trợ nhé.',
+      '本日の降車場所を変更したいのですが、ご対応いただけますでしょうか。',
+      "I would like to change today's drop-off location; please assist.",
+    ],
+    [
+      'Khoảng mấy phút nữa xe tới điểm đón vậy anh?',
+      'あと何分ほどで迎車場所に到着されますか？',
+      'About how many minutes until the car reaches the pickup point?',
+    ],
+    [
+      'Theo lộ trình hiện tại khoảng mấy giờ chúng ta tới nơi vậy anh?',
+      '現在のルートだと何時ごろ目的地に到着予定でしょうか？',
+      'With the current route, around what time will we arrive at the destination?',
+    ],
   ];
 
   static final RegExp _jaRegex =

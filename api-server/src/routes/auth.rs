@@ -70,6 +70,8 @@ pub struct LoginResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub biometric_token: Option<String>,
     pub account: AccountDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_profile: Option<serde_json::Value>,
 }
 
 async fn create_refresh_token_record(
@@ -207,6 +209,7 @@ async fn web_login(
             face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
             status,
         },
+        driver_profile: None,
     }))
 }
 
@@ -347,6 +350,7 @@ async fn customer_login(
             face_id_enabled: face_enabled,
             status,
         },
+        driver_profile: None,
     }))
 }
 
@@ -380,9 +384,14 @@ async fn driver_login(
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
-                a.branch_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
+                COALESCE(d.branch_id, a.branch_id) AS branch_id, a.ui_lang, a.face_id_enabled, a.status,
+                d.id AS driver_id, d.license_class, d.spoken_langs_csv,
+                d.default_vehicle_id, d.today_vehicle_id, d.rating,
+                COALESCE(d.exp_vi, '') AS exp_vi, COALESCE(d.exp_ja, '') AS exp_ja, COALESCE(d.exp_en, '') AS exp_en,
+                COALESCE(br.code, 'HN') AS branch_code
          FROM accounts a
          JOIN driver_profiles d ON d.account_id = a.id
+         LEFT JOIN branches br ON br.id = COALESCE(d.branch_id, a.branch_id)
          WHERE a.role = 'R02'
            AND (a.phone = ? OR LOWER(a.email) = LOWER(?))",
     )
@@ -454,6 +463,43 @@ async fn driver_login(
         None
     };
 
+    let full_name: String = row.get("full_name");
+    let phone: String = row.get("phone");
+    let email: String = row.get("email");
+    let branch_code: String = row.get("branch_code");
+    let license_class: String = row.get("license_class");
+    let langs: Vec<String> = row
+        .get::<String, _>("spoken_langs_csv")
+        .split(',')
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let def_veh = row
+        .get::<Option<String>, _>("default_vehicle_id")
+        .unwrap_or_default();
+    let today_veh = row
+        .get::<Option<String>, _>("today_vehicle_id")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| def_veh.clone());
+    let rating_str = format!("{:.1}", row.get::<f64, _>("rating"));
+    let drv_profile_json = serde_json::json!({
+        "id": driver_id,
+        "name": full_name,
+        "license": license_class,
+        "langs": if langs.is_empty() { vec!["VI".to_string()] } else { langs },
+        "branch": branch_code,
+        "phone": phone,
+        "email": email,
+        "rating": rating_str,
+        "appLang": ui_lang,
+        "faceIdEnabled": face_enabled,
+        "defaultVeh": def_veh,
+        "todayVeh": today_veh,
+        "exp_vi": row.get::<String, _>("exp_vi"),
+        "exp_ja": row.get::<String, _>("exp_ja"),
+        "exp_en": row.get::<String, _>("exp_en"),
+    });
+
     Ok(api_ok(LoginResponse {
         token,
         refresh_token,
@@ -463,9 +509,9 @@ async fn driver_login(
             id,
             role,
             login_id: row.get("login_id"),
-            phone: row.get("phone"),
-            email: row.get("email"),
-            full_name: row.get("full_name"),
+            phone,
+            email,
+            full_name,
             branch_id: row.get("branch_id"),
             customer_profile_id: None,
             driver_id: Some(driver_id),
@@ -476,6 +522,7 @@ async fn driver_login(
             face_id_enabled: face_enabled,
             status,
         },
+        driver_profile: Some(drv_profile_json),
     }))
 }
 
@@ -1256,6 +1303,7 @@ async fn refresh_access_token(
             face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
             status,
         },
+        driver_profile: None,
     }))
 }
 

@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../models/booking.dart';
+import '../services/nori_route_map_engine.dart';
+import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
 import '../widgets/nori_card.dart';
+import '../widgets/nori_map_picker_dialog.dart';
 
 class ScrCus006Booking extends StatefulWidget {
   const ScrCus006Booking({super.key});
@@ -34,11 +39,67 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
   }
 
   final TextEditingController _routeCtrl = TextEditingController(
-    text: 'Lotte Center → KCN Thăng Long (Họp đối tác)',
+    text: 'Lotte Center -> KCN Thăng Long (Họp đối tác)',
   );
+  late final TextEditingController _mapsUrlCtrl = TextEditingController(
+    text: NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+      NoriRouteMapEngine.parseRouteStopsAndPurpose(
+        'Lotte Center -> KCN Thăng Long (Họp đối tác)',
+      ).stops,
+    ),
+  );
+
+  bool _manualMapsPinned = false;
+  bool _geocodingMaps = false;
+  Timer? _mapsGeocodeDebounce;
+  int _mapsGeocodeSeq = 0;
 
   bool _routeTouched = false;
   String? _validationError;
+
+  static bool _isAutoMapsUrl(String url) {
+    final clean = url.trim();
+    return clean.isEmpty ||
+        clean.startsWith('https://www.google.com/maps/dir/?api=1&') ||
+        clean.startsWith('https://www.google.com/maps/search/?api=1&');
+  }
+
+  void _syncMapsUrlFromRoute(
+    String rawRoute,
+    String branch, {
+    bool force = false,
+  }) {
+    if (!force && _manualMapsPinned && !_isAutoMapsUrl(_mapsUrlCtrl.text)) {
+      return;
+    }
+    final stops = NoriRouteMapEngine.parseRouteStopsAndPurpose(rawRoute).stops;
+    final instantUrl = stops.isNotEmpty
+        ? NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(stops, branch: branch)
+        : '';
+    _mapsUrlCtrl.text = instantUrl;
+
+    _mapsGeocodeDebounce?.cancel();
+    if (stops.isEmpty) {
+      setState(() => _geocodingMaps = false);
+      return;
+    }
+
+    final seq = ++_mapsGeocodeSeq;
+    setState(() => _geocodingMaps = true);
+    _mapsGeocodeDebounce = Timer(const Duration(milliseconds: 420), () async {
+      final refined = await NoriRouteMapEngine.buildMultiStopGoogleMapsUrlAsync(
+        rawRoute,
+        branch: branch,
+      );
+      if (!mounted || seq != _mapsGeocodeSeq) return;
+      setState(() {
+        _geocodingMaps = false;
+        if (force || !_manualMapsPinned || _isAutoMapsUrl(_mapsUrlCtrl.text)) {
+          _mapsUrlCtrl.text = refined;
+        }
+      });
+    });
+  }
 
   String? _timeRangeError(CustomerStore store) {
     if (_startTime.compareTo(_endTime) >= 0) {
@@ -95,9 +156,25 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     return null;
   }
 
+  String? _mapsInlineError(CustomerStore store) {
+    final clean = _mapsUrlCtrl.text.trim();
+    if (clean.isEmpty) return null;
+    final ok = RegExp(r'^https?://\S+$', caseSensitive: false).hasMatch(clean);
+    if (!ok) {
+      return store.tr(
+        'Link Google Maps phải bắt đầu bằng http:// hoặc https://',
+        'GoogleマップURLは http:// または https:// で始まる必要があります',
+        'Google Maps link must start with http:// or https://',
+      );
+    }
+    return null;
+  }
+
   @override
   void dispose() {
+    _mapsGeocodeDebounce?.cancel();
     _routeCtrl.dispose();
+    _mapsUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -152,6 +229,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     final overlapErr = _overlapInlineError(store);
     if (_timeRangeError(store) != null ||
         _routeInlineError(store) != null ||
+        _mapsInlineError(store) != null ||
         overlapErr != null) {
       if (overlapErr != null) {
         setState(() {
@@ -160,6 +238,14 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       }
       return;
     }
+
+    final enteredMaps = _mapsUrlCtrl.text.trim();
+    final effectiveMapsUrl = enteredMaps.isNotEmpty
+        ? enteredMaps
+        : NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+            NoriRouteMapEngine.parseRouteStopsAndPurpose(_routeCtrl.text).stops,
+            branch: store.currentUser.branch,
+          );
 
     // Per SPEC SCR_CUS_006 Sheet 38: auto-route by role (R04 -> R03 approval; R03/R05 -> Dispatch Drafts)
     final isR04Staff = store.currentUser.role == 'R04';
@@ -171,6 +257,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       vehicleId: '',
       driverId: '',
       route: _routeCtrl.text,
+      mapsUrl: effectiveMapsUrl,
       deptNote: store.currentUser.deptFor(store.lang),
       isSharedCarMode: isR04Staff,
     );
@@ -188,6 +275,35 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     setState(() {
       _validationError = null;
     });
+  }
+
+  Future<void> _openMapPicker(
+    CustomerStore store, {
+    String? slotKind,
+    int slotIndex = 0,
+  }) async {
+    await NoriMapPickerDialog.show(
+      context,
+      lang: store.lang,
+      branch: store.currentUser.branch,
+      initialRoute: _routeCtrl.text,
+      initialSlotKind: slotKind,
+      initialSlotIndex: slotIndex,
+      onRouteChanged: (nextRoute) {
+        if (!mounted) return;
+        setState(() {
+          _routeCtrl.text = nextRoute;
+          _routeTouched = true;
+          _manualMapsPinned = false;
+          _validationError = null;
+        });
+        _syncMapsUrlFromRoute(
+          nextRoute,
+          store.currentUser.branch,
+          force: true,
+        );
+      },
+    );
   }
 
   @override
@@ -532,7 +648,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Pickup -> Drop-off Route
+                      // Ô 1: Lộ trình đón -> trả (1 ô text cách nhau bởi -> hoặc -, kèm nút Chọn trên Maps)
                       NoriFieldLabel(
                         label: bi(
                           lang,
@@ -542,22 +658,354 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                         ),
                         requiredField: true,
                       ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('inp_pickup_drop'),
+                              controller: _routeCtrl,
+                              maxLength: 255,
+                              onChanged: (val) {
+                                setState(() {
+                                  _routeTouched = true;
+                                  _validationError = null;
+                                });
+                                _syncMapsUrlFromRoute(
+                                  val,
+                                  store.currentUser.branch,
+                                );
+                              },
+                              decoration: InputDecoration(
+                                counterText: '',
+                                errorText: _routeInlineError(store),
+                                hintText: bi(
+                                  lang,
+                                  'VD: Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
+                                  '例: ロッテセンター -> イエンフォン - タンロン工業団地（打合せ）',
+                                  'e.g. Lotte Center -> Yen Phong IP - Thang Long IP (Meeting)',
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            height: 44,
+                            child: OutlinedButton.icon(
+                              key: const Key('btn_cus_pick_map'),
+                              onPressed: () => _openMapPicker(store),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: const Color(0xFFEFF6FF),
+                                foregroundColor: const Color(0xFF1D4ED8),
+                                side: const BorderSide(
+                                  color: Color(0xFFBFDBFE),
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.location_on_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                bi(
+                                  lang,
+                                  'Chọn trên Maps',
+                                  'マップ選択',
+                                  'Pick on Map',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Builder(
+                        builder: (_) {
+                          final previewStops = NoriRouteMapEngine
+                              .parseRouteStopsAndPurpose(_routeCtrl.text)
+                              .stops;
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                for (var i = 0; i < previewStops.length; i++) ...[
+                                  if (i > 0)
+                                    const Text(
+                                      '→',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF94A3B8),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  InkWell(
+                                    onTap: () => _openMapPicker(
+                                      store,
+                                      slotKind: 'index',
+                                      slotIndex: i,
+                                    ),
+                                    borderRadius: BorderRadius.circular(5),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: i == 0
+                                            ? const Color(0xFFECFDF5)
+                                            : (i == previewStops.length - 1 &&
+                                                    previewStops.length > 1
+                                                ? const Color(0xFFFFF1F2)
+                                                : const Color(0xFFFFFBEB)),
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: i == 0
+                                              ? const Color(0xFFA7F3D0)
+                                              : (i == previewStops.length - 1 &&
+                                                      previewStops.length > 1
+                                                  ? const Color(0xFFFECDD3)
+                                                  : const Color(0xFFFDE68A)),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '${i == 0 ? '🟢' : (i == previewStops.length - 1 && previewStops.length > 1 ? '🏁' : '🟠 $i.')} ${previewStops[i]}',
+                                        style: TextStyle(
+                                          fontSize: 10.8,
+                                          fontWeight: FontWeight.w700,
+                                          color: i == 0
+                                              ? const Color(0xFF065F46)
+                                              : (i == previewStops.length - 1 &&
+                                                      previewStops.length > 1
+                                                  ? const Color(0xFF9F1239)
+                                                  : const Color(0xFF92400E)),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                InkWell(
+                                  key: const Key('btn_cus_add_stop_map'),
+                                  onTap: () => _openMapPicker(
+                                    store,
+                                    slotKind: previewStops.isEmpty
+                                        ? 'pickup'
+                                        : (previewStops.length == 1
+                                            ? 'dropoff'
+                                            : 'add'),
+                                  ),
+                                  borderRadius: BorderRadius.circular(5),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEFF6FF),
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: const Color(0xFFBFDBFE),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      previewStops.length <= 1
+                                          ? bi(
+                                              lang,
+                                              '🏁 + Chọn Điểm trả trên Maps',
+                                              '🏁 + 降車地をマップ選択',
+                                              '🏁 + Pick Drop-off on Map',
+                                            )
+                                          : bi(
+                                              lang,
+                                              '＋ Thêm điểm trên Maps',
+                                              '＋ 経由地をマップ追加',
+                                              '＋ Add Stop on Map',
+                                            ),
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF1D4ED8),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Ô 2: Link Google Maps lộ trình (Tự động sinh khi Ô 1 hoặc Map thay đổi)
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              NoriFieldLabel(
+                                label: bi(
+                                  lang,
+                                  '🗺️ Link Google Maps lộ trình',
+                                  '🗺️ Googleマップ経路URL',
+                                  '🗺️ Google Maps Route Link',
+                                ),
+                              ),
+                              if (_geocodingMaps) ...[
+                                const SizedBox(width: 6),
+                                const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              InkWell(
+                                key: const Key('btn_cus_open_map_picker'),
+                                onTap: () => _openMapPicker(store),
+                                borderRadius: BorderRadius.circular(6),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEEF2FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(0xFFC7D2FE),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '📍 Mở Map để chọn',
+                                      '📍 マップを開く',
+                                      '📍 Open Map',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF4338CA),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                key: const Key('btn_cus_regen_maps'),
+                                onTap: () {
+                                  setState(() => _manualMapsPinned = false);
+                                  _syncMapsUrlFromRoute(
+                                    _routeCtrl.text,
+                                    store.currentUser.branch,
+                                    force: true,
+                                  );
+                                },
+                                borderRadius: BorderRadius.circular(6),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEFF6FF),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: const Color(0xFFBFDBFE),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '🔄 Tự tạo từ lộ trình',
+                                      '🔄 ルートから自動生成',
+                                      '🔄 Generate from route',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF1D4ED8),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_mapsUrlCtrl.text
+                                  .trim()
+                                  .startsWith('http'))
+                                InkWell(
+                                  key: const Key('btn_cus_preview_maps'),
+                                  onTap: () {
+                                    openExternalUrl(_mapsUrlCtrl.text.trim());
+                                  },
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFECFDF5),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: const Color(0xFFA7F3D0),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      bi(
+                                        lang,
+                                        '↗ Xem bản đồ',
+                                        '↗ 地図を開く',
+                                        '↗ Preview',
+                                      ),
+                                      style: const TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF047857),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
                       TextField(
-                        key: const Key('inp_pickup_drop'),
-                        controller: _routeCtrl,
-                        maxLength: 255,
-                        onChanged: (_) => setState(() {
-                          _routeTouched = true;
-                          _validationError = null;
+                        key: const Key('inp_cus_maps_url'),
+                        controller: _mapsUrlCtrl,
+                        maxLength: 500,
+                        onChanged: (val) => setState(() {
+                          _manualMapsPinned = !_isAutoMapsUrl(val);
                         }),
+                        style: const TextStyle(fontSize: 12.5),
                         decoration: InputDecoration(
                           counterText: '',
-                          errorText: _routeInlineError(store),
+                          errorText: _mapsInlineError(store),
                           hintText: bi(
                             lang,
-                            'VD: Lotte Center → KCN Thăng Long (Họp đối tác)',
-                            '例: ロッテセンター → タンロン工業団地（打合せ）',
-                            'e.g. Lotte Center → Thang Long IP (Client meeting)',
+                            'Tự động tạo từ lộ trình trên hoặc dán link Google Maps...',
+                            '上のルートから自動生成、またはURLを貼付...',
+                            'Auto-generated from route above or paste Google Maps URL...',
                           ),
                         ),
                       ),

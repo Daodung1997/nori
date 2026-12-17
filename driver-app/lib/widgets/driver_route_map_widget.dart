@@ -113,6 +113,27 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
   }
 
   Future<void> _loadOsrmGeometry(String expectedKey) async {
+    if (_stops.hasUnresolvedStops) {
+      final b = widget.booking;
+      final geocodedStops = await NoriRouteMapEngine.resolveTripStopsAsync(
+        routeText: b.route(widget.lang),
+        fallbackRouteVi: b.routeVi,
+        mapsUrl: b.mapsUrl,
+        branch: b.branch,
+      );
+      if (!mounted || _routeKey != expectedKey) return;
+      setState(() {
+        _stops = geocodedStops;
+        _approachRoute = NoriRouteMapEngine.buildFallbackGeometry([
+          _stops.approachStart,
+          _stops.pickup,
+        ]);
+        _routeOptions = NoriRouteMapEngine.buildFallbackRouteOptions(
+          _stops.serviceWaypoints,
+        );
+      });
+    }
+
     final approachFuture = NoriRouteMapEngine.fetchDrivingRoute([
       _stops.approachStart,
       _stops.pickup,
@@ -313,7 +334,9 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '🟢 ${_stops.pickupLabel} ➔ 🏁 ${_stops.dropoffLabel}',
+                _stops.midLabels.isEmpty
+                    ? '🟢 ${_stops.pickupLabel} ➔ 🏁 ${_stops.dropoffLabel}'
+                    : '🟢 ${_stops.pickupLabel} ➔ 🟠 ${_stops.midLabels.asMap().entries.map((e) => '${e.key + 1}. ${e.value}').join(' ➔ ')} ➔ 🏁 ${_stops.dropoffLabel}',
                 style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -386,6 +409,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
       if (altRoute != null) ...altRoute.points,
       navState.carPos,
       _stops.pickup,
+      ..._stops.midWaypoints,
       _stops.dropoff,
     ];
 
@@ -518,6 +542,27 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                             ),
                           ),
                         ),
+                        for (var i = 0; i < _stops.midWaypoints.length; i++)
+                          _buildMarker(
+                            pos: project(_stops.midWaypoints[i]),
+                            vw: vw,
+                            vh: vh,
+                            child: _DriverPin(
+                              icon: '🟠',
+                              label: () {
+                                final raw = i < _stops.midLabels.length
+                                    ? _stops.midLabels[i].trim()
+                                    : '';
+                                final shortLbl = raw.length > 14
+                                    ? '${raw.substring(0, 13)}…'
+                                    : raw;
+                                return shortLbl.isNotEmpty
+                                    ? '${i + 1}. $shortLbl'
+                                    : '${_bi('Dừng', '経由', 'Stop')} ${i + 1}';
+                              }(),
+                              bgColor: const Color(0xFFD97706),
+                            ),
+                          ),
                         _buildMarker(
                           pos: pickupPx,
                           vw: vw,
@@ -875,8 +920,10 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
               children: [
                 Expanded(
                   child: Text(
-                    '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}',
-                    maxLines: 1,
+                    _stops.midLabels.isEmpty
+                        ? '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}'
+                        : '🟢 ${_stops.pickupLabel}  ➔  🟠 ${_stops.midLabels.asMap().entries.map((e) => '(${e.key + 1}) ${e.value}').join('  ➔  ')}  ➔  🏁 ${_stops.dropoffLabel}',
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 11.5,
@@ -1144,9 +1191,9 @@ class _DriverSlippyTileLayer extends StatelessWidget {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
         final primaryOsmUrl =
-            'https://tile.openstreetmap.org/$zoom/$wrappedTx/$ty.png';
-        final fallbackOsmDeUrl =
             'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+        final fallbackOsmDeUrl =
+            'https://a.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 

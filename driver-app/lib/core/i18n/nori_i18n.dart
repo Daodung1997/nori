@@ -466,6 +466,76 @@ class NoriI18n {
       'お降りの際はお忘れ物がないかご確認ください。',
       'Please check your personal belongings before exiting the vehicle.',
     ],
+    [
+      'Anh/chị hiện đang đứng ở sảnh nào để em đánh xe qua đón ạ?',
+      'お迎えに伺いますので、現在どちらのロビーにいらっしゃいますか？',
+      'Which lobby are you currently at so I can pull the car over?',
+    ],
+    [
+      'Dạ em đã sẵn sàng tại điểm hẹn, khi nào xong việc anh/chị cứ xuống nhé.',
+      '待機場所に到着しております。ご用件が済みましたらいつでもお越しください。',
+      'I am ready at the meeting point; please come down whenever you finish.',
+    ],
+    [
+      'Dạ vâng, em vẫn đang đỗ xe chờ anh/chị tại sảnh ạ.',
+      'かしこまりました。引き続きロビー前にて待機しております。',
+      'Understood, I am still parked and waiting for you at the lobby.',
+    ],
+    [
+      'Khoảng mấy giờ anh/chị xuống sảnh để em bật điều hòa xe trước ạ?',
+      '事前にエアコンを入れておきますので、何時ごろ降りられますでしょうか？',
+      'Around what time will you come down so I can pre-cool the car?',
+    ],
+    [
+      'Em đang di chuyển trên đường tới điểm đón, em gửi vị trí GPS nhé.',
+      '現在迎車場所へ向かっております。GPS現在地を共有します。',
+      'I am on my way to the pickup point; sharing my live GPS location.',
+    ],
+    [
+      'Xe em đang bật đèn cảnh báo ngay trước cửa sảnh chính ạ.',
+      '正面ロビー入口のすぐ前でハザードランプを点灯して停車しています。',
+      'My car is parked right outside the main lobby with hazard lights on.',
+    ],
+    [
+      'Nhờ anh/chị chia sẻ vị trí GPS hiện tại để em tìm điểm đón nhanh hơn nhé.',
+      '正確な場所を確認するため、現在地のGPSを共有していただけますでしょうか。',
+      'Could you share your current GPS location so I can find you faster?',
+    ],
+    [
+      'Em hiện còn cách điểm đón khoảng 1 km, sắp tới nơi rồi ạ.',
+      '迎車場所まで残り約1kmです。まもなく到着いたします。',
+      'I am about 1 km away from the pickup point and arriving shortly.',
+    ],
+    [
+      'Cho em xác nhận điểm trả hôm nay vẫn theo lộ trình đã đặt đúng không ạ?',
+      '本日の降車場所はご予約通りのルートでよろしいでしょうか？',
+      "May I confirm if today's drop-off point follows the booked route?",
+    ],
+    [
+      'Anh/chị muốn em trả tại cổng chính hay vào thẳng sảnh tòa nhà ạ?',
+      '降車は正門前とビル正面ロビーのどちらがよろしいでしょうか？',
+      'Would you prefer to be dropped off at the main gate or inside the building lobby?',
+    ],
+    [
+      'Dạ đã rõ, em sẽ đi lộ trình cao tốc và trả đúng điểm anh/chị yêu cầu ạ.',
+      'かしこまりました。高速道路ルートで指定の降車場所へ向かいます。',
+      'Understood, I will take the expressway and drop you off at your requested spot.',
+    ],
+    [
+      'Khoảng 3–5 phút nữa xe em sẽ tới điểm đón ạ.',
+      'あと3〜5分ほどで迎車場所に到着いたします。',
+      'I will arrive at the pickup point in about 3–5 minutes.',
+    ],
+    [
+      'Đường thông thoáng, dự kiến khoảng 20 phút nữa chúng ta sẽ tới nơi ạ.',
+      '道路は順調で、あと約20分で目的地に到着予定です。',
+      'Traffic is clear; we expect to reach the destination in about 20 minutes.',
+    ],
+    [
+      'Em đã trả khách đến nơi an toàn và đúng giờ rồi ạ.',
+      'お客様を目的地まで安全・定刻通りにお送りいたしました。',
+      'I have dropped the passenger off safely and on time at the destination.',
+    ],
   ];
 
   static final RegExp _jaRegex = RegExp(

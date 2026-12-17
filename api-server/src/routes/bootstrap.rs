@@ -36,20 +36,161 @@ pub fn router() -> Router<AppState> {
 
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let today_iso = state.active_today_iso().await;
+
+    // Wave 1: Execute core master & child relation queries concurrently (ZERO N+1 loops!)
+    let (
+        branch_rows,
+        cprof_rows,
+        acc_rows,
+        veh_rows,
+        maint_rows,
+        drv_rows,
+        leave_rows,
+        ct_rows,
+        assigned_rows,
+    ) = tokio::try_join!(
+        crate::db::query(
+            "SELECT * FROM branches ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT * FROM customer_profiles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT * FROM vehicles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT id, vehicle_id, maint_type, from_date, to_date, note
+             FROM vehicle_maintenance_periods ORDER BY from_date ASC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
+             FROM driver_profiles d
+             JOIN accounts a ON a.id = d.account_id
+             ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT id, driver_id, from_date, to_date, session, leave_type, note
+             FROM driver_leave_periods ORDER BY from_date ASC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT ct.*, c.code AS company_code, c.driver_notes_vi, c.driver_notes_ja, c.driver_notes_en,
+                    ap.full_name AS approver_name
+             FROM contracts ct
+             JOIN customer_profiles c ON c.id = ct.customer_profile_id
+             LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
+             ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query("SELECT contract_id, account_id FROM contract_assigned_accounts")
+            .fetch_all(&state.db),
+    )?;
+
+    // Wave 2: Execute transactional & realtime collections concurrently
+    let (
+        bk_rows,
+        moff_rows,
+        mr_rows,
+        ml_rows,
+        rm_rows,
+        cm_rows,
+        sr_rows,
+        notif_read_ids,
+        app_notif_rows,
+    ) = tokio::try_join!(
+        crate::db::query(
+            "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+                    (SELECT COUNT(*) FROM monthly_off_schedules mo
+                     WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
+             FROM bookings b
+             LEFT JOIN contracts ct ON ct.id = b.contract_id
+             WHERE b.status != 'CANCELLED'
+             ORDER BY
+               CASE
+                 WHEN ? BETWEEN b.start_date AND b.end_date THEN 0
+                 WHEN b.start_date > ? THEN 1
+                 ELSE 2
+               END ASC,
+               CASE WHEN b.start_date > ? THEN b.start_date END ASC,
+               b.start_date DESC,
+               b.start_time ASC,
+               REPLACE(b.created_at, 'T', ' ') DESC,
+               LENGTH(b.id) DESC,
+               b.id DESC",
+        )
+        .bind(&today_iso)
+        .bind(&today_iso)
+        .bind(&today_iso)
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT m.*, ct.customer_profile_id AS ct_cprof, COALESCE(c.name, 'Monthly Client') AS cus_name
+             FROM monthly_off_schedules m
+             LEFT JOIN contracts ct ON ct.id = m.contract_id
+             LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
+             ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query("SELECT * FROM corporate_member_requests ORDER BY created_at DESC")
+            .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT * FROM daily_mileage_settlements
+             ORDER BY CASE WHEN service_date = ? THEN 0 ELSE 1 END ASC, service_date DESC",
+        )
+        .bind(&today_iso)
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT * FROM chat_rooms ORDER BY REPLACE(updated_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT m.id, m.room_id, m.sender_role, m.sender_name, m.orig_lang, m.orig_text, m.created_at,
+                    m.read_by_admin_at, m.read_by_cus_at, m.read_by_drv_at,
+                    t_vi.translated_text AS tr_vi,
+                    t_ja.translated_text AS tr_ja,
+                    t_en.translated_text AS tr_en
+             FROM chat_messages m
+             LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
+             LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
+             LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
+             ORDER BY CASE
+                        WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN m.created_at::timestamptz
+                        WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (m.created_at || 'Z')::timestamptz
+                        ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
+                      END ASC, m.id ASC",
+        )
+        .fetch_all(&state.db),
+        crate::db::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
+            .fetch_all(&state.db),
+        crate::db::query_scalar::<_, String>(
+            "SELECT COALESCE(ref_key, id) FROM web_notifications WHERE is_read = 1",
+        )
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
+                    notif_kind, severity, booking_id, booking_no,
+                    title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
+             FROM app_notifications
+             ORDER BY created_at DESC LIMIT 120",
+        )
+        .fetch_all(&state.db),
+    )?;
+
     // 1. Branches
-    let branch_rows = crate::db::query(
-        "SELECT * FROM branches ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
-    )
-        .fetch_all(&state.db)
-        .await?;
     let mut br_id_to_code: HashMap<String, String> = HashMap::new();
-    let mut br_code_to_id: HashMap<String, String> = HashMap::new();
-    let mut branches = Vec::new();
+    let mut branches = Vec::with_capacity(branch_rows.len());
     for r in branch_rows {
         let id: String = r.get("id");
         let code: String = r.get("code");
         br_id_to_code.insert(id.clone(), code.clone());
-        br_code_to_id.insert(code.clone(), id.clone());
         branches.push(json!({
             "id": id,
             "code": code,
@@ -66,29 +207,29 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         }));
     }
 
+    // Build primary_uid lookup map from accounts in O(1) memory (zero N+1 queries)
+    let mut primary_uid_by_cprof: HashMap<String, String> = HashMap::new();
+    for r in &acc_rows {
+        if let Some(cpid) = r.get::<Option<String>, _>("customer_profile_id") {
+            primary_uid_by_cprof
+                .entry(cpid)
+                .or_insert_with(|| r.get::<String, _>("id"));
+        }
+    }
+
     // 2. Customer Profiles
-    let cprof_rows = crate::db::query(
-        "SELECT * FROM customer_profiles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
-    )
-        .fetch_all(&state.db)
-        .await?;
     let mut cprof_id_to_code: HashMap<String, String> = HashMap::new();
-    let mut customer_profiles = Vec::new();
+    let mut customer_profiles = Vec::with_capacity(cprof_rows.len());
     for r in cprof_rows {
         let id: String = r.get("id");
         let code: String = r.get("code");
         let ptype = r.get::<String, _>("profile_type").to_lowercase();
         cprof_id_to_code.insert(id.clone(), code.clone());
-
-        let primary_uid: Option<String> = if ptype == "individual" {
-            crate::db::query_scalar("SELECT id FROM accounts WHERE customer_profile_id = ? LIMIT 1")
-                .bind(&id)
-                .fetch_optional(&state.db)
-                .await?
+        let primary_uid = if ptype == "individual" {
+            primary_uid_by_cprof.get(&id).cloned()
         } else {
             None
         };
-
         customer_profiles.push(json!({
             "id": id,
             "type": ptype,
@@ -105,13 +246,33 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         }));
     }
 
-    // 3. Vehicles + Maintenance Periods
-    let veh_rows = crate::db::query(
-        "SELECT * FROM vehicles ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
-    )
-        .fetch_all(&state.db)
-        .await?;
-    let mut vehicles = Vec::new();
+    // 3. Vehicles + Batched Maintenance Periods
+    let mut maint_by_vid: HashMap<String, Vec<(String, String, &'static str, Value)>> =
+        HashMap::new();
+    for m in maint_rows {
+        let vid: String = m.get("vehicle_id");
+        let raw_t: String = m.get("maint_type");
+        let cap_t = match raw_t.as_str() {
+            "REGISTRY" => "Registry",
+            "REPAINT" => "Repaint",
+            _ => "Repair",
+        };
+        let fd: String = m.get("from_date");
+        let td: String = m.get("to_date");
+        let obj = json!({
+            "id": m.get::<String, _>("id"),
+            "from": fd,
+            "to": td,
+            "type": cap_t,
+            "note": m.get::<String, _>("note"),
+        });
+        maint_by_vid
+            .entry(vid)
+            .or_default()
+            .push((fd, td, cap_t, obj));
+    }
+
+    let mut vehicles = Vec::with_capacity(veh_rows.len());
     for r in veh_rows {
         let vid: String = r.get("id");
         let bid: String = r.get("branch_id");
@@ -119,38 +280,16 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             .get(&bid)
             .cloned()
             .unwrap_or_else(|| "HN".to_string());
-
-        let mrows = crate::db::query(
-            "SELECT id, maint_type, from_date, to_date, note
-             FROM vehicle_maintenance_periods WHERE vehicle_id = ? ORDER BY from_date ASC",
-        )
-        .bind(&vid)
-        .fetch_all(&state.db)
-        .await?;
-
         let mut active_maint = String::new();
         let mut mlist = Vec::new();
-        for m in mrows {
-            let raw_t: String = m.get("maint_type");
-            let cap_t = match raw_t.as_str() {
-                "REGISTRY" => "Registry",
-                "REPAINT" => "Repaint",
-                _ => "Repair",
-            };
-            let fd: String = m.get("from_date");
-            let td: String = m.get("to_date");
-            if today_iso >= fd && today_iso <= td {
-                active_maint = cap_t.to_string();
+        if let Some(items) = maint_by_vid.remove(&vid) {
+            for (fd, td, cap_t, obj) in items {
+                if today_iso >= fd && today_iso <= td {
+                    active_maint = cap_t.to_string();
+                }
+                mlist.push(obj);
             }
-            mlist.push(json!({
-                "id": m.get::<String, _>("id"),
-                "from": fd,
-                "to": td,
-                "type": cap_t,
-                "note": m.get::<String, _>("note"),
-            }));
         }
-
         vehicles.push(json!({
             "id": vid,
             "plate": r.get::<String, _>("plate_no"),
@@ -167,19 +306,43 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "color_en": r.get::<String, _>("color_en"),
             "gpsLat": r.get::<f64, _>("gps_lat"),
             "gpsLng": r.get::<f64, _>("gps_lng"),
+            "gpsSpeedKmh": r.get::<f64, _>("gps_speed_kmh"),
         }));
     }
 
-    // 4. Drivers + Leave Periods
-    let drv_rows = crate::db::query(
-        "SELECT d.*, a.full_name, a.phone, a.email, a.ui_lang, a.face_id_enabled
-         FROM driver_profiles d
-         JOIN accounts a ON a.id = d.account_id
-         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let mut drivers = Vec::new();
+    // Track first active today vehicle per driver from bookings (for pool drivers whose default_vehicle_id is empty)
+    let mut today_bk_veh_by_drv: HashMap<String, String> = HashMap::new();
+    for r in &bk_rows {
+        let st = r.get::<String, _>("status");
+        if st == "CONFIRMED" || st == "SUB_ASSIGNED" {
+            let sd: String = r.get("start_date");
+            let ed: String = r.get("end_date");
+            if today_iso >= sd && today_iso <= ed {
+                if let (Some(did), Some(vid)) = (
+                    r.get::<Option<String>, _>("driver_id").filter(|s| !s.is_empty()),
+                    r.get::<Option<String>, _>("vehicle_id").filter(|s| !s.is_empty()),
+                ) {
+                    today_bk_veh_by_drv.entry(did).or_insert(vid);
+                }
+            }
+        }
+    }
+
+    // 4. Drivers + Batched Leave Periods
+    let mut leaves_by_drv: HashMap<String, Vec<Value>> = HashMap::new();
+    for lv in leave_rows {
+        let did: String = lv.get("driver_id");
+        leaves_by_drv.entry(did).or_default().push(json!({
+            "id": lv.get::<String, _>("id"),
+            "from": lv.get::<String, _>("from_date"),
+            "to": lv.get::<String, _>("to_date"),
+            "session": lv.get::<String, _>("session").to_lowercase(),
+            "type": lv.get::<String, _>("leave_type").to_lowercase(),
+            "note": lv.get::<String, _>("note"),
+        }));
+    }
+
+    let mut drivers = Vec::with_capacity(drv_rows.len());
     for r in drv_rows {
         let did: String = r.get("id");
         let bid: String = r.get("branch_id");
@@ -193,34 +356,14 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             .map(|s| s.trim().to_uppercase())
             .filter(|s| !s.is_empty())
             .collect();
-
-        let lrows = crate::db::query(
-            "SELECT id, from_date, to_date, session, leave_type, note
-             FROM driver_leave_periods WHERE driver_id = ? ORDER BY from_date ASC",
-        )
-        .bind(&did)
-        .fetch_all(&state.db)
-        .await?;
-
-        let leaves: Vec<Value> = lrows
-            .into_iter()
-            .map(|lv| {
-                json!({
-                    "id": lv.get::<String, _>("id"),
-                    "from": lv.get::<String, _>("from_date"),
-                    "to": lv.get::<String, _>("to_date"),
-                    "session": lv.get::<String, _>("session").to_lowercase(),
-                    "type": lv.get::<String, _>("leave_type").to_lowercase(),
-                    "note": lv.get::<String, _>("note"),
-                })
-            })
-            .collect();
-
+        let leaves = leaves_by_drv.remove(&did).unwrap_or_default();
         let def_veh = r
             .get::<Option<String>, _>("default_vehicle_id")
             .unwrap_or_default();
         let today_veh = r
             .get::<Option<String>, _>("today_vehicle_id")
+            .filter(|s| !s.is_empty())
+            .or_else(|| today_bk_veh_by_drv.get(&did).cloned())
             .unwrap_or_else(|| def_veh.clone());
 
         drivers.push(json!({
@@ -244,12 +387,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 5. Users (R01, R03, R04, R05)
-    let acc_rows = crate::db::query(
-        "SELECT * FROM accounts WHERE role IN ('R01', 'R03', 'R04', 'R05') ORDER BY REPLACE(created_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let mut users = Vec::new();
+    let mut users = Vec::with_capacity(acc_rows.len());
     for r in acc_rows {
         let role: String = r.get("role");
         let group = match role.as_str() {
@@ -287,17 +425,14 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 6. Contracts (`customers` key in NoriDatabase / `contracts` in Flutter)
-    let ct_rows = crate::db::query(
-        "SELECT ct.*, c.code AS company_code, c.driver_notes_vi, c.driver_notes_ja, c.driver_notes_en,
-                ap.full_name AS approver_name
-         FROM contracts ct
-         JOIN customer_profiles c ON c.id = ct.customer_profile_id
-         LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
-         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let mut contracts = Vec::new();
+    let mut assigned_by_ct: HashMap<String, Vec<String>> = HashMap::new();
+    for ar in assigned_rows {
+        assigned_by_ct
+            .entry(ar.get("contract_id"))
+            .or_default()
+            .push(ar.get("account_id"));
+    }
+    let mut contracts = Vec::with_capacity(ct_rows.len());
     for r in ct_rows {
         let cid: String = r.get("id");
         let model = r.get::<String, _>("rental_model").to_lowercase();
@@ -314,12 +449,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                 "Monthly · Dedicated Car",
             ),
         };
-        let assigned: Vec<String> = crate::db::query_scalar(
-            "SELECT account_id FROM contract_assigned_accounts WHERE contract_id = ?",
-        )
-        .bind(&cid)
-        .fetch_all(&state.db)
-        .await?;
+        let assigned = assigned_by_ct.remove(&cid).unwrap_or_default();
         let weekdays: Vec<String> = r
             .get::<String, _>("operating_weekdays_csv")
             .split(',')
@@ -359,32 +489,8 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         }));
     }
 
-    // 7. Bookings (exclude CANCELLED rows; prioritize TODAY's active trips first, then upcoming, then recent)
-    let bk_rows = crate::db::query(
-        "SELECT b.*, COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
-                (SELECT COUNT(*) FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date) AS moff_cnt
-         FROM bookings b
-         LEFT JOIN contracts ct ON ct.id = b.contract_id
-         WHERE b.status != 'CANCELLED'
-         ORDER BY
-           CASE
-             WHEN ? BETWEEN b.start_date AND b.end_date THEN 0
-             WHEN b.start_date > ? THEN 1
-             ELSE 2
-           END ASC,
-           CASE WHEN b.start_date > ? THEN b.start_date END ASC,
-           b.start_date DESC,
-           b.start_time ASC,
-           REPLACE(b.created_at, 'T', ' ') DESC,
-           LENGTH(b.id) DESC,
-           b.id DESC",
-    )
-    .bind(&today_iso)
-    .bind(&today_iso)
-    .bind(&today_iso)
-    .fetch_all(&state.db)
-    .await?;
-    let mut bookings = Vec::new();
+    // 7. Bookings
+    let mut bookings = Vec::with_capacity(bk_rows.len());
     for r in bk_rows {
         let bid: String = r.get("branch_id");
         let bcode = br_id_to_code
@@ -418,6 +524,18 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             dept
         };
 
+        let route_vi_val: String = r.get("route_vi");
+        let raw_maps: String = r.get("maps_url");
+        let eff_maps = if raw_maps.trim().is_empty()
+            || raw_maps.starts_with("https://maps.google.com/?q=")
+        {
+            crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(None, &route_vi_val)
+        } else {
+            raw_maps
+        };
+        let (p_txt, p_lat, p_lng, d_txt, d_lat, d_lng) =
+            crate::routes::dispatch::extract_or_derive_pickup_dropoff(&r, &route_vi_val);
+
         bookings.push(json!({
             "id": r.get::<String, _>("id"),
             "bookingNo": r.get::<String, _>("booking_no"),
@@ -441,10 +559,16 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "vehicleId": r.get::<Option<String>, _>("vehicle_id").unwrap_or_default(),
             "driverId": r.get::<Option<String>, _>("driver_id").unwrap_or_default(),
             "reqCarSeats": r.get::<i64, _>("requested_seats"),
-            "route_vi": r.get::<String, _>("route_vi"),
+            "route_vi": route_vi_val,
             "route_ja": r.get::<String, _>("route_ja"),
             "route_en": r.get::<String, _>("route_en"),
-            "mapsUrl": r.get::<String, _>("maps_url"),
+            "pickupText": p_txt,
+            "pickupLat": p_lat,
+            "pickupLng": p_lng,
+            "dropoffText": d_txt,
+            "dropoffLat": d_lat,
+            "dropoffLng": d_lng,
+            "mapsUrl": eff_maps,
             "flightInfo": r.get::<String, _>("flight_info"),
             "paymentType": ptype,
             "cashAmount": cash_amt,
@@ -464,15 +588,6 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 8. Monthly Off Pool
-    let moff_rows = crate::db::query(
-        "SELECT m.*, ct.customer_profile_id AS ct_cprof, COALESCE(c.name, 'Monthly Client') AS cus_name
-         FROM monthly_off_schedules m
-         LEFT JOIN contracts ct ON ct.id = m.contract_id
-         LEFT JOIN customer_profiles c ON c.id = ct.customer_profile_id
-         ORDER BY REPLACE(m.created_at, 'T', ' ') DESC, m.off_date DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
     let monthly_off_pool: Vec<Value> = moff_rows
         .into_iter()
         .map(|r| {
@@ -492,9 +607,6 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 9. Member Requests
-    let mr_rows = crate::db::query("SELECT * FROM corporate_member_requests ORDER BY created_at DESC")
-        .fetch_all(&state.db)
-        .await?;
     let member_requests: Vec<Value> = mr_rows
         .into_iter()
         .map(|r| {
@@ -515,13 +627,6 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 10. Mileage Logs (prioritize TODAY first, then newest service_date)
-    let ml_rows = crate::db::query(
-        "SELECT * FROM daily_mileage_settlements
-         ORDER BY CASE WHEN service_date = ? THEN 0 ELSE 1 END ASC, service_date DESC",
-    )
-    .bind(&today_iso)
-    .fetch_all(&state.db)
-    .await?;
     let mileage_logs: Vec<Value> = ml_rows
         .into_iter()
         .map(|r| {
@@ -544,11 +649,6 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         .collect();
 
     // 11. Chat Rooms & Chat Messages
-    let rm_rows = crate::db::query(
-        "SELECT * FROM chat_rooms ORDER BY REPLACE(updated_at, 'T', ' ') DESC, LENGTH(id) DESC, id DESC",
-    )
-        .fetch_all(&state.db)
-        .await?;
     let chat_rooms: Vec<Value> = rm_rows
         .into_iter()
         .map(|r| {
@@ -606,25 +706,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
-    let cm_rows = crate::db::query(
-        "SELECT m.id, m.room_id, m.sender_role, m.sender_name, m.orig_lang, m.orig_text, m.created_at,
-                m.read_by_admin_at, m.read_by_cus_at, m.read_by_drv_at,
-                t_vi.translated_text AS tr_vi,
-                t_ja.translated_text AS tr_ja,
-                t_en.translated_text AS tr_en
-         FROM chat_messages m
-         LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
-         LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
-         LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
-         ORDER BY CASE
-                    WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN m.created_at::timestamptz
-                    WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (m.created_at || 'Z')::timestamptz
-                    ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
-                  END ASC, m.id ASC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let mut chat_messages = Vec::new();
+    let mut chat_messages = Vec::with_capacity(cm_rows.len());
     for r in cm_rows {
         let mid: String = r.get("id");
         let olang: String = r.get("orig_lang");
@@ -678,9 +760,6 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     }
 
     // 12. Sub Reminders & Read Notifications
-    let sr_rows = crate::db::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
-        .fetch_all(&state.db)
-        .await?;
     let sub_reminders: Vec<Value> = sr_rows
         .into_iter()
         .map(|r| {
@@ -697,21 +776,8 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
-    let notif_read_ids: Vec<String> =
-        crate::db::query_scalar("SELECT COALESCE(ref_key, id) FROM web_notifications WHERE is_read = 1")
-            .fetch_all(&state.db)
-            .await?;
-
-    let app_notifications: Vec<Value> = crate::db::query(
-        "SELECT id, target_role, target_account_id, target_customer_profile_id, target_driver_id,
-                notif_kind, severity, booking_id, booking_no,
-                title_vi, title_ja, title_en, body_vi, body_ja, body_en, is_read, read_at, created_at
-         FROM app_notifications
-         ORDER BY created_at DESC LIMIT 120",
-    )
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
+    let app_notifications: Vec<Value> = app_notif_rows
+        .into_iter()
     .map(|r| {
         let rat: Option<String> = r.try_get("read_at").ok().flatten();
         let rtime_vn = rat.as_deref().map(|ts| {
@@ -1061,6 +1127,18 @@ async fn get_bootstrap_snapshot(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    if auth.0.role == "R02" {
+        let drv_snap = build_mobile_screen_sync_payload(
+            &state,
+            &auth.0,
+            MobileScreenSyncQuery {
+                screen: Some("drv_all".to_string()),
+                collection: None,
+            },
+        )
+        .await?;
+        return Ok(api_ok(drv_snap));
+    }
     crate::routes::chat::ensure_role_default_chat_rooms(&state.db, &auth.0).await?;
     let snap = build_full_snapshot(&state).await?;
     Ok(api_ok(filter_snapshot_for_claims(snap, &auth.0)))
@@ -1159,6 +1237,18 @@ fn resolve_mobile_sync_collections(
         Some("drv_settings" | "scr_drv_007") => {
             cols.insert("drivers");
         }
+        Some("drv_all" | "drv_bootstrap") => {
+            cols.extend([
+                "drivers",
+                "bookings",
+                "vehicles",
+                "contracts",
+                "mileageLogs",
+                "chatRooms",
+                "chatMessages",
+                "appNotifications",
+            ]);
+        }
         _ => {
             cols.extend([
                 "bookings",
@@ -1180,7 +1270,15 @@ async fn get_mobile_screen_sync(
     auth: AuthUser,
     Query(q): Query<MobileScreenSyncQuery>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
-    let claims = &auth.0;
+    let val = build_mobile_screen_sync_payload(&state, &auth.0, q).await?;
+    Ok(api_ok(val))
+}
+
+async fn build_mobile_screen_sync_payload(
+    state: &AppState,
+    claims: &crate::auth_guard::Claims,
+    q: MobileScreenSyncQuery,
+) -> Result<Value, ApiError> {
     let role = claims.role.as_str();
     let is_drv = role == "R02";
     let is_cus = matches!(role, "R03" | "R04" | "R05");
@@ -1308,6 +1406,21 @@ async fn get_mobile_screen_sync(
             } else {
                 dept
             };
+            let route_vi_val: String = r.get("route_vi");
+            let raw_maps: String = r.get("maps_url");
+            let eff_maps = if raw_maps.trim().is_empty()
+                || raw_maps.starts_with("https://maps.google.com/?q=")
+            {
+                crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(
+                    None,
+                    &route_vi_val,
+                )
+            } else {
+                raw_maps
+            };
+            let (p_txt, p_lat, p_lng, d_txt, d_lat, d_lng) =
+                crate::routes::dispatch::extract_or_derive_pickup_dropoff(&r, &route_vi_val);
+
             bookings.push(json!({
                 "id": r.get::<String, _>("id"),
                 "bookingNo": r.get::<String, _>("booking_no"),
@@ -1331,10 +1444,16 @@ async fn get_mobile_screen_sync(
                 "vehicleId": r.get::<Option<String>, _>("vehicle_id").unwrap_or_default(),
                 "driverId": r.get::<Option<String>, _>("driver_id").unwrap_or_default(),
                 "reqCarSeats": r.get::<i64, _>("requested_seats"),
-                "route_vi": r.get::<String, _>("route_vi"),
+                "route_vi": route_vi_val,
                 "route_ja": r.get::<String, _>("route_ja"),
                 "route_en": r.get::<String, _>("route_en"),
-                "mapsUrl": r.get::<String, _>("maps_url"),
+                "pickupText": p_txt,
+                "pickupLat": p_lat,
+                "pickupLng": p_lng,
+                "dropoffText": d_txt,
+                "dropoffLat": d_lat,
+                "dropoffLng": d_lng,
+                "mapsUrl": eff_maps,
                 "flightInfo": r.get::<String, _>("flight_info"),
                 "paymentType": ptype,
                 "cashAmount": cash_amt,
@@ -1368,9 +1487,12 @@ async fn get_mobile_screen_sync(
                      SELECT COALESCE(vehicle_id, '') FROM bookings WHERE driver_id = ?
                      UNION
                      SELECT COALESCE(vehicle_id, '') FROM daily_mileage_settlements WHERE driver_id = ?
+                     UNION
+                     SELECT COALESCE(paired_vehicle_id, '') FROM contracts WHERE paired_driver_id = ?
                  )
                  ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC",
             )
+            .bind(did)
             .bind(did)
             .bind(did)
             .bind(did)
@@ -1525,9 +1647,30 @@ async fn get_mobile_screen_sync(
             let def_veh = r
                 .get::<Option<String>, _>("default_vehicle_id")
                 .unwrap_or_default();
-            let today_veh = r
+            let mut today_veh = r
                 .get::<Option<String>, _>("today_vehicle_id")
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| def_veh.clone());
+            if today_veh.is_empty() {
+                if let Some(bks) = payload.get("bookings").and_then(Value::as_array) {
+                    for b in bks {
+                        let b_drv = b["driverId"].as_str().unwrap_or("");
+                        let b_st = b["status"].as_str().unwrap_or("");
+                        let b_sd = b["date"].as_str().unwrap_or("");
+                        let b_ed = b["endDate"].as_str().filter(|s| !s.is_empty()).unwrap_or(b_sd);
+                        let b_vid = b["vehicleId"].as_str().unwrap_or("");
+                        if b_drv == row_did
+                            && !b_vid.is_empty()
+                            && matches!(b_st, "confirmed" | "sub_assigned")
+                            && today_iso.as_str() >= b_sd
+                            && today_iso.as_str() <= b_ed
+                        {
+                            today_veh = b_vid.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
             let leaves = leaves_by_drv.remove(&row_did).unwrap_or_default();
             drivers.push(json!({
                 "id": row_did,
@@ -2175,7 +2318,7 @@ async fn get_mobile_screen_sync(
         payload.insert("appNotifications".to_string(), json!(app_notifications));
     }
 
-    Ok(api_ok(Value::Object(payload)))
+    Ok(Value::Object(payload))
 }
 
 /// POST /api/v1/demo/reset — Resets & reseeds relational DB (Strictly R01 Admin only)

@@ -121,6 +121,26 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   }
 
   Future<void> _loadOsrmGeometry(String expectedKey) async {
+    if (_stops.hasUnresolvedStops) {
+      final geocodedStops = await NoriRouteMapEngine.resolveTripStopsAsync(
+        routeText: widget.routeText,
+        fallbackRouteVi: widget.fallbackRouteVi,
+        mapsUrl: widget.mapsUrl,
+        branch: widget.branch,
+      );
+      if (!mounted || _routeKey != expectedKey) return;
+      setState(() {
+        _stops = geocodedStops;
+        _approachRoute = NoriRouteMapEngine.buildFallbackGeometry([
+          _stops.approachStart,
+          _stops.pickup,
+        ]);
+        _routeOptions = NoriRouteMapEngine.buildFallbackRouteOptions(
+          _stops.serviceWaypoints,
+        );
+      });
+    }
+
     final approachFuture = NoriRouteMapEngine.fetchDrivingRoute([
       _stops.approachStart,
       _stops.pickup,
@@ -342,6 +362,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
       if (altRoute != null) ...altRoute.points,
       vehState.carPos,
       _stops.pickup,
+      ..._stops.midWaypoints,
       _stops.dropoff,
     ];
 
@@ -477,6 +498,29 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                             ),
                           ),
                         ),
+
+                        // Intermediate Stop Markers (Amber 1, 2, ...)
+                        for (var i = 0; i < _stops.midWaypoints.length; i++)
+                          _buildClampedMarker(
+                            pos: project(_stops.midWaypoints[i]),
+                            vw: vw,
+                            vh: vh,
+                            child: _RouteEndpointPin(
+                              icon: '🟠',
+                              label: () {
+                                final raw = i < _stops.midLabels.length
+                                    ? _stops.midLabels[i].trim()
+                                    : '';
+                                final shortLbl = raw.length > 14
+                                    ? '${raw.substring(0, 13)}…'
+                                    : raw;
+                                return shortLbl.isNotEmpty
+                                    ? '${i + 1}. $shortLbl'
+                                    : '${bi(lang, 'Dừng', '経由', 'Stop')} ${i + 1}';
+                              }(),
+                              bgColor: const Color(0xFFD97706),
+                            ),
+                          ),
 
                         // Pickup Marker (Green A)
                         _buildClampedMarker(
@@ -885,8 +929,10 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
               children: [
                 Expanded(
                   child: Text(
-                    '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}',
-                    maxLines: 1,
+                    _stops.midLabels.isEmpty
+                        ? '🟢 ${_stops.pickupLabel}  ➔  🏁 ${_stops.dropoffLabel}'
+                        : '🟢 ${_stops.pickupLabel}  ➔  🟠 ${_stops.midLabels.asMap().entries.map((e) => '(${e.key + 1}) ${e.value}').join('  ➔  ')}  ➔  🏁 ${_stops.dropoffLabel}',
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 11.5,
@@ -1145,9 +1191,9 @@ class _SlippyTileLayer extends StatelessWidget {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
         final primaryOsmUrl =
-            'https://tile.openstreetmap.org/$zoom/$wrappedTx/$ty.png';
-        final fallbackOsmDeUrl =
             'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+        final fallbackOsmDeUrl =
+            'https://a.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 

@@ -54,7 +54,12 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
 
   void _syncWithCurrentDriver() {
     final drv = _store.currentDriver;
-    if (_syncedDriverId == drv.id) return;
+    if (_syncedDriverId == drv.id) {
+      if (!_emailTouched && _emailCtrl.text.isEmpty && drv.email.isNotEmpty) {
+        _emailCtrl.text = drv.email;
+      }
+      return;
+    }
     _syncedDriverId = drv.id;
     _emailCtrl.text = drv.email;
     _faceIdEnabled = _store.isCurrentDriverBiometricEnrolled;

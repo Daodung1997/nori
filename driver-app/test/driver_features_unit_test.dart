@@ -540,4 +540,302 @@ void main() {
       store.dispose();
     },
   );
+
+  testWidgets(
+    'SCR_DRV_006 quick-prompt picker supports accent-insensitive search across 22 driver prompts and inserts into composer',
+    (tester) async {
+      final store = DriverStore();
+      await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+      store.dismissPostLoginBiometricPrompt();
+      store.navigateTo('SCR_DRV_006');
+
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('sel_drv_quick_prompt')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_quick_prompt')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('(22)'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_quick_prompt_search')),
+        '20 phut nua chung ta se toi noi',
+      );
+      await tester.pumpAndSettle();
+      final matchFinder = find.textContaining(
+        'Đường thông thoáng, dự kiến khoảng 20 phút nữa chúng ta sẽ tới nơi ạ.',
+      );
+      expect(matchFinder, findsOneWidget);
+
+      await tester.tap(matchFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dlg_drv_quick_prompt')), findsNothing);
+
+      final tf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_chat_text')),
+      );
+      expect(
+        tf.controller?.text,
+        'Đường thông thoáng, dự kiến khoảng 20 phút nữa chúng ta sẽ tới nơi ạ.',
+      );
+      store.dispose();
+    },
+  );
+
+  test(
+    'Live first-time driver login hydrates driver profile, vehicle, and today trips immediately with transient retry resilience',
+    () async {
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final header = base64Url
+          .encode(utf8.encode(jsonEncode({'alg': 'HS256', 'typ': 'JWT'})))
+          .replaceAll('=', '');
+      final payload = base64Url
+          .encode(
+            utf8.encode(
+              jsonEncode({'sub': 'DRV-ACC-32', 'role': 'R02', 'exp': nowSec + 1800}),
+            ),
+          )
+          .replaceAll('=', '');
+      final validJwt = '$header.$payload.sig';
+
+      var drvHomeAttempts = 0;
+      var bootstrapCalls = 0;
+
+      final api = NoriDriverApiClient(
+        baseUrl: 'http://fake.nori.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/driver/login')) {
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {
+                  'token': validJwt,
+                  'refresh_token': 'rt_first_login_32',
+                  'biometric_token': validJwt,
+                  'account': {
+                    'id': 'DRV-ACC-32',
+                    'role': 'R02',
+                    'phone': '0912000032',
+                    'email': 'driver32@nori-car.vn',
+                    'full_name': 'Hà Văn Dũng',
+                    'branch_id': 'BR-12',
+                    'driver_id': 'D32',
+                    'ui_lang': 'vi',
+                    'face_id_enabled': true,
+                    'status': 'ACTIVE',
+                  },
+                  'driver_profile': {
+                    'id': 'D32',
+                    'name': 'Hà Văn Dũng',
+                    'license': 'B2',
+                    'langs': ['VI', 'EN', 'JA'],
+                    'branch': 'HY',
+                    'phone': '0912000032',
+                    'email': 'driver32@nori-car.vn',
+                    'rating': '5.0',
+                    'appLang': 'vi',
+                    'faceIdEnabled': true,
+                    'defaultVeh': '',
+                    'todayVeh': 'V32',
+                  },
+                },
+              }),
+            );
+          }
+
+          if (uri.path.endsWith('/bootstrap')) {
+            bootstrapCalls++;
+            return (
+              statusCode: 200,
+              body: jsonEncode({'ok': true, 'data': {}}),
+            );
+          }
+
+          if (uri.path.endsWith('/mobile/screen-sync')) {
+            final screen = uri.queryParameters['screen'] ?? '';
+            if (screen == 'drv_home') {
+              drvHomeAttempts++;
+              // Simulate a transient first-attempt network hiccup on first login
+              if (drvHomeAttempts == 1) {
+                throw StateError('Simulated transient socket reset');
+              }
+              return (
+                statusCode: 200,
+                body: jsonEncode({
+                  'ok': true,
+                  'data': {
+                    'today': NoriI18n.todayIso,
+                    'drivers': [
+                      {
+                        'id': 'D32',
+                        'name': 'Hà Văn Dũng',
+                        'license': 'B2',
+                        'langs': ['VI', 'EN', 'JA'],
+                        'branch': 'HY',
+                        'phone': '0912000032',
+                        'email': 'driver32@nori-car.vn',
+                        'rating': '5.0',
+                        'appLang': 'vi',
+                        'faceIdEnabled': true,
+                        'defaultVeh': '',
+                        'todayVeh': 'V32',
+                        'leaves': <Map<String, dynamic>>[],
+                      },
+                    ],
+                    'vehicles': [
+                      {
+                        'id': 'V32',
+                        'plate': '89A-532.43',
+                        'model': 'Toyota Innova Cross HEV (2025)',
+                        'seats': 7,
+                        'minLicense': 'B2',
+                        'branch': 'HY',
+                        'odo': 15400,
+                      },
+                    ],
+                    'bookings': [
+                      {
+                        'id': 'BK-FIRST-32',
+                        'bookingNo': 'BK-2612-0108',
+                        'date': NoriI18n.todayIso,
+                        'endDate': NoriI18n.todayIso,
+                        'start': '08:00',
+                        'end': '17:00',
+                        'cusId': 'C32',
+                        'passenger': 'Sato Ken',
+                        'branch': 'HY',
+                        'type': 'fixed',
+                        'vehicleId': 'V32',
+                        'driverId': 'D32',
+                        'route_vi': 'KCN Thăng Long II → Hà Nội',
+                        'route_ja': 'タンロンII工業団地 → ハノイ',
+                        'route_en': 'Thang Long II IP → Hanoi',
+                        'status': 'confirmed',
+                        'tripStep': 'waiting',
+                      },
+                    ],
+                    'contracts': <Map<String, dynamic>>[],
+                    'appNotifications': <Map<String, dynamic>>[],
+                  },
+                }),
+              );
+            }
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {
+                  'chatRooms': [
+                    {
+                      'id': 'ROOM-DRV-ADMIN-D32',
+                      'type': 'drv_admin',
+                      'driverId': 'D32',
+                      'unreadDrv': 2,
+                      'title_vi': 'Điều phối NORI',
+                    },
+                  ],
+                  'chatMessages': <Map<String, dynamic>>[],
+                  'mileageLogs': <Map<String, dynamic>>[],
+                },
+              }),
+            );
+          }
+
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      );
+
+      final store = DriverStore(apiClient: api, forceLiveMode: true);
+      // Before first login, live store starts completely empty
+      expect(store.drivers, isEmpty);
+      expect(store.bookings, isEmpty);
+
+      final err = await store.signInWithCredentials(
+        identifier: '0912000032',
+        password: 'Nori@2026',
+      );
+      expect(err, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      // Fast /mobile/screen-sync?screen=drv_home retried once and avoided heavy /bootstrap
+      expect(drvHomeAttempts, 2);
+      expect(bootstrapCalls, 0);
+
+      // Driver identity, vehicle, and today's assigned trip are 100% loaded immediately
+      expect(store.loggedDriverId, 'D32');
+      expect(store.currentDriver.name, 'Hà Văn Dũng');
+      expect(store.currentDriver.email, 'driver32@nori-car.vn');
+      expect(store.currentDriver.branch, 'HY');
+      expect(store.currentDriverVehicle?.plate, '89A-532.43');
+      expect(store.hasTodayAssignedTrip, isTrue);
+      expect(store.activeBooking.id, 'BK-FIRST-32');
+      expect(store.activeBooking.passenger, 'Sato Ken');
+
+      // Allow non-blocking secondary warm-up (chat & mileage) to complete
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(store.unreadChatMessagesCount, 2);
+
+      store.dispose();
+    },
+  );
+
+  test(
+    'Multi-stop route engine resolves 4-stop text routes without mapsUrl, extracts coordinates, and builds multi-waypoint Google Maps URL',
+    () {
+      final stops = NoriRouteMapEngine.resolveTripStops(
+        routeText:
+            'Lotte Center -> KCN Yên Phong (Bắc Ninh) → Số 99 Đường Lê Văn Thiêm → KCN Thăng Long II (Họp đối tác)',
+        mapsUrl: '',
+        branch: 'HN',
+      );
+      expect(stops.pickupLabel, 'Lotte Center');
+      expect(
+        stops.midLabels,
+        ['KCN Yên Phong (Bắc Ninh)', 'Số 99 Đường Lê Văn Thiêm'],
+      );
+      expect(stops.dropoffLabel, 'KCN Thăng Long II');
+      expect(stops.midWaypoints.length, 2);
+      expect(stops.pickupResolved, isTrue);
+      expect(stops.midResolved[0], isTrue);
+      expect(stops.midResolved[1], isFalse); // custom street before async geocode
+      expect(stops.dropoffResolved, isTrue);
+
+      // Unresolved street stop is passed as encoded Vietnamese address to Google Maps Directions
+      final dirUrl = stops.googleMapsDirectionsUrl;
+      expect(dirUrl, contains('origin=21.03210,105.81260'));
+      expect(dirUrl, contains('destination=20.92350,106.05120'));
+      expect(dirUrl, contains('waypoints=21.19820,105.96150%7C'));
+      expect(dirUrl, contains('99'));
+
+      // Once geocoder caches exact coordinate for custom street, resolveTripStops resolves all 4 stops in 0ms
+      NoriRouteMapEngine.cachePlaceCoordinate(
+        'Số 99 Đường Lê Văn Thiêm',
+        const LatLngPoint(20.99812, 105.80245),
+      );
+      final afterCache = NoriRouteMapEngine.resolveTripStops(
+        routeText:
+            'Lotte Center -> KCN Yên Phong (Bắc Ninh) → Số 99 Đường Lê Văn Thiêm → KCN Thăng Long II (Họp đối tác)',
+        mapsUrl: '',
+        branch: 'HN',
+      );
+      expect(afterCache.hasUnresolvedStops, isFalse);
+      expect(afterCache.midWaypoints[1].lat, closeTo(20.99812, 0.0001));
+    },
+  );
 }

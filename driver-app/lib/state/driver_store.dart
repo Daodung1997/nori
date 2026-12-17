@@ -25,10 +25,11 @@ class DriverStore extends ChangeNotifier {
   DriverStore({
     DriverRepository? repository,
     NoriDriverApiClient? apiClient,
+    this.forceLiveMode,
   })  : _repository = repository ?? MockDriverRepository(),
         _api = apiClient ?? NoriDriverApiClient() {
     _api.onSessionExpired = _handleRemoteSessionExpired;
-    if (NoriDriverApiClient.isTestEnv) {
+    if (!isLiveMode) {
       if (_api.httpTransportOverride == null) {
         _api.clearDeviceBiometricEnrollment();
       }
@@ -44,7 +45,10 @@ class DriverStore extends ChangeNotifier {
 
   final DriverRepository _repository;
   final NoriDriverApiClient _api;
+  final bool? forceLiveMode;
   bool _disposed = false;
+
+  bool get isLiveMode => forceLiveMode ?? !NoriDriverApiClient.isTestEnv;
 
   AppLang _lang = AppLang.vi;
   String _currentScreenId = 'SCR_DRV_001';
@@ -70,6 +74,8 @@ class DriverStore extends ChangeNotifier {
   Timer? _livePollTimer;
   bool _syncInFlight = false;
   bool _hasCompletedInitialRemoteSync = false;
+  bool _initialLoginSyncInProgress = false;
+  int _sessionEpoch = 0;
   Map<String, Booking> _prevRemoteBookings = <String, Booking>{};
   final Set<String> _alertedNotifKeys = <String>{};
   final Set<String> _locallyReadNotifIds = <String>{};
@@ -123,6 +129,9 @@ class DriverStore extends ChangeNotifier {
   }
   bool get apiOnline => _api.isOnline;
   NoriDriverApiClient get apiClient => _api;
+  bool get hasCompletedInitialRemoteSync => _hasCompletedInitialRemoteSync;
+  bool get isInitialSyncLoading =>
+      _initialLoginSyncInProgress && !_hasCompletedInitialRemoteSync;
 
   @override
   void dispose() {
@@ -475,27 +484,233 @@ class DriverStore extends ChangeNotifier {
     _hasCompletedInitialRemoteSync = true;
   }
 
+  static String _branchCodeFromId(String? rawBranchId) {
+    final clean = (rawBranchId ?? '').trim().toUpperCase();
+    return switch (clean) {
+      'BR-01' => 'HN',
+      'BR-02' => 'HP',
+      'BR-03' => 'JS',
+      'BR-04' => 'HN-TL',
+      'BR-05' => 'HN-CG',
+      'BR-06' => 'HN-LB',
+      'BR-07' => 'HN-HL',
+      'BR-08' => 'HN-NB',
+      'BR-09' => 'HP-DV',
+      'BR-10' => 'HP-ND',
+      'BR-11' => 'VP',
+      'BR-12' => 'HY',
+      _ => clean.isNotEmpty && !clean.startsWith('BR-') ? clean : 'HN',
+    };
+  }
+
+  /// Immediately hydrates `_loggedDriverId`, `_lang`, and `_drivers` from the
+  /// `/auth/driver/login` response (`driver_profile` + `account`) so `currentDriver`
+  /// and the post-login biometric prompt NEVER fall back to `NORI Driver`.
+  void _applyAuthenticatedDriverLoginPayload(
+    Map<String, dynamic> loginData, {
+    Driver? fallbackMatched,
+  }) {
+    final accRaw = loginData['account'];
+    final profRaw = loginData['driver_profile'];
+    final acc = accRaw is Map
+        ? Map<String, dynamic>.from(accRaw)
+        : const <String, dynamic>{};
+    final prof = profRaw is Map ? Map<String, dynamic>.from(profRaw) : null;
+
+    final resolvedDrvId = (prof?['id']?.toString().trim().isNotEmpty == true
+            ? prof!['id'].toString().trim()
+            : acc['driver_id']?.toString().trim()) ??
+        fallbackMatched?.id ??
+        '';
+    if (resolvedDrvId.isNotEmpty) {
+      _loggedDriverId = resolvedDrvId;
+    }
+
+    final rawLang =
+        (prof?['appLang'] ?? acc['ui_lang'])?.toString().trim() ?? '';
+    if (rawLang.isNotEmpty) {
+      _lang = AppLang.fromCode(rawLang);
+    }
+
+    if (_loggedDriverId.isEmpty) return;
+
+    Driver? existing;
+    for (final d in _drivers) {
+      if (d.id == _loggedDriverId) {
+        existing = d;
+        break;
+      }
+    }
+
+    Driver hydrated;
+    if (prof != null) {
+      final parsed = Driver.fromJson(prof);
+      hydrated = Driver(
+        id: _loggedDriverId,
+        name: parsed.name.isNotEmpty
+            ? parsed.name
+            : (acc['full_name']?.toString() ?? existing?.name ?? ''),
+        license: parsed.license.isNotEmpty
+            ? parsed.license
+            : (existing?.license ?? 'B2'),
+        langs: parsed.langs.isNotEmpty
+            ? parsed.langs
+            : (existing?.langs ?? const ['VI']),
+        branch: parsed.branch.isNotEmpty
+            ? parsed.branch
+            : _branchCodeFromId(acc['branch_id']?.toString()),
+        phone: parsed.phone.isNotEmpty
+            ? parsed.phone
+            : (acc['phone']?.toString() ?? existing?.phone ?? ''),
+        email: parsed.email.isNotEmpty
+            ? parsed.email
+            : (acc['email']?.toString() ?? existing?.email ?? ''),
+        rating: parsed.rating,
+        appLang: _lang.code,
+        defaultVeh: parsed.defaultVeh.isNotEmpty
+            ? parsed.defaultVeh
+            : (existing?.defaultVeh ?? ''),
+        todayVeh: parsed.todayVeh.isNotEmpty
+            ? parsed.todayVeh
+            : (parsed.defaultVeh.isNotEmpty
+                ? parsed.defaultVeh
+                : (existing?.todayVeh ?? '')),
+        leaves: parsed.leaves.isNotEmpty
+            ? parsed.leaves
+            : (existing?.leaves ?? const []),
+        expVi: parsed.expVi.isNotEmpty ? parsed.expVi : (existing?.expVi ?? ''),
+        expJa: parsed.expJa.isNotEmpty ? parsed.expJa : (existing?.expJa ?? ''),
+        expEn: parsed.expEn.isNotEmpty ? parsed.expEn : (existing?.expEn ?? ''),
+        faceIdEnabled: acc['face_id_enabled'] != null
+            ? acc['face_id_enabled'] != false
+            : parsed.faceIdEnabled,
+      );
+    } else {
+      final fullName = acc['full_name']?.toString().trim() ?? '';
+      hydrated = Driver(
+        id: _loggedDriverId,
+        name: fullName.isNotEmpty
+            ? fullName
+            : (existing?.name ?? fallbackMatched?.name ?? 'NORI Driver'),
+        license: existing?.license ?? fallbackMatched?.license ?? 'B2',
+        langs: existing?.langs ?? fallbackMatched?.langs ?? const ['VI'],
+        branch: existing?.branch ??
+            _branchCodeFromId(acc['branch_id']?.toString()),
+        phone: acc['phone']?.toString().trim().isNotEmpty == true
+            ? acc['phone'].toString().trim()
+            : (existing?.phone ?? fallbackMatched?.phone ?? ''),
+        email: acc['email']?.toString().trim().isNotEmpty == true
+            ? acc['email'].toString().trim()
+            : (existing?.email ?? fallbackMatched?.email ?? ''),
+        rating: existing?.rating ?? '5.0',
+        appLang: _lang.code,
+        defaultVeh: existing?.defaultVeh ?? '',
+        todayVeh: existing?.todayVeh ?? '',
+        leaves: existing?.leaves ?? const [],
+        expVi: existing?.expVi ?? '',
+        expJa: existing?.expJa ?? '',
+        expEn: existing?.expEn ?? '',
+        faceIdEnabled: acc['face_id_enabled'] != false,
+      );
+    }
+
+    _drivers = <Driver>[hydrated];
+  }
+
+  /// Fast, collision-free initial data loader right after first login / session restore.
+  /// Uses SQL-scoped `/mobile/screen-sync?screen=drv_home` first (sub-second on both
+  /// local and cloud), retries once on transient network drop, and falls back to
+  /// `/bootstrap` if needed, then warms chat & mileage tabs in the background.
+  Future<void> _hydrateAuthenticatedDriverSession({
+    required int epoch,
+  }) async {
+    if (!_api.useLiveTransport || _disposed || _loggedDriverId.isEmpty) return;
+    _syncInFlight = false;
+    _screenDeltaInFlight = false;
+    _initialLoginSyncInProgress = true;
+    try {
+      Map<String, dynamic>? delta = await _api.fetchScreenSync(
+        screen: 'drv_home',
+      );
+      if (_disposed || epoch != _sessionEpoch) return;
+
+      if (delta == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (_disposed || epoch != _sessionEpoch) return;
+        delta = await _api.fetchScreenSync(screen: 'drv_home');
+      }
+      if (_disposed || epoch != _sessionEpoch) return;
+
+      if (delta != null) {
+        _applyScreenDeltaMap(delta, detectDiffs: false);
+        _seedPrevBookingsBaseline();
+        unawaited(_warmSecondaryDriverCollections(epoch: epoch));
+        return;
+      }
+
+      // Fallback to /bootstrap if /mobile/screen-sync was unavailable
+      final snap = await _api.fetchBootstrapSnapshot();
+      if (_disposed || epoch != _sessionEpoch || snap == null) return;
+      _applySnapshot(snap);
+      _seedPrevBookingsBaseline();
+    } finally {
+      if (epoch == _sessionEpoch) {
+        _initialLoginSyncInProgress = false;
+      }
+    }
+  }
+
+  Future<void> _warmSecondaryDriverCollections({required int epoch}) async {
+    if (!_api.useLiveTransport ||
+        _disposed ||
+        epoch != _sessionEpoch ||
+        _loggedDriverId.isEmpty ||
+        !_api.hasSessionCredentials) {
+      return;
+    }
+    final results = await Future.wait<Map<String, dynamic>?>([
+      _api.fetchScreenSync(screen: 'drv_chat'),
+      _api.fetchScreenSync(screen: 'drv_mileage'),
+    ]);
+    if (_disposed || epoch != _sessionEpoch) return;
+
+    var changed = false;
+    for (final part in results) {
+      if (part != null) {
+        _applyScreenDeltaMap(part, detectDiffs: false);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _syncDriverDefaultBookingAndChatRoom();
+      for (final m in _chatMessages) {
+        _seenChatMsgIds.add(m.id);
+      }
+      notifyListeners();
+    }
+  }
+
   Future<void> initRemoteSync() async {
     final savedDrvId = readLocalKV('nori_drv_driver_id');
     if (savedDrvId != null && savedDrvId.isNotEmpty) {
       _loggedDriverId = savedDrvId;
     }
-    final snap = await _api.fetchBootstrapSnapshot();
-    if (_disposed) return;
-    if (snap != null) {
-      _applySnapshot(snap);
-      final trips = todayTripsForCurrentDriver;
-      if (trips.isNotEmpty) {
-        _selectedBookingId = trips.first.id;
-        _activeChatRoomId = resolveRoomIdForBooking(trips.first.id);
-      }
-      _seedPrevBookingsBaseline();
-      if (readLocalKV('nori_drv_active_session') == '1' &&
-          _currentScreenId == 'SCR_DRV_001') {
-        _currentScreenId = 'SCR_DRV_004';
-      }
-      notifyListeners();
+    final hasActiveSession = readLocalKV('nori_drv_active_session') == '1' &&
+        _loggedDriverId.isNotEmpty &&
+        _api.hasSessionCredentials;
+    if (!hasActiveSession) {
+      return;
     }
+
+    final epoch = ++_sessionEpoch;
+    await _hydrateAuthenticatedDriverSession(epoch: epoch);
+    if (_disposed || epoch != _sessionEpoch) return;
+
+    _syncDriverDefaultBookingAndChatRoom();
+    if (_currentScreenId == 'SCR_DRV_001' && _api.hasSessionCredentials) {
+      _currentScreenId = 'SCR_DRV_004';
+    }
+    notifyListeners();
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
     }
@@ -503,19 +718,147 @@ class DriverStore extends ChangeNotifier {
 
   bool _screenDeltaInFlight = false;
 
+  void _applyScreenDeltaMap(
+    Map<String, dynamic> delta, {
+    required bool detectDiffs,
+  }) {
+    final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
+    final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
+    final parsedPart = DriverSeedSnapshot.fromBootstrapJson(delta);
+
+    if (delta.containsKey('drivers')) {
+      final matchedDrivers =
+          parsedPart.drivers.where((d) => d.id == _loggedDriverId).toList();
+      if (matchedDrivers.isNotEmpty) {
+        _drivers = matchedDrivers;
+        final remoteLang = matchedDrivers.first.appLang.trim();
+        if (!hadBaseline && remoteLang.isNotEmpty) {
+          _lang = AppLang.fromCode(remoteLang);
+        }
+      }
+    }
+    if (delta.containsKey('bookings')) {
+      _bookings = parsedPart.bookings
+          .where((b) => b.driverId == _loggedDriverId)
+          .toList();
+    }
+    if (delta.containsKey('mileageLogs')) {
+      _mileageLogs = parsedPart.mileageLogs
+          .where((m) => m.driverId == _loggedDriverId)
+          .toList();
+    }
+    if (delta.containsKey('vehicles')) {
+      _vehicles = List<Vehicle>.from(parsedPart.vehicles);
+    }
+    if (delta.containsKey('contracts')) {
+      _contracts = List<CustomerContract>.from(parsedPart.contracts);
+    }
+    if (delta.containsKey('chatRooms')) {
+      _chatRooms = List<ChatRoom>.from(parsedPart.chatRooms);
+      for (final r in _chatRooms) {
+        if (r.unreadDrv > 0) {
+          _localUnreadChatByRoom[r.id] = r.unreadDrv;
+        } else {
+          _localUnreadChatByRoom.remove(r.id);
+        }
+      }
+    }
+    if (delta.containsKey('chatMessages')) {
+      final roomIds = _chatRooms.map((r) => r.id).toSet();
+      final filteredRemote = parsedPart.chatMessages
+          .where((m) => roomIds.isEmpty || roomIds.contains(m.roomId))
+          .toList();
+      _chatMessages = _mergeRemoteChatMessages(filteredRemote);
+    }
+    if (delta.containsKey('appNotifications') &&
+        parsedPart.appNotifications.isNotEmpty) {
+      final merged = <AppNotificationItem>[];
+      final seenIds = <String>{};
+      for (final n in parsedPart.appNotifications) {
+        if (seenIds.add(n.id)) {
+          merged.add(
+            _locallyReadNotifIds.contains(n.id)
+                ? n.copyWith(isRead: true)
+                : n,
+          );
+        }
+      }
+      for (final local in _appNotifications) {
+        if (local.id.startsWith('LOCAL-') && seenIds.add(local.id)) {
+          merged.add(local);
+        }
+      }
+      _appNotifications = merged;
+    }
+
+    if (delta.containsKey('bookings')) {
+      if (_pendingFocusBookingId != null &&
+          _bookings.any((b) =>
+              b.id == _pendingFocusBookingId &&
+              b.driverId == _loggedDriverId &&
+              b.status != 'cancelled' &&
+              b.status != 'rejected')) {
+        _selectedBookingId = _pendingFocusBookingId!;
+        _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+        _pendingFocusBookingId = null;
+      } else {
+        final activeShifts = todayTripsForCurrentDriver;
+        if (activeShifts.isNotEmpty &&
+            !activeShifts.any((b) => b.id == _selectedBookingId)) {
+          _selectedBookingId = activeShifts.first.id;
+          _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
+        }
+      }
+    }
+
+    if (!hadBaseline) {
+      if (delta.containsKey('bookings')) {
+        _seedPrevBookingsBaseline();
+      }
+    } else {
+      if (delta.containsKey('bookings') ||
+          delta.containsKey('appNotifications')) {
+        final syntheticSnap = DriverSeedSnapshot(
+          vehicles: _vehicles,
+          drivers: _drivers,
+          contracts: _contracts,
+          bookings: _bookings,
+          mileageLogs: _mileageLogs,
+          chatRooms: _chatRooms,
+          chatMessages: _chatMessages,
+          appNotifications: delta.containsKey('appNotifications')
+              ? parsedPart.appNotifications
+              : const <AppNotificationItem>[],
+        );
+        _detectRealtimeDriverDiffs(oldMap, syntheticSnap);
+        if (delta.containsKey('bookings')) {
+          _prevRemoteBookings = <String, Booking>{
+            for (final b in _bookings)
+              if (b.driverId == _loggedDriverId) b.id: b,
+          };
+        }
+      }
+      if (delta.containsKey('chatMessages')) {
+        _detectNewPolledChatMessages(_chatMessages);
+      }
+    }
+  }
+
   /// Fast per-page & WebSocket delta sync (`GET /api/v1/mobile/screen-sync`):
   /// Fetches ONLY the SQL-scoped records belonging to `_loggedDriverId` for [screenId] or [collection].
   Future<void> syncScreenFromRemote({
     String? screenId,
     String? collection,
     bool detectDiffs = true,
+    bool force = false,
   }) async {
-    if (!_api.useLiveTransport || _disposed) return;
-    if (_syncInFlight || _screenDeltaInFlight || _loggedDriverId.isEmpty) {
+    if (!_api.useLiveTransport || _disposed || _loggedDriverId.isEmpty) return;
+    if (!force && (_syncInFlight || _screenDeltaInFlight)) {
       return;
     }
     if (!_api.hasSessionCredentials) return;
 
+    final epoch = _sessionEpoch;
     _screenDeltaInFlight = true;
     try {
       final targetScr = screenId ?? _currentScreenId;
@@ -523,134 +866,25 @@ class DriverStore extends ChangeNotifier {
         screen: _screenSyncCode(targetScr),
         collection: collection,
       );
-      if (_disposed || delta == null) return;
+      if (_disposed || epoch != _sessionEpoch || delta == null) return;
 
-      final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
-      final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
-      final parsedPart = DriverSeedSnapshot.fromBootstrapJson(delta);
-
-      if (delta.containsKey('drivers')) {
-        _drivers =
-            parsedPart.drivers.where((d) => d.id == _loggedDriverId).toList();
-      }
-      if (delta.containsKey('bookings')) {
-        _bookings = parsedPart.bookings
-            .where((b) => b.driverId == _loggedDriverId)
-            .toList();
-      }
-      if (delta.containsKey('mileageLogs')) {
-        _mileageLogs = parsedPart.mileageLogs
-            .where((m) => m.driverId == _loggedDriverId)
-            .toList();
-      }
-      if (delta.containsKey('vehicles')) {
-        _vehicles = List<Vehicle>.from(parsedPart.vehicles);
-      }
-      if (delta.containsKey('contracts')) {
-        _contracts = List<CustomerContract>.from(parsedPart.contracts);
-      }
-      if (delta.containsKey('chatRooms')) {
-        _chatRooms = List<ChatRoom>.from(parsedPart.chatRooms);
-        for (final r in _chatRooms) {
-          if (r.unreadDrv > 0) {
-            _localUnreadChatByRoom[r.id] = r.unreadDrv;
-          } else {
-            _localUnreadChatByRoom.remove(r.id);
-          }
-        }
-      }
-      if (delta.containsKey('chatMessages')) {
-        final roomIds = _chatRooms.map((r) => r.id).toSet();
-        final filteredRemote = parsedPart.chatMessages
-            .where((m) => roomIds.isEmpty || roomIds.contains(m.roomId))
-            .toList();
-        _chatMessages = _mergeRemoteChatMessages(filteredRemote);
-      }
-      if (delta.containsKey('appNotifications') &&
-          parsedPart.appNotifications.isNotEmpty) {
-        final merged = <AppNotificationItem>[];
-        final seenIds = <String>{};
-        for (final n in parsedPart.appNotifications) {
-          if (seenIds.add(n.id)) {
-            merged.add(
-              _locallyReadNotifIds.contains(n.id)
-                  ? n.copyWith(isRead: true)
-                  : n,
-            );
-          }
-        }
-        for (final local in _appNotifications) {
-          if (local.id.startsWith('LOCAL-') && seenIds.add(local.id)) {
-            merged.add(local);
-          }
-        }
-        _appNotifications = merged;
-      }
-
-      if (delta.containsKey('bookings')) {
-        if (_pendingFocusBookingId != null &&
-            _bookings.any((b) =>
-                b.id == _pendingFocusBookingId &&
-                b.driverId == _loggedDriverId &&
-                b.status != 'cancelled' &&
-                b.status != 'rejected')) {
-          _selectedBookingId = _pendingFocusBookingId!;
-          _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
-          _pendingFocusBookingId = null;
-        } else {
-          final activeShifts = todayTripsForCurrentDriver;
-          if (activeShifts.isNotEmpty &&
-              !activeShifts.any((b) => b.id == _selectedBookingId)) {
-            _selectedBookingId = activeShifts.first.id;
-            _activeChatRoomId = resolveRoomIdForBooking(_selectedBookingId);
-          }
-        }
-      }
-
-      if (!hadBaseline) {
-        if (delta.containsKey('bookings')) {
-          _seedPrevBookingsBaseline();
-        }
-      } else {
-        if (delta.containsKey('bookings') ||
-            delta.containsKey('appNotifications')) {
-          final syntheticSnap = DriverSeedSnapshot(
-            vehicles: _vehicles,
-            drivers: _drivers,
-            contracts: _contracts,
-            bookings: _bookings,
-            mileageLogs: _mileageLogs,
-            chatRooms: _chatRooms,
-            chatMessages: _chatMessages,
-            appNotifications: delta.containsKey('appNotifications')
-                ? parsedPart.appNotifications
-                : const <AppNotificationItem>[],
-          );
-          _detectRealtimeDriverDiffs(oldMap, syntheticSnap);
-          if (delta.containsKey('bookings')) {
-            _prevRemoteBookings = <String, Booking>{
-              for (final b in _bookings)
-                if (b.driverId == _loggedDriverId) b.id: b,
-            };
-          }
-        }
-        if (delta.containsKey('chatMessages')) {
-          _detectNewPolledChatMessages(_chatMessages);
-        }
-      }
-
+      _applyScreenDeltaMap(delta, detectDiffs: detectDiffs);
       notifyListeners();
     } finally {
       _screenDeltaInFlight = false;
     }
   }
 
-  Future<void> refreshFromRemote({bool detectDiffs = true}) async {
-    if (_syncInFlight || _disposed) return;
+  Future<void> refreshFromRemote({
+    bool detectDiffs = true,
+    bool force = false,
+  }) async {
+    if (_disposed || (!force && _syncInFlight)) return;
+    final epoch = _sessionEpoch;
     _syncInFlight = true;
     try {
       final snap = await _api.fetchBootstrapSnapshot();
-      if (_disposed || snap == null) return;
+      if (_disposed || epoch != _sessionEpoch || snap == null) return;
       final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
       final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
 
@@ -955,9 +1189,13 @@ class DriverStore extends ChangeNotifier {
   }
 
   void _applySnapshot(DriverSeedSnapshot snap) {
-    final scopedLive = !NoriDriverApiClient.isTestEnv && _loggedDriverId.isNotEmpty;
+    final scopedLive = isLiveMode && _loggedDriverId.isNotEmpty;
     if (scopedLive) {
-      _drivers = snap.drivers.where((d) => d.id == _loggedDriverId).toList();
+      final remoteDrivers =
+          snap.drivers.where((d) => d.id == _loggedDriverId).toList();
+      if (remoteDrivers.isNotEmpty) {
+        _drivers = remoteDrivers;
+      }
       _bookings =
           snap.bookings.where((b) => b.driverId == _loggedDriverId).toList();
       _mileageLogs =
@@ -1019,7 +1257,7 @@ class DriverStore extends ChangeNotifier {
       _appNotifications = merged;
     }
 
-    if (!NoriDriverApiClient.isTestEnv) {
+    if (isLiveMode) {
       _syncDriverDefaultBookingAndChatRoom();
     }
   }
@@ -1240,7 +1478,7 @@ class DriverStore extends ChangeNotifier {
     final mine = todayOnlyTripsForCurrentDriver;
     if (mine.isNotEmpty) return mine;
 
-    if (NoriDriverApiClient.isTestEnv) {
+    if (!isLiveMode) {
       final upcomingMine = upcomingTripsForCurrentDriver;
       if (upcomingMine.isNotEmpty) return upcomingMine;
 
@@ -1546,7 +1784,7 @@ class DriverStore extends ChangeNotifier {
       currentDrivers: _drivers,
     );
 
-    if (!NoriDriverApiClient.isTestEnv) {
+    if (isLiveMode) {
       final normIdent = cleanId.contains('@')
           ? cleanId
           : cleanId.replaceAll(RegExp(r'[\s\-().]'), '');
@@ -1561,16 +1799,15 @@ class DriverStore extends ChangeNotifier {
         );
       }
       if (res.ok && res.data != null) {
-        final acc = res.data!['account'];
-        final remoteDrvId = acc is Map ? acc['driver_id']?.toString() : null;
-        if (remoteDrvId != null && remoteDrvId.isNotEmpty) {
-          _loggedDriverId = remoteDrvId;
-        } else if (matched != null) {
-          _loggedDriverId = matched.id;
-        }
-        _appNotifications = <AppNotificationItem>[];
+        final epoch = ++_sessionEpoch;
+        _resetInMemoryDriverSession();
+        _applyAuthenticatedDriverLoginPayload(
+          res.data!,
+          fallbackMatched: matched,
+        );
         _hasCompletedInitialRemoteSync = false;
-        await refreshFromRemote(detectDiffs: false);
+        await _hydrateAuthenticatedDriverSession(epoch: epoch);
+        if (_disposed || epoch != _sessionEpoch) return null;
         _syncDriverDefaultBookingAndChatRoom();
         _evaluatePostLoginBiometricPrompt();
         _startLiveRealtimeSync(forceWsReconnect: true);
@@ -1836,7 +2073,7 @@ class DriverStore extends ChangeNotifier {
     final targetDrvId = (enrolledBiometricDriverId ?? '').trim();
     final targetIdent = (enrolledBiometricIdentifier ?? '').trim();
 
-    if (NoriDriverApiClient.isTestEnv) {
+    if (!isLiveMode) {
       final normTargetPhone = targetIdent.replaceAll(RegExp(r'[\s\-().]'), '');
       final hit = _drivers.where((d) =>
           (targetDrvId.isNotEmpty && d.id == targetDrvId) ||
@@ -1913,16 +2150,17 @@ class DriverStore extends ChangeNotifier {
       );
     }
 
-    final acc = res.data?['account'];
-    final remoteDrvId = acc is Map ? acc['driver_id']?.toString() : null;
-    if (remoteDrvId != null && remoteDrvId.isNotEmpty) {
-      _loggedDriverId = remoteDrvId;
-    } else if (targetDrvId.isNotEmpty) {
+    final epoch = ++_sessionEpoch;
+    _resetInMemoryDriverSession();
+    if (res.data != null) {
+      _applyAuthenticatedDriverLoginPayload(res.data!);
+    }
+    if (_loggedDriverId.isEmpty && targetDrvId.isNotEmpty) {
       _loggedDriverId = targetDrvId;
     }
-    _appNotifications = <AppNotificationItem>[];
     _hasCompletedInitialRemoteSync = false;
-    await refreshFromRemote(detectDiffs: false);
+    await _hydrateAuthenticatedDriverSession(epoch: epoch);
+    if (_disposed || epoch != _sessionEpoch) return null;
     _syncDriverDefaultBookingAndChatRoom();
     _showPostLoginBiometricPrompt = false;
     _startLiveRealtimeSync(forceWsReconnect: true);
@@ -2387,13 +2625,17 @@ class DriverStore extends ChangeNotifier {
 
   void _handleRemoteSessionExpired() {
     if (_disposed) return;
+    _sessionEpoch++;
+    _initialLoginSyncInProgress = false;
+    _syncInFlight = false;
+    _screenDeltaInFlight = false;
     final wasAuthenticatedView = !isAuthScreen;
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
     _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
-    if (!NoriDriverApiClient.isTestEnv) {
+    if (isLiveMode) {
       _resetInMemoryDriverSession();
     }
     _currentScreenId = 'SCR_DRV_001';
@@ -2405,12 +2647,16 @@ class DriverStore extends ChangeNotifier {
   }
 
   void signOut() {
+    _sessionEpoch++;
+    _initialLoginSyncInProgress = false;
+    _syncInFlight = false;
+    _screenDeltaInFlight = false;
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
     _showPostLoginBiometricPrompt = false;
     _hasCompletedInitialRemoteSync = false;
-    if (!NoriDriverApiClient.isTestEnv) {
+    if (isLiveMode) {
       _resetInMemoryDriverSession();
     }
     unawaited(_api.logout());

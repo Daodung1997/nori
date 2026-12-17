@@ -1339,35 +1339,15 @@
               <div v-if="err('cashAmount')" class="field-error">{{ err('cashAmount') }}</div>
             </div>
 
-            <div class="field full">
-              <label class="req">{{ bi('Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route') }}</label>
-              <input
-                v-model="form.route"
-                class="input"
-                :class="{ invalid: Boolean(err('route')) }"
-                data-testid="inp_disp_route"
-                :placeholder="bi('VD: Myrcella Đào Tấn -> KCN Thăng Long', '例: ダオタン Myrcella -> タンロン工業団地', 'e.g. Myrcella Dao Tan -> Thang Long Industrial Park')"
-                maxlength="255"
-                @input="touch('route')"
-                @blur="touch('route')"
-              >
-              <div v-if="err('route')" class="field-error">{{ err('route') }}</div>
-            </div>
-
-            <div class="field full">
-              <label>{{ bi('🗺️ Link Google Maps điểm đón', '🗺️ 迎車地点 GoogleマップURL', '🗺️ Pickup Google Maps Link') }}</label>
-              <input
-                v-model="form.mapsUrl"
-                class="input"
-                :class="{ invalid: Boolean(err('mapsUrl')) }"
-                data-testid="inp_disp_maps"
-                placeholder="https://maps.google.com/?q=Lotte+Center+Hanoi"
-                maxlength="500"
-                @input="touch('mapsUrl')"
-                @blur="touch('mapsUrl')"
-              >
-              <div v-if="err('mapsUrl')" class="field-error">{{ err('mapsUrl') }}</div>
-            </div>
+            <NoriMultiStopRouteInput
+              v-model:route-value="form.route"
+              v-model:maps-url-value="form.mapsUrl"
+              :route-error="err('route')"
+              :maps-url-error="err('mapsUrl')"
+              :bi="bi"
+              @touch-route="touch('route')"
+              @touch-maps-url="touch('mapsUrl')"
+            />
           </div>
           </NoriFormLoading>
         </div>
@@ -1414,7 +1394,9 @@ import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
+import { buildMultiStopGoogleMapsUrl, parseMultiStopRoute } from '~/lib/multiStopRoute'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriMultiStopRouteInput from '~/components/nori/NoriMultiStopRouteInput.vue'
 import NoriMasterSelect, {
   type MasterSelectFetchParams,
   type MasterSelectOption,
@@ -3249,7 +3231,9 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
         cash_amount_vnd: form.paymentType === 'cash' ? cashAmount : 0,
         flight_info: '',
         route_vi: form.route.trim(),
-        maps_url: form.mapsUrl.trim()
+        maps_url:
+          form.mapsUrl.trim() ||
+          buildMultiStopGoogleMapsUrl(parseMultiStopRoute(form.route).stops)
       }
     })
     if (status !== 200 || !envelope.ok) {

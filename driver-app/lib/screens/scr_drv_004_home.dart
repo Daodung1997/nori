@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -24,6 +26,22 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
   String _scheduleTab = 'today'; // 'today' | 'upcoming' | 'history'
 
   DriverStore get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    if (store.isLiveMode &&
+        store.apiClient.hasSessionCredentials &&
+        (!store.hasCompletedInitialRemoteSync || store.drivers.isEmpty)) {
+      unawaited(
+        store.syncScreenFromRemote(
+          screenId: 'SCR_DRV_004',
+          detectDiffs: false,
+          force: true,
+        ),
+      );
+    }
+  }
 
   NoriBadge _buildTripStepBadge(TripStep step) {
     final label = step.badgeLabel(store.lang);
@@ -196,7 +214,38 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!hasTripToday) ...[
+                    if (!hasTripToday && store.isInitialSyncLoading) ...[
+                      NoriCard(
+                        key: const ValueKey('crd_drv_sync_loading'),
+                        padding: const EdgeInsets.fromLTRB(18, 24, 18, 20),
+                        child: Column(
+                          children: [
+                            const SizedBox(
+                              width: 28,
+                              height: 28,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.6,
+                                color: NoriColors.teal,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              store.bi(
+                                'Đang đồng bộ thông tin ca chạy & phương tiện...',
+                                '乗務シフトと車両情報を同期しています...',
+                                'Syncing shift schedule & assigned vehicle...',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                                color: NoriColors.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else if (!hasTripToday) ...[
                       NoriCard(
                         key: const ValueKey('crd_drv_no_trip_today'),
                         padding: const EdgeInsets.fromLTRB(18, 24, 18, 20),

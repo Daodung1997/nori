@@ -595,4 +595,46 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'SCR_CUS_009 quick-prompt picker supports accent-insensitive search across 22 prompts and inserts into composer',
+    (tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      store.loginWithCredentials('0901234567', 'Nori2026');
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('sel_cus_quick_prompt')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_quick_prompt')), findsOneWidget);
+      expect(find.textContaining('(22)'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('inp_cus_quick_prompt_search')),
+        'may gio chung ta toi noi',
+      );
+      await tester.pumpAndSettle();
+      final matchFinder = find.textContaining(
+        'Theo lộ trình hiện tại khoảng mấy giờ chúng ta tới nơi vậy anh?',
+      );
+      expect(matchFinder, findsOneWidget);
+
+      await tester.tap(matchFinder);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_quick_prompt')), findsNothing);
+
+      final tf = tester.widget<TextField>(
+        find.byKey(const Key('inp_cus_chat_text')),
+      );
+      expect(
+        tf.controller?.text,
+        'Theo lộ trình hiện tại khoảng mấy giờ chúng ta tới nơi vậy anh?',
+      );
+    },
+  );
 }

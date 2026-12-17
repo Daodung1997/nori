@@ -256,4 +256,139 @@ void main() {
       expect(store.currentScreen, equals(CustomerScreenId.scrCus006));
     },
   );
+
+  testWidgets(
+    'SCR_CUS_006 2-field route & Google Maps input auto-generates multi-stop mapsUrl when typing -> or - route text',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(500, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      final loginOk = store.loginWithCredentials('0901234567', 'Nori2026');
+      expect(loginOk.ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      // Enter multi-stop route separated by -> and - in Field 1 (`inp_pickup_drop`)
+      final routeField = find.byKey(const Key('inp_pickup_drop'));
+      await tester.ensureVisible(routeField);
+      await tester.enterText(
+        routeField,
+        'Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      // Field 2 (`inp_cus_maps_url`) automatically generated the multi-stop Google Maps URL
+      final mapsTf = tester.widget<TextField>(
+        find.byKey(const Key('inp_cus_maps_url')),
+      );
+      expect(
+        mapsTf.controller?.text,
+        contains('https://www.google.com/maps/dir/?api=1&origin=21.03210,105.81260'),
+      );
+      expect(
+        mapsTf.controller?.text,
+        contains('&waypoints=21.19820,105.96150'),
+      );
+      expect(
+        mapsTf.controller?.text,
+        contains('&destination=21.11860,105.78120'),
+      );
+
+      // Switch to free time slot (11:30-13:15) and submit booking
+      final freeChip = find.textContaining('11:30–13:15');
+      await tester.ensureVisible(freeChip);
+      await tester.tap(freeChip);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_booking'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      final newest = store.bookings.first;
+      expect(
+        newest.routeVi,
+        'Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
+      );
+      expect(newest.mapsUrl, contains('https://www.google.com/maps/dir/?api=1&'));
+      expect(newest.mapsUrl, contains('&waypoints=21.19820,105.96150'));
+    },
+  );
+
+  testWidgets(
+    'SCR_CUS_006 Pick on Map popup (Chọn trên Maps) picks stop on map and syncs route + GPS mapsUrl',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(500, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      // Open interactive Map Picker popup via "Chọn trên Maps"
+      final pickMapBtn = find.byKey(const Key('btn_cus_pick_map'));
+      await tester.ensureVisible(pickMapBtn);
+      await tester.tap(pickMapBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dlg_cus_map_picker')), findsOneWidget);
+
+      // Switch to "Thêm điểm" slot and search for KCN Yên Phong
+      await tester.tap(find.byKey(const Key('btn_cus_map_slot_add')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('inp_cus_map_search')),
+        'Yên Phong',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('list_cus_map_suggestions')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('item_cus_map_sug_0')));
+      await tester.pumpAndSettle();
+
+      // Confirm point selection -> closes popup and updates both Route & Google Maps Link
+      await tester.tap(find.byKey(const Key('btn_cus_map_confirm')));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dlg_cus_map_picker')), findsNothing);
+
+      final routeTf = tester.widget<TextField>(
+        find.byKey(const Key('inp_pickup_drop')),
+      );
+      expect(
+        routeTf.controller?.text,
+        'Lotte Center → KCN Thăng Long → KCN Yên Phong (Bắc Ninh) (Họp đối tác)',
+      );
+
+      final mapsTf = tester.widget<TextField>(
+        find.byKey(const Key('inp_cus_maps_url')),
+      );
+      expect(mapsTf.controller?.text, contains('origin=21.03210,105.81260'));
+      expect(mapsTf.controller?.text, contains('waypoints=21.11860,105.78120'));
+      expect(mapsTf.controller?.text, contains('destination=21.19820,105.96150'));
+    },
+  );
 }

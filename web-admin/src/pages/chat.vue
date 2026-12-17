@@ -225,27 +225,76 @@
                   <ChevronDown class="w-3 h-3 shrink-0 opacity-75" />
                 </button>
 
-                <!-- Floating Select Dropdown Popover -->
+                <!-- Floating Searchable Quick-Prompt Dropdown Popover -->
                 <div
                   v-if="promptMenuOpen"
                   data-testid="menu_admin_quick_prompt"
-                  class="absolute bottom-full right-0 mb-2 w-[285px] sm:w-[345px] max-h-[260px] overflow-y-auto rounded-xl bg-white border border-[#E2E8F0] shadow-[0_12px_32px_-4px_rgba(15,23,42,0.16)] py-1.5 z-30"
+                  class="absolute bottom-full right-0 mb-2 w-[310px] sm:w-[400px] rounded-xl bg-white border border-[#E2E8F0] shadow-[0_14px_36px_-4px_rgba(15,23,42,0.18)] z-30 flex flex-col overflow-hidden"
                   @click.stop
                 >
-                  <div class="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-[#64748B] border-b border-[#F1F5F9] flex items-center justify-between">
-                    <span>⚡ {{ bi('Câu nhắc thường dùng', 'よく使う定型文', 'Quick Prompts') }}</span>
-                    <span class="font-medium normal-case text-[10.5px] text-[#94A3B8]">{{ bi('Chọn để sửa', '選択して編集', 'Click to edit') }}</span>
+                  <div class="px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-[#64748B] border-b border-[#F1F5F9] flex items-center justify-between bg-[#F8FAFC]">
+                    <span>⚡ {{ bi(`Câu chat nhanh (${filteredQuickPrompts.length})`, `定型文 (${filteredQuickPrompts.length})`, `Quick Prompts (${filteredQuickPrompts.length})`) }}</span>
+                    <span class="font-medium normal-case text-[10.5px] text-[#94A3B8]">{{ bi('Chọn để sửa trực tiếp', '選択して編集', 'Click to edit') }}</span>
                   </div>
-                  <button
-                    v-for="(q, idx) in quickReplies"
-                    :key="idx"
-                    type="button"
-                    class="w-full text-left px-3 py-2 text-[12.5px] leading-snug text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border-0 bg-transparent cursor-pointer transition-colors flex items-start gap-2"
-                    @click="pickQuickPrompt(q)"
-                  >
-                    <span class="text-[#2563EB] font-bold shrink-0 mt-0.5">›</span>
-                    <span>{{ q }}</span>
-                  </button>
+
+                  <!-- Search Input + Category Chips -->
+                  <div class="p-2 border-b border-[#F1F5F9] bg-white flex flex-col gap-1.5">
+                    <div class="relative flex items-center">
+                      <Search class="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 pointer-events-none" />
+                      <input
+                        ref="promptSearchRef"
+                        v-model="promptSearchKw"
+                        type="text"
+                        data-testid="inp_admin_quick_prompt_search"
+                        class="w-full h-8 pl-8 pr-7 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] focus:bg-white focus:border-[#2563EB] outline-none text-[12px] text-[#0F172A] placeholder:text-[#94A3B8]"
+                        :placeholder="bi('Tìm điểm đón, giờ, vị trí, điểm trả, ETA...', '迎車・時間・位置・降車・到着時刻で検索...', 'Search pickup, time, location, drop-off, ETA...')"
+                        @keydown.stop
+                      >
+                      <button
+                        v-if="promptSearchKw"
+                        type="button"
+                        class="absolute right-1.5 w-5 h-5 rounded-full inline-flex items-center justify-center border-0 bg-transparent text-[#94A3B8] hover:text-[#334155] hover:bg-[#E2E8F0] cursor-pointer"
+                        :title="bi('Xóa tìm kiếm', 'クリア', 'Clear')"
+                        @click.stop="promptSearchKw = ''"
+                      >
+                        <X class="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div class="flex items-center gap-1 overflow-x-auto pb-0.5">
+                      <button
+                        v-for="cat in promptCategories"
+                        :key="cat.key"
+                        type="button"
+                        class="px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap border cursor-pointer transition-colors shrink-0"
+                        :class="promptCat === cat.key ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]' : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B] hover:bg-[#F1F5F9]'"
+                        @click.stop="promptCat = cat.key"
+                      >
+                        {{ cat.label }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Scrollable Prompt Items -->
+                  <div class="max-h-[260px] overflow-y-auto py-1">
+                    <div
+                      v-if="!filteredQuickPrompts.length"
+                      class="px-3 py-5 text-center text-[12px] text-[#94A3B8]"
+                    >
+                      {{ bi('Không tìm thấy câu chat nhanh phù hợp.', '一致する定型文が見つかりません。', 'No matching quick prompts found.') }}
+                    </div>
+                    <button
+                      v-for="(item, idx) in filteredQuickPrompts"
+                      :key="idx"
+                      type="button"
+                      class="w-full text-left px-3 py-2 text-[12.5px] leading-snug text-[#1E293B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border-0 bg-transparent cursor-pointer transition-colors flex items-start gap-2"
+                      @click="pickQuickPrompt(item.text)"
+                    >
+                      <span class="px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#475569] text-[10px] font-bold shrink-0 mt-0.5">
+                        {{ item.badge }}
+                      </span>
+                      <span class="flex-1">{{ item.text }}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -286,7 +335,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Check, CheckCheck, ChevronDown, Loader2, MapPin, MessageSquarePlus, SendHorizontal } from 'lucide-vue-next'
+import { Check, CheckCheck, ChevronDown, Loader2, MapPin, MessageSquarePlus, Search, SendHorizontal, X } from 'lucide-vue-next'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
@@ -345,10 +394,13 @@ const searchKw = ref('')
 const curRoomId = ref('')
 const draftText = ref('')
 const promptMenuOpen = ref(false)
+const promptSearchKw = ref('')
+const promptCat = ref<'all' | 'pickup' | 'time' | 'location' | 'dropoff' | 'eta'>('all')
 const sharingGps = ref(false)
 const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 const chatInputRef = ref<HTMLInputElement | null>(null)
+const promptSearchRef = ref<HTMLInputElement | null>(null)
 const composerWrapRef = ref<HTMLElement | null>(null)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -406,34 +458,238 @@ function formatNowVnHhMm(isoTs?: string): string {
   }
 }
 
-const QUICK_ADMIN = {
-  vi: [
-    'Admin đã tiếp nhận yêu cầu và đang xử lý ngay ạ.',
-    'Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.',
-    'Tài xế vui lòng kiểm tra vị trí GPS khách vừa chia sẻ nhé.',
-    'Xe đang di chuyển tới điểm đón, dự kiến khoảng 5 phút nữa sẽ tới.',
-    'Nhờ quý khách xác nhận lại giờ đón và điểm đón cụ thể giúp Điều phối ạ.',
-    'Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!'
-  ],
-  ja: [
-    '管理者にて承りました。直ちに対応いたします。',
-    '管理者よりスケジュール・代替車両をシステムへ更新いたしました。',
-    '運転手さんは共有されたGPS位置情報を確認してください。',
-    '現在車両が迎車場所へ向かっており、約5分で到着予定です。',
-    'お迎え時刻および迎車場所のご確認をお願いできますでしょうか。',
-    'ありがとうございます。本日もよろしくお願いいたします！'
-  ],
-  en: [
-    'Admin has received your request and is handling it right away.',
-    'Admin has updated the schedule and substitute vehicle on the system.',
-    'Driver, please check the shared GPS location from the passenger.',
-    'The vehicle is heading to the pickup point and will arrive in about 5 minutes.',
-    'Could you please confirm your exact pickup time and pickup location for Dispatch?',
-    'Thank you, have a great day!'
-  ]
-} as const
+type PromptCategory = 'pickup' | 'time' | 'location' | 'dropoff' | 'eta'
 
-const quickReplies = computed(() => QUICK_ADMIN[lang.value] || QUICK_ADMIN.vi)
+interface AdminQuickPromptDef {
+  cat: PromptCategory
+  rooms: Array<'trip_group' | 'cus_admin' | 'drv_admin'>
+  vi: string
+  ja: string
+  en: string
+}
+
+const ADMIN_QUICK_PROMPTS: AdminQuickPromptDef[] = [
+  // 1. Điểm đón (Pickup Point)
+  {
+    cat: 'pickup',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Nhờ quý khách xác nhận lại giờ đón và điểm đón cụ thể giúp Điều phối ạ.',
+    ja: 'お迎え時刻および迎車場所のご確認をお願いできますでしょうか。',
+    en: 'Could you please confirm your exact pickup time and pickup location for Dispatch?'
+  },
+  {
+    cat: 'pickup',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Điều phối đã cập nhật điểm đón mới cho tài xế trên hệ thống.',
+    ja: '新しい迎車場所をシステム上で運転手へ共有いたしました。',
+    en: 'Dispatch has updated the new pickup location for the driver.'
+  },
+  {
+    cat: 'pickup',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế vui lòng di chuyển tới đúng sảnh/cổng chính để đón khách nhé.',
+    ja: '運転手さんは指定のロビー・正門前でのお迎えをお願いします。',
+    en: 'Driver, please proceed directly to the designated lobby/main gate for pickup.'
+  },
+  {
+    cat: 'pickup',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Xe đã tới điểm đón và đang chờ quý khách tại sảnh chính ạ.',
+    ja: '車両が迎車場所に到着し、正面ロビーでお待ちしております。',
+    en: 'The vehicle has arrived at the pickup point and is waiting at the main lobby.'
+  },
+  {
+    cat: 'pickup',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Điểm đón hạn chế đỗ lâu, nhờ quý khách chuẩn bị ra sảnh giúp tài xế nhé.',
+    ja: '迎車場所は駐停車制限があるため、お早めにロビーへお越しいただけますでしょうか。',
+    en: 'Stopping is restricted at the pickup zone; please head to the lobby when ready.'
+  },
+  // 2. Thời gian (Schedule & Waiting Time)
+  {
+    cat: 'time',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Admin đã tiếp nhận yêu cầu và đang xử lý ngay ạ.',
+    ja: '管理者にて承りました。直ちに対応いたします。',
+    en: 'Admin has received your request and is handling it right away.'
+  },
+  {
+    cat: 'time',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Nhờ quý khách xác nhận lại giờ đón mong muốn giúp Điều phối nhé.',
+    ja: 'ご希望のお迎え時刻をご確認いただけますでしょうか。',
+    en: 'Could you please confirm your preferred pickup time for Dispatch?'
+  },
+  {
+    cat: 'time',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Điều phối đã báo tài xế điều chỉnh giờ đón theo yêu cầu của quý khách.',
+    ja: 'ご要望通りお迎え時刻の変更を運転手へ伝達いたしました。',
+    en: 'Dispatch has instructed the driver to adjust the pickup time as requested.'
+  },
+  {
+    cat: 'time',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Admin đã cập nhật lịch trình & xe thay thế trên hệ thống.',
+    ja: '管理者よりスケジュール・代替車両をシステムへ更新いたしました。',
+    en: 'Admin has updated the schedule and substitute vehicle on the system.'
+  },
+  {
+    cat: 'time',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế vui lòng xuất phát sớm 10 phút để đảm bảo đúng giờ đón khách nhé.',
+    ja: '定刻通りお迎えできるよう、10分早めの出発をお願いします。',
+    en: 'Driver, please depart 10 minutes early to ensure an on-time pickup.'
+  },
+  // 3. Vị trí (Live GPS & Vehicle Position)
+  {
+    cat: 'location',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế vui lòng kiểm tra vị trí GPS khách vừa chia sẻ nhé.',
+    ja: '運転手さんは共有されたGPS位置情報を確認してください。',
+    en: 'Driver, please check the shared GPS location from the passenger.'
+  },
+  {
+    cat: 'location',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế vui lòng gửi vị trí GPS hiện tại vào nhóm để khách tiện theo dõi nhé.',
+    ja: 'お客様が確認できるよう、現在地のGPSをグループに共有してください。',
+    en: 'Driver, please share your live GPS location in the group for the passenger.'
+  },
+  {
+    cat: 'location',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Nhờ quý khách bấm nút chia sẻ vị trí GPS để tài xế tới đón chính xác ạ.',
+    ja: '正確な迎車のため、GPS位置情報の共有ボタンを押していただけますでしょうか。',
+    en: 'Could you tap the GPS share icon so the driver can locate you accurately?'
+  },
+  {
+    cat: 'location',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Điều phối đang theo dõi GPS, xe hiện cách điểm đón khoảng 1,5 km ạ.',
+    ja: 'GPSで確認したところ、車両は現在迎車場所から約1.5kmの地点にいます。',
+    en: 'Dispatch checked GPS: the vehicle is currently about 1.5 km from the pickup point.'
+  },
+  // 4. Điểm trả (Drop-off Point & Route)
+  {
+    cat: 'dropoff',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Nhờ quý khách xác nhận lại điểm trả khách hôm nay có thay đổi gì không ạ?',
+    ja: '本日の降車場所に変更がないかご確認いただけますでしょうか。',
+    en: "Could you confirm if there are any changes to today's drop-off location?"
+  },
+  {
+    cat: 'dropoff',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Điều phối đã cập nhật điểm trả mới và thông báo cho tài xế rồi ạ.',
+    ja: '新しい降車場所を更新し、運転手へ連絡いたしました。',
+    en: 'Dispatch has updated the new drop-off location and notified the driver.'
+  },
+  {
+    cat: 'dropoff',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế lưu ý trả khách đúng cổng khu công nghiệp / tòa nhà theo lộ trình nhé.',
+    ja: '指定ルート通り、工業団地・ビルの指定ゲートでの降車をお願いします。',
+    en: 'Driver, please drop the passenger off at the designated building/IP gate per route.'
+  },
+  {
+    cat: 'dropoff',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Nếu cần ghé thêm điểm dừng trên đường về, quý khách cứ nhắn vào nhóm nhé.',
+    ja: '途中の立ち寄り先がございましたら、こちらのグループへお知らせください。',
+    en: 'If you need an extra stop along the way, please feel free to message here.'
+  },
+  // 5. Thời gian đến nơi (ETA & Completion)
+  {
+    cat: 'eta',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Xe đang di chuyển tới điểm đón, dự kiến khoảng 5 phút nữa sẽ tới.',
+    ja: '現在車両が迎車場所へ向かっており、約5分で到着予定です。',
+    en: 'The vehicle is heading to the pickup point and will arrive in about 5 minutes.'
+  },
+  {
+    cat: 'eta',
+    rooms: ['trip_group', 'drv_admin'],
+    vi: 'Tài xế báo giúp Điều phối dự kiến mấy giờ xe sẽ tới nơi nhé.',
+    ja: '到着予定時刻（ETA）を配車デスクまでお知らせください。',
+    en: 'Driver, please update Dispatch with your estimated time of arrival (ETA).'
+  },
+  {
+    cat: 'eta',
+    rooms: ['trip_group', 'cus_admin'],
+    vi: 'Tuyến đường đang hơi đông xe, thời gian đến nơi dự kiến chậm thêm khoảng 10 phút ạ.',
+    ja: '道路がやや混雑しており、到着予定時刻が約10分遅れる見込みです。',
+    en: 'Traffic is slightly heavy; estimated arrival time is delayed by about 10 minutes.'
+  },
+  {
+    cat: 'eta',
+    rooms: ['trip_group', 'cus_admin', 'drv_admin'],
+    vi: 'Cảm ơn anh/chị, chúc một ngày làm việc tốt lành!',
+    ja: 'ありがとうございます。本日もよろしくお願いいたします！',
+    en: 'Thank you, have a great day!'
+  }
+]
+
+function foldSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim()
+}
+
+const promptCategories = computed(() => [
+  { key: 'all' as const, label: bi('Tất cả', 'すべて', 'All') },
+  { key: 'pickup' as const, label: bi('📍 Điểm đón', '📍 迎車', '📍 Pickup') },
+  { key: 'time' as const, label: bi('⏰ Thời gian', '⏰ 時間', '⏰ Time') },
+  { key: 'location' as const, label: bi('📡 Vị trí', '📡 位置', '📡 Location') },
+  { key: 'dropoff' as const, label: bi('🏁 Điểm trả', '🏁 降車', '🏁 Drop-off') },
+  { key: 'eta' as const, label: bi('⏱️ Đến nơi', '⏱️ 到着', '⏱️ ETA') }
+])
+
+function promptCatBadge(cat: PromptCategory): string {
+  switch (cat) {
+    case 'pickup': return bi('Điểm đón', '迎車', 'Pickup')
+    case 'time': return bi('Thời gian', '時間', 'Time')
+    case 'location': return bi('Vị trí', '位置', 'Location')
+    case 'dropoff': return bi('Điểm trả', '降車', 'Drop-off')
+    case 'eta': return bi('Đến nơi', '到着', 'ETA')
+  }
+}
+
+const filteredQuickPrompts = computed(() => {
+  const curType = normRoomType(activeRoom.value?.room_type || 'trip_group')
+  const kw = foldSearchText(promptSearchKw.value)
+  const list = ADMIN_QUICK_PROMPTS.filter((item) => {
+    if (promptCat.value !== 'all' && item.cat !== promptCat.value) return false
+    if (!kw) return true
+    const haystack = foldSearchText(`${item.vi} ${item.ja} ${item.en} ${promptCatBadge(item.cat)}`)
+    return haystack.includes(kw)
+  })
+  // Sort room-relevant prompts first while still keeping all 22 prompts searchable
+  return [...list]
+    .sort((a, b) => {
+      const aMatch = a.rooms.includes(curType) ? 0 : 1
+      const bMatch = b.rooms.includes(curType) ? 0 : 1
+      return aMatch - bMatch
+    })
+    .map(item => ({
+      cat: item.cat,
+      badge: promptCatBadge(item.cat),
+      text: lang.value === 'ja' ? item.ja : (lang.value === 'en' ? item.en : item.vi)
+    }))
+})
+
+watch(promptMenuOpen, async (open) => {
+  if (open) {
+    await nextTick()
+    promptSearchRef.value?.focus()
+  } else {
+    promptSearchKw.value = ''
+    promptCat.value = 'all'
+  }
+})
 
 async function focusChatInputAtEnd(): Promise<void> {
   await nextTick()

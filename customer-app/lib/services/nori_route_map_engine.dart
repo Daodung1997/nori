@@ -101,6 +101,20 @@ class MercatorProjection {
   }
 }
 
+class PlaceSuggestion {
+  const PlaceSuggestion({
+    required this.name,
+    required this.subtitle,
+    required this.point,
+    this.isLiveGeocode = false,
+  });
+
+  final String name;
+  final String subtitle;
+  final LatLngPoint point;
+  final bool isLiveGeocode;
+}
+
 class ResolvedTripStops {
   const ResolvedTripStops({
     required this.pickupLabel,
@@ -109,14 +123,22 @@ class ResolvedTripStops {
     required this.pickup,
     required this.midWaypoints,
     required this.dropoff,
+    this.midLabels = const <String>[],
+    this.pickupResolved = true,
+    this.midResolved = const <bool>[],
+    this.dropoffResolved = true,
   });
 
   final String pickupLabel;
+  final List<String> midLabels;
   final String dropoffLabel;
   final LatLngPoint approachStart;
   final LatLngPoint pickup;
   final List<LatLngPoint> midWaypoints;
   final LatLngPoint dropoff;
+  final bool pickupResolved;
+  final List<bool> midResolved;
+  final bool dropoffResolved;
 
   List<LatLngPoint> get serviceWaypoints => [
         pickup,
@@ -124,23 +146,63 @@ class ResolvedTripStops {
         dropoff,
       ];
 
+  List<String> get allStopLabels => [
+        pickupLabel,
+        ...midLabels,
+        dropoffLabel,
+      ];
+
+  bool get hasUnresolvedStops =>
+      !pickupResolved ||
+      !dropoffResolved ||
+      midResolved.any((ok) => !ok);
+
   String get googleMapsDirectionsUrl => googleMapsDirectionsUrlFor(null);
 
+  static String _encodeAddressStop(String label) {
+    final trimmed = label.trim();
+    final lower = trimmed.toLowerCase();
+    final full = (lower.contains('việt nam') || lower.contains('vietnam'))
+        ? trimmed
+        : '$trimmed, Việt Nam';
+    return Uri.encodeQueryComponent(full);
+  }
+
   String googleMapsDirectionsUrlFor(DrivingRouteGeometry? selectedRoute) {
-    final origin = '${pickup.lat},${pickup.lng}';
-    final dest = '${dropoff.lat},${dropoff.lng}';
-    final waypointsList = <LatLngPoint>[...midWaypoints];
-    if (waypointsList.isEmpty && selectedRoute != null) {
+    final origin = pickupResolved
+        ? '${pickup.lat.toStringAsFixed(5)},${pickup.lng.toStringAsFixed(5)}'
+        : _encodeAddressStop(pickupLabel);
+    final dest = dropoffResolved
+        ? '${dropoff.lat.toStringAsFixed(5)},${dropoff.lng.toStringAsFixed(5)}'
+        : _encodeAddressStop(dropoffLabel);
+
+    final wpTokens = <String>[];
+    final midCount = math.max(midWaypoints.length, midLabels.length);
+    for (var i = 0; i < midCount; i++) {
+      final isOk = i < midResolved.length ? midResolved[i] : (i < midWaypoints.length);
+      if (isOk && i < midWaypoints.length) {
+        final p = midWaypoints[i];
+        wpTokens.add('${p.lat.toStringAsFixed(5)},${p.lng.toStringAsFixed(5)}');
+      } else if (i < midLabels.length && midLabels[i].trim().isNotEmpty) {
+        wpTokens.add(_encodeAddressStop(midLabels[i]));
+      }
+    }
+
+    if (wpTokens.isEmpty &&
+        selectedRoute != null &&
+        pickupResolved &&
+        dropoffResolved) {
       final anchor = selectedRoute.corridorAnchorPoint;
       if (anchor != null &&
           anchor.distanceKmTo(pickup) > 0.45 &&
           anchor.distanceKmTo(dropoff) > 0.45) {
-        waypointsList.add(anchor);
+        wpTokens.add(
+          '${anchor.lat.toStringAsFixed(5)},${anchor.lng.toStringAsFixed(5)}',
+        );
       }
     }
-    final wp = waypointsList.isNotEmpty
-        ? '&waypoints=${waypointsList.map((p) => '${p.lat.toStringAsFixed(5)},${p.lng.toStringAsFixed(5)}').join('|')}'
-        : '';
+
+    final wp = wpTokens.isNotEmpty ? '&waypoints=${wpTokens.join('%7C')}' : '';
     return 'https://www.google.com/maps/dir/?api=1&origin=$origin&destination=$dest$wp&travelmode=driving';
   }
 }
@@ -203,93 +265,250 @@ class PolylineSample {
 class NoriRouteMapEngine {
   static final Map<String, DrivingRouteGeometry> _osrmCache = {};
   static final Map<String, List<DrivingRouteGeometry>> _routeOptionsCache = {};
+  static final Map<String, LatLngPoint> _geocodeCache = {};
 
-  static const List<({List<String> keys, LatLngPoint pt, String name})>
+  static void cachePlaceCoordinate(String label, LatLngPoint point) {
+    final key = _stripVi(label).trim();
+    if (key.isNotEmpty) {
+      _geocodeCache[key] = point;
+    }
+  }
+
+  static const List<({List<String> keys, LatLngPoint pt, String name, String area})>
       _landmarks = [
     (
-      keys: ['noi bai', 'ノイバイ', 'airport', 'san bay'],
-      pt: LatLngPoint(21.2187, 105.8042),
-      name: 'Sân bay Nội Bài T2',
-    ),
-    (
-      keys: ['thang long', 'タンロン', 'dong anh'],
-      pt: LatLngPoint(21.1186, 105.7812),
-      name: 'KCN Thăng Long',
+      keys: ['lotte', '54 lieu giai', 'ロッテ'],
+      pt: LatLngPoint(21.0321, 105.8126),
+      name: 'Lotte Center Hà Nội',
+      area: '54 Liễu Giai, Ba Đình, Hà Nội',
     ),
     (
       keys: ['dao tan', 'myrcella', 'ダオタン'],
       pt: LatLngPoint(21.0342, 105.8112),
       name: 'Myrcella Đào Tấn',
+      area: 'Ba Đình, Hà Nội',
     ),
     (
-      keys: ['linh lang', 'azumaya', 'アズマヤ'],
+      keys: ['thang long', 'タンロン', 'dong anh', 'kim chung'],
+      pt: LatLngPoint(21.1186, 105.7812),
+      name: 'KCN Thăng Long (Đông Anh)',
+      area: 'Đông Anh, Hà Nội',
+    ),
+    (
+      keys: ['linh lang', 'azumaya', 'アズマヤ', 'phan ke binh'],
       pt: LatLngPoint(21.0357, 105.8095),
       name: 'Azumaya Linh Lang',
+      area: 'Ba Đình, Hà Nội',
     ),
     (
-      keys: ['lotte', 'lieu giai', 'ロッテ'],
-      pt: LatLngPoint(21.0321, 105.8126),
-      name: 'Lotte Center Hà Nội',
+      keys: ['thang long iii', 'thang long 3', 'タンロンiii', 'binh xuyen tl3'],
+      pt: LatLngPoint(21.2985, 105.6512),
+      name: 'KCN Thăng Long III (Vĩnh Phúc)',
+      area: 'Bình Xuyên, Vĩnh Phúc',
     ),
     (
-      keys: ['kim ma', 'キムマー'],
+      keys: ['thang long ii', 'thang long 2', 'タンロンii', 'yen my', 'pho noi'],
+      pt: LatLngPoint(20.9235, 106.0512),
+      name: 'KCN Thăng Long II (Hưng Yên)',
+      area: 'Yên Mỹ, Hưng Yên',
+    ),
+    (
+      keys: ['metropolis', '29 lieu giai', 'lieu giai'],
+      pt: LatLngPoint(21.0315, 105.8138),
+      name: 'Vinhomes Metropolis Liễu Giai',
+      area: '29 Liễu Giai, Ba Đình, Hà Nội',
+    ),
+    (
+      keys: ['kim ma', 'キムマー', 'daeha', 'nui truc', 'lancaster'],
       pt: LatLngPoint(21.0313, 105.8194),
-      name: 'VP Kim Mã',
+      name: 'Tòa nhà Kim Mã · Daeha',
+      area: 'Kim Mã, Ba Đình, Hà Nội',
     ),
     (
-      keys: ['du parc', 'hotel du parc', 'デュパルク', 'tran nhan tong'],
+      keys: ['du parc', 'hotel du parc', 'nikko', 'デュパルク', 'tran nhan tong'],
       pt: LatLngPoint(21.0185, 105.8427),
-      name: 'Hotel Du Parc Hanoi',
+      name: 'Hotel du Parc Hanoi',
+      area: '84 Trần Nhân Tông, Hai Bà Trưng, Hà Nội',
     ),
     (
-      keys: ['hoan kiem', 'pho co', 'nha hat lon'],
+      keys: ['vincom ba trieu', 'ba trieu', 'hai ba trung'],
+      pt: LatLngPoint(21.0114, 105.8492),
+      name: 'Vincom Center Bà Triệu',
+      area: '191 Bà Triệu, Hai Bà Trưng, Hà Nội',
+    ),
+    (
+      keys: ['tam trinh', 'minh khai', 'hoang mai', 'den lu', 'linh dam'],
+      pt: LatLngPoint(20.9852, 105.8618),
+      name: 'Tam Trinh · Hoàng Mai',
+      area: 'Hoàng Mai, Hà Nội',
+    ),
+    (
+      keys: ['times city', 'vinh tuy'],
+      pt: LatLngPoint(20.9958, 105.8675),
+      name: 'Vinhomes Times City',
+      area: '458 Minh Khai, Hai Bà Trưng, Hà Nội',
+    ),
+    (
+      keys: ['hoan kiem', 'pho co', 'nha hat lon', 'trang tien', 'capital place'],
       pt: LatLngPoint(21.0285, 105.8542),
-      name: 'Hoàn Kiếm',
+      name: 'Trung tâm Hoàn Kiếm',
+      area: 'Hoàn Kiếm, Hà Nội',
     ),
     (
-      keys: ['tay ho', 'xuan dieu', 'quang an'],
+      keys: ['tay ho', 'xuan dieu', 'quang an', 'ciputra', 'fraser'],
       pt: LatLngPoint(21.0645, 105.8256),
-      name: 'Tây Hồ',
+      name: 'Tây Hồ · Ciputra',
+      area: 'Tây Hồ, Hà Nội',
     ),
     (
-      keys: ['my dinh', 'keangnam', 'ミーディン', 'pham hung'],
-      pt: LatLngPoint(21.0285, 105.7783),
-      name: 'Mỹ Đình',
+      keys: ['keangnam', 'landmark 72', 'pham hung'],
+      pt: LatLngPoint(21.0168, 105.7838),
+      name: 'Keangnam Landmark 72',
+      area: 'Phạm Hùng, Nam Từ Liêm, Hà Nội',
+    ),
+    (
+      keys: ['my dinh', 'ミーディン', 'the manor', 'me tri', 'roygent'],
+      pt: LatLngPoint(21.0195, 105.7783),
+      name: 'Mỹ Đình · The Manor',
+      area: 'Nam Từ Liêm, Hà Nội',
+    ),
+    (
+      keys: ['tran duy hung', 'grand plaza', 'trung hoa', 'big c thang long'],
+      pt: LatLngPoint(21.0079, 105.7998),
+      name: 'Grand Plaza · Trần Duy Hưng',
+      area: 'Cầu Giấy, Hà Nội',
+    ),
+    (
+      keys: ['nguyen chi thanh', 'lang ha', 'dong da'],
+      pt: LatLngPoint(21.0198, 105.8091),
+      name: 'Nguyễn Chí Thanh · Láng Hạ',
+      area: 'Đống Đa, Hà Nội',
+    ),
+    (
+      keys: ['royal city', 'nguyen trai', 'thanh xuan'],
+      pt: LatLngPoint(21.0028, 105.8152),
+      name: 'Royal City · Nguyễn Trãi',
+      area: 'Thanh Xuân, Hà Nội',
     ),
     (
       keys: ['truong quoc te nhat ban', '日本人学校', 'japanese international', 'ha dong', 'to huu'],
       pt: LatLngPoint(20.9845, 105.7695),
       name: 'Trường Quốc tế Nhật Bản',
+      area: 'Tố Hữu, Hà Đông, Hà Nội',
     ),
     (
-      keys: ['cau giay', 'duy tan', 'dich vong'],
+      keys: ['cau giay', 'duy tan', 'dich vong', 'indochina', 'xuan thuy'],
       pt: LatLngPoint(21.0308, 105.7828),
-      name: 'Cầu Giấy',
+      name: 'Duy Tân · Cầu Giấy',
+      area: 'Cầu Giấy, Hà Nội',
+    ),
+    (
+      keys: ['aeon long bien', 'long bien', 'savico', 'gia lam', 'vinhomes riverside'],
+      pt: LatLngPoint(21.0272, 105.8992),
+      name: 'AEON Mall Long Biên',
+      area: 'Long Biên, Hà Nội',
+    ),
+    (
+      keys: ['quang minh', 'me linh'],
+      pt: LatLngPoint(21.1842, 105.7584),
+      name: 'KCN Quang Minh',
+      area: 'Mê Linh, Hà Nội',
+    ),
+    (
+      keys: ['kcn noi bai', 'soc son'],
+      pt: LatLngPoint(21.2335, 105.8260),
+      name: 'KCN Nội Bài',
+      area: 'Sóc Sơn, Hà Nội',
     ),
     (
       keys: ['hoa lac', 'ホアラック', 'hi-tech'],
       pt: LatLngPoint(21.0067, 105.5339),
       name: 'KCNC Hòa Lạc',
+      area: 'Thạch Thất, Hà Nội',
     ),
     (
-      keys: ['que vo', 'クエヴォ', 'bac ninh', 'vsip'],
+      keys: ['yen phong', 'イエンフォン', 'samsung bac ninh'],
+      pt: LatLngPoint(21.1982, 105.9615),
+      name: 'KCN Yên Phong (Bắc Ninh)',
+      area: 'Yên Phong, Bắc Ninh',
+    ),
+    (
+      keys: ['vsip bac ninh', 'tien son', 'tu son', 'dai dong'],
+      pt: LatLngPoint(21.0885, 105.9682),
+      name: 'KCN VSIP / Tiên Sơn (Bắc Ninh)',
+      area: 'Từ Sơn, Bắc Ninh',
+    ),
+    (
+      keys: ['que vo', 'クエヴォ', 'bac ninh'],
       pt: LatLngPoint(21.1578, 106.1322),
       name: 'KCN Quế Võ Bắc Ninh',
+      area: 'Quế Võ, Bắc Ninh',
     ),
     (
-      keys: ['dong van', 'ドンバン', 'ha nam'],
+      keys: ['quang chau', 'van trung', 'dinh tram', 'bac giang'],
+      pt: LatLngPoint(21.2392, 106.1245),
+      name: 'KCN Quang Châu (Bắc Giang)',
+      area: 'Việt Yên, Bắc Giang',
+    ),
+    (
+      keys: ['binh xuyen', 'ba thien', 'khai quang', 'vinh yen', 'vinh phuc'],
+      pt: LatLngPoint(21.2680, 105.6610),
+      name: 'KCN Bình Xuyên / Khai Quang',
+      area: 'Vĩnh Phúc',
+    ),
+    (
+      keys: ['yen binh', 'diem thuy', 'song cong', 'thai nguyen'],
+      pt: LatLngPoint(21.4395, 105.8825),
+      name: 'KCN Yên Bình (Thái Nguyên)',
+      area: 'Phổ Yên, Thái Nguyên',
+    ),
+    (
+      keys: ['dai an', 'phuc dien', 'tan truong', 'hai duong'],
+      pt: LatLngPoint(20.9462, 106.2835),
+      name: 'KCN Đại An / Phúc Điền (Hải Dương)',
+      area: 'Hải Dương',
+    ),
+    (
+      keys: ['dong van', 'ドンバン', 'chau son', 'phu ly', 'ha nam'],
       pt: LatLngPoint(20.6425, 105.9189),
-      name: 'KCN Đồng Văn III',
+      name: 'KCN Đồng Văn III (Hà Nam)',
+      area: 'Duy Tiên, Hà Nam',
     ),
     (
-      keys: ['avani', 'hai phong', 'ハイフォン', 'hong bang'],
+      keys: ['vsip hai phong', 'thuy nguyen'],
+      pt: LatLngPoint(20.9125, 106.6710),
+      name: 'KCN VSIP Hải Phòng',
+      area: 'Thủy Nguyên, Hải Phòng',
+    ),
+    (
+      keys: ['trang due', 'an duong'],
+      pt: LatLngPoint(20.8672, 106.5825),
+      name: 'KCN Tràng Duệ (Hải Phòng)',
+      area: 'An Dương, Hải Phòng',
+    ),
+    (
+      keys: ['nomura'],
+      pt: LatLngPoint(20.9102, 106.5784),
+      name: 'KCN Nomura Hải Phòng',
+      area: 'An Dương, Hải Phòng',
+    ),
+    (
+      keys: ['avani', 'hai phong', 'ハイフォン', 'hong bang', 'lach tray', 'ngo quyen'],
       pt: LatLngPoint(20.8615, 106.6835),
       name: 'AVANI Hải Phòng',
+      area: 'Hồng Bàng, Hải Phòng',
     ),
     (
-      keys: ['dinh vu', 'trang due', 'nomura'],
+      keys: ['dinh vu', 'deep c', 'cat hai'],
       pt: LatLngPoint(20.8354, 106.7621),
       name: 'KCN Đình Vũ Hải Phòng',
+      area: 'Hải An, Hải Phòng',
+    ),
+    (
+      keys: ['noi bai', 'ノイバイ', 'airport', 'san bay'],
+      pt: LatLngPoint(21.2187, 105.8042),
+      name: 'Nội Bài (Sóc Sơn)',
+      area: 'Sóc Sơn, Hà Nội',
     ),
   ];
 
@@ -316,23 +535,661 @@ class NoriRouteMapEngine {
     return s;
   }
 
+  static LatLngPoint branchHubPoint(String branch) {
+    final up = branch.trim().toUpperCase();
+    if (up.contains('HP')) return const LatLngPoint(20.8615, 106.6835);
+    if (up == 'HY') return const LatLngPoint(20.9235, 106.0512);
+    if (up.contains('BN')) return const LatLngPoint(21.1578, 106.1322);
+    if (up == 'VP') return const LatLngPoint(21.2680, 105.6610);
+    if (up.contains('HL')) return const LatLngPoint(21.0067, 105.5339);
+    if (up.contains('TL')) return const LatLngPoint(21.1186, 105.7812);
+    return const LatLngPoint(21.0321, 105.8126);
+  }
+
+  static bool _isVietnamCoord(double lat, double lng) =>
+      lat >= 8.0 && lat <= 23.8 && lng >= 102.0 && lng <= 110.2;
+
+  /// Splits `"Điểm đón → Điểm dừng 1 → Điểm trả (Mục đích)"` into ordered stops + optional purpose note.
+  static ({List<String> stops, String purposeNote}) parseRouteStopsAndPurpose(
+    String raw,
+  ) {
+    var source = raw.trim();
+    if (source.isEmpty) {
+      return (stops: const <String>[], purposeNote: '');
+    }
+
+    var purpose = '';
+    final openIdx = source.lastIndexOf('(');
+    if (openIdx >= 3 && source.endsWith(')')) {
+      final insideRaw = source.substring(openIdx + 1, source.length - 1).trim();
+      final insideNorm = _stripVi(insideRaw);
+      const geoHints = [
+        'ha noi', 'hai phong', 'bac ninh', 'hung yen', 'vinh phuc',
+        'ha nam', 'hai duong', 'bac giang', 'thai nguyen', 'quang ninh',
+        'dong anh', 'ha dong', 'soc son', 'me linh',
+      ];
+      final isGeo = geoHints.any(insideNorm.contains);
+      if (!isGeo) {
+        purpose = insideRaw;
+        source = source.substring(0, openIdx).trim();
+      }
+    }
+
+    final protected = source.replaceAllMapped(
+      RegExp(r'hi-tech', caseSensitive: false),
+      (m) => m.group(0)!.replaceAll('-', '__HYPHEN__'),
+    );
+
+    final parts = protected
+        .split(RegExp(r'\s*(?:→|↔|->|=>|—|–|-|;)\s*'))
+        .map((s) => s.replaceAll('__HYPHEN__', '-').trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    return (stops: parts, purposeNote: purpose);
+  }
+
+  /// Composes clean multi-stop route string `"Điểm 1 → Điểm 2 → Điểm 3 (Mục đích)"`.
+  static String composeMultiStopRouteString(
+    List<String> stops, {
+    String purposeNote = '',
+  }) {
+    final cleanStops = stops
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (cleanStops.isEmpty) return '';
+    final joined = cleanStops.join(' → ');
+    final cleanNote = purposeNote.trim();
+    return cleanNote.isNotEmpty ? '$joined ($cleanNote)' : joined;
+  }
+
+  static LatLngPoint? _parseCoordToken(String raw) {
+    var decoded = raw.trim();
+    if (decoded.contains('%')) {
+      try {
+        decoded = Uri.decodeQueryComponent(decoded).trim();
+      } catch (_) {}
+    }
+    final m = RegExp(r'^(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{2,3}\.\d{3,})$')
+        .firstMatch(decoded);
+    if (m != null) {
+      final lat = double.tryParse(m.group(1)!);
+      final lng = double.tryParse(m.group(2)!);
+      if (lat != null && lng != null && _isVietnamCoord(lat, lng)) {
+        return LatLngPoint(lat, lng);
+      }
+    }
+    return null;
+  }
+
+  /// Extracts ordered coordinates embedded inside a Google Maps URL (`origin`, `waypoints`, `destination`, `!3d!4d`, `@lat,lng`).
+  static List<LatLngPoint> extractCoordsFromGoogleMapsUrl(String mapsUrl) {
+    final raw = mapsUrl.trim();
+    if (raw.isEmpty) return const <LatLngPoint>[];
+    final out = <LatLngPoint>[];
+
+    try {
+      final uri = Uri.tryParse(raw);
+      if (uri != null) {
+        final origin = uri.queryParameters['origin'];
+        final dest = uri.queryParameters['destination'];
+        final wps = uri.queryParameters['waypoints'];
+        final q = uri.queryParameters['q'] ?? uri.queryParameters['query'];
+
+        if (origin != null || dest != null) {
+          final oPt = origin != null ? _matchLandmark(origin) : null;
+          if (oPt != null) out.add(oPt);
+          if (wps != null && wps.isNotEmpty) {
+            for (final token in wps.split('|')) {
+              final wPt = _matchLandmark(token);
+              if (wPt != null) out.add(wPt);
+            }
+          }
+          final dPt = dest != null ? _matchLandmark(dest) : null;
+          if (dPt != null) out.add(dPt);
+          if (out.isNotEmpty) return out;
+        }
+        if (q != null) {
+          final qPt = _matchLandmark(q);
+          if (qPt != null) out.add(qPt);
+        }
+      }
+    } catch (_) {}
+
+    // Extract `!3dLAT!4dLNG` pairs in order
+    for (final m
+        in RegExp(r'!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{2,3}\.\d{3,})').allMatches(raw)) {
+      final lat = double.tryParse(m.group(1)!);
+      final lng = double.tryParse(m.group(2)!);
+      if (lat != null && lng != null && _isVietnamCoord(lat, lng)) {
+        final pt = LatLngPoint(lat, lng);
+        if (out.isEmpty || out.last.distanceKmTo(pt) > 0.05) {
+          out.add(pt);
+        }
+      }
+    }
+    if (out.isNotEmpty) return out;
+
+    // Extract `@LAT,LNG`
+    final atMatch =
+        RegExp(r'@(-?\d{1,2}\.\d{3,}),(-?\d{2,3}\.\d{3,})').firstMatch(raw);
+    if (atMatch != null) {
+      final lat = double.tryParse(atMatch.group(1)!);
+      final lng = double.tryParse(atMatch.group(2)!);
+      if (lat != null && lng != null && _isVietnamCoord(lat, lng)) {
+        out.add(LatLngPoint(lat, lng));
+      }
+    }
+    return out;
+  }
+
+  static LatLngPoint? matchPlaceCoordinate(String segment) =>
+      _matchLandmark(segment);
+
+  static bool isValidVietnamCoord(double lat, double lng) =>
+      _isVietnamCoord(lat, lng);
+
+  /// Cleans a single picked place name so internal hyphens or arrows never split a single stop into two.
+  static String sanitizeStopLabelForRoute(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final protectedHiTech = trimmed.replaceAllMapped(
+      RegExp(r'hi-tech', caseSensitive: false),
+      (m) => m.group(0)!.replaceAll('-', '__HYPHEN__'),
+    );
+    final cleaned = protectedHiTech
+        .replaceAll(RegExp(r'\s*(?:→|↔|->|=>)\s*'), ', ')
+        .replaceAll(RegExp(r'\s+[—–-]\s+'), ', ')
+        .replaceAll('-', '·')
+        .replaceAll(';', ',')
+        .replaceAll('__HYPHEN__', '-')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    return cleaned.length > 78
+        ? '${cleaned.substring(0, 75).trim()}...'
+        : cleaned;
+  }
+
+  static String buildSinglePointGoogleMapsUrl(
+    String label, {
+    LatLngPoint? point,
+  }) {
+    if (point != null && _isVietnamCoord(point.lat, point.lng)) {
+      return 'https://www.google.com/maps/search/?api=1&query=${point.lat.toStringAsFixed(5)},${point.lng.toStringAsFixed(5)}';
+    }
+    final q = label.trim().isNotEmpty ? label.trim() : 'Hanoi, Vietnam';
+    return 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeQueryComponent(q)}';
+  }
+
+  static PlaceSuggestion? findNearestLandmark(
+    LatLngPoint pt, {
+    double maxDistanceKm = 0.22,
+  }) {
+    PlaceSuggestion? best;
+    var bestDist = maxDistanceKm;
+    for (final lm in _landmarks) {
+      final d = lm.pt.distanceKmTo(pt);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = PlaceSuggestion(
+          name: lm.name,
+          subtitle: lm.area,
+          point: lm.pt,
+        );
+      }
+    }
+    return best;
+  }
+
+  /// Reverse-geocodes a tapped `(lat, lng)` pin on the interactive Map Picker into a clean Vietnamese/JA/EN address.
+  static Future<({String label, String fullAddress, LatLngPoint point})>
+      reverseGeocodeInVietnam(
+    LatLngPoint pt, {
+    String langCode = 'vi',
+  }) async {
+    final nearest = findNearestLandmark(pt, maxDistanceKm: 0.16);
+    if (!isFlutterTestEnv) {
+      final reqHeaders = <String, String>{
+        'Accept': 'application/json',
+        if (mapTileHttpHeaders != null &&
+            mapTileHttpHeaders!['User-Agent'] != null)
+          'User-Agent': mapTileHttpHeaders!['User-Agent']!,
+      };
+      final acceptLang = langCode == 'ja'
+          ? 'ja,vi,en'
+          : (langCode == 'en' ? 'en,vi' : 'vi,en');
+      try {
+        final revUrl =
+            'https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=${Uri.encodeQueryComponent(acceptLang)}&lat=${pt.lat.toStringAsFixed(6)}&lon=${pt.lng.toStringAsFixed(6)}';
+        final resp = await transportHttpRequest(
+          method: 'GET',
+          uri: Uri.parse(revUrl),
+          headers: reqHeaders,
+          timeout: const Duration(milliseconds: 3500),
+        );
+        if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map) {
+            final addr = decoded['address'] is Map
+                ? (decoded['address'] as Map)
+                : const <String, dynamic>{};
+            final poi = (decoded['name'] ??
+                    addr['building'] ??
+                    addr['industrial'] ??
+                    addr['office'] ??
+                    addr['amenity'] ??
+                    addr['tourism'] ??
+                    addr['shop'] ??
+                    '')
+                .toString()
+                .trim();
+            final house = (addr['house_number'] ?? '').toString().trim();
+            final road = (addr['road'] ?? '').toString().trim();
+            final houseRoad = [
+              if (house.isNotEmpty) house,
+              if (road.isNotEmpty) road,
+            ].join(' ').trim();
+            final district = (addr['city_district'] ??
+                    addr['district'] ??
+                    addr['county'] ??
+                    addr['town'] ??
+                    addr['suburb'] ??
+                    addr['quarter'] ??
+                    '')
+                .toString()
+                .trim();
+            final city =
+                (addr['city'] ?? addr['state'] ?? '').toString().trim();
+
+            final parts = <String>[
+              if (poi.isNotEmpty) poi else if (houseRoad.isNotEmpty) houseRoad,
+              if (poi.isNotEmpty && houseRoad.isNotEmpty && poi != houseRoad)
+                houseRoad,
+              if (district.isNotEmpty) district,
+              if (city.isNotEmpty) city,
+            ];
+            var shortLabel = parts.take(3).join(', ');
+            final display = (decoded['display_name'] ?? '').toString().trim();
+            if (shortLabel.isEmpty && display.isNotEmpty) {
+              shortLabel = display
+                  .split(',')
+                  .map((s) => s.trim())
+                  .where((s) =>
+                      s.isNotEmpty &&
+                      !RegExp(r'^\d{5,6}$').hasMatch(s) &&
+                      !RegExp(r'^(việt nam|vietnam)$', caseSensitive: false)
+                          .hasMatch(s))
+                  .take(3)
+                  .join(', ');
+            }
+            final cleanLabel = sanitizeStopLabelForRoute(shortLabel);
+            if (cleanLabel.isNotEmpty) {
+              cachePlaceCoordinate(cleanLabel, pt);
+              return (
+                label: cleanLabel,
+                fullAddress: display.isNotEmpty ? display : cleanLabel,
+                point: pt,
+              );
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (nearest != null) {
+      final cleanNearest = sanitizeStopLabelForRoute(nearest.name);
+      cachePlaceCoordinate(cleanNearest, pt);
+      return (
+        label: cleanNearest,
+        fullAddress: '${nearest.name} (${nearest.subtitle})',
+        point: pt,
+      );
+    }
+
+    final coordLabel =
+        '${pt.lat.toStringAsFixed(5)}, ${pt.lng.toStringAsFixed(5)}';
+    return (label: coordLabel, fullAddress: coordLabel, point: pt);
+  }
+
+  /// Applies a picked stop into `currentRoute` (`pickup`, `dropoff`, `add`, or `index`), preserving any trailing `(purposeNote)`.
+  static String applyPickedStopToRoute({
+    required String currentRoute,
+    required String targetKind,
+    int targetIndex = 0,
+    required String rawStopLabel,
+    LatLngPoint? point,
+  }) {
+    final cleanStop = sanitizeStopLabelForRoute(rawStopLabel);
+    if (cleanStop.isEmpty) return currentRoute;
+    if (point != null && _isVietnamCoord(point.lat, point.lng)) {
+      cachePlaceCoordinate(cleanStop, point);
+    }
+
+    final parsed = parseRouteStopsAndPurpose(currentRoute);
+    final next = List<String>.from(parsed.stops);
+
+    if (targetKind == 'pickup') {
+      if (next.isEmpty) {
+        next.add(cleanStop);
+      } else {
+        next[0] = cleanStop;
+      }
+    } else if (targetKind == 'dropoff') {
+      if (next.length <= 1) {
+        next.add(cleanStop);
+      } else {
+        next[next.length - 1] = cleanStop;
+      }
+    } else if (targetKind == 'index') {
+      if (targetIndex >= 0 && targetIndex < next.length) {
+        next[targetIndex] = cleanStop;
+      } else {
+        next.add(cleanStop);
+      }
+    } else {
+      next.add(cleanStop);
+    }
+
+    return composeMultiStopRouteString(next, purposeNote: parsed.purposeNote);
+  }
+
+  static String removeStopFromRoute(String currentRoute, int index) {
+    final parsed = parseRouteStopsAndPurpose(currentRoute);
+    if (index < 0 || index >= parsed.stops.length) return currentRoute;
+    final next = List<String>.from(parsed.stops)..removeAt(index);
+    return composeMultiStopRouteString(next, purposeNote: parsed.purposeNote);
+  }
+
   static LatLngPoint? _matchLandmark(String segment) {
+    final cleanSeg = parseRouteStopsAndPurpose(segment).stops.isNotEmpty
+        ? parseRouteStopsAndPurpose(segment).stops.first
+        : segment.trim();
+    if (cleanSeg.isEmpty) return null;
+
+    final directCoord = _parseCoordToken(cleanSeg);
+    if (directCoord != null) return directCoord;
+
     final coordMatch =
         RegExp(r'(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{2,3}\.\d{3,})')
-            .firstMatch(segment);
+            .firstMatch(cleanSeg);
     if (coordMatch != null) {
       final lat = double.tryParse(coordMatch.group(1)!);
       final lng = double.tryParse(coordMatch.group(2)!);
-      if (lat != null && lng != null) return LatLngPoint(lat, lng);
+      if (lat != null && lng != null && _isVietnamCoord(lat, lng)) {
+        return LatLngPoint(lat, lng);
+      }
     }
 
-    final norm = _stripVi(segment);
+    final norm = _stripVi(cleanSeg).trim();
+    final cached = _geocodeCache[norm];
+    if (cached != null) return cached;
+
     for (final lm in _landmarks) {
       for (final k in lm.keys) {
-        if (norm.contains(k) || segment.contains(k)) {
+        if (norm.contains(k) || cleanSeg.contains(k)) {
           return lm.pt;
         }
       }
+    }
+    return null;
+  }
+
+  /// Builds a multi-stop Google Maps Directions URL right from a list of stop labels or route string.
+  static String buildMultiStopGoogleMapsUrl(
+    List<String> stops, {
+    String branch = 'HN',
+  }) {
+    final clean = stops
+        .map((s) => parseRouteStopsAndPurpose(s).stops.isNotEmpty
+            ? parseRouteStopsAndPurpose(s).stops.first
+            : s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (clean.isEmpty) return '';
+
+    String encodeStop(String label) {
+      final pt = _matchLandmark(label);
+      if (pt != null) {
+        return '${pt.lat.toStringAsFixed(5)},${pt.lng.toStringAsFixed(5)}';
+      }
+      return ResolvedTripStops._encodeAddressStop(label);
+    }
+
+    if (clean.length == 1) {
+      return 'https://www.google.com/maps/search/?api=1&query=${encodeStop(clean.first)}';
+    }
+    final origin = encodeStop(clean.first);
+    final dest = encodeStop(clean.last);
+    final mids = clean.length > 2
+        ? clean.sublist(1, clean.length - 1).map(encodeStop).join('%7C')
+        : '';
+    final wp = mids.isNotEmpty ? '&waypoints=$mids' : '';
+    return 'https://www.google.com/maps/dir/?api=1&origin=$origin&destination=$dest$wp&travelmode=driving';
+  }
+
+  /// Resolves unknown Vietnamese addresses online via OSM Nominatim/Photon first,
+  /// then builds an accurate coordinate-backed multi-stop Google Maps Directions URL.
+  static Future<String> buildMultiStopGoogleMapsUrlAsync(
+    String routeText, {
+    String branch = 'HN',
+  }) async {
+    final stops = parseRouteStopsAndPurpose(routeText).stops;
+    if (stops.isEmpty) return '';
+    if (!isFlutterTestEnv) {
+      final tasks = <Future<void>>[];
+      for (final seg in stops) {
+        if (_matchLandmark(seg) == null && seg.trim().length >= 3) {
+          tasks.add(geocodeAddressInVietnam(seg, branch: branch));
+        }
+      }
+      if (tasks.isNotEmpty) {
+        await Future.wait(tasks);
+      }
+    }
+    return buildMultiStopGoogleMapsUrl(stops, branch: branch);
+  }
+
+  /// Instant local + online OpenStreetMap (Photon + Nominatim) Vietnam address suggestions for Autocomplete.
+  static List<PlaceSuggestion> localPlaceSuggestions(
+    String query, {
+    String branch = 'HN',
+    int limit = 6,
+  }) {
+    final clean = query.trim();
+    final norm = _stripVi(clean);
+    final hub = branchHubPoint(branch);
+    final scored = <({PlaceSuggestion item, double score})>[];
+
+    for (final lm in _landmarks) {
+      final normName = _stripVi(lm.name);
+      final normArea = _stripVi(lm.area);
+      var matched = clean.isEmpty;
+      var boost = 0.0;
+      if (!matched) {
+        if (normName.startsWith(norm)) {
+          matched = true;
+          boost = 100.0;
+        } else if (normName.contains(norm) || normArea.contains(norm)) {
+          matched = true;
+          boost = 60.0;
+        } else if (lm.keys.any((k) => k.contains(norm) || norm.contains(k))) {
+          matched = true;
+          boost = 45.0;
+        }
+      }
+      if (matched) {
+        final distPenalty = hub.distanceKmTo(lm.pt) * 0.25;
+        scored.add((
+          item: PlaceSuggestion(
+            name: lm.name,
+            subtitle: lm.area,
+            point: lm.pt,
+          ),
+          score: boost - distPenalty,
+        ));
+      }
+    }
+
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    return scored.take(limit).map((e) => e.item).toList();
+  }
+
+  static Future<List<PlaceSuggestion>> searchPlaceSuggestions(
+    String query, {
+    String branch = 'HN',
+    int limit = 7,
+  }) async {
+    final local = localPlaceSuggestions(query, branch: branch, limit: limit);
+    final clean = query.trim();
+    if (clean.length < 3 || isFlutterTestEnv) {
+      return local;
+    }
+
+    final hub = branchHubPoint(branch);
+    final reqHeaders = <String, String>{
+      'Accept': 'application/json',
+      if (mapTileHttpHeaders != null &&
+          mapTileHttpHeaders!['User-Agent'] != null)
+        'User-Agent': mapTileHttpHeaders!['User-Agent']!,
+    };
+
+    final liveResults = <PlaceSuggestion>[];
+
+    // 1. Try OpenStreetMap Nominatim strictly within Vietnam (`countrycodes=vn`)
+    try {
+      final qParam = Uri.encodeQueryComponent('$clean, Việt Nam');
+      final nomUrl =
+          'https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=vn&addressdetails=1&limit=5&accept-language=vi&q=$qParam';
+      final resp = await transportHttpRequest(
+        method: 'GET',
+        uri: Uri.parse(nomUrl),
+        headers: reqHeaders,
+        timeout: const Duration(milliseconds: 3500),
+      );
+      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is! Map) continue;
+            final lat = double.tryParse(item['lat']?.toString() ?? '');
+            final lng = double.tryParse(item['lon']?.toString() ?? '');
+            final display = (item['display_name'] ?? '').toString().trim();
+            if (lat == null ||
+                lng == null ||
+                display.isEmpty ||
+                !_isVietnamCoord(lat, lng)) {
+              continue;
+            }
+            final parts = display
+                .split(',')
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty && s.toLowerCase() != 'việt nam')
+                .toList();
+            final title = parts.take(2).join(', ');
+            final sub = parts.length > 2 ? parts.skip(2).take(3).join(', ') : display;
+            final pt = LatLngPoint(lat, lng);
+            cachePlaceCoordinate(title, pt);
+            liveResults.add(
+              PlaceSuggestion(
+                name: title.isNotEmpty ? title : clean,
+                subtitle: sub,
+                point: pt,
+                isLiveGeocode: true,
+              ),
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Fallback to Photon Komoot OSM search biased to branch hub if Nominatim had 0 results
+    if (liveResults.isEmpty) {
+      try {
+        final qParam = Uri.encodeQueryComponent(clean);
+        final photonUrl =
+            'https://photon.komoot.io/api/?q=$qParam&lat=${hub.lat}&lon=${hub.lng}&limit=5';
+        final resp = await transportHttpRequest(
+          method: 'GET',
+          uri: Uri.parse(photonUrl),
+          headers: reqHeaders,
+          timeout: const Duration(milliseconds: 3200),
+        );
+        if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map && decoded['features'] is List) {
+            for (final feat in decoded['features'] as List) {
+              if (feat is! Map) continue;
+              final geom = feat['geometry'];
+              final props = feat['properties'];
+              if (geom is! Map || props is! Map) continue;
+              final coords = geom['coordinates'];
+              if (coords is! List || coords.length < 2) continue;
+              final lng = (coords[0] as num).toDouble();
+              final lat = (coords[1] as num).toDouble();
+              if (!_isVietnamCoord(lat, lng)) continue;
+              final name = (props['name'] ?? props['street'] ?? '').toString().trim();
+              if (name.isEmpty) continue;
+              final subParts = <String>[
+                if (props['street'] != null && props['street'].toString() != name)
+                  props['street'].toString(),
+                if (props['district'] != null) props['district'].toString(),
+                if (props['city'] != null) props['city'].toString(),
+              ];
+              final pt = LatLngPoint(lat, lng);
+              cachePlaceCoordinate(name, pt);
+              liveResults.add(
+                PlaceSuggestion(
+                  name: name,
+                  subtitle: subParts.isNotEmpty ? subParts.join(', ') : 'Việt Nam',
+                  point: pt,
+                  isLiveGeocode: true,
+                ),
+              );
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final merged = <PlaceSuggestion>[...local];
+    for (final lr in liveResults) {
+      final dup = merged.any(
+        (m) =>
+            m.point.distanceKmTo(lr.point) < 0.18 ||
+            _stripVi(m.name) == _stripVi(lr.name),
+      );
+      if (!dup) {
+        merged.add(lr);
+      }
+    }
+    return merged.take(limit).toList();
+  }
+
+  /// Geocodes a single arbitrary Vietnamese address string via cache -> landmark -> OSM Nominatim/Photon.
+  static Future<LatLngPoint?> geocodeAddressInVietnam(
+    String rawSegment, {
+    String branch = 'HN',
+  }) async {
+    final direct = _matchLandmark(rawSegment);
+    if (direct != null) return direct;
+    if (isFlutterTestEnv) return null;
+
+    final parsed = parseRouteStopsAndPurpose(rawSegment);
+    final clean = parsed.stops.isNotEmpty ? parsed.stops.first : rawSegment.trim();
+    if (clean.length < 2) return null;
+
+    final suggestions = await searchPlaceSuggestions(
+      clean,
+      branch: branch,
+      limit: 3,
+    );
+    final liveHits = suggestions.where((s) => s.isLiveGeocode).toList();
+    if (liveHits.isNotEmpty) {
+      final best = liveHits.first.point;
+      cachePlaceCoordinate(clean, best);
+      cachePlaceCoordinate(rawSegment, best);
+      return best;
     }
     return null;
   }
@@ -346,15 +1203,83 @@ class NoriRouteMapEngine {
     final source = routeText.trim().isNotEmpty
         ? routeText.trim()
         : fallbackRouteVi.trim();
-    final rawParts = source
-        .split(RegExp(r'\s*(?:→|↔|->|—| - )\s*'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
+    final parsed = parseRouteStopsAndPurpose(source);
+    final rawParts = parsed.stops;
+    final urlCoords = extractCoordsFromGoogleMapsUrl(mapsUrl);
 
+    final hub = branchHubPoint(branch);
+    final isHp = branch.toUpperCase().contains('HP');
+    final defaultOrigin = isHp
+        ? const LatLngPoint(20.8615, 106.6835)
+        : hub;
+    final defaultDest = isHp
+        ? const LatLngPoint(20.8354, 106.7621)
+        : const LatLngPoint(21.1186, 105.7812);
+
+    if (rawParts.length >= 2) {
+      final pts = <LatLngPoint?>[];
+      for (var i = 0; i < rawParts.length; i++) {
+        var hit = _matchLandmark(rawParts[i]);
+        if (hit == null && urlCoords.length == rawParts.length) {
+          hit = urlCoords[i];
+        } else if (hit == null && i == 0 && urlCoords.isNotEmpty) {
+          hit = urlCoords.first;
+        } else if (hit == null &&
+            i == rawParts.length - 1 &&
+            urlCoords.length >= 2) {
+          hit = urlCoords.last;
+        }
+        pts.add(hit);
+      }
+
+      final pickupOk = pts.first != null;
+      final dropoffOk = pts.last != null;
+      final pickup = pts.first ?? defaultOrigin;
+      final dropoff = pts.last ??
+          (pickup.distanceKmTo(defaultDest) > 1.0
+              ? defaultDest
+              : const LatLngPoint(21.0285, 105.8542));
+
+      final midLabels = rawParts.length > 2
+          ? rawParts.sublist(1, rawParts.length - 1)
+          : const <String>[];
+      final midPts = <LatLngPoint>[];
+      final midOk = <bool>[];
+      for (var i = 0; i < midLabels.length; i++) {
+        final p = pts[i + 1];
+        if (p != null) {
+          midPts.add(p);
+          midOk.add(true);
+        } else {
+          // Smoothly interpolate provisional midpoint along pickup -> dropoff until async geocoder resolves exact coord
+          final frac = (i + 1) / (midLabels.length + 1);
+          midPts.add(
+            LatLngPoint(
+              pickup.lat + (dropoff.lat - pickup.lat) * frac,
+              pickup.lng + (dropoff.lng - pickup.lng) * frac,
+            ),
+          );
+          midOk.add(false);
+        }
+      }
+
+      return ResolvedTripStops(
+        pickupLabel: rawParts.first,
+        midLabels: midLabels,
+        dropoffLabel: rawParts.last,
+        approachStart: LatLngPoint(pickup.lat - 0.0095, pickup.lng - 0.0090),
+        pickup: pickup,
+        midWaypoints: midPts,
+        dropoff: dropoff,
+        pickupResolved: pickupOk,
+        midResolved: midOk,
+        dropoffResolved: dropoffOk,
+      );
+    }
+
+    // Fallback when fewer than 2 explicit arrow-delimited segments exist
     final resolvedPts = <LatLngPoint>[];
     final labels = <String>[];
-
     for (final part in rawParts) {
       final hit = _matchLandmark(part);
       if (hit != null) {
@@ -362,8 +1287,14 @@ class NoriRouteMapEngine {
         labels.add(part);
       }
     }
-
-    // If fewer than 2 stops matched from segments, also scan full string & mapsUrl
+    if (resolvedPts.length < 2) {
+      for (final c in urlCoords) {
+        if (!resolvedPts.any((p) => p.distanceKmTo(c) < 0.20)) {
+          resolvedPts.add(c);
+          labels.add('${c.lat.toStringAsFixed(4)}, ${c.lng.toStringAsFixed(4)}');
+        }
+      }
+    }
     if (resolvedPts.length < 2) {
       final combined = '$source $fallbackRouteVi $mapsUrl';
       final norm = _stripVi(combined);
@@ -378,16 +1309,10 @@ class NoriRouteMapEngine {
       }
     }
 
-    final isHp = branch.toUpperCase().contains('HP');
-    final defaultOrigin = isHp
-        ? const LatLngPoint(20.8560, 106.6822)
-        : const LatLngPoint(21.0342, 105.8112);
-    final defaultDest = isHp
-        ? const LatLngPoint(20.8354, 106.7621)
-        : const LatLngPoint(21.1186, 105.7812);
-
-    final pickup = resolvedPts.isNotEmpty ? resolvedPts.first : defaultOrigin;
-    final dropoff = resolvedPts.length >= 2
+    final pickupOk = resolvedPts.isNotEmpty;
+    final dropoffOk = resolvedPts.length >= 2;
+    final pickup = pickupOk ? resolvedPts.first : defaultOrigin;
+    final dropoff = dropoffOk
         ? resolvedPts.last
         : (pickup.distanceKmTo(defaultDest) > 1.0
             ? defaultDest
@@ -395,27 +1320,71 @@ class NoriRouteMapEngine {
     final mids = resolvedPts.length > 2
         ? resolvedPts.sublist(1, resolvedPts.length - 1)
         : const <LatLngPoint>[];
-
-    final pickupLbl = rawParts.isNotEmpty
-        ? rawParts.first
-        : (labels.isNotEmpty ? labels.first : 'Điểm đón');
-    final dropoffLbl = rawParts.length >= 2
-        ? rawParts.last
-        : (labels.length >= 2 ? labels.last : 'Điểm đến');
-
-    // Realistic approach start ~1.4 km along arterial road before pickup
-    final approachStart = LatLngPoint(
-      pickup.lat - 0.0095,
-      pickup.lng - 0.0090,
-    );
+    final midLbls = labels.length > 2
+        ? labels.sublist(1, labels.length - 1)
+        : const <String>[];
 
     return ResolvedTripStops(
-      pickupLabel: pickupLbl,
-      dropoffLabel: dropoffLbl,
-      approachStart: approachStart,
+      pickupLabel: rawParts.isNotEmpty
+          ? rawParts.first
+          : (labels.isNotEmpty ? labels.first : 'Điểm đón'),
+      midLabels: midLbls,
+      dropoffLabel: rawParts.length >= 2
+          ? rawParts.last
+          : (labels.length >= 2
+              ? labels.last
+              : (rawParts.isNotEmpty ? rawParts.first : 'Điểm đến')),
+      approachStart: LatLngPoint(pickup.lat - 0.0095, pickup.lng - 0.0090),
       pickup: pickup,
       midWaypoints: mids,
       dropoff: dropoff,
+      pickupResolved: pickupOk,
+      midResolved: List<bool>.filled(mids.length, true),
+      dropoffResolved: dropoffOk,
+    );
+  }
+
+  /// Asynchronously geocodes any custom street/building stops not yet in `_landmarks`
+  /// so multi-stop text routes without a Google Maps URL still pinpoint every stop accurately.
+  static Future<ResolvedTripStops> resolveTripStopsAsync({
+    required String routeText,
+    String fallbackRouteVi = '',
+    String mapsUrl = '',
+    String branch = 'HN',
+  }) async {
+    final initial = resolveTripStops(
+      routeText: routeText,
+      fallbackRouteVi: fallbackRouteVi,
+      mapsUrl: mapsUrl,
+      branch: branch,
+    );
+    if (!initial.hasUnresolvedStops || isFlutterTestEnv) {
+      return initial;
+    }
+
+    final tasks = <Future<void>>[];
+    if (!initial.pickupResolved && initial.pickupLabel.trim().isNotEmpty) {
+      tasks.add(geocodeAddressInVietnam(initial.pickupLabel, branch: branch));
+    }
+    for (var i = 0; i < initial.midLabels.length; i++) {
+      final ok = i < initial.midResolved.length && initial.midResolved[i];
+      if (!ok && initial.midLabels[i].trim().isNotEmpty) {
+        tasks.add(geocodeAddressInVietnam(initial.midLabels[i], branch: branch));
+      }
+    }
+    if (!initial.dropoffResolved && initial.dropoffLabel.trim().isNotEmpty) {
+      tasks.add(geocodeAddressInVietnam(initial.dropoffLabel, branch: branch));
+    }
+
+    if (tasks.isNotEmpty) {
+      await Future.wait(tasks);
+    }
+
+    return resolveTripStops(
+      routeText: routeText,
+      fallbackRouteVi: fallbackRouteVi,
+      mapsUrl: mapsUrl,
+      branch: branch,
     );
   }
 
@@ -534,10 +1503,9 @@ class NoriRouteMapEngine {
         poly.add(const LatLngPoint(21.0425, 105.7510));
         poly.add(const LatLngPoint(21.0340, 105.6410));
       } else {
-        viaHint = ' Kim Mã · Nguyễn Chí Thanh';
+        viaHint = 'Kim Mã · Nguyễn Chí Thanh';
         final dLat = b.lat - a.lat;
         final dLng = b.lng - a.lng;
-        // Perpendicular offset vector to form a genuine alternative urban loop
         final perpLat = -dLng * 0.24;
         final perpLng = dLat * 0.24;
         final safePerpLat =
@@ -881,7 +1849,6 @@ class NoriRouteMapEngine {
     LatLngPoint dest,
     List<LatLngPoint> primaryPoly,
   ) {
-    // Crossing Red River in Hanoi: toggle between Cau Nhat Tan & Cau Thang Long
     final crossesRedRiver = (origin.lat < 21.07 && dest.lat > 21.10) ||
         (origin.lat > 21.10 && dest.lat < 21.07);
     if (crossesRedRiver) {
@@ -892,7 +1859,6 @@ class NoriRouteMapEngine {
       return distToNhatTan < distToThangLong ? thangLong : nhatTan;
     }
 
-    // Eastbound Hanoi -> Bac Ninh / Hai Phong: toggle Cau Vinh Tuy vs Cau Thanh Tri
     if ((dest.lng - origin.lng).abs() > 0.25 &&
         (dest.lng > 106.0 || origin.lng > 106.0)) {
       const vinhTuy = LatLngPoint(21.0035, 105.8760);
@@ -902,7 +1868,6 @@ class NoriRouteMapEngine {
       return dVt < dTt ? thanhTri : vinhTuy;
     }
 
-    // General perpendicular arterial waypoint (~20% offset from midpoint)
     final midLat = (origin.lat + dest.lat) / 2.0;
     final midLng = (origin.lng + dest.lng) / 2.0;
     final dLat = dest.lat - origin.lat;
@@ -946,7 +1911,6 @@ class NoriRouteMapEngine {
         'User-Agent': mapTileHttpHeaders!['User-Agent']!,
     };
 
-    // Fan-out in parallel across OSRM, FOSSGIS, and Valhalla
     final results = await Future.wait<List<DrivingRouteGeometry>>([
       _queryOsrmEndpoint(
         'https://router.project-osrm.org/route/v1/driving/$key?alternatives=true&steps=true&overview=full&geometries=geojson',
@@ -964,7 +1928,6 @@ class NoriRouteMapEngine {
     final osrmCands = [...results[0], ...results[1]];
     final valhallaCands = results[2];
 
-    // Normalize duration across engines so free-flow OSRM and turn-penalized Valhalla compare apples-to-apples
     final allCands = <DrivingRouteGeometry>[
       ...osrmCands,
       ...valhallaCands,
@@ -973,9 +1936,7 @@ class NoriRouteMapEngine {
       return fallbackOptions;
     }
 
-    // Score each candidate by realistic urban travel cost (distance + calibrated duration)
     double routeCostScore(DrivingRouteGeometry g) {
-      // Blend reported minutes with realistic 36 km/h urban baseline so neither engine biases unfairly
       final baselineMin = (g.distanceKm / 36.0) * 60.0;
       return g.durationMinutes * 0.55 + baselineMin * 0.45;
     }
@@ -1006,7 +1967,6 @@ class NoriRouteMapEngine {
       }
     }
 
-    // If all engines converged on the exact same road path, query a smart alternative bridge/arterial corridor
     if (opt2 == null) {
       final viaPt = _computeAlternativeViaPoint(
         stops.first,
@@ -1035,7 +1995,6 @@ class NoriRouteMapEngine {
       }
     }
 
-    // Ensure if opt2 actually beats opt1 on both distance and duration, rank the truly optimal one first!
     List<DrivingRouteGeometry> pair;
     if (opt2.durationMinutes < opt1.durationMinutes &&
         opt2.distanceKm <= opt1.distanceKm + 0.3) {
