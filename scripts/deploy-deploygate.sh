@@ -68,7 +68,7 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-APP_VERSION="${APP_VERSION:-1.0.9}"
+APP_VERSION="${APP_VERSION:-1.0.10}"
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
 DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
@@ -169,14 +169,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 10 (${BUILD_TIME}): Sửa mở trực tiếp ứng dụng Gọi điện gốc của điện thoại (Android & iOS) khi nhấn Gọi tài xế, bổ sung nút SOS Cuộc gọi khẩn cấp đến Tổ Điều phối hiển thị trên mọi màn hình và nâng cấp dịch tự động 3 ngôn ngữ VI-JA-EN thời gian thực."
+  "Bản phát hành v${APP_VERSION} Build 11 (${BUILD_TIME}): Tối ưu giao diện gọi tài xế gốc (Android & iOS), nút SOS khẩn cấp Tổ Điều phối toàn màn hình và đồng bộ lịch điều phối đa ngôn ngữ."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 10 (${BUILD_TIME}): Hiển thị SĐT khách hàng và nút Gọi khách hàng ngay bên dưới Tên - Bộ phận cho mọi chuyến xe (mở thẳng ứng dụng Gọi điện trên Android & iOS), bổ sung nút SOS Cuộc gọi khẩn cấp đến Tổ Điều phối trên toàn bộ màn hình và dịch tự động 3 ngôn ngữ VI-JA-EN thời gian thực."
+  "Bản phát hành v${APP_VERSION} Build 11 (${BUILD_TIME}): Chuyển hộp Lưu ý phục vụ khách hàng màu vàng cam lên ngay dưới SĐT khách và trên mục Lộ trình với rút gọn 3 dòng (Xem thêm / Thu gọn), thu gọn thanh tab tiến trình 3 bước & hộp Thanh toán, chống tràn header 360px."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"
