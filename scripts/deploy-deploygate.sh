@@ -120,6 +120,19 @@ upload_to_deploygate() {
       --form-string "release_note=${note}"
   )"
 
+  if [[ "$http_code" == "403" ]] && grep -qi "distribution count limit" "$resp_file" 2>/dev/null; then
+    echo "ℹ️  Đã có sẵn kênh phân phối trên DeployGate (giới hạn gói Free) — cập nhật trực tiếp bản mới lên kênh hiện có..."
+    http_code="$(
+      curl -sS -o "$resp_file" -w "%{http_code}" \
+        --url "https://deploygate.com/api/users/${OWNER}/apps" \
+        -H "Authorization: Bearer ${API_KEY}" \
+        -X POST \
+        -F "file=@${file_path}" \
+        --form-string "message=${msg}" \
+        --form-string "release_note=${note}"
+    )"
+  fi
+
   python3 - "$label" "$http_code" "$resp_file" <<'PY'
 import json, sys
 
