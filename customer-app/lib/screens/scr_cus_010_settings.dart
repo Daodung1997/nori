@@ -174,7 +174,7 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
     final info = await store.apiClient.checkAppVersion();
     if (!mounted) return;
     final hasUpdate = info?['has_update'] == true;
-    final latest = info?['latest_version']?.toString() ?? '1.0.10';
+    final latest = info?['latest_version']?.toString() ?? '1.0.11';
     setState(() {
       _checkingVersion = false;
       _versionStatusText = hasUpdate
@@ -1071,9 +1071,9 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                             child: Text(
                               bi(
                                 lang,
-                                '📱 NORI Booking · v1.0.10 (Build 11)',
-                                '📱 NORI Booking · v1.0.10 (Build 11)',
-                                '📱 NORI Booking · v1.0.10 (Build 11)',
+                                '📱 NORI Booking · v1.0.11 (Build 12)',
+                                '📱 NORI Booking · v1.0.11 (Build 12)',
+                                '📱 NORI Booking · v1.0.11 (Build 12)',
                               ),
                               style: const TextStyle(
                                 fontSize: 12.5,
