@@ -30,16 +30,18 @@
 
     <div class="card">
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div class="field w-[220px]">
+        <div class="field w-[248px]">
           <label>{{ bi('Ngày đối soát', '精算日', 'Service Date') }}</label>
           <div class="flex gap-1.5 items-center">
-            <input
-              v-model="filterDate"
-              type="date"
-              class="input flex-1 min-w-0"
-              data-testid="inp_mileage_date"
-              @change="onFilterChange"
-            >
+            <div class="flex-1 min-w-0">
+              <NoriDatePicker
+                v-model="filterDate"
+                :clearable="true"
+                :placeholder="bi('Tất cả ngày', '全期間', 'All Dates')"
+                test-id="inp_mileage_date"
+                @change="onFilterChange"
+              />
+            </div>
             <button
               type="button"
               class="btn btn-sm !h-[36px] !px-2.5 shrink-0 font-bold"
@@ -217,6 +219,7 @@ import { Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 

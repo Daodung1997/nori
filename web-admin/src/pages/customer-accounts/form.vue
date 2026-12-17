@@ -200,19 +200,19 @@
           <template v-if="form.conModel !== 'spot'">
             <div class="field">
               <label class="req">{{ bi('Ngày bắt đầu HĐ', '契約開始日', 'Contract Start Date') }}</label>
-              <input v-model="form.conStart" type="date" class="input" data-testid="inp_cu_con_start">
+              <NoriDatePicker v-model="form.conStart" test-id="inp_cu_con_start" />
             </div>
             <div class="field">
               <label class="req">{{ bi('Ngày kết thúc HĐ', '契約終了日', 'Contract End Date') }}</label>
-              <input v-model="form.conEnd" type="date" class="input" data-testid="inp_cu_con_end">
+              <NoriDatePicker v-model="form.conEnd" test-id="inp_cu_con_end" />
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ đón cố định', '固定開始時刻', 'Fixed Start Time') }}</label>
-              <input v-model="form.conFixedStart" type="time" class="input" data-testid="inp_cu_fixed_start">
+              <NoriTimePicker v-model="form.conFixedStart" test-id="inp_cu_fixed_start" />
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time') }}</label>
-              <input v-model="form.conFixedEnd" type="time" class="input" data-testid="inp_cu_fixed_end">
+              <NoriTimePicker v-model="form.conFixedEnd" test-id="inp_cu_fixed_end" />
             </div>
             <div class="field full">
               <label class="req">{{ bi('Các ngày chạy cố định trong tuần', '運行曜日（複数選択可）', 'Operating Weekdays (Select Days)') }}</label>
@@ -256,8 +256,10 @@ import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
+import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
 interface CorpOptionDto {
   id: string

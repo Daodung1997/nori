@@ -299,30 +299,26 @@
               <template v-if="form.maintType">
                 <div class="field">
                   <label class="req">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
-                  <input
+                  <NoriDatePicker
                     v-model="form.maintFrom"
-                    type="date"
-                    class="input"
-                    :class="{ invalid: Boolean(err('maintFrom')) }"
-                    data-testid="inp_veh_maint_from"
+                    :invalid="Boolean(err('maintFrom'))"
+                    test-id="inp_veh_maint_from"
                     :disabled="savingVeh"
                     @input="touch('maintFrom'); touch('maintTo')"
                     @blur="touch('maintFrom')"
-                  >
+                  />
                   <div v-if="err('maintFrom')" class="field-error">{{ err('maintFrom') }}</div>
                 </div>
                 <div class="field">
                   <label class="req">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
-                  <input
+                  <NoriDatePicker
                     v-model="form.maintTo"
-                    type="date"
-                    class="input"
-                    :class="{ invalid: Boolean(err('maintTo')) }"
-                    data-testid="inp_veh_maint_to"
+                    :invalid="Boolean(err('maintTo'))"
+                    test-id="inp_veh_maint_to"
                     :disabled="savingVeh"
                     @input="touch('maintTo')"
                     @blur="touch('maintTo')"
-                  >
+                  />
                   <div v-if="err('maintTo')" class="field-error">{{ err('maintTo') }}</div>
                 </div>
               </template>
@@ -353,6 +349,7 @@ import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'

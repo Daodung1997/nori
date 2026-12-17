@@ -385,10 +385,16 @@
 
       <!-- Filter Bar -->
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div v-if="curView !== 'avail'" class="field w-[240px]">
+        <div v-if="curView !== 'avail'" class="field w-[258px]">
           <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
           <div class="flex items-center gap-1.5">
-            <input v-model="filterDate" type="date" class="input flex-1 min-w-0" data-testid="inp_filter_date" @change="onFilterChange">
+            <div class="flex-1 min-w-0">
+              <NoriDatePicker
+                v-model="filterDate"
+                test-id="inp_filter_date"
+                @change="onFilterChange"
+              />
+            </div>
             <button
               type="button"
               data-testid="btn_filter_today"
@@ -449,21 +455,21 @@
 
         <!-- Available Vehicles Specific Filters -->
         <div v-if="curView === 'avail'" class="flex gap-2.5 flex-wrap items-end">
-          <div class="field w-[150px]">
+          <div class="field w-[172px]">
             <label class="req">{{ bi('Từ ngày', '開始日', 'From Date') }}</label>
-            <input v-model="availFrom" type="date" class="input" data-testid="inp_avail_from" @change="onFilterChange">
+            <NoriDatePicker v-model="availFrom" test-id="inp_avail_from" @change="onFilterChange" />
           </div>
-          <div class="field w-[150px]">
+          <div class="field w-[172px]">
             <label class="req">{{ bi('Đến ngày', '終了日', 'To Date') }}</label>
-            <input v-model="availTo" type="date" class="input" data-testid="inp_avail_to" @change="onFilterChange">
+            <NoriDatePicker v-model="availTo" test-id="inp_avail_to" @change="onFilterChange" />
           </div>
-          <div class="field w-[120px]">
+          <div class="field w-[134px]">
             <label class="req">{{ bi('Giờ bắt đầu', '開始時刻', 'Start Time') }}</label>
-            <input v-model="availStart" type="time" class="input" data-testid="inp_avail_start" @change="onFilterChange">
+            <NoriTimePicker v-model="availStart" test-id="inp_avail_start" @change="onFilterChange" />
           </div>
-          <div class="field w-[120px]">
+          <div class="field w-[134px]">
             <label class="req">{{ bi('Giờ kết thúc', '終了時刻', 'End Time') }}</label>
-            <input v-model="availEnd" type="time" class="input" data-testid="inp_avail_end" @change="onFilterChange">
+            <NoriTimePicker v-model="availEnd" test-id="inp_avail_end" @change="onFilterChange" />
           </div>
           <div class="field w-[165px]">
             <label>{{ bi('Số chỗ tối thiểu', '最低定員', 'Min Seats') }}</label>
@@ -1220,54 +1226,46 @@
 
             <div class="field">
               <label class="req">{{ bi('Ngày bắt đầu', '開始日', 'Start Date') }}</label>
-              <input
+              <NoriDatePicker
                 v-model="form.date"
-                type="date"
-                class="input"
-                :class="{ invalid: Boolean(err('date')) }"
-                data-testid="inp_disp_start_date"
+                :invalid="Boolean(err('date'))"
+                test-id="inp_disp_start_date"
                 @input="onModalWindowChange('date')"
                 @blur="touch('date')"
-              >
+              />
               <div v-if="err('date')" class="field-error">{{ err('date') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Ngày kết thúc', '終了日', 'End Date') }}</label>
-              <input
+              <NoriDatePicker
                 v-model="form.endDate"
-                type="date"
-                class="input"
-                :class="{ invalid: Boolean(err('endDate')) }"
-                data-testid="inp_disp_end_date"
+                :invalid="Boolean(err('endDate'))"
+                test-id="inp_disp_end_date"
                 @input="onModalWindowChange('endDate')"
                 @blur="touch('endDate')"
-              >
+              />
               <div v-if="err('endDate')" class="field-error">{{ err('endDate') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ đón', '開始時刻', 'Pickup Time') }}</label>
-              <input
+              <NoriTimePicker
                 v-model="form.start"
-                type="time"
-                class="input"
-                :class="{ invalid: Boolean(err('start')) }"
-                data-testid="inp_disp_start_time"
+                :invalid="Boolean(err('start'))"
+                test-id="inp_disp_start_time"
                 @input="onModalWindowChange('start')"
                 @blur="touch('start')"
-              >
+              />
               <div v-if="err('start')" class="field-error">{{ err('start') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ kết thúc', '終了時刻', 'End Time') }}</label>
-              <input
+              <NoriTimePicker
                 v-model="form.end"
-                type="time"
-                class="input"
-                :class="{ invalid: Boolean(err('end')) }"
-                data-testid="inp_disp_end_time"
+                :invalid="Boolean(err('end'))"
+                test-id="inp_disp_end_time"
                 @input="onModalWindowChange('end')"
                 @blur="touch('end')"
-              >
+              />
               <div v-if="err('end')" class="field-error">{{ err('end') }}</div>
             </div>
 
@@ -1395,6 +1393,7 @@ import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import { buildMultiStopGoogleMapsUrl, parseMultiStopRoute } from '~/lib/multiStopRoute'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMultiStopRouteInput from '~/components/nori/NoriMultiStopRouteInput.vue'
 import NoriMasterSelect, {
@@ -1403,6 +1402,7 @@ import NoriMasterSelect, {
   type MasterSelectPageResult
 } from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
+import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
 type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'mat_cus' | 'avail'
 

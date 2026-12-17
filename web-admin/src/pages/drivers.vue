@@ -29,9 +29,9 @@
       </div>
 
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div v-if="curTab === 'leave'" class="field w-[170px]">
+        <div v-if="curTab === 'leave'" class="field w-[185px]">
           <label>{{ bi('Tháng xem lịch nghỉ', '対象月', 'Leave Month') }}</label>
-          <input v-model="leaveMonth" type="month" class="input" data-testid="inp_leave_month" @change="onFilterChange">
+          <NoriMonthPicker v-model="leaveMonth" test-id="inp_leave_month" @change="onFilterChange" />
         </div>
         <div class="field w-[235px]">
           <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
@@ -455,30 +455,26 @@
                 <div class="form-grid">
                   <div class="field">
                     <label class="req">{{ bi('Từ ngày', '開始日', 'From Date') }}</label>
-                    <input
+                    <NoriDatePicker
                       v-model="leaveForm.from"
-                      type="date"
-                      class="input"
-                      :class="{ invalid: Boolean(lvErr('from')) }"
-                      data-testid="inp_leave_from"
+                      :invalid="Boolean(lvErr('from'))"
+                      test-id="inp_leave_from"
                       :disabled="savingLeave"
                       @input="lvTouch('from'); lvTouch('to')"
                       @blur="lvTouch('from')"
-                    >
+                    />
                     <div v-if="lvErr('from')" class="field-error">{{ lvErr('from') }}</div>
                   </div>
                   <div class="field">
                     <label class="req">{{ bi('Đến ngày', '終了日', 'To Date') }}</label>
-                    <input
+                    <NoriDatePicker
                       v-model="leaveForm.to"
-                      type="date"
-                      class="input"
-                      :class="{ invalid: Boolean(lvErr('to')) }"
-                      data-testid="inp_leave_to"
+                      :invalid="Boolean(lvErr('to'))"
+                      test-id="inp_leave_to"
                       :disabled="savingLeave"
                       @input="lvTouch('to')"
                       @blur="lvTouch('to')"
-                    >
+                    />
                     <div v-if="lvErr('to')" class="field-error">{{ lvErr('to') }}</div>
                   </div>
                   <div class="field">
@@ -580,8 +576,10 @@ import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader, createVehicleMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
+import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface BranchRow {

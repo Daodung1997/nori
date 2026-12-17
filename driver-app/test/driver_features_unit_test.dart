@@ -929,6 +929,64 @@ void main() {
         findsOneWidget,
       );
 
+      // Verify amber customer notes box sits strictly BELOW passenger phone and ABOVE route
+      final phoneRect = tester.getRect(
+        find.byKey(const ValueKey('btn_drv_call_passenger')),
+      );
+      final notesRect = tester.getRect(
+        find.byKey(const ValueKey('box_customer_notes')),
+      );
+      final routeRect = tester.getRect(
+        find.byKey(const ValueKey('txt_drv_active_route')),
+      );
+      expect(notesRect.top, greaterThanOrEqualTo(phoneRect.bottom));
+      expect(routeRect.top, greaterThanOrEqualTo(notesRect.bottom));
+
+      // Verify 3-line clamping + Show more / Show less toggle on narrow mobile viewport
+      tester.view.physicalSize = const Size(360, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await tester.pumpAndSettle();
+
+      final collapsedText = tester.widget<Text>(
+        find.byKey(const ValueKey('txt_drv_customer_notes_body')),
+      );
+      expect(collapsedText.maxLines, 3);
+      expect(collapsedText.overflow, TextOverflow.ellipsis);
+      expect(
+        find.byKey(const ValueKey('btn_drv_notes_toggle')),
+        findsOneWidget,
+      );
+      expect(find.text('Xem thêm'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('btn_drv_notes_toggle')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('btn_drv_notes_toggle')));
+      await tester.pumpAndSettle();
+
+      final expandedText = tester.widget<Text>(
+        find.byKey(const ValueKey('txt_drv_customer_notes_body')),
+      );
+      expect(expandedText.maxLines, isNull);
+      expect(find.text('Thu gọn'), findsOneWidget);
+
+      // Collapse back to 3 lines
+      await tester.tap(find.byKey(const ValueKey('btn_drv_notes_toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('txt_drv_customer_notes_body')),
+            )
+            .maxLines,
+        3,
+      );
+
       await tester.ensureVisible(
         find.byKey(const ValueKey('btn_drv_call_passenger')),
       );

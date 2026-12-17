@@ -385,6 +385,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     // 1. Active Customer & Trip Card
                     NoriCard(
                       key: const ValueKey('crd_active_customer'),
+                      padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -408,27 +409,27 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                               _buildTripStepBadge(cur.tripStep),
                             ],
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Text(
                             '👤 ${cur.passenger}',
                             style: const TextStyle(
-                              fontSize: 16.5,
+                              fontSize: 16,
                               fontWeight: FontWeight.w800,
                               color: NoriColors.text,
                             ),
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           Text(
                             cur.isWalkIn
                                 ? '🏷️ ${store.bi('Khách vãng lai (Không dùng App)', 'ビジター顧客（アプリ未登録）', 'Walk-in Guest (No App)')} · ${cur.dept(store.lang)}'
                                 : '🏢 ${contract?.name ?? store.bi('Khách hàng đặt xe', '予約顧客', 'Booked Customer')} · ${cur.dept(store.lang)}',
                             style: const TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 12.2,
                               color: NoriColors.textMuted,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
-                          const SizedBox(height: 7),
+                          const SizedBox(height: 5),
                           Builder(
                             builder: (_) {
                               final rawPaxPhone = cur.guestPhone.trim();
@@ -500,10 +501,37 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                               );
                             },
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
+                          _PassengerServiceNotesBox(
+                            key: const ValueKey('box_customer_notes'),
+                            bookingId: cur.id,
+                            title: store.bi(
+                              'Lưu ý phục vụ khách hàng',
+                              'お客様対応メモ',
+                              'Passenger Service Notes',
+                            ),
+                            notesText: notesText,
+                            emptyText: store.bi(
+                              'Không có lưu ý đặc biệt.',
+                              '特記事項なし',
+                              'No special notes.',
+                            ),
+                            showMoreLabel: store.bi(
+                              'Xem thêm',
+                              'もっと見る',
+                              'Show more',
+                            ),
+                            showLessLabel: store.bi(
+                              'Thu gọn',
+                              '折りたたむ',
+                              'Show less',
+                            ),
+                          ),
+                          const SizedBox(height: 6),
                           const Divider(color: NoriColors.divider, height: 1),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           RichText(
+                            key: const ValueKey('txt_drv_active_route'),
                             text: TextSpan(
                               style: const TextStyle(
                                 fontSize: 13,
@@ -525,7 +553,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 11),
+                    const SizedBox(height: 8),
 
                     // 2. 3-Step Sequential Trip Progress Confirmation Bar
                     NoriCard(
@@ -534,7 +562,8 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 9, 12, 5),
+                            padding:
+                                const EdgeInsets.fromLTRB(11, 5.5, 11, 3.5),
                             child: Text(
                               store.bi(
                                 '🚦 Xác nhận tiến trình chuyến đang chọn',
@@ -542,7 +571,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                 '🚦 Confirm Active Trip Progress',
                               ),
                               style: const TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 color: NoriColors.textMuted,
                               ),
@@ -596,7 +625,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 11),
+                    const SizedBox(height: 7.5),
 
                     // 3. Payment Instruction Box (#EFF6FF, border #93C5FD)
                     NoriCard(
@@ -604,8 +633,8 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                       backgroundColor: NoriColors.primaryLight,
                       borderColor: NoriColors.primaryBorder,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
+                        horizontal: 12,
+                        vertical: 6.5,
                       ),
                       child: Wrap(
                         alignment: WrapAlignment.spaceBetween,
@@ -620,7 +649,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                               'Payment:',
                             ),
                             style: const TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 11.8,
                               fontWeight: FontWeight.w700,
                               color: NoriColors.text,
                             ),
@@ -631,12 +660,12 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                             tone: cur.isCashPayment
                                 ? NoriBadgeTone.danger
                                 : NoriBadgeTone.ok,
-                            fontSize: 12,
+                            fontSize: 11.3,
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 11),
+                    const SizedBox(height: 8),
 
                     // 4. Interactive Real Street Map & Turn-by-Turn GPS Route Card
                     DriverRouteMapWidget(
@@ -649,54 +678,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     ),
                     const SizedBox(height: 11),
 
-                    // 5. Amber Customer Special Notes Box (#FFFBEB, 2px border #F59E0B)
-                    Container(
-                      key: const ValueKey('box_customer_notes'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: NoriColors.amberNoteBg,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: NoriColors.amberNoteBorder,
-                          width: 2,
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '📌 ${store.bi('Lưu ý phục vụ khách hàng', 'お客様対応メモ', 'Passenger Service Notes')}',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: NoriColors.warningDark,
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            notesText.isNotEmpty
-                                ? notesText
-                                : store.bi(
-                                    'Không có lưu ý đặc biệt.',
-                                    '特記事項なし',
-                                    'No special notes.',
-                                  ),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              height: 1.52,
-                              color: NoriColors.warningText,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 11),
-
-                    // 6. Quick Action Buttons (Chat & Mileage)
+                    // 5. Quick Action Buttons (Chat & Mileage)
                     Row(
                       children: [
                         Expanded(
@@ -987,6 +969,166 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
   }
 }
 
+class _PassengerServiceNotesBox extends StatefulWidget {
+  const _PassengerServiceNotesBox({
+    super.key,
+    required this.bookingId,
+    required this.title,
+    required this.notesText,
+    required this.emptyText,
+    required this.showMoreLabel,
+    required this.showLessLabel,
+  });
+
+  final String bookingId;
+  final String title;
+  final String notesText;
+  final String emptyText;
+  final String showMoreLabel;
+  final String showLessLabel;
+
+  @override
+  State<_PassengerServiceNotesBox> createState() =>
+      _PassengerServiceNotesBoxState();
+}
+
+class _PassengerServiceNotesBoxState extends State<_PassengerServiceNotesBox> {
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(covariant _PassengerServiceNotesBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bookingId != widget.bookingId) {
+      _expanded = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasNotes = widget.notesText.trim().isNotEmpty;
+    final displayNotes = hasNotes ? widget.notesText.trim() : widget.emptyText;
+    const bodyStyle = TextStyle(
+      fontSize: 12.0,
+      height: 1.35,
+      color: NoriColors.warningText,
+      fontWeight: FontWeight.w500,
+    );
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+      decoration: BoxDecoration(
+        color: NoriColors.amberNoteBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(
+          color: const Color(0xFFFCD34D),
+          width: 1.2,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          var isOverflowing = false;
+          if (hasNotes) {
+            final maxW =
+                constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                    ? constraints.maxWidth
+                    : 300.0;
+            final painter = TextPainter(
+              text: TextSpan(text: displayNotes, style: bodyStyle),
+              maxLines: 3,
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout(maxWidth: maxW);
+            isOverflowing = painter.didExceedMaxLines;
+            painter.dispose();
+          }
+
+          return AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('📌 ', style: TextStyle(fontSize: 11.5)),
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        style: const TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w800,
+                          color: NoriColors.warningDark,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2.5),
+                Text(
+                  key: const ValueKey('txt_drv_customer_notes_body'),
+                  displayNotes,
+                  maxLines: (!hasNotes || _expanded) ? null : 3,
+                  overflow: (!hasNotes || _expanded)
+                      ? TextOverflow.visible
+                      : TextOverflow.ellipsis,
+                  style: hasNotes
+                      ? bodyStyle
+                      : bodyStyle.copyWith(
+                          fontSize: 11.8,
+                          color: NoriColors.warningDark.withValues(alpha: 0.8),
+                        ),
+                ),
+                if (isOverflowing)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: InkWell(
+                      key: const ValueKey('btn_drv_notes_toggle'),
+                      onTap: () => setState(() => _expanded = !_expanded),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          top: 3.5,
+                          left: 6,
+                          right: 2,
+                          bottom: 1,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _expanded
+                                  ? widget.showLessLabel
+                                  : widget.showMoreLabel,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                color: NoriColors.warningDark,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              _expanded
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 15,
+                              color: NoriColors.warningDark,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _TripProgressStepButton extends StatelessWidget {
   const _TripProgressStepButton({
     required this.step,
@@ -1021,7 +1163,7 @@ class _TripProgressStepButton extends StatelessWidget {
         child: Opacity(
           opacity: opacity,
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
             decoration: BoxDecoration(
               color: isNext ? const Color(0xFFF0F9FF) : Colors.white,
               border: Border(
@@ -1029,7 +1171,7 @@ class _TripProgressStepButton extends StatelessWidget {
                   color: isCurrent
                       ? NoriColors.teal
                       : (isNext ? NoriColors.primary : Colors.transparent),
-                  width: 3,
+                  width: 2.5,
                 ),
               ),
             ),
@@ -1039,7 +1181,7 @@ class _TripProgressStepButton extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: (isCurrent || isNext)
                     ? FontWeight.w800
                     : FontWeight.w600,

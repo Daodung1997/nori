@@ -211,54 +211,46 @@
           <template v-if="form.conModel !== 'spot'">
             <div class="field">
               <label class="req">{{ bi('Ngày bắt đầu HĐ', '契約開始日', 'Contract Start Date') }}</label>
-              <input
+              <NoriDatePicker
                 v-model="form.conStart"
-                type="date"
-                class="input"
-                :class="{ invalid: Boolean(err('conStart')) }"
-                data-testid="inp_init_con_start"
+                :invalid="Boolean(err('conStart'))"
+                test-id="inp_init_con_start"
                 @input="touch('conStart'); touch('conEnd')"
                 @blur="touch('conStart')"
-              >
+              />
               <div v-if="err('conStart')" class="field-error">{{ err('conStart') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Ngày kết thúc HĐ', '契約終了日', 'Contract End Date') }}</label>
-              <input
+              <NoriDatePicker
                 v-model="form.conEnd"
-                type="date"
-                class="input"
-                :class="{ invalid: Boolean(err('conEnd')) }"
-                data-testid="inp_init_con_end"
+                :invalid="Boolean(err('conEnd'))"
+                test-id="inp_init_con_end"
                 @input="touch('conEnd')"
                 @blur="touch('conEnd')"
-              >
+              />
               <div v-if="err('conEnd')" class="field-error">{{ err('conEnd') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ đón cố định', '固定開始時刻', 'Fixed Start Time') }}</label>
-              <input
+              <NoriTimePicker
                 v-model="form.conFixedStart"
-                type="time"
-                class="input"
-                :class="{ invalid: Boolean(err('conFixedStart')) }"
-                data-testid="inp_init_fixed_start"
+                :invalid="Boolean(err('conFixedStart'))"
+                test-id="inp_init_fixed_start"
                 @input="touch('conFixedStart'); touch('conFixedEnd')"
                 @blur="touch('conFixedStart')"
-              >
+              />
               <div v-if="err('conFixedStart')" class="field-error">{{ err('conFixedStart') }}</div>
             </div>
             <div class="field">
               <label class="req">{{ bi('Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time') }}</label>
-              <input
+              <NoriTimePicker
                 v-model="form.conFixedEnd"
-                type="time"
-                class="input"
-                :class="{ invalid: Boolean(err('conFixedEnd')) }"
-                data-testid="inp_init_fixed_end"
+                :invalid="Boolean(err('conFixedEnd'))"
+                test-id="inp_init_fixed_end"
                 @input="touch('conFixedEnd')"
                 @blur="touch('conFixedEnd')"
-              >
+              />
               <div v-if="err('conFixedEnd')" class="field-error">{{ err('conFixedEnd') }}</div>
             </div>
             <div class="field full">
@@ -303,7 +295,9 @@ import type { CustomerType } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
 interface LoadedProfileDto {
   id: string

@@ -86,28 +86,24 @@
         <template v-if="!isSpot">
           <div class="field">
             <label class="req">{{ bi('Ngày bắt đầu HĐ', '契約開始日', 'Contract Start Date') }}</label>
-            <input
+            <NoriDatePicker
               v-model="form.contractStart"
-              type="date"
-              class="input"
-              :class="{ invalid: Boolean(err('contractStart')) }"
-              data-testid="inp_contract_start"
+              :invalid="Boolean(err('contractStart'))"
+              test-id="inp_contract_start"
               @input="touch('contractStart'); touch('contractEnd')"
               @blur="touch('contractStart')"
-            >
+            />
             <div v-if="err('contractStart')" class="field-error">{{ err('contractStart') }}</div>
           </div>
           <div class="field">
             <label class="req">{{ bi('Ngày kết thúc HĐ', '契約終了日', 'Contract End Date') }}</label>
-            <input
+            <NoriDatePicker
               v-model="form.contractEnd"
-              type="date"
-              class="input"
-              :class="{ invalid: Boolean(err('contractEnd')) }"
-              data-testid="inp_contract_end"
+              :invalid="Boolean(err('contractEnd'))"
+              test-id="inp_contract_end"
               @input="touch('contractEnd')"
               @blur="touch('contractEnd')"
-            >
+            />
             <div v-if="err('contractEnd')" class="field-error">{{ err('contractEnd') }}</div>
           </div>
 
@@ -141,28 +137,24 @@
 
           <div class="field">
             <label class="req">{{ bi('Giờ đón cố định', '固定開始時刻', 'Fixed Start Time') }}</label>
-            <input
+            <NoriTimePicker
               v-model="form.fixedStart"
-              type="time"
-              class="input"
-              :class="{ invalid: Boolean(err('fixedStart')) }"
-              data-testid="inp_fixed_start"
+              :invalid="Boolean(err('fixedStart'))"
+              test-id="inp_fixed_start"
               @input="touch('fixedStart'); touch('fixedEnd')"
               @blur="touch('fixedStart')"
-            >
+            />
             <div v-if="err('fixedStart')" class="field-error">{{ err('fixedStart') }}</div>
           </div>
           <div class="field">
             <label class="req">{{ bi('Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time') }}</label>
-            <input
+            <NoriTimePicker
               v-model="form.fixedEnd"
-              type="time"
-              class="input"
-              :class="{ invalid: Boolean(err('fixedEnd')) }"
-              data-testid="inp_fixed_end"
+              :invalid="Boolean(err('fixedEnd'))"
+              test-id="inp_fixed_end"
               @input="touch('fixedEnd')"
               @blur="touch('fixedEnd')"
-            >
+            />
             <div v-if="err('fixedEnd')" class="field-error">{{ err('fixedEnd') }}</div>
           </div>
 
@@ -310,8 +302,10 @@ import {
   createDriverMasterLoader
 } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
+import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
 interface ProfileOptionDto {
   id: string

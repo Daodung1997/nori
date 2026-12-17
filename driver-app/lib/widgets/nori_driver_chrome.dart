@@ -106,7 +106,7 @@ class NoriDriverHeader extends StatelessWidget {
               ],
               if (showLangDropdown) ...[
                 const SizedBox(width: 6),
-                NoriLangDropdownPill(store: store),
+                NoriLangDropdownPill(store: store, compact: true),
               ],
               if (showSettingsButton) ...[
                 const SizedBox(width: 8),
@@ -143,10 +143,12 @@ class NoriLangDropdownPill extends StatelessWidget {
     super.key,
     required this.store,
     this.lightSurface = false,
+    this.compact = false,
   });
 
   final DriverStore store;
   final bool lightSurface;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -179,7 +181,9 @@ class NoriLangDropdownPill extends StatelessWidget {
               .map(
                 (l) => DropdownMenuItem<AppLang>(
                   value: l,
-                  child: Text('${l.flag} ${l.label}'),
+                  child: Text(
+                    compact ? '${l.flag} ${l.shortLabel}' : '${l.flag} ${l.label}',
+                  ),
                 ),
               )
               .toList(),
