@@ -16,7 +16,14 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 export PATH="$HOME/snap/flutter/common/flutter/bin:$HOME/flutter/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
-OWNER="${DEPLOYGATE_OWNER:-}"
+if [[ -f "$ROOT_DIR/.env.deploygate" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/.env.deploygate"
+  set +a
+fi
+
+OWNER="${DEPLOYGATE_OWNER:-daomanhdung101}"
 API_KEY="${DEPLOYGATE_API_KEY:-}"
 REBUILD=false
 API_BASE_URL="${NORI_API_BASE:-https://nori-api-server.onrender.com/api/v1}"
