@@ -1,14 +1,28 @@
 package com.vndriverz.nori.nori_driver
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -16,10 +30,235 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val NOTIF_CHANNEL_ID = "nori_alerts"
+        private const val NOTIF_CHANNEL_NAME = "NORI Partner Notifications"
+        private const val REQ_CODE_NOTIFICATIONS = 2001
+        private const val REQ_CODE_LOCATION = 2002
+    }
+
     private var ttsEngine: TextToSpeech? = null
     private var ttsInitialized = false
     private var pendingSpeech: Triple<String, String, Float>? = null
     private var fallbackPlayer: MediaPlayer? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingLocationResults = mutableListOf<MethodChannel.Result>()
+    private var locationTimeoutRunnable: Runnable? = null
+    private var activeLocationCancel: CancellationSignal? = null
+    private var activeLocationListener: LocationListener? = null
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                NOTIF_CHANNEL_ID,
+                NOTIF_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Trip assignments, dispatch updates, and passenger chat messages"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_CODE_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun showNativeNotification(id: String, title: String, body: String, withSound: Boolean): Boolean {
+        if (title.isBlank() && body.isBlank()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        ensureNotificationChannel()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, NOTIF_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
+            .setSmallIcon(applicationInfo.icon)
+            .setContentTitle(if (title.isBlank()) "NORI Partner" else title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+        if (!withSound && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            builder.setSound(null)
+        }
+        val notifId = if (id.isNotBlank()) id.hashCode() else (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+        nm.notify(notifId, builder.build())
+        return true
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun resolvePendingLocations(payload: Map<String, Double>?) {
+        locationTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        locationTimeoutRunnable = null
+        try {
+            activeLocationCancel?.cancel()
+        } catch (_: Exception) {}
+        activeLocationCancel = null
+        activeLocationListener?.let { listener ->
+            try {
+                val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                lm?.removeUpdates(listener)
+            } catch (_: Exception) {}
+        }
+        activeLocationListener = null
+        val callbacks = pendingLocationResults.toList()
+        pendingLocationResults.clear()
+        for (cb in callbacks) {
+            try {
+                cb.success(payload)
+            } catch (_: Exception) {}
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fetchDeviceLocationNow() {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm == null || !hasLocationPermission()) {
+            resolvePendingLocations(null)
+            return
+        }
+        val providers = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        var bestLast: Location? = null
+        for (p in providers) {
+            try {
+                val loc = lm.getLastKnownLocation(p) ?: continue
+                if (bestLast == null || loc.time > bestLast.time) {
+                    bestLast = loc
+                }
+            } catch (_: Exception) {}
+        }
+        val nowMs = System.currentTimeMillis()
+        if (bestLast != null && (nowMs - bestLast.time) in 0..20_000L) {
+            resolvePendingLocations(mapOf("lat" to bestLast.latitude, "lng" to bestLast.longitude))
+            return
+        }
+
+        val activeProvider = when {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> null
+        }
+        if (activeProvider == null) {
+            if (bestLast != null) {
+                resolvePendingLocations(mapOf("lat" to bestLast.latitude, "lng" to bestLast.longitude))
+            } else {
+                resolvePendingLocations(null)
+            }
+            return
+        }
+
+        val fallbackLoc = bestLast
+        locationTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val timeoutTask = Runnable {
+            if (fallbackLoc != null) {
+                resolvePendingLocations(mapOf("lat" to fallbackLoc.latitude, "lng" to fallbackLoc.longitude))
+            } else {
+                resolvePendingLocations(null)
+            }
+        }
+        locationTimeoutRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, 6000L)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val cs = CancellationSignal()
+                activeLocationCancel = cs
+                lm.getCurrentLocation(activeProvider, cs, mainExecutor) { loc ->
+                    val chosen = loc ?: fallbackLoc
+                    if (chosen != null) {
+                        resolvePendingLocations(mapOf("lat" to chosen.latitude, "lng" to chosen.longitude))
+                    } else {
+                        resolvePendingLocations(null)
+                    }
+                }
+            } else {
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(loc: Location) {
+                        resolvePendingLocations(mapOf("lat" to loc.latitude, "lng" to loc.longitude))
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                activeLocationListener = listener
+                @Suppress("DEPRECATION")
+                lm.requestSingleUpdate(activeProvider, listener, Looper.getMainLooper())
+            }
+        } catch (_: Exception) {
+            if (fallbackLoc != null) {
+                resolvePendingLocations(mapOf("lat" to fallbackLoc.latitude, "lng" to fallbackLoc.longitude))
+            } else {
+                resolvePendingLocations(null)
+            }
+        }
+    }
+
+    private fun requestDeviceLocation(result: MethodChannel.Result) {
+        pendingLocationResults.add(result)
+        if (!hasLocationPermission()) {
+            locationTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val timeoutTask = Runnable { resolvePendingLocations(null) }
+            locationTimeoutRunnable = timeoutTask
+            mainHandler.postDelayed(timeoutTask, 15000L)
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ),
+                REQ_CODE_LOCATION
+            )
+            return
+        }
+        fetchDeviceLocationNow()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CODE_LOCATION && pendingLocationResults.isNotEmpty()) {
+            if (hasLocationPermission()) {
+                fetchDeviceLocationNow()
+            } else {
+                resolvePendingLocations(null)
+            }
+        }
+    }
 
     private fun stopFallbackPlayer() {
         fallbackPlayer?.let { player ->
@@ -102,6 +341,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        resolvePendingLocations(null)
         stopFallbackPlayer()
         try {
             ttsEngine?.stop()
@@ -111,8 +351,11 @@ class MainActivity : FlutterActivity() {
         ttsInitialized = false
         super.onDestroy()
     }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ensureNotificationChannel()
+        requestNotificationPermissionIfNeeded()
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "vn.nori.app/launcher"
@@ -181,6 +424,20 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                }
+                "showLocalNotification" -> {
+                    val id = (call.argument<String>("id") ?: "").trim()
+                    val title = (call.argument<String>("title") ?: "").trim()
+                    val body = (call.argument<String>("body") ?: "").trim()
+                    val sound = call.argument<Boolean>("sound") ?: true
+                    try {
+                        result.success(showNativeNotification(id, title, body, sound))
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "getCurrentLocation" -> {
+                    requestDeviceLocation(result)
                 }
                 "speakTts" -> {
                     val text = (call.argument<String>("text") ?: "").trim()

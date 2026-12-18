@@ -61,7 +61,8 @@ jobs:
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_PATH="$RUNNER_TEMP/nori_dist.p12"
           PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
-          mkdir -p "$PP_DIR"
+          PP_DIR_XCODE16="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$PP_DIR" "$PP_DIR_XCODE16"
 
           echo "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
 
@@ -89,6 +90,7 @@ jobs:
             bundle_id="$(/usr/libexec/PlistBuddy -c "Print Entitlements:application-identifier" "$tmp_plist" | sed "s/^${team_id}\.//")"
 
             cp "$tmp_pp" "$PP_DIR/${uuid}.mobileprovision"
+            cp "$tmp_pp" "$PP_DIR_XCODE16/${uuid}.mobileprovision"
             echo "${prefix}_PROFILE_UUID=${uuid}" >> "$GITHUB_ENV"
             echo "${prefix}_TEAM_ID=${team_id}" >> "$GITHUB_ENV"
             echo "${prefix}_BUNDLE_ID=${bundle_id}" >> "$GITHUB_ENV"

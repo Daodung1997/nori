@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: nori-postgres
+    ports:
+      - "5438:5432"
+    environment:
+      - POSTGRES_USER=nori
+      - POSTGRES_PASSWORD=nori_local_pass
+      - POSTGRES_DB=nori_local
+    volumes:
+      - nori_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nori -d nori_local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api-server:
+    volumes:
+      - ./api-server/releases:/app/releases:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  web-admin:
+    build:
+      context: ./web-admin
+      dockerfile: Dockerfile
+      args:
+        NUXT_PUBLIC_API_BASE: https://nori-api-server.onrender.com/api/v1
+    environment:
+      - NUXT_PUBLIC_API_BASE=https://nori-api-server.onrender.com/api/v1
+
+  customer-web:
+    image: nginx:alpine
+    container_name: nori-customer-web
+    ports:
+      - "8081:80"
+    volumes:
+      - ./customer-app/build/web-local:/usr/share/nginx/html:ro
+    configs:
+      - source: spa_nginx_conf
+        target: /etc/nginx/conf.d/default.conf
+    depends_on:
+      - api-server
+    restart: unless-stopped
+
+  driver-web:
+    image: nginx:alpine
+    container_name: nori-driver-web
+    ports:
+      - "8082:80"
+    volumes:
+      - ./driver-app/build/web-local:/usr/share/nginx/html:ro
+    configs:
+      - source: spa_nginx_conf
+        target: /etc/nginx/conf.d/default.conf
+    depends_on:
+      - api-server
+    restart: unless-stopped
+
+configs:
+  spa_nginx_conf:
+    content: |
+      server {
+        listen 80;
+        server_name _;
+        root /usr/share/nginx/html;
+        index index.html;
+        location / {
+          try_files $$uri $$uri/ /index.html;
+        }
+      }
+
+volumes:
+  nori_postgres_data:

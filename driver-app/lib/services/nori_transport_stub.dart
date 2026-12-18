@@ -86,6 +86,13 @@ Future<String> requestPlatformBiometricPrompt({
 
 void playAlertSound({bool isChat = false}) {}
 
+void showLocalNotification({
+  required String id,
+  required String title,
+  required String body,
+  bool sound = true,
+}) {}
+
 Future<({double lat, double lng})?> requestBrowserGps() async => null;
 
 String resolveWebAwareBaseUrl(String configured) =>

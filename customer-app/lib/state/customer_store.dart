@@ -593,6 +593,18 @@ class CustomerStore extends ChangeNotifier {
       if (_soundEnabled) {
         playAlertSound(isChat: item.kind == 'CHAT_MESSAGE');
       }
+      final notifTitle = _lang == AppLang.ja
+          ? item.titleJa
+          : (_lang == AppLang.en ? item.titleEn : item.titleVi);
+      final notifBody = _lang == AppLang.ja
+          ? item.bodyJa
+          : (_lang == AppLang.en ? item.bodyEn : item.bodyVi);
+      showLocalNotification(
+        id: item.id,
+        title: notifTitle,
+        body: notifBody,
+        sound: _soundEnabled,
+      );
       try {
         HapticFeedback.mediumImpact();
       } catch (_) {}

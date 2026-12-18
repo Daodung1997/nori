@@ -71,9 +71,13 @@ if [[ -f "$ROOT_DIR/.env.deploygate" ]]; then
   DG_KEY="${DEPLOYGATE_API_KEY:-}"
 fi
 
-P12_B64="$(base64 -w 0 "$P12_FILE")"
-CUS_B64="$(base64 -w 0 "$CUS_PROV")"
-DRV_B64="$(base64 -w 0 "$DRV_PROV")"
+encode_b64() {
+  base64 < "$1" | tr -d '\r\n'
+}
+
+P12_B64="$(encode_b64 "$P12_FILE")"
+CUS_B64="$(encode_b64 "$CUS_PROV")"
+DRV_B64="$(encode_b64 "$DRV_PROV")"
 
 OUT_TXT="$SIGN_DIR/GITHUB_SECRETS_READY.txt"
 cat > "$OUT_TXT" <<EOF

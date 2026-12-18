@@ -180,6 +180,13 @@ void playAlertSound({bool isChat = false}) {
   } catch (_) {}
 }
 
+void showLocalNotification({
+  required String id,
+  required String title,
+  required String body,
+  bool sound = true,
+}) {}
+
 Future<({double lat, double lng})?> requestBrowserGps() {
   final geo = _jsGeolocation;
   if (geo == null) return Future.value(null);

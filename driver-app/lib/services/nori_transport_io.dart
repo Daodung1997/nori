@@ -166,11 +166,23 @@ final Map<String, String> _ioMemKv = <String, String>{};
 File _kvFile() {
   if (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS)) {
     try {
-      final permanentDir = Directory('${Directory.systemTemp.parent.path}/files');
+      final base = Directory.systemTemp.parent.path;
+      final permanentDir = Platform.isIOS
+          ? Directory('$base/Library/Application Support')
+          : Directory('$base/files');
       if (!permanentDir.existsSync()) {
         permanentDir.createSync(recursive: true);
       }
-      return File('${permanentDir.path}/nori_driver_secure_kv.json');
+      final target = File('${permanentDir.path}/nori_driver_secure_kv.json');
+      if (Platform.isIOS && !target.existsSync()) {
+        final legacy = File('$base/files/nori_driver_secure_kv.json');
+        if (legacy.existsSync()) {
+          try {
+            legacy.copySync(target.path);
+          } catch (_) {}
+        }
+      }
+      return target;
     } catch (_) {}
   }
   return File('${Directory.systemTemp.path}/nori_driver_local_kv.json');
@@ -261,7 +273,45 @@ Future<String> requestPlatformBiometricPrompt({
   return 'SOFT_CONFIRM';
 }
 
-Future<({double lat, double lng})?> requestBrowserGps() async => null;
+void showLocalNotification({
+  required String id,
+  required String title,
+  required String body,
+  bool sound = true,
+}) {
+  if (isFlutterTestEnv) return;
+  if (Platform.isAndroid || Platform.isIOS) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>(
+            'showLocalNotification',
+            <String, dynamic>{
+              'id': id,
+              'title': title,
+              'body': body,
+              'sound': sound,
+            },
+          )
+          .catchError((_) => false),
+    );
+  }
+}
+
+Future<({double lat, double lng})?> requestBrowserGps() async {
+  if (isFlutterTestEnv || !(Platform.isIOS || Platform.isAndroid)) return null;
+  try {
+    final res = await _kLauncherChannel
+        .invokeMapMethod<String, dynamic>('getCurrentLocation')
+        .timeout(const Duration(seconds: 7), onTimeout: () => null);
+    if (res == null) return null;
+    final lat = (res['lat'] as num?)?.toDouble();
+    final lng = (res['lng'] as num?)?.toDouble();
+    if (lat == null || lng == null) return null;
+    return (lat: lat, lng: lng);
+  } catch (_) {
+    return null;
+  }
+}
 
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
