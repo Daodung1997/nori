@@ -288,11 +288,6 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
             '⚙️ アカウント設定',
             '⚙️ Account Settings',
           ),
-          trailing: NoriLangPillDropdown(
-            currentLang: lang,
-            onSelected: store.setLang,
-            compact: true,
-          ),
         ),
         Expanded(
           child: SingleChildScrollView(

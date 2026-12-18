@@ -102,6 +102,7 @@ void main() {
           } else {
             expect(find.byType(NoriAppHeader), findsOneWidget);
           }
+          expect(find.byType(NoriLangPillDropdown), findsOneWidget);
         }
       }
 

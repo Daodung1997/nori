@@ -506,11 +506,11 @@ sequenceDiagram
 ### 7.1. Quy mô Thực tế đã Kiểm chứng (18/12/2026)
 - **Cơ sở dữ liệu PostgreSQL 16 (Neon Lakebase):** **29 bảng 3NF** trong `api-server/migrations_postgres/0001_init_postgres.sql` (bổ sung bảng `app_notifications`, `app_release_blobs`, `app_release_chunks`, `refresh_tokens`).
 - **API Routes:** **102 route definitions** Rust Axum (`/api/v1/*`, `/health`, `/releases/{platform}/{file_name}`, `WS /api/v1/ws/chat`) + **2 Vercel Nitro Edge APIs** (`GET /api/translate`, `GET /api/tts`).
-- **Kiểm thử tự động đa tầng (94 kịch bản):**
+- **Kiểm thử tự động đa tầng (119 / 119 PASS — 100%):**
   - `web-admin` (Vitest): **45 / 45 PASS** (9 test files)
+  - `api-server` (Rust Cargo Test): **33 / 33 PASS** (**25** Unit Tests + **8** E2E PostgreSQL Integration Tests)
   - `customer-app` (Flutter): **23 / 23 PASS**
   - `driver-app` (Flutter): **18 / 18 PASS**
-  - `api-server` (Rust E2E): **8 kịch bản tích hợp** (`api_business_rules.rs`)
 
 ### 7.2. Năng lực Native Di động Đồng bộ 100% iOS & Android (`MethodChannel('vn.nori.app/launcher')`)
 | Năng lực | iOS (`AppDelegate.swift`) | Android (`MainActivity.kt`) | Trạng thái |
@@ -524,12 +524,20 @@ sequenceDiagram
 | **Face ID / Vân tay** | `LAContext` (`NSFaceIDUsageDescription`) | `BiometricPrompt` (`USE_BIOMETRIC` / `USE_FINGERPRINT`) | ✅ Đồng bộ |
 | **Lưu trữ Token KV** | `Library/Application Support/` (tự migrate file cũ) | `<AppData>/files/` | ✅ Đồng bộ |
 
-### 7.3. Bộ Biểu đồ & Hình ảnh Minh họa mới (`docs/diagrams/`)
-- ![Kiến trúc Hệ sinh thái Đa nền tảng & CI/CD](./diagrams/fig_6_1_ecosystem_arch.png)
-- ![Biểu đồ Tuần tự Chat 3 bên, Dịch, TTS & Thông báo](./diagrams/fig_6_2_chat_tts_notif_seq.png)
-- ![Kiến trúc Cầu nối Native iOS vs Android](./diagrams/fig_6_3_native_mobile_bridge.png)
-- ![Biểu đồ Tăng trưởng Quy mô & 94 Kịch bản Kiểm thử](./diagrams/fig_6_4_system_metrics_chart.png)
-- ![Hình ảnh Minh họa Giao diện Thực tế](./diagrams/fig_6_5_live_ui_showcase.png)
+### 7.3. Bộ Biểu đồ & Hình ảnh Minh họa mới (`docs/diagrams/` — 11 biểu đồ 2x Retina)
+- **Phân tích Hướng Chức năng, Hoạt động & Ma trận BA (Phần 2):**
+  - ![DFD Mức 2 — Tiến trình 3.0 Đội xe, Bảo dưỡng & Nổ máy](./diagrams/fig_2_7_dfd2_fleet.png)
+  - ![DFD Mức 2 — Tiến trình 6.0 Chat 3 bên, Dịch, TTS & Thông báo](./diagrams/fig_2_8_dfd2_chat_notif.png)
+  - ![Biểu đồ Chuyển đổi Trạng thái STD Vòng đời Đơn đặt xe](./diagrams/fig_2_9_booking_state_diagram.png)
+  - ![Biểu đồ Hoạt động Swimlane 1 — Đặt xe, Duyệt R03 & Điều phối](./diagrams/fig_2_10_activity_booking_dispatch.png)
+  - ![Biểu đồ Hoạt động Swimlane 2 — Thực thi 3 Bước, SOS/TTS & Đối soát Km](./diagrams/fig_2_11_activity_trip_mileage.png)
+  - ![Ma trận Phân tích Tác động Chức năng – Dữ liệu CRUD Matrix](./diagrams/fig_2_12_crud_matrix_heatmap.png)
+- **Kiến trúc Hệ sinh thái, Native Mobile & Kiểm chứng (Phần 6):**
+  - ![Kiến trúc Hệ sinh thái Đa nền tảng & CI/CD](./diagrams/fig_6_1_ecosystem_arch.png)
+  - ![Biểu đồ Tuần tự Chat 3 bên, Dịch, TTS & Thông báo](./diagrams/fig_6_2_chat_tts_notif_seq.png)
+  - ![Kiến trúc Cầu nối Native iOS vs Android](./diagrams/fig_6_3_native_mobile_bridge.png)
+  - ![Biểu đồ Tăng trưởng Quy mô & 119 Kịch bản Kiểm thử](./diagrams/fig_6_4_system_metrics_chart.png)
+  - ![Hình ảnh Minh họa Giao diện Thực tế](./diagrams/fig_6_5_live_ui_showcase.png)
 
 ### 7.4. Kênh Vận hành & Phát hành Thực tế (18/12/2026)
 - **Backend API & WS (Render):** `https://nori-api-server.onrender.com` (`HTTP 200 OK`)
