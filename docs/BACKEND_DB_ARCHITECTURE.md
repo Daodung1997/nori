@@ -495,3 +495,45 @@ sequenceDiagram
   - `dispatch.rs`: Bảng điều phối 5 góc nhìn (Lịch ngày + multi-leg `+`, Đơn nháp, Lưới 30 ngày Xe ⇄ Tài xế, Tra cứu Xe trống theo khoảng ngày/giờ gồm cả Monthly Off Pool), Tạo/Lưu nháp/Chốt điều phối, Gửi Email `[M]`, Báo/Hủy Monthly Off, Nhắc BU, Tiến trình 3 bước 1 chiều của Tài xế & GPS Telemetry.
   - `mileage.rs`: Đối soát Km GPS, Admin điều chỉnh Km mất sóng GPS kèm lý do, Chốt khóa phí vượt và Xuất CSV UTF-8.
   - `chat.rs` & `notifications.rs`: Phòng chat tự đặt tên theo góc nhìn 3 bên, dịch lazy + cache, WebSocket `/api/v1/ws/chat`, và Chuông thông báo Web `COMMON-WEB-NOTIF`.
+
+
+---
+
+## 7. Cập nhật Toàn diện Phiên bản v1.0.11 (Build 13 — 18/12/2026)
+
+> Tài liệu Word chi tiết kèm đầy đủ bảng đặc tả và 14 biểu đồ/hình ảnh minh họa đã được cập nhật đồng bộ tại [`docs/NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx`](./NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx) (**Chương 6**).
+
+### 7.1. Quy mô Thực tế đã Kiểm chứng (18/12/2026)
+- **Cơ sở dữ liệu PostgreSQL 16 (Neon Lakebase):** **29 bảng 3NF** trong `api-server/migrations_postgres/0001_init_postgres.sql` (bổ sung bảng `app_notifications`, `app_release_blobs`, `app_release_chunks`, `refresh_tokens`).
+- **API Routes:** **102 route definitions** Rust Axum (`/api/v1/*`, `/health`, `/releases/{platform}/{file_name}`, `WS /api/v1/ws/chat`) + **2 Vercel Nitro Edge APIs** (`GET /api/translate`, `GET /api/tts`).
+- **Kiểm thử tự động đa tầng (94 kịch bản):**
+  - `web-admin` (Vitest): **45 / 45 PASS** (9 test files)
+  - `customer-app` (Flutter): **23 / 23 PASS**
+  - `driver-app` (Flutter): **18 / 18 PASS**
+  - `api-server` (Rust E2E): **8 kịch bản tích hợp** (`api_business_rules.rs`)
+
+### 7.2. Năng lực Native Di động Đồng bộ 100% iOS & Android (`MethodChannel('vn.nori.app/launcher')`)
+| Năng lực | iOS (`AppDelegate.swift`) | Android (`MainActivity.kt`) | Trạng thái |
+| :--- | :--- | :--- | :--- |
+| **Gọi điện & SOS** | `dialPhone` (`tel://`) + `LSApplicationQueriesSchemes` | `ACTION_DIAL` + `<queries> tel` | ✅ Đồng bộ |
+| **Mở Maps / URL** | `openUrl` (`comgooglemaps`, `https`) | `ACTION_VIEW` (`geo:`, `https:`) | ✅ Đồng bộ |
+| **Giọng nói TTS 3 ngữ** | `AVSpeechSynthesizer` + Fallback `AVPlayer` (`/api/tts`) | `TextToSpeech` + Fallback `MediaPlayer` (`/api/tts`) | ✅ Đồng bộ |
+| **Âm báo & Rung** | `AudioToolbox` (`1007` chat / `1315` điều phối + Vibrate) | `RingtoneManager` + `HapticFeedback` | ✅ Đồng bộ |
+| **Local Notification** | `UNUserNotificationCenter` (xin quyền + banner hệ thống) | `POST_NOTIFICATIONS` + `NotificationChannel("nori_alerts")` | ✅ Đồng bộ |
+| **GPS Phần cứng** | `CLLocationManager` (`NSLocationWhenInUseUsageDescription`) | `LocationManager` (`ACCESS_FINE_LOCATION` / `COARSE`) | ✅ Đồng bộ |
+| **Face ID / Vân tay** | `LAContext` (`NSFaceIDUsageDescription`) | `BiometricPrompt` (`USE_BIOMETRIC` / `USE_FINGERPRINT`) | ✅ Đồng bộ |
+| **Lưu trữ Token KV** | `Library/Application Support/` (tự migrate file cũ) | `<AppData>/files/` | ✅ Đồng bộ |
+
+### 7.3. Bộ Biểu đồ & Hình ảnh Minh họa mới (`docs/diagrams/`)
+- ![Kiến trúc Hệ sinh thái Đa nền tảng & CI/CD](./diagrams/fig_6_1_ecosystem_arch.png)
+- ![Biểu đồ Tuần tự Chat 3 bên, Dịch, TTS & Thông báo](./diagrams/fig_6_2_chat_tts_notif_seq.png)
+- ![Kiến trúc Cầu nối Native iOS vs Android](./diagrams/fig_6_3_native_mobile_bridge.png)
+- ![Biểu đồ Tăng trưởng Quy mô & 94 Kịch bản Kiểm thử](./diagrams/fig_6_4_system_metrics_chart.png)
+- ![Hình ảnh Minh họa Giao diện Thực tế](./diagrams/fig_6_5_live_ui_showcase.png)
+
+### 7.4. Kênh Vận hành & Phát hành Thực tế (18/12/2026)
+- **Backend API & WS (Render):** `https://nori-api-server.onrender.com` (`HTTP 200 OK`)
+- **Web Admin & Nitro Edge (Vercel):** `https://nori-web-admin.vercel.app` (`/api/translate`, `/api/tts` — `HTTP 200 OK`)
+- **Android DeployGate (`daomanhdung101` · `project-jdwtu`):** `v1.0.11 (Build 13 · rev #7)` — Customer & Driver APKs
+- **iOS Ad Hoc DeployGate (`dung_dao_scsoft101` · `project-rw1co`):** `v1.0.11 (Build 13 · rev #2)` — Customer & Driver IPAs ký `Apple Distribution (K37SHU8VNB · 10 iPhones)`
+- **Local Docker Stack (`docker-compose.local.yml`):** 6 container (`:3000`, `:8081`, `:8082`, `:8088`, `:8029`, `:5438`)
