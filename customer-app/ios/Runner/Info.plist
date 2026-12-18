@@ -35,6 +35,8 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Cho phép NORI Booking sử dụng Face ID / Touch ID để đăng nhập nhanh và bảo mật tài khoản của bạn.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Cho phép NORI Booking truy cập vị trí hiện tại của bạn để chọn điểm đón chính xác và chia sẻ GPS trong chuyến đi.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

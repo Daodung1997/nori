@@ -66,6 +66,13 @@ Thumbs.db
 # TypeScript
 *.tsbuildinfo
 
-# Local settings
+# Local settings & iOS Signing Secrets (NEVER commit certificates/keys)
 .claude/settings.local.json
 temp/
+ios-signing/
+*.p12
+*.mobileprovision
+*.cer
+*.certSigningRequest
+*.csr
+*.p8

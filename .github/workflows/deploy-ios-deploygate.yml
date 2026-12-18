@@ -1,0 +1,338 @@
+name: Deploy iOS IPA to DeployGate
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'App Version Name (e.g. 1.0.11)'
+        required: false
+        default: '1.0.11'
+      build_number:
+        description: 'Build Number (e.g. 12)'
+        required: false
+        default: '12'
+      export_method:
+        description: 'Apple Distribution Method (ad-hoc for Apple Developer Individual/Company, enterprise for Apple Enterprise)'
+        required: false
+        default: 'ad-hoc'
+        type: choice
+        options:
+          - ad-hoc
+          - enterprise
+          - development
+      api_base_url:
+        description: 'Backend API Base URL baked into iOS apps'
+        required: false
+        default: 'https://nori-api-server.onrender.com/api/v1'
+  push:
+    tags:
+      - 'ios-v*'
+
+jobs:
+  build-and-deploy-ios:
+    name: Build Signed iOS IPAs & Upload to DeployGate
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Apple Distribution Certificate & Provisioning Profiles
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_CUSTOMER_PROVISION_BASE64: ${{ secrets.IOS_CUSTOMER_PROVISION_BASE64 }}
+          IOS_DRIVER_PROVISION_BASE64: ${{ secrets.IOS_DRIVER_PROVISION_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$IOS_DIST_CERT_P12_BASE64" || -z "$IOS_CUSTOMER_PROVISION_BASE64" || -z "$IOS_DRIVER_PROVISION_BASE64" ]]; then
+            echo "❌ Missing iOS signing GitHub Secrets (IOS_DIST_CERT_P12_BASE64, IOS_CUSTOMER_PROVISION_BASE64, IOS_DRIVER_PROVISION_BASE64)."
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/nori-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/nori_dist.p12"
+          PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PP_DIR"
+
+          echo "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          install_profile() {
+            local b64="$1"
+            local prefix="$2"
+            local tmp_pp="$RUNNER_TEMP/${prefix}.mobileprovision"
+            local tmp_plist="$RUNNER_TEMP/${prefix}.plist"
+
+            echo "$b64" | base64 --decode > "$tmp_pp"
+            security cms -D -i "$tmp_pp" > "$tmp_plist"
+
+            local uuid
+            local team_id
+            local bundle_id
+            uuid="$(/usr/libexec/PlistBuddy -c "Print UUID" "$tmp_plist")"
+            team_id="$(/usr/libexec/PlistBuddy -c "Print TeamIdentifier:0" "$tmp_plist")"
+            bundle_id="$(/usr/libexec/PlistBuddy -c "Print Entitlements:application-identifier" "$tmp_plist" | sed "s/^${team_id}\.//")"
+
+            cp "$tmp_pp" "$PP_DIR/${uuid}.mobileprovision"
+            echo "${prefix}_PROFILE_UUID=${uuid}" >> "$GITHUB_ENV"
+            echo "${prefix}_TEAM_ID=${team_id}" >> "$GITHUB_ENV"
+            echo "${prefix}_BUNDLE_ID=${bundle_id}" >> "$GITHUB_ENV"
+            echo "✅ Installed ${prefix} profile: UUID=${uuid}, Team=${team_id}, Bundle=${bundle_id}"
+          }
+
+          install_profile "$IOS_CUSTOMER_PROVISION_BASE64" "CUS"
+          install_profile "$IOS_DRIVER_PROVISION_BASE64" "DRV"
+
+          echo "🔑 Available Code Signing Identities:"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+      - name: Build & Sign NORI Booking (Customer iOS IPA)
+        working-directory: customer-app
+        env:
+          APP_VER: ${{ inputs.app_version || '1.0.11' }}
+          BUILD_NUM: ${{ inputs.build_number || '12' }}
+          EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
+          API_BASE: ${{ inputs.api_base_url || 'https://nori-api-server.onrender.com/api/v1' }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build ios --release --no-codesign --no-tree-shake-icons \
+            --build-name="$APP_VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="NORI_API_BASE=${API_BASE}"
+
+          cat > "$RUNNER_TEMP/CustomerExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${CUS_TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${CUS_BUNDLE_ID}</key>
+              <string>${CUS_PROFILE_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          WORKSPACE_FLAG=(-project ios/Runner.xcodeproj)
+          if [[ -d ios/Runner.xcworkspace ]]; then
+            WORKSPACE_FLAG=(-workspace ios/Runner.xcworkspace)
+          fi
+
+          xcodebuild "${WORKSPACE_FLAG[@]}" \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/ios/archive/Runner.xcarchive \
+            archive \
+            PRODUCT_BUNDLE_IDENTIFIER="${CUS_BUNDLE_ID}" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="${CUS_TEAM_ID}" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="${CUS_PROFILE_UUID}"
+
+          xcodebuild -exportArchive \
+            -archivePath build/ios/archive/Runner.xcarchive \
+            -exportOptionsPlist "$RUNNER_TEMP/CustomerExportOptions.plist" \
+            -exportPath build/ios/ipa
+
+          IPA_FOUND="$(find build/ios/ipa -name "*.ipa" | head -n 1)"
+          cp "$IPA_FOUND" "$RUNNER_TEMP/nori-booking-customer-v${APP_VER}.ipa"
+          ls -lh "$RUNNER_TEMP/nori-booking-customer-v${APP_VER}.ipa"
+
+      - name: Build & Sign NORI Partner (Driver iOS IPA)
+        working-directory: driver-app
+        env:
+          APP_VER: ${{ inputs.app_version || '1.0.11' }}
+          BUILD_NUM: ${{ inputs.build_number || '12' }}
+          EXPORT_METHOD: ${{ inputs.export_method || 'ad-hoc' }}
+          API_BASE: ${{ inputs.api_base_url || 'https://nori-api-server.onrender.com/api/v1' }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build ios --release --no-codesign --no-tree-shake-icons \
+            --build-name="$APP_VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="NORI_API_BASE=${API_BASE}"
+
+          cat > "$RUNNER_TEMP/DriverExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${DRV_TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${DRV_BUNDLE_ID}</key>
+              <string>${DRV_PROFILE_UUID}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          WORKSPACE_FLAG=(-project ios/Runner.xcodeproj)
+          if [[ -d ios/Runner.xcworkspace ]]; then
+            WORKSPACE_FLAG=(-workspace ios/Runner.xcworkspace)
+          fi
+
+          xcodebuild "${WORKSPACE_FLAG[@]}" \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/ios/archive/Runner.xcarchive \
+            archive \
+            PRODUCT_BUNDLE_IDENTIFIER="${DRV_BUNDLE_ID}" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="${DRV_TEAM_ID}" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="${DRV_PROFILE_UUID}"
+
+          xcodebuild -exportArchive \
+            -archivePath build/ios/archive/Runner.xcarchive \
+            -exportOptionsPlist "$RUNNER_TEMP/DriverExportOptions.plist" \
+            -exportPath build/ios/ipa
+
+          IPA_FOUND="$(find build/ios/ipa -name "*.ipa" | head -n 1)"
+          cp "$IPA_FOUND" "$RUNNER_TEMP/nori-partner-driver-v${APP_VER}.ipa"
+          ls -lh "$RUNNER_TEMP/nori-partner-driver-v${APP_VER}.ipa"
+
+      - name: Upload Both Signed iOS IPAs to DeployGate
+        env:
+          DEPLOYGATE_OWNER: ${{ secrets.DEPLOYGATE_OWNER }}
+          DEPLOYGATE_API_KEY: ${{ secrets.DEPLOYGATE_API_KEY }}
+          APP_VER: ${{ inputs.app_version || '1.0.11' }}
+          BUILD_NUM: ${{ inputs.build_number || '12' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEPLOYGATE_API_KEY" ]]; then
+            echo "❌ Missing DEPLOYGATE_API_KEY GitHub Secret!"
+            exit 1
+          fi
+
+          OWNER="${DEPLOYGATE_OWNER:-daomanhdung101}"
+          RESOLVED_PROJECT="$(
+            curl -sS -H "Authorization: Bearer ${DEPLOYGATE_API_KEY}" "https://deploygate.com/api/organizations" | python3 -c '
+          import json, sys
+          try:
+              d = json.load(sys.stdin)
+              orgs = d.get("organizations") or []
+              if orgs:
+                  print(orgs[0].get("name") or "")
+          except Exception:
+              pass
+          '
+          )"
+          if [[ -n "$RESOLVED_PROJECT" ]]; then
+            OWNER="$RESOLVED_PROJECT"
+          fi
+
+          BUILD_TIME="$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M ICT')"
+
+          upload_ipa() {
+            local label="$1"
+            local file_path="$2"
+            local dist_name="$3"
+            local note="$4"
+            local resp_file="$RUNNER_TEMP/dg_resp.json"
+
+            local code
+            code="$(
+              curl -sS -o "$resp_file" -w "%{http_code}" \
+                --url "https://deploygate.com/api/users/${OWNER}/apps" \
+                -H "Authorization: Bearer ${DEPLOYGATE_API_KEY}" \
+                -X POST \
+                -F "file=@${file_path}" \
+                --form-string "message=${label} (${GITHUB_SHA::7} · ${BUILD_TIME})" \
+                --form-string "distribution_name=${dist_name}" \
+                --form-string "release_note=${note}"
+            )"
+
+            if [[ "$code" == "403" ]] && grep -qi "distribution count limit" "$resp_file" 2>/dev/null; then
+              code="$(
+                curl -sS -o "$resp_file" -w "%{http_code}" \
+                  --url "https://deploygate.com/api/users/${OWNER}/apps" \
+                  -H "Authorization: Bearer ${DEPLOYGATE_API_KEY}" \
+                  -X POST \
+                  -F "file=@${file_path}" \
+                  --form-string "message=${label} (${GITHUB_SHA::7} · ${BUILD_TIME})" \
+                  --form-string "release_note=${note}"
+              )"
+            fi
+
+            python3 - "$label" "$code" "$resp_file" <<'PY'
+          import json, sys
+          label, status, p = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          data = json.load(open(p, encoding="utf-8"))
+          if status >= 400 or data.get("error"):
+              print(f"❌ [{label}] DeployGate HTTP {status}: {data}")
+              sys.exit(1)
+          res = data.get("results") or {}
+          print(f"✅ [{label}] Uploaded to DeployGate!")
+          print(f"   • Bundle ID : {res.get('package_name')} (v{res.get('version_name')} · rev #{res.get('revision')})")
+          print(f"   • Admin URL : https://deploygate.com{res.get('path', '')}")
+          PY
+          }
+
+          upload_ipa \
+            "NORI Booking iOS v${APP_VER} (Build ${BUILD_NUM})" \
+            "$RUNNER_TEMP/nori-booking-customer-v${APP_VER}.ipa" \
+            "nori-booking-customer-ios-qa" \
+            "Bản iOS Native v${APP_VER} Build ${BUILD_NUM} (${BUILD_TIME}): Đặt xe, bản đồ GPS, đăng nhập Face ID, gọi tài xế & SOS điều phối, đọc giọng nói câu chat đa ngôn ngữ (VI ⇄ JA ⇄ EN)."
+
+          upload_ipa \
+            "NORI Partner iOS v${APP_VER} (Build ${BUILD_NUM})" \
+            "$RUNNER_TEMP/nori-partner-driver-v${APP_VER}.ipa" \
+            "nori-partner-driver-ios-qa" \
+            "Bản iOS Native v${APP_VER} Build ${BUILD_NUM} (${BUILD_TIME}): Lịch chạy ca, dẫn đường OSRM, Face ID, gọi khách & SOS điều phối, đọc giọng nói câu chat theo ngôn ngữ khách (VI ⇄ JA ⇄ EN)."
+
+      - name: Upload Signed IPA Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nori-signed-ios-ipas-v${{ inputs.app_version || '1.0.11' }}
+          path: |
+            ${{ runner.temp }}/nori-booking-customer-v*.ipa
+            ${{ runner.temp }}/nori-partner-driver-v*.ipa
+
+      - name: Cleanup Temporary Keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/nori-signing.keychain-db" || true

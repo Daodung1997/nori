@@ -35,6 +35,8 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Cho phép NORI Partner sử dụng Face ID / Touch ID để đăng nhập nhanh và bảo mật tài khoản của bạn.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Cho phép NORI Partner truy cập vị trí GPS của xe để dẫn đường lộ trình và chia sẻ tọa độ đón khách theo thời gian thực.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
