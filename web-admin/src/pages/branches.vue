@@ -13,19 +13,125 @@
       </button>
     </div>
 
-    <div class="kpi-grid cols-3">
-      <div class="kpi-card border-l-4 border-l-[var(--nr-primary)]">
-        <div class="k">{{ bi('Tổng số chi nhánh', '総拠点数', 'Total Branches') }}</div>
-        <div class="v text-[var(--nr-primary-dark)]" data-testid="kpi_br_total">{{ summaryKpi.totalBranches }}</div>
+    <div class="nr-stat-grid cols-3" data-testid="grid_branch_kpis">
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-primary clickable"
+        :class="{ 'is-active': filterStatus === '' }"
+        @click="quickFilterBranchStatus('')"
+        @keydown.enter.prevent="quickFilterBranchStatus('')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng số chi nhánh', '総拠点数', 'Total Branches') }}</div>
+          <span class="nr-stat-icon bg-blue-50 text-blue-600 border-blue-200/80">
+            <Building2 class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span class="nr-stat-val text-[var(--nr-primary-dark)]" data-testid="kpi_br_total">{{ summaryKpi.totalBranches }}</span>
+            <span class="nr-stat-unit">{{ bi('chi nhánh', '拠点', 'branches') }}</span>
+          </div>
+          <span
+            class="nr-stat-pill"
+            :class="inactiveBranchCount > 0
+              ? 'bg-amber-50 text-amber-700 border-amber-200'
+              : 'bg-blue-50 text-blue-700 border-blue-200'"
+          >
+            {{ inactiveBranchCount > 0
+              ? `${inactiveBranchCount} ${bi('tạm ngưng', '停止中', 'paused')}`
+              : bi('100% sẵn sàng', '全拠点稼働', 'All ready')
+            }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-emerald-700">
+              <span class="nr-stat-dot bg-emerald-500" />
+              {{ bi('Hoạt động:', '稼働:', 'Active:') }} <b>{{ summaryKpi.activeCount }}</b>
+            </span>
+            <span class="nr-stat-chip text-slate-500">
+              {{ bi('Tạm ngưng:', '停止:', 'Inactive:') }} <b class="text-slate-700">{{ inactiveBranchCount }}</b>
+            </span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card ok">
-        <div class="k">{{ bi('Đang hoạt động', '稼働中拠点', 'Active Branches') }}</div>
-        <div class="v text-[#15803D]" data-testid="kpi_br_active">{{ summaryKpi.activeCount }}</div>
+
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-emerald clickable"
+        :class="{ 'is-active': filterStatus === 'active' }"
+        @click="quickFilterBranchStatus(filterStatus === 'active' ? '' : 'active')"
+        @keydown.enter.prevent="quickFilterBranchStatus(filterStatus === 'active' ? '' : 'active')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Đang hoạt động', '稼働中拠点', 'Active Branches') }}</div>
+          <span class="nr-stat-icon bg-emerald-50 text-emerald-600 border-emerald-200/80">
+            <CheckCircle2 class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <div class="nr-stat-main">
+            <div class="nr-stat-val-wrap">
+              <span class="nr-stat-val text-emerald-700" data-testid="kpi_br_active">{{ summaryKpi.activeCount }}</span>
+              <span class="nr-stat-unit">/ {{ summaryKpi.totalBranches }}</span>
+            </div>
+            <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
+              {{ activeBranchPct }}%
+            </span>
+          </div>
+          <div class="grid grid-cols-10 gap-0.5 h-1.5" :title="bi('Tỷ lệ chi nhánh đang hoạt động', '稼働拠点比率', 'Active branch ratio')">
+            <span
+              v-for="seg in 10"
+              :key="seg"
+              class="rounded-full transition-colors"
+              :class="seg <= activeBranchSegs ? 'bg-emerald-500' : 'bg-slate-200'"
+            />
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-emerald-700">
+              <span class="nr-stat-dot bg-emerald-500" />
+              {{ bi('Tỷ lệ vận hành', '稼働率', 'Operational rate') }}
+            </span>
+            <span class="text-slate-500">
+              {{ filterStatus === 'active' ? bi('Đang lọc', '絞込中', 'Filtered') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card border-l-4 border-l-[#0D9488]">
-        <div class="k">{{ bi('Nguồn lực đã phân bổ', '配属済みリソース', 'Assigned Resources') }}</div>
-        <div class="v text-[#0F766E] !text-xl" data-testid="kpi_br_resources">
-          {{ summaryKpi.totalVehicles }} {{ bi('xe', '台', 'cars') }} · {{ summaryKpi.totalDrivers }} {{ bi('tài xế', '名', 'drivers') }}
+
+      <div class="nr-stat-card tone-teal">
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Nguồn lực đã phân bổ', '配属済みリソース', 'Assigned Resources') }}</div>
+          <span class="nr-stat-icon bg-teal-50 text-teal-600 border-teal-200/80">
+            <CarFront class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap min-w-0">
+            <span class="nr-stat-val !text-[20px] text-teal-700 truncate" data-testid="kpi_br_resources">
+              {{ summaryKpi.totalVehicles }} {{ bi('xe', '台', 'cars') }} · {{ summaryKpi.totalDrivers }} {{ bi('tài xế', '名', 'drivers') }}
+            </span>
+          </div>
+          <span class="nr-stat-pill bg-teal-50 text-teal-700 border-teal-200">
+            {{ bi(`TB ${avgVehiclesPerBranch} xe/CN`, `平均 ${avgVehiclesPerBranch}台/拠点`, `Avg ${avgVehiclesPerBranch}/br`) }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-teal-700">
+              <span class="nr-stat-dot bg-teal-500" />
+              {{ bi('Đội xe:', '車両:', 'Fleet:') }} <b>{{ summaryKpi.totalVehicles }}</b>
+            </span>
+            <span class="nr-stat-chip text-sky-700">
+              <span class="nr-stat-dot bg-sky-500" />
+              {{ bi('Tài xế:', '運転手:', 'Drivers:') }} <b>{{ summaryKpi.totalDrivers }}</b>
+            </span>
+          </div>
         </div>
       </div>
     </div>
@@ -229,8 +335,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
-import { Building2, Loader2, Plus, Save, X } from 'lucide-vue-next'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Building2, CarFront, CheckCircle2, Loader2, Plus, Save, X } from 'lucide-vue-next'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
@@ -264,6 +370,22 @@ const summaryKpi = reactive({
   totalVehicles: 0,
   totalDrivers: 0
 })
+
+const inactiveBranchCount = computed(() => Math.max(0, summaryKpi.totalBranches - summaryKpi.activeCount))
+const activeBranchPct = computed(() => {
+  if (!summaryKpi.totalBranches) return 0
+  return Math.round((summaryKpi.activeCount / summaryKpi.totalBranches) * 100)
+})
+const activeBranchSegs = computed(() => Math.round((activeBranchPct.value / 100) * 10))
+const avgVehiclesPerBranch = computed(() => {
+  if (!summaryKpi.totalBranches) return '0'
+  return (summaryKpi.totalVehicles / summaryKpi.totalBranches).toFixed(1)
+})
+
+function quickFilterBranchStatus(next: string): void {
+  filterStatus.value = next
+  onFilterChange()
+}
 
 const searchKw = ref('')
 const filterStatus = ref('')

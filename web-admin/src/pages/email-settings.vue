@@ -31,45 +31,185 @@
     </div>
 
     <!-- Summary KPI Cards -->
-    <div class="kpi-grid cols-4">
-      <div class="kpi-card border-l-4" :class="smtpConfig.enabled ? 'border-l-[#16A34A]' : 'border-l-[#64748B]'">
-        <div class="k">{{ bi('Trạng thái Kết nối SMTP', 'SMTP接続ステータス', 'SMTP Transport Status') }}</div>
-        <div class="text-[14px] font-extrabold mt-0.5" :class="smtpConfig.enabled ? 'text-[#15803D]' : 'text-[#475569]'" data-testid="kpi_smtp_status">
-          {{ smtpConfig.enabled
-            ? `🟢 ${smtpConfig.provider_preset} (${smtpConfig.smtp_host}:${smtpConfig.smtp_port})`
-            : bi('⚪ Tắt SMTP (Chỉ ghi DB Log)', '⚪ SMTP無効 (DBログのみ)', '⚪ Disabled (DB Log Only)')
-          }}
-        </div>
-        <div class="text-[11.5px] text-[var(--nr-text-muted)] mt-1 truncate">
-          {{ smtpConfig.from_name }} &lt;{{ smtpConfig.from_email }}&gt; · {{ smtpConfig.tls_mode.toUpperCase() }}
-        </div>
-      </div>
-
-      <div class="kpi-card border-l-4 border-l-[var(--nr-primary)]">
-        <div class="k">{{ bi('Tổng Email đã tạo', '総メール件数', 'Total Dispatched Emails') }}</div>
-        <div class="v text-[var(--nr-primary-dark)]" data-testid="kpi_email_total">
-          {{ summary.total_all }}
-        </div>
-      </div>
-
-      <div class="kpi-card ok">
-        <div class="k">{{ bi('Đã gửi qua SMTP thực tế', 'SMTP送信成功', 'Delivered via SMTP') }}</div>
-        <div class="v text-[#15803D]" data-testid="kpi_email_sent">
-          {{ summary.sent_smtp_count }}
-        </div>
-      </div>
-
-      <div class="kpi-card" :class="summary.failed_smtp_count > 0 ? 'danger' : 'ok'">
-        <div class="k">{{ bi('Lỗi kết nối SMTP', 'SMTP送信失敗', 'Failed SMTP Deliveries') }}</div>
-        <div
-          class="v"
-          :class="summary.failed_smtp_count > 0 ? 'text-[#DC2626]' : 'text-[#15803D]'"
-          data-testid="kpi_email_failed"
-        >
-          {{ summary.failed_smtp_count }}
-          <span class="text-xs font-semibold text-[#64748B] ml-1">
-            ({{ summary.logged_only_count }} {{ bi('chỉ lưu log', 'ログのみ', 'log-only') }})
+    <div class="nr-stat-grid cols-4" data-testid="grid_email_kpis">
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card clickable"
+        :class="smtpConfig.enabled ? 'tone-emerald' : 'tone-slate'"
+        @click="openSmtpModal"
+        @keydown.enter.prevent="openSmtpModal"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Trạng thái Kết nối SMTP', 'SMTP接続ステータス', 'SMTP Transport Status') }}</div>
+          <span
+            class="nr-stat-icon"
+            :class="smtpConfig.enabled
+              ? 'bg-emerald-50 text-emerald-600 border-emerald-200/80'
+              : 'bg-slate-100 text-slate-500 border-slate-200'"
+          >
+            <Server class="w-4 h-4" />
           </span>
+        </div>
+        <div class="nr-stat-main">
+          <div
+            class="text-[14px] font-extrabold leading-snug truncate max-w-full"
+            :class="smtpConfig.enabled ? 'text-emerald-700' : 'text-slate-600'"
+            data-testid="kpi_smtp_status"
+          >
+            {{ smtpConfig.enabled
+              ? `🟢 ${smtpConfig.provider_preset} (${smtpConfig.smtp_host}:${smtpConfig.smtp_port})`
+              : bi('⚪ Tắt SMTP (Chỉ ghi DB Log)', '⚪ SMTP無効 (DBログのみ)', '⚪ Disabled (DB Log Only)')
+            }}
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="truncate text-slate-500 max-w-[74%]">
+              {{ smtpConfig.from_name }} &lt;{{ smtpConfig.from_email }}&gt;
+            </span>
+            <span class="nr-stat-pill bg-slate-100 text-slate-700 border-slate-200">
+              {{ smtpConfig.tls_mode.toUpperCase() }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-primary clickable"
+        :class="{ 'is-active': filterStatus === '' }"
+        @click="quickFilterEmailStatus('')"
+        @keydown.enter.prevent="quickFilterEmailStatus('')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng Email đã tạo', '総メール件数', 'Total Dispatched Emails') }}</div>
+          <span class="nr-stat-icon bg-blue-50 text-blue-600 border-blue-200/80">
+            <Mail class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span class="nr-stat-val text-[var(--nr-primary-dark)]" data-testid="kpi_email_total">{{ summary.total_all }}</span>
+            <span class="nr-stat-unit">{{ bi('email', '通', 'emails') }}</span>
+          </div>
+          <span class="nr-stat-pill bg-blue-50 text-blue-700 border-blue-200">
+            {{ bi('7 mẫu', '7種', '7 templates') }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-blue-700">
+              <span class="nr-stat-dot bg-blue-500" />
+              SMTP: <b>{{ summary.sent_smtp_count + summary.failed_smtp_count }}</b>
+            </span>
+            <span class="nr-stat-chip text-slate-500">
+              {{ bi('Log DB:', 'DBログ:', 'DB log:') }} <b class="text-slate-700">{{ summary.logged_only_count }}</b>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-emerald clickable"
+        :class="{ 'is-active': filterStatus === 'SENT_SMTP' }"
+        @click="quickFilterEmailStatus(filterStatus === 'SENT_SMTP' ? '' : 'SENT_SMTP')"
+        @keydown.enter.prevent="quickFilterEmailStatus(filterStatus === 'SENT_SMTP' ? '' : 'SENT_SMTP')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Đã gửi qua SMTP thực tế', 'SMTP送信成功', 'Delivered via SMTP') }}</div>
+          <span class="nr-stat-icon bg-emerald-50 text-emerald-600 border-emerald-200/80">
+            <CheckCircle2 class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <div class="nr-stat-main">
+            <div class="nr-stat-val-wrap">
+              <span class="nr-stat-val text-emerald-700" data-testid="kpi_email_sent">{{ summary.sent_smtp_count }}</span>
+              <span class="nr-stat-unit">{{ bi('email', '通', 'sent') }}</span>
+            </div>
+            <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
+              {{ smtpSuccessRatePct }}%
+            </span>
+          </div>
+          <div class="grid grid-cols-10 gap-0.5 h-1.5" :title="bi('Tỷ lệ gửi thành công qua SMTP', 'SMTP送信成功率', 'SMTP delivery success rate')">
+            <span
+              v-for="seg in 10"
+              :key="seg"
+              class="rounded-full transition-colors"
+              :class="seg <= smtpSuccessSegs ? 'bg-emerald-500' : 'bg-slate-200'"
+            />
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-emerald-700">
+              <span class="nr-stat-dot bg-emerald-500" />
+              SENT_SMTP
+            </span>
+            <span class="text-slate-500">
+              {{ filterStatus === 'SENT_SMTP' ? bi('Đang lọc', '絞込中', 'Filtered') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card clickable"
+        :class="[
+          summary.failed_smtp_count > 0 ? 'tone-rose' : 'tone-emerald',
+          { 'is-active': filterStatus === 'FAILED_SMTP' }
+        ]"
+        @click="quickFilterEmailStatus(filterStatus === 'FAILED_SMTP' ? '' : 'FAILED_SMTP')"
+        @keydown.enter.prevent="quickFilterEmailStatus(filterStatus === 'FAILED_SMTP' ? '' : 'FAILED_SMTP')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Lỗi kết nối SMTP', 'SMTP送信失敗', 'Failed SMTP Deliveries') }}</div>
+          <span
+            class="nr-stat-icon"
+            :class="summary.failed_smtp_count > 0
+              ? 'bg-rose-50 text-rose-600 border-rose-200/80'
+              : 'bg-emerald-50 text-emerald-600 border-emerald-200/80'"
+          >
+            <AlertCircle class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="summary.failed_smtp_count > 0 ? 'text-rose-600' : 'text-emerald-700'"
+              data-testid="kpi_email_failed"
+            >{{ summary.failed_smtp_count }}</span>
+            <span class="nr-stat-unit">{{ bi('lỗi', '件', 'failed') }}</span>
+          </div>
+          <span
+            class="nr-stat-pill"
+            :class="summary.failed_smtp_count > 0
+              ? 'bg-rose-50 text-rose-700 border-rose-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200'"
+          >
+            {{ summary.failed_smtp_count > 0
+              ? bi('Cần kiểm tra', '要確認', 'Check SMTP')
+              : bi('✔ Ổn định', '✔ 正常', '✔ Healthy')
+            }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-slate-600">
+              <span class="nr-stat-dot bg-slate-400" />
+              {{ summary.logged_only_count }} {{ bi('chỉ lưu log', 'ログのみ', 'log-only') }}
+            </span>
+            <span class="text-slate-500">
+              {{ filterStatus === 'FAILED_SMTP' ? bi('Đang lọc', '絞込中', 'Filtered') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
+          </div>
         </div>
       </div>
     </div>
@@ -812,7 +952,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Loader2, Mail, RotateCcw, Save, Send, Settings, X } from 'lucide-vue-next'
+import { AlertCircle, CheckCircle2, Loader2, Mail, RotateCcw, Save, Send, Server, Settings, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -896,6 +1036,19 @@ const summary = reactive<EmailOutboxSummary>({
   failed_smtp_count: 0,
   logged_only_count: 0
 })
+
+const smtpSuccessRatePct = computed(() => {
+  const attempted = summary.sent_smtp_count + summary.failed_smtp_count
+  if (attempted <= 0) return summary.total_all > 0 ? 0 : 100
+  return Math.round((summary.sent_smtp_count / attempted) * 100)
+})
+
+const smtpSuccessSegs = computed(() => Math.round((smtpSuccessRatePct.value / 100) * 10))
+
+function quickFilterEmailStatus(next: string): void {
+  filterStatus.value = next
+  onFilterChange()
+}
 
 const smtpConfig = reactive<SmtpSettingsDto>({
   enabled: true,

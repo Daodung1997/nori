@@ -13,18 +13,143 @@
       </button>
     </div>
 
-    <div class="kpi-grid cols-3">
-      <div class="kpi-card ok">
-        <div class="k">{{ bi('Tổng Km phục vụ (GPS)', 'GPSサービス走行距離 合計', 'Total GPS Service Distance') }}</div>
-        <div class="v" data-testid="kpi_total_km">{{ totalKmText }}</div>
+    <div class="nr-stat-grid cols-3" data-testid="grid_mileage_kpis">
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-emerald clickable"
+        :class="{ 'is-active': filterMode === '' }"
+        @click="quickFilterMileage('')"
+        @keydown.enter.prevent="quickFilterMileage('')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng Km phục vụ (GPS)', 'GPSサービス走行距離 合計', 'Total GPS Service Distance') }}</div>
+          <span class="nr-stat-icon bg-emerald-50 text-emerald-600 border-emerald-200/80">
+            <Gauge class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span class="nr-stat-val text-slate-900" data-testid="kpi_total_km">{{ totalKmText }}</span>
+          </div>
+          <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
+            {{ totalCount }} {{ bi('lượt chốt', '件', 'records') }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-emerald-700">
+              <span class="nr-stat-dot bg-emerald-500" />
+              {{ bi('Trong định mức:', '上限内:', 'Within limit:') }} <b>{{ withinLimitKmText }}</b>
+            </span>
+            <span class="text-slate-500">{{ filterDate || bi('Tất cả ngày', '全期間', 'All dates') }}</span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card warn">
-        <div class="k">{{ bi('Tổng số Km vượt định mức', '超過走行距離 合計', 'Total Excess Km') }}</div>
-        <div class="v" data-testid="kpi_over_km_sum">{{ totalOverKmText }}</div>
+
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-amber clickable"
+        :class="{ 'is-active': filterMode === 'over' }"
+        @click="quickFilterMileage(filterMode === 'over' ? '' : 'over')"
+        @keydown.enter.prevent="quickFilterMileage(filterMode === 'over' ? '' : 'over')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng số Km vượt định mức', '超過走行距離 合計', 'Total Excess Km') }}</div>
+          <span
+            class="nr-stat-icon"
+            :class="summary.total_excess_km > 0
+              ? 'bg-amber-100 text-amber-700 border-amber-300'
+              : 'bg-slate-50 text-slate-500 border-slate-200'"
+          >
+            <AlertTriangle class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <div class="nr-stat-main">
+            <div class="nr-stat-val-wrap">
+              <span
+                class="nr-stat-val"
+                :class="summary.total_excess_km > 0 ? 'text-amber-700' : 'text-slate-800'"
+                data-testid="kpi_over_km_sum"
+              >{{ totalOverKmText }}</span>
+            </div>
+            <span
+              class="nr-stat-pill"
+              :class="summary.total_excess_km > 0
+                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                : 'bg-emerald-50 text-emerald-700 border-emerald-200'"
+            >
+              {{ summary.total_excess_km > 0
+                ? `${excessRatioPct}% ${bi('tổng Km', '全体比', 'of total')}`
+                : bi('✔ Ổn định', '✔ 上限内', '✔ On limit')
+              }}
+            </span>
+          </div>
+          <div class="grid grid-cols-10 gap-0.5 h-1.5" :title="bi('Tỷ lệ Km vượt định mức trên tổng Km', '超過距離比率', 'Excess distance ratio')">
+            <span
+              v-for="seg in 10"
+              :key="seg"
+              class="rounded-full transition-colors"
+              :class="seg <= excessRatioSegs ? 'bg-amber-500' : 'bg-slate-200'"
+            />
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-amber-700">
+              <span class="nr-stat-dot" :class="summary.total_excess_km > 0 ? 'bg-amber-500' : 'bg-slate-300'" />
+              {{ bi('Cảnh báo vượt định mức', '上限超過アラート', 'Excess Km monitor') }}
+            </span>
+            <span class="text-slate-500">
+              {{ filterMode === 'over' ? bi('Đang lọc xe vượt', '超過のみ表示中', 'Over only') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
+          </div>
+        </div>
       </div>
-      <div class="kpi-card danger">
-        <div class="k">{{ bi('Tổng tiền phụ thu vượt Km', '超過追加料金 合計', 'Total Excess Fee') }}</div>
-        <div class="v" data-testid="kpi_over_fee_sum">{{ vnd(summary.total_excess_fee_vnd) }}</div>
+
+      <div class="nr-stat-card" :class="summary.total_excess_fee_vnd > 0 ? 'tone-rose' : 'tone-slate'">
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng tiền phụ thu vượt Km', '超過追加料金 合計', 'Total Excess Fee') }}</div>
+          <span
+            class="nr-stat-icon"
+            :class="summary.total_excess_fee_vnd > 0
+              ? 'bg-rose-50 text-rose-600 border-rose-200/80'
+              : 'bg-slate-100 text-slate-500 border-slate-200'"
+          >
+            <Banknote class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="summary.total_excess_fee_vnd > 0 ? 'text-rose-700' : 'text-slate-800'"
+              data-testid="kpi_over_fee_sum"
+            >{{ vnd(summary.total_excess_fee_vnd) }}</span>
+          </div>
+          <span
+            class="nr-stat-pill"
+            :class="summary.total_excess_fee_vnd > 0
+              ? 'bg-rose-50 text-rose-700 border-rose-200'
+              : 'bg-slate-100 text-slate-600 border-slate-200'"
+          >
+            {{ summary.total_excess_fee_vnd > 0
+              ? bi('Phụ thu đối soát', '超過精算額', 'Billable excess')
+              : bi('Không phát sinh', '発生なし', 'No surcharge')
+            }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip" :class="summary.total_excess_fee_vnd > 0 ? 'text-rose-700' : 'text-slate-500'">
+              <span class="nr-stat-dot" :class="summary.total_excess_fee_vnd > 0 ? 'bg-rose-500' : 'bg-slate-300'" />
+              {{ avgExcessRateText }}
+            </span>
+            <span class="text-slate-500 font-semibold">VND</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -215,7 +340,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
+import { AlertTriangle, Banknote, Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
@@ -267,6 +392,30 @@ function roundKm(n: number): number {
 
 const totalKmText = computed(() => `${roundKm(summary.total_effective_km).toLocaleString()} km`)
 const totalOverKmText = computed(() => `+${roundKm(summary.total_excess_km).toLocaleString()} km`)
+const withinLimitKmText = computed(() => {
+  const within = Math.max(0, roundKm(summary.total_effective_km - summary.total_excess_km))
+  return `${within.toLocaleString()} km`
+})
+const excessRatioPct = computed(() => {
+  if (!summary.total_effective_km || summary.total_excess_km <= 0) return 0
+  return Math.min(100, Math.round((summary.total_excess_km / summary.total_effective_km) * 100))
+})
+const excessRatioSegs = computed(() => {
+  if (summary.total_excess_km <= 0) return 0
+  return Math.max(1, Math.round((excessRatioPct.value / 100) * 10))
+})
+const avgExcessRateText = computed(() => {
+  if (summary.total_excess_km <= 0 || summary.total_excess_fee_vnd <= 0) {
+    return bi('Chưa phát sinh phụ thu', '超過料金なし', 'No excess fee yet')
+  }
+  const rate = Math.round(summary.total_excess_fee_vnd / summary.total_excess_km)
+  return `${bi('Đơn giá TB:', '平均単価:', 'Avg rate:')} ${vnd(rate)}/km`
+})
+
+function quickFilterMileage(nextMode: string): void {
+  filterMode.value = nextMode
+  onFilterChange()
+}
 
 async function loadSettlements(): Promise<void> {
   try {

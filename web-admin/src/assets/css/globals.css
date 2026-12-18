@@ -236,16 +236,26 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
 .kpi-grid.cols-5 { grid-template-columns: repeat(5, 1fr); }
 .kpi-grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
 .kpi-card {
-  background: #fff; border: 1px solid var(--nr-border); border-radius: var(--nr-radius);
-  padding: 14px 16px; box-shadow: var(--nr-shadow); transition: transform .12s;
+  position: relative;
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFD 100%);
+  border: 1px solid #E2E8F0;
+  border-radius: 13px;
+  padding: 14px 16px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+  overflow: hidden;
 }
 .kpi-card.clickable { cursor: pointer; }
-.kpi-card.clickable:hover { transform: translateY(-2px); border-color: var(--nr-primary); }
-.kpi-card .k { font-size: 12px; color: var(--nr-text-sub); font-weight: 600; }
-.kpi-card .v { font-size: 24px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.kpi-card.warn { border-left: 4px solid var(--nr-warning); background: #FFFBEB; }
-.kpi-card.danger { border-left: 4px solid var(--nr-danger); background: #FEF2F2; }
-.kpi-card.ok { border-left: 4px solid var(--nr-success); }
+.kpi-card.clickable:hover {
+  transform: translateY(-2px);
+  border-color: #93C5FD;
+  box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.10);
+}
+.kpi-card .k { font-size: 12.5px; color: var(--nr-text-sub); font-weight: 700; }
+.kpi-card .v { font-size: 24px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.kpi-card.warn { border-left: 4px solid var(--nr-warning); background: linear-gradient(180deg, #FFFFFF 0%, #FFFBEB 100%); }
+.kpi-card.danger { border-left: 4px solid var(--nr-danger); background: linear-gradient(180deg, #FFFFFF 0%, #FEF2F2 100%); }
+.kpi-card.ok { border-left: 4px solid var(--nr-success); background: linear-gradient(180deg, #FFFFFF 0%, #F0FDF4 100%); }
 
 /* ---------------- Executive Dispatch KPI Stat Boxes & Slim Strip ---------------- */
 .nr-kpi-toggle-btn {
@@ -370,6 +380,63 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   gap: 10px;
   margin-bottom: 12px;
 }
+.nr-stat-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.nr-stat-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.nr-stat-grid.cols-3 .nr-stat-card,
+.nr-stat-grid.cols-4 .nr-stat-card {
+  padding: 14px 16px 12px;
+  gap: 8px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #FFFFFF 0%, var(--stat-surface-tint, #FAFBFD) 100%);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.nr-stat-grid.cols-3 .nr-stat-card::before,
+.nr-stat-grid.cols-4 .nr-stat-card::before {
+  height: 3px;
+}
+.nr-stat-grid.cols-3 .nr-stat-card:hover,
+.nr-stat-grid.cols-4 .nr-stat-card:hover {
+  border-color: var(--stat-border-hover, #93C5FD);
+  box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+.nr-stat-grid.cols-3 .nr-stat-title,
+.nr-stat-grid.cols-4 .nr-stat-title {
+  font-size: 12.5px;
+  color: #475569;
+}
+.nr-stat-grid.cols-3 .nr-stat-icon,
+.nr-stat-grid.cols-4 .nr-stat-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.nr-stat-grid.cols-3 .nr-stat-val,
+.nr-stat-grid.cols-4 .nr-stat-val {
+  font-size: 24px;
+  line-height: 1.1;
+}
+.nr-stat-grid.cols-3 .nr-stat-unit,
+.nr-stat-grid.cols-4 .nr-stat-unit {
+  font-size: 12px;
+}
+.nr-stat-grid.cols-3 .nr-stat-pill,
+.nr-stat-grid.cols-4 .nr-stat-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.nr-stat-grid.cols-3 .nr-stat-foot,
+.nr-stat-grid.cols-4 .nr-stat-foot {
+  padding-top: 7px;
+  font-size: 11.5px;
+}
 .nr-stat-card {
   position: relative;
   display: flex;
@@ -410,12 +477,29 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   box-shadow: 0 0 0 2px var(--stat-ring, rgba(29, 78, 216, 0.18)), 0 8px 20px -6px rgba(15, 23, 42, 0.10);
   background: var(--stat-active-bg, #F8FAFC);
 }
+.nr-stat-card.tone-primary,
+.nr-stat-strip-item.tone-primary {
+  --stat-accent: linear-gradient(90deg, #1D4ED8, #3B82F6);
+  --stat-border-hover: #93C5FD;
+  --stat-ring: rgba(29, 78, 216, 0.20);
+  --stat-active-bg: #EFF6FF;
+  --stat-surface-tint: #F7FAFF;
+}
 .nr-stat-card.tone-emerald,
 .nr-stat-strip-item.tone-emerald {
   --stat-accent: linear-gradient(90deg, #059669, #10B981);
   --stat-border-hover: #6EE7B7;
   --stat-ring: rgba(16, 185, 129, 0.22);
   --stat-active-bg: #F0FDF4;
+  --stat-surface-tint: #F4FDF8;
+}
+.nr-stat-card.tone-teal,
+.nr-stat-strip-item.tone-teal {
+  --stat-accent: linear-gradient(90deg, #0D9488, #14B8A6);
+  --stat-border-hover: #5EEAD4;
+  --stat-ring: rgba(13, 148, 136, 0.22);
+  --stat-active-bg: #F0FDFA;
+  --stat-surface-tint: #F3FDFB;
 }
 .nr-stat-card.tone-amber,
 .nr-stat-strip-item.tone-amber {
@@ -423,6 +507,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   --stat-border-hover: #FCD34D;
   --stat-ring: rgba(245, 158, 11, 0.24);
   --stat-active-bg: #FFFBEB;
+  --stat-surface-tint: #FFFDF5;
 }
 .nr-stat-card.tone-violet,
 .nr-stat-strip-item.tone-violet {
@@ -430,6 +515,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   --stat-border-hover: #C4B5FD;
   --stat-ring: rgba(99, 102, 241, 0.22);
   --stat-active-bg: #F5F3FF;
+  --stat-surface-tint: #F9F7FF;
 }
 .nr-stat-card.tone-sky,
 .nr-stat-strip-item.tone-sky {
@@ -437,6 +523,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   --stat-border-hover: #7DD3FC;
   --stat-ring: rgba(2, 132, 199, 0.22);
   --stat-active-bg: #F0F9FF;
+  --stat-surface-tint: #F4FAFF;
 }
 .nr-stat-card.tone-rose,
 .nr-stat-strip-item.tone-rose {
@@ -444,6 +531,15 @@ h1, h2, h3, h4 { margin: 0; font-weight: 700; }
   --stat-border-hover: #FDA4AF;
   --stat-ring: rgba(225, 29, 72, 0.20);
   --stat-active-bg: #FFF1F2;
+  --stat-surface-tint: #FFF6F7;
+}
+.nr-stat-card.tone-slate,
+.nr-stat-strip-item.tone-slate {
+  --stat-accent: linear-gradient(90deg, #475569, #94A3B8);
+  --stat-border-hover: #CBD5E1;
+  --stat-ring: rgba(100, 116, 139, 0.20);
+  --stat-active-bg: #F8FAFC;
+  --stat-surface-tint: #F8FAFC;
 }
 .nr-stat-head {
   display: flex;
@@ -1537,9 +1633,14 @@ select.nr-ss-open {
   .nr-stat-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .nr-stat-grid.cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 680px) {
   .nr-stat-grid,
+  .nr-stat-grid.cols-3,
+  .nr-stat-grid.cols-4,
   .nr-stat-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1614,6 +1715,8 @@ select.nr-ss-open {
   .kpi-grid.cols-5,
   .kpi-grid.cols-3,
   .nr-stat-grid,
+  .nr-stat-grid.cols-3,
+  .nr-stat-grid.cols-4,
   .nr-stat-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1622,6 +1725,9 @@ select.nr-ss-open {
   .nr-stat-grid > :last-child,
   .nr-stat-strip > :last-child {
     grid-column: 1 / -1;
+  }
+  .nr-stat-grid.cols-4 > :last-child {
+    grid-column: auto;
   }
   .form-grid {
     grid-template-columns: 1fr;
@@ -1834,6 +1940,8 @@ select.nr-ss-open {
 
 @media (max-width: 540px) {
   .nr-stat-grid,
+  .nr-stat-grid.cols-3,
+  .nr-stat-grid.cols-4,
   .nr-stat-strip {
     grid-template-columns: 1fr;
   }

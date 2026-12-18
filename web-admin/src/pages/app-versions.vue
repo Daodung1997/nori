@@ -14,49 +14,158 @@
     </div>
 
     <!-- Summary KPI Cards -->
-    <div class="kpi-grid cols-4">
-      <div class="kpi-card border-l-4 border-l-[var(--nr-primary)]">
-        <div class="k">{{ bi('Tổng bản phát hành', '総リリース数', 'Total Releases') }}</div>
-        <div class="v text-[var(--nr-primary-dark)]" data-testid="kpi_ver_total">
-          {{ summary.total_releases }}
-          <span class="text-xs font-semibold text-[#15803D] ml-1">
-            ({{ summary.active_count }} {{ bi('đang mở', '公開中', 'active') }})
+    <div class="nr-stat-grid cols-4" data-testid="grid_app_version_kpis">
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-primary clickable"
+        :class="{ 'is-active': filterApp === '' }"
+        @click="quickFilterApp('')"
+        @keydown.enter.prevent="quickFilterApp('')"
+      >
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Tổng bản phát hành', '総リリース数', 'Total Releases') }}</div>
+          <span class="nr-stat-icon bg-blue-50 text-blue-600 border-blue-200/80">
+            <Package class="w-4 h-4" />
           </span>
         </div>
-      </div>
-
-      <div class="kpi-card border-l-4 border-l-[#2563EB]">
-        <div class="flex items-center gap-2.5">
-          <img :src="customerLogoUrl" alt="NORI Booking" class="w-9 h-9 rounded-lg object-cover border border-[#CBD5E1] shrink-0">
-          <div class="min-w-0">
-            <div class="k !mb-0.5">NORI Booking ({{ bi('Khách hàng', '顧客', 'Customer') }})</div>
-            <div class="text-[12.5px] font-extrabold text-[#1E3A8A] truncate" data-testid="kpi_ver_cus">
-              🤖 {{ summary.customer_latest_android }} · 🍎 {{ summary.customer_latest_ios }}
-            </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span class="nr-stat-val text-[var(--nr-primary-dark)]" data-testid="kpi_ver_total">{{ summary.total_releases }}</span>
+            <span class="nr-stat-unit">{{ bi('bản', '件', 'builds') }}</span>
+          </div>
+          <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
+            {{ summary.active_count }} {{ bi('đang mở', '公開中', 'active') }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-blue-700">
+              <span class="nr-stat-dot bg-blue-500" />
+              {{ bi('Nháp / Thu hồi:', '下書/停止:', 'Other:') }} <b>{{ inactiveReleaseCount }}</b>
+            </span>
+            <span class="text-slate-500 font-semibold">APK · IPA</span>
           </div>
         </div>
       </div>
 
-      <div class="kpi-card border-l-4 border-l-[#0D9488]">
-        <div class="flex items-center gap-2.5">
-          <img :src="driverLogoUrl" alt="NORI Partner" class="w-9 h-9 rounded-lg object-cover border border-[#99F6E4] shrink-0">
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-sky clickable"
+        :class="{ 'is-active': filterApp === 'CUSTOMER' }"
+        @click="quickFilterApp(filterApp === 'CUSTOMER' ? '' : 'CUSTOMER')"
+        @keydown.enter.prevent="quickFilterApp(filterApp === 'CUSTOMER' ? '' : 'CUSTOMER')"
+      >
+        <div class="nr-stat-head">
           <div class="min-w-0">
-            <div class="k !mb-0.5">NORI Partner ({{ bi('Tài xế', '運転手', 'Driver') }})</div>
-            <div class="text-[12.5px] font-extrabold text-[#0F766E] truncate" data-testid="kpi_ver_drv">
-              🤖 {{ summary.driver_latest_android }} · 🍎 {{ summary.driver_latest_ios }}
-            </div>
+            <div class="nr-stat-title truncate">NORI Booking</div>
+            <div class="nr-stat-sub">{{ bi('Ứng dụng Khách hàng', '顧客アプリ', 'Customer App') }}</div>
+          </div>
+          <img
+            :src="customerLogoUrl"
+            alt="NORI Booking"
+            class="w-9 h-9 rounded-lg object-cover border border-sky-200 shadow-xs shrink-0"
+          >
+        </div>
+        <div class="nr-stat-main">
+          <div class="text-[13.5px] font-extrabold text-sky-900 truncate tabular-nums" data-testid="kpi_ver_cus">
+            🤖 {{ summary.customer_latest_android }} · 🍎 {{ summary.customer_latest_ios }}
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-sky-700">
+              <span class="nr-stat-dot bg-sky-500" />
+              {{ bi('Bản mới nhất', '最新バージョン', 'Latest release') }}
+            </span>
+            <span class="text-slate-500">
+              {{ filterApp === 'CUSTOMER' ? bi('Đang lọc', '絞込中', 'Filtered') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
           </div>
         </div>
       </div>
 
-      <div class="kpi-card" :class="summary.force_update_count > 0 ? 'danger' : 'ok'">
-        <div class="k">{{ bi('Bắt buộc cập nhật (Force)', '強制アップデート有効', 'Mandatory Force Update') }}</div>
-        <div
-          class="v"
-          :class="summary.force_update_count > 0 ? 'text-[#DC2626]' : 'text-[#15803D]'"
-          data-testid="kpi_ver_force"
-        >
-          {{ summary.force_update_count }}
+      <div
+        role="button"
+        tabindex="0"
+        class="nr-stat-card tone-teal clickable"
+        :class="{ 'is-active': filterApp === 'DRIVER' }"
+        @click="quickFilterApp(filterApp === 'DRIVER' ? '' : 'DRIVER')"
+        @keydown.enter.prevent="quickFilterApp(filterApp === 'DRIVER' ? '' : 'DRIVER')"
+      >
+        <div class="nr-stat-head">
+          <div class="min-w-0">
+            <div class="nr-stat-title truncate">NORI Partner</div>
+            <div class="nr-stat-sub">{{ bi('Ứng dụng Tài xế', '運転手アプリ', 'Driver App') }}</div>
+          </div>
+          <img
+            :src="driverLogoUrl"
+            alt="NORI Partner"
+            class="w-9 h-9 rounded-lg object-cover border border-teal-200 shadow-xs shrink-0"
+          >
+        </div>
+        <div class="nr-stat-main">
+          <div class="text-[13.5px] font-extrabold text-teal-900 truncate tabular-nums" data-testid="kpi_ver_drv">
+            🤖 {{ summary.driver_latest_android }} · 🍎 {{ summary.driver_latest_ios }}
+          </div>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip text-teal-700">
+              <span class="nr-stat-dot bg-teal-500" />
+              {{ bi('Bản mới nhất', '最新バージョン', 'Latest release') }}
+            </span>
+            <span class="text-slate-500">
+              {{ filterApp === 'DRIVER' ? bi('Đang lọc', '絞込中', 'Filtered') : bi('Bấm để lọc', 'クリックで絞込', 'Click to filter') }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="nr-stat-card" :class="summary.force_update_count > 0 ? 'tone-rose' : 'tone-emerald'">
+        <div class="nr-stat-head">
+          <div class="nr-stat-title truncate">{{ bi('Bắt buộc cập nhật (Force)', '強制アップデート有効', 'Mandatory Force Update') }}</div>
+          <span
+            class="nr-stat-icon"
+            :class="summary.force_update_count > 0
+              ? 'bg-rose-50 text-rose-600 border-rose-200/80'
+              : 'bg-emerald-50 text-emerald-600 border-emerald-200/80'"
+          >
+            <ShieldAlert class="w-4 h-4" />
+          </span>
+        </div>
+        <div class="nr-stat-main">
+          <div class="nr-stat-val-wrap">
+            <span
+              class="nr-stat-val"
+              :class="summary.force_update_count > 0 ? 'text-rose-600' : 'text-emerald-700'"
+              data-testid="kpi_ver_force"
+            >{{ summary.force_update_count }}</span>
+            <span class="nr-stat-unit">{{ bi('chính sách', '件', 'rules') }}</span>
+          </div>
+          <span
+            class="nr-stat-pill"
+            :class="summary.force_update_count > 0
+              ? 'bg-rose-50 text-rose-700 border-rose-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200'"
+          >
+            {{ summary.force_update_count > 0
+              ? bi('Đang ép buộc', '強制有効', 'Enforced')
+              : bi('Tùy chọn', '任意更新', 'Optional')
+            }}
+          </span>
+        </div>
+        <div class="nr-stat-foot">
+          <div class="nr-stat-foot-row">
+            <span class="nr-stat-chip" :class="summary.force_update_count > 0 ? 'text-rose-700' : 'text-emerald-700'">
+              <span class="nr-stat-dot" :class="summary.force_update_count > 0 ? 'bg-rose-500' : 'bg-emerald-500'" />
+              {{ summary.force_update_count > 0
+                ? bi('Chặn bản cũ tự động', '旧バージョン利用制限', 'Blocks outdated apps')
+                : bi('Cho phép cập nhật mềm', '任意アップデート運用', 'Soft update prompt')
+              }}
+            </span>
+          </div>
         </div>
       </div>
     </div>
@@ -476,8 +585,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
-import { Loader2, Plus, Save, Smartphone, X } from 'lucide-vue-next'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Loader2, Package, Plus, Save, ShieldAlert, Smartphone, X } from 'lucide-vue-next'
 import customerLogoUrl from '~/assets/images/nori-customer-logo.png'
 import driverLogoUrl from '~/assets/images/nori-driver-logo.png'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -549,6 +658,13 @@ const summary = reactive<VersionSummary>({
   driver_latest_android: '—',
   driver_latest_ios: '—'
 })
+
+const inactiveReleaseCount = computed(() => Math.max(0, summary.total_releases - summary.active_count))
+
+function quickFilterApp(nextApp: string): void {
+  filterApp.value = nextApp
+  onFilterChange()
+}
 
 const modalOpen = ref(false)
 const curId = ref<string | null>(null)
