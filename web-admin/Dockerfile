@@ -15,7 +15,7 @@ RUN npm ci --no-audit --no-fund
 FROM node:${NODE_VERSION} AS builder
 WORKDIR /app
 
-ARG NUXT_PUBLIC_API_BASE=http://localhost:8088/api/v1
+ARG NUXT_PUBLIC_API_BASE=https://nori-api-server.onrender.com/api/v1
 ENV NUXT_PUBLIC_API_BASE=${NUXT_PUBLIC_API_BASE}
 ENV NODE_ENV=production
 
