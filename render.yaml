@@ -6,7 +6,6 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
-    autoDeploy: true
     healthCheckPath: /health
     envVars:
       - key: HOST
@@ -21,22 +20,3 @@ services:
         value: "LIVE"
       - key: RUST_LOG
         value: nori_api_server=info,tower_http=info
-
-  - type: web
-    name: nori-web-admin
-    runtime: docker
-    rootDir: web-admin
-    dockerfilePath: ./Dockerfile
-    plan: free
-    region: singapore
-    autoDeploy: true
-    healthCheckPath: /login
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: HOST
-        value: 0.0.0.0
-      - key: PORT
-        value: "3000"
-      - key: NUXT_PUBLIC_API_BASE
-        value: https://nori-api-server.onrender.com/api/v1
