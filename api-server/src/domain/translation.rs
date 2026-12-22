@@ -870,7 +870,7 @@ pub async fn heal_placeholder_chat_translations(
     translator: &dyn TranslationAdapter,
 ) -> Result<usize, ApiError> {
     let rows = crate::db::query(
-        "SELECT DISTINCT m.id, m.orig_lang, m.orig_text
+        "SELECT DISTINCT m.id, m.orig_lang, m.orig_text, m.created_at
          FROM chat_messages m
          LEFT JOIN chat_message_translations t ON t.message_id = m.id
          WHERE t.translated_text LIKE '[Dịch tự động %'

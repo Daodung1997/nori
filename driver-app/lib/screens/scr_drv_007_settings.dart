@@ -376,6 +376,61 @@ class _ScrDrv007SettingsState extends State<ScrDrv007Settings> {
                     ),
                     const SizedBox(height: 12),
 
+                    // Senior / Elder-Friendly Large Menu & Button UI Mode Card
+                    NoriCard(
+                      key: const ValueKey('crd_drv_senior_ui'),
+                      backgroundColor: _store.seniorUiMode
+                          ? NoriColors.tealLight
+                          : NoriColors.surface,
+                      borderColor: _store.seniorUiMode
+                          ? NoriColors.teal
+                          : NoriColors.border,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _store.bi(
+                                    '👓 Giao diện Người lớn tuổi (Menu & Nút to)',
+                                    '👓 シニア向けUI（大きなメニュー・ボタン）',
+                                    '👓 Senior UI Mode (Large Menus & Buttons)',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriColors.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  _store.bi(
+                                    'Phóng to thanh menu dưới, nút bấm Check-in, tiến độ chuyến và cỡ chữ để dễ nhìn & dễ bấm hơn.',
+                                    '下部メニュー・チェックインボタン・運行ボタン・文字を大きく表示し、押しやすくします。',
+                                    'Enlarges bottom menu tabs, Check-In & trip buttons, and text size for easier tapping.',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    height: 1.35,
+                                    color: NoriColors.textSub,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Switch.adaptive(
+                            key: const ValueKey('tgl_drv_senior_ui'),
+                            value: _store.seniorUiMode,
+                            activeTrackColor: NoriColors.teal,
+                            onChanged: (val) => _store.setSeniorUiMode(val),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
                     // 2. Display & Auto-Translation Language + Face ID Toggle Card
                     NoriCard(
                       child: Column(

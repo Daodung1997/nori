@@ -222,7 +222,7 @@ export const DEFAULT_ROAD_HAZARDS: RoadHazardZone[] = [
 ]
 
 const CUSTOM_HAZARDS_STORAGE_KEY = 'nori_custom_road_hazards_v1'
-const ROUTE_SESSION_PREFIX = 'nori_road_geom_v3_'
+const ROUTE_SESSION_PREFIX = 'nori_road_geom_v5_'
 
 const memoryRouteCache = new Map<string, RealRoadRouteResult>()
 const inflightRoutePromises = new Map<string, Promise<RealRoadRouteResult>>()
@@ -349,22 +349,120 @@ function pointToPolylineMinKm(lat: number, lng: number, poly: Array<[number, num
   return best
 }
 
+function sharesSameRedRiverBridge(a: Array<[number, number]>, b: Array<[number, number]>): boolean {
+  if (a.length < 2 || b.length < 2) return false
+  const start = a[0]!
+  const end = a[a.length - 1]!
+  const crossesNorth = (start[0] < 21.075 && end[0] > 21.098) || (start[0] > 21.098 && end[0] < 21.075)
+  if (crossesNorth) {
+    const bothThangLong = pointToPolylineMinKm(21.0967, 105.7863, a) < 0.75 && pointToPolylineMinKm(21.0967, 105.7863, b) < 0.75
+    const bothNhatTan = pointToPolylineMinKm(21.0935, 105.8215, a) < 0.75 && pointToPolylineMinKm(21.0935, 105.8215, b) < 0.75
+    if (bothThangLong || bothNhatTan) return true
+  }
+  const crossesEast = Math.abs(end[1] - start[1]) > 0.18 && (end[1] > 105.90 || start[1] > 105.90)
+  if (crossesEast) {
+    const bothVinhTuy = pointToPolylineMinKm(21.0035, 105.8760, a) < 0.75 && pointToPolylineMinKm(21.0035, 105.8760, b) < 0.75
+    const bothThanhTri = pointToPolylineMinKm(20.9942, 105.9015, a) < 0.75 && pointToPolylineMinKm(20.9942, 105.9015, b) < 0.75
+    if (bothVinhTuy || bothThanhTri) return true
+  }
+  return false
+}
+
+function calibrateVietnamDurationMin(distKm: number, rawMin: number, engine: CandidateStreetRoute['engine']): number {
+  if (distKm <= 0.2) return 1
+  if (engine === 'Valhalla') {
+    const speed = Math.max(20, Math.min(68, (distKm / (Math.max(1, rawMin) / 60)) * 1.14))
+    return Math.max(2, Math.round((distKm / speed) * 60))
+  }
+  const factor = distKm <= 10 ? 1.35 : distKm <= 25 ? 1.30 : distKm <= 55 ? 1.30 - ((distKm - 25) / 30) * 0.18 : 1.12
+  const cal = Math.round(rawMin * factor)
+  const minR = Math.round((distKm / 62) * 60)
+  const maxR = Math.max(minR + 1, Math.round((distKm / 18) * 60))
+  return Math.max(2, Math.min(maxR, Math.max(minR, cal)))
+}
+
 function isDistinctRoadCorridor(a: Array<[number, number]>, b: Array<[number, number]>): boolean {
   if (a.length < 3 || b.length < 3) return false
-  const samples = 9
+  if (sharesSameRedRiverBridge(a, b)) return false
+  const start = a[0]!
+  const end = a[a.length - 1]!
+  const directKm = Math.max(1.0, haversineKm(start[0], start[1], end[0], end[1]))
+  const minMaxSep = Math.max(0.55, Math.min(1.25, directKm * 0.16))
+  const minAvgSep = Math.max(0.28, Math.min(0.55, directKm * 0.08))
+
+  const fracs = [0.18, 0.32, 0.46, 0.56, 0.70, 0.82]
   let maxSepKm = 0
   let sumSepKm = 0
-  let count = 0
-  for (let s = 1; s <= samples; s++) {
-    const idx = Math.min(b.length - 1, Math.max(0, Math.round((s / (samples + 1)) * (b.length - 1))))
-    const pt = b[idx]!
-    const d = pointToPolylineMinKm(pt[0], pt[1], a)
+  let firstHalf = 0
+  let secondHalf = 0
+  for (let i = 0; i < fracs.length; i++) {
+    const pt = interpolateAlongRoadPolyline(b, fracs[i]!)
+    const d = pointToPolylineMinKm(pt.lat, pt.lng, a)
     if (d > maxSepKm) maxSepKm = d
     sumSepKm += d
-    count++
+    if (d >= minAvgSep) {
+      if (i < 3) firstHalf++
+      else secondHalf++
+    }
   }
-  const avgSep = count > 0 ? sumSepKm / count : 0
-  return maxSepKm >= 0.35 || avgSep >= 0.18
+  const avgSep = sumSepKm / fracs.length
+  return maxSepKm >= minMaxSep && avgSep >= minAvgSep && (firstHalf + secondHalf) >= 3 && firstHalf >= 1 && secondHalf >= 1
+}
+
+function chooseStrategicDetourWaypoints(
+  pLat: number,
+  pLng: number,
+  dLat: number,
+  dLng: number,
+  primaryPts: Array<[number, number]>
+): Array<[number, number]> {
+  const crossesRedRiverNorth = (pLat < 21.075 && dLat > 21.098) || (pLat > 21.098 && dLat < 21.075)
+  if (crossesRedRiverNorth) {
+    const nhatTan: [number, number] = [21.0935, 105.8215]
+    const thangLong: [number, number] = [21.0967, 105.7863]
+    const dNt = pointToPolylineMinKm(nhatTan[0], nhatTan[1], primaryPts)
+    const dTl = pointToPolylineMinKm(thangLong[0], thangLong[1], primaryPts)
+    return dNt < dTl ? [thangLong] : [nhatTan]
+  }
+
+  const crossesRedRiverEast = Math.abs(dLng - pLng) > 0.22 && (dLng > 105.95 || pLng > 105.95)
+  if (crossesRedRiverEast) {
+    const vinhTuy: [number, number] = [21.0035, 105.8760]
+    const thanhTri: [number, number] = [20.9942, 105.9015]
+    const dVt = pointToPolylineMinKm(vinhTuy[0], vinhTuy[1], primaryPts)
+    const dTt = pointToPolylineMinKm(thanhTri[0], thanhTri[1], primaryPts)
+    return dVt < dTt ? [thanhTri] : [vinhTuy]
+  }
+
+  const dLatSpan = dLat - pLat
+  const dLngSpan = dLng - pLng
+  const chord = Math.max(0.015, Math.hypot(dLatSpan, dLngSpan))
+  const offsetDeg = Math.min(0.038, Math.max(0.013, chord * 0.24))
+  const midInterp = interpolateAlongRoadPolyline(primaryPts, 0.5)
+  const perpLat = (-dLngSpan / chord) * offsetDeg
+  const perpLng = (dLatSpan / chord) * offsetDeg
+  return [
+    [midInterp.lat + perpLat, midInterp.lng + perpLng],
+    [midInterp.lat - perpLat, midInterp.lng - perpLng]
+  ]
+}
+
+function harmonizeAltDurationMin(
+  primaryKm: number,
+  primaryMin: number,
+  primaryEngine: CandidateStreetRoute['engine'],
+  altKm: number,
+  rawAltMin: number,
+  altEngine: CandidateStreetRoute['engine'] | 'Fallback'
+): number {
+  if (primaryEngine === altEngine || primaryKm <= 0.5 || primaryMin <= 0) {
+    return Math.max(3, rawAltMin)
+  }
+  // Harmonize cross-engine speed models (e.g. OSRM free-flow vs Valhalla intersection-penalized)
+  const primarySpeedKmh = Math.max(18, Math.min(65, primaryKm / (primaryMin / 60)))
+  const expectedFromPrimaryScale = Math.round((altKm / primarySpeedKmh) * 60)
+  const blended = Math.round(expectedFromPrimaryScale * 0.72 + rawAltMin * 0.28)
+  return Math.max(3, blended)
 }
 
 function buildFallbackSecondaryCorridor(primary: Array<[number, number]>): {
@@ -568,39 +666,43 @@ export async function fetchRealRoadRoute(
   const promise = (async (): Promise<RealRoadRouteResult> => {
     const directPath = `${pLng.toFixed(5)},${pLat.toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
 
-    // Query OSRM + Valhalla in parallel so we gather rich primary + distinct alternate street corridors!
-    const [osrmList, valhallaList] = await Promise.all([
-      tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', directPath),
-      tryFetchValhallaCandidates(pLat, pLng, dLat, dLng)
-    ])
-
-    let candidates: CandidateStreetRoute[] = [...osrmList, ...valhallaList]
-    if (!candidates.length) {
-      candidates = await tryFetchOsrmCandidates('https://routing.openstreetmap.de/routed-car', 'FOSSGIS', directPath)
+    // Query OSRM / FOSSGIS first for uniform speed scale; fall back to Valhalla only when OSRM is unavailable
+    let osrmList = await tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', directPath)
+    if (!osrmList.length) {
+      osrmList = await tryFetchOsrmCandidates('https://routing.openstreetmap.de/routed-car', 'FOSSGIS', directPath)
     }
+    const valhallaList = !osrmList.length ? await tryFetchValhallaCandidates(pLat, pLng, dLat, dLng) : []
+
+    const candidates: CandidateStreetRoute[] = [...osrmList, ...valhallaList].map(c => ({
+      ...c,
+      durationMin: calibrateVietnamDurationMin(c.distanceKm, c.durationMin, c.engine)
+    }))
 
     if (candidates.length > 0) {
       const primary = candidates[0]!
-      let distinctAlt = candidates.slice(1).find(c => isDistinctRoadCorridor(primary.points, c.points)) || null
+      let distinctAlt = candidates
+        .slice(1)
+        .find(c => isDistinctRoadCorridor(primary.points, c.points))
+        || null
 
-      // If direct engines only yielded 1 corridor, probe 2 perpendicular road-corridor waypoints via OSRM
+      // If direct engines only yielded 1 corridor, probe strategic bridge/perpendicular road-corridor waypoints via OSRM
       if (!distinctAlt) {
-        const dLatSpan = dLat - pLat
-        const dLngSpan = dLng - pLng
-        const chord = Math.max(0.015, Math.hypot(dLatSpan, dLngSpan))
-        const offsetDeg = Math.min(0.036, Math.max(0.011, chord * 0.21))
-        const midPt = primary.points[Math.floor(primary.points.length / 2)] || [(pLat + dLat) / 2, (pLng + dLng) / 2]
-        const perpLat = (-dLngSpan / chord) * offsetDeg
-        const perpLng = (dLatSpan / chord) * offsetDeg
-
-        const wpA = `${pLng.toFixed(5)},${pLat.toFixed(5)};${(midPt[1] + perpLng).toFixed(5)},${(midPt[0] + perpLat).toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
-        const wpB = `${pLng.toFixed(5)},${pLat.toFixed(5)};${(midPt[1] - perpLng).toFixed(5)},${(midPt[0] - perpLat).toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
-        const [detourA, detourB] = await Promise.all([
-          tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', wpA),
-          tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', wpB)
-        ])
-        const detourPool = [...detourA, ...detourB]
-          .filter(c => isDistinctRoadCorridor(primary.points, c.points) && c.distanceKm <= primary.distanceKm * 1.9)
+        const detourWaypoints = chooseStrategicDetourWaypoints(pLat, pLng, dLat, dLng, primary.points)
+        const detourLists = await Promise.all(
+          detourWaypoints.map(async ([wLat, wLng]) => {
+            const wpPath = `${pLng.toFixed(5)},${pLat.toFixed(5)};${wLng.toFixed(5)},${wLat.toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
+            const res = await tryFetchOsrmCandidates('https://router.project-osrm.org', 'OSRM', wpPath)
+            if (res.length) return res
+            return tryFetchOsrmCandidates('https://routing.openstreetmap.de/routed-car', 'FOSSGIS', wpPath)
+          })
+        )
+        const detourPool = detourLists
+          .flat()
+          .map(c => ({
+            ...c,
+            durationMin: calibrateVietnamDurationMin(c.distanceKm, c.durationMin, c.engine)
+          }))
+          .filter(c => isDistinctRoadCorridor(primary.points, c.points) && c.distanceKm <= primary.distanceKm * 1.95)
           .sort((a, b) => a.durationMin - b.durationMin)
         if (detourPool.length > 0) {
           distinctAlt = detourPool[0]!
@@ -608,6 +710,15 @@ export async function fetchRealRoadRoute(
       }
 
       const synthAlt = distinctAlt || buildFallbackSecondaryCorridor(primary.points)
+      const altEngine = distinctAlt ? distinctAlt.engine : 'Fallback'
+      const harmonizedAltMin = harmonizeAltDurationMin(
+        primary.distanceKm,
+        primary.durationMin,
+        primary.engine,
+        synthAlt.distanceKm,
+        synthAlt.durationMin,
+        altEngine
+      )
       const built: RealRoadRouteResult = {
         key,
         points: primary.points,
@@ -617,7 +728,7 @@ export async function fetchRealRoadRoute(
         viaSummary: primary.viaSummary,
         altPoints: synthAlt.points,
         altDistanceKm: synthAlt.distanceKm,
-        altDurationMin: synthAlt.durationMin,
+        altDurationMin: harmonizedAltMin,
         altViaSummary: synthAlt.viaSummary,
         engine: primary.engine
       }

@@ -159,6 +159,10 @@ class CustomerStore extends ChangeNotifier {
   bool _soundEnabled = true;
   bool get soundEnabled => _soundEnabled;
 
+  // --- Senior / Elder-Friendly Large Menu & Button UI Mode ---
+  bool _seniorUiMode = false;
+  bool get seniorUiMode => _seniorUiMode;
+
   // --- In-Car & Chat Voice Readout (TTS) Settings & Playback State ---
   bool _ttsEnabled = true;
   String _ttsVoiceMode = 'auto'; // auto | ui | vi | ja | en
@@ -186,6 +190,7 @@ class CustomerStore extends ChangeNotifier {
 
   void _loadPersistedTtsSettings() {
     if (NoriCustomerApiClient.isTestEnv) return;
+    _seniorUiMode = readLocalKV('nori_cus_senior_ui') == '1';
     final en = readLocalKV('nori_cus_tts_enabled');
     if (en != null) _ttsEnabled = en != '0';
     final mode = readLocalKV('nori_cus_tts_voice_mode');
@@ -209,6 +214,29 @@ class CustomerStore extends ChangeNotifier {
     }
     writeLocalKV('nori_cus_tts_enabled', value ? '1' : '0');
     notifyListeners();
+  }
+
+  void setSeniorUiMode(bool value) {
+    if (_seniorUiMode == value) return;
+    _seniorUiMode = value;
+    writeLocalKV('nori_cus_senior_ui', value ? '1' : '0');
+    if (_api.hasSessionCredentials) {
+      unawaited(_api.updateSettings(seniorUiMode: value));
+    }
+    emitToast(
+      value
+          ? tr(
+              '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm to dễ thao tác.',
+              '👓 シニア向け大文字・大ボタンモードを有効にしました。',
+              '👓 Senior-Friendly Large Menu & Button Mode enabled.',
+            )
+          : tr(
+              'Đã chuyển về giao diện kích thước tiêu chuẩn.',
+              '標準サイズUIに戻しました。',
+              'Switched back to standard UI size.',
+            ),
+      forceType: NoriMsgType.success,
+    );
   }
 
   void setTtsVoiceMode(String mode) {
@@ -681,6 +709,10 @@ class CustomerStore extends ChangeNotifier {
       forceReconnect: forceWsReconnect,
       onStateSynced: (collection) {
         if (_disposed) return;
+        if (collection == 'calendar_schedules') {
+          unawaited(loadCalendarSchedules());
+          return;
+        }
         unawaited(
           syncScreenFromRemote(
             screen: _currentScreen,
@@ -1460,9 +1492,7 @@ class CustomerStore extends ChangeNotifier {
   }
 
   int get pendingApprovalsBadgeCount =>
-      _currentUser.role == 'R05'
-          ? 0
-          : pendingMemberRequestsCount + pendingSharedBookingsCount;
+      _currentUser.role == 'R05' ? 0 : pendingMemberRequestsCount;
 
   void _applySnapshot(
     CustomerDataSnapshot snap, {
@@ -2050,6 +2080,12 @@ class CustomerStore extends ChangeNotifier {
     final accRole = acc['role']?.toString() ?? _currentUser.role;
     final accLang = acc['ui_lang']?.toString() ?? _currentUser.lang;
     final faceEnabled = acc['face_id_enabled'] != false;
+    if (acc['senior_ui_mode'] is bool) {
+      _seniorUiMode = acc['senior_ui_mode'] as bool;
+      if (!NoriCustomerApiClient.isTestEnv) {
+        writeLocalKV('nori_cus_senior_ui', _seniorUiMode ? '1' : '0');
+      }
+    }
 
     final hit = _users.where((u) =>
         (accId.isNotEmpty && u.id == accId) ||
@@ -4246,6 +4282,662 @@ class CustomerStore extends ChangeNotifier {
     unawaited(_api.logout());
     _currentScreen = CustomerScreenId.scrCus001;
     notifyListeners();
+  }
+
+  // ===========================================================================
+  // Google Calendar-Style Personal Trip & Weekly Schedule Planner
+  // - Strict per-account privacy within the same company (ownerAccountId == currentUser.id)
+  // - Synced live with the assigned driver (Tài xế đảm nhận)
+  // ===========================================================================
+
+  final List<CalendarScheduleItem> _calendarSchedules = <CalendarScheduleItem>[];
+  AssignedCalendarDriver? _remoteAssignedDriver;
+  bool _calendarSeededForTests = false;
+  bool _uploadingChatFile = false;
+
+  bool get uploadingChatFile => _uploadingChatFile;
+
+  void _ensureTestCalendarSeeded() {
+    if (_calendarSeededForTests || !NoriCustomerApiClient.isTestEnv) return;
+    _calendarSeededForTests = true;
+    final baseDate = DateTime.tryParse(_today) ?? DateTime(2026, 12, 7);
+    final mon = baseDate.subtract(Duration(days: baseDate.weekday - 1));
+    String fmtDate(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    // U-C01 (Tanaka Kenji, company SAKURA-VN) -> Driver D01
+    _calendarSchedules.addAll([
+      CalendarScheduleItem(
+        id: 'CAL-UC01-MON-AM',
+        ownerAccountId: 'U-C01',
+        companyName: 'Sakura Electronics VN',
+        contractId: 'C01',
+        assignedDriverId: 'D01',
+        driverName: 'Nguyễn Văn Hùng',
+        driverPhone: '0912345678',
+        assignedVehicleId: 'V01',
+        plateNo: '29LD-321.10',
+        passengerName: 'Tanaka Kenji',
+        passengerPhone: '0901234567',
+        deptName: 'Ban Giám đốc',
+        scheduleDate: fmtDate(mon),
+        startTime: '07:30',
+        endTime: '11:30',
+        title: 'Đi nhà máy KCN Thăng Long',
+        routeText: 'Myrcella Đào Tấn -> KCN Thăng Long',
+        mapsUrl: NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+          const ['Myrcella Đào Tấn', 'KCN Thăng Long'],
+        ),
+        note: 'Họp giao ban đầu tuần',
+        colorTag: 'BLUE',
+      ),
+      CalendarScheduleItem(
+        id: 'CAL-UC01-TUE-AM',
+        ownerAccountId: 'U-C01',
+        companyName: 'Sakura Electronics VN',
+        contractId: 'C01',
+        assignedDriverId: 'D01',
+        driverName: 'Nguyễn Văn Hùng',
+        driverPhone: '0912345678',
+        assignedVehicleId: 'V01',
+        plateNo: '29LD-321.10',
+        passengerName: 'Tanaka Kenji',
+        passengerPhone: '0901234567',
+        deptName: 'Ban Giám đốc',
+        scheduleDate: fmtDate(mon.add(const Duration(days: 1))),
+        startTime: '08:00',
+        endTime: '12:00',
+        title: 'Khảo sát đối tác Lotte Center',
+        routeText: 'Myrcella Đào Tấn -> Lotte Center Hà Nội',
+        mapsUrl: NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+          const ['Myrcella Đào Tấn', 'Lotte Center Hà Nội'],
+        ),
+        note: 'Lịch cá nhân Tanaka',
+        colorTag: 'EMERALD',
+      ),
+      // U-C02 (Nguyễn Hoàng Nam, SAME company SAKURA-VN!) -> Driver D02
+      CalendarScheduleItem(
+        id: 'CAL-UC02-MON-AM',
+        ownerAccountId: 'U-C02',
+        companyName: 'Sakura Electronics VN',
+        contractId: 'C02',
+        assignedDriverId: 'D02',
+        driverName: 'Phó Đức Trung',
+        driverPhone: '0913456789',
+        assignedVehicleId: 'V02',
+        plateNo: '30K-558.29',
+        passengerName: 'Nguyễn Hoàng Nam',
+        passengerPhone: '0905556677',
+        deptName: 'Phòng Kinh doanh',
+        scheduleDate: fmtDate(mon),
+        startTime: '08:30',
+        endTime: '11:30',
+        title: 'Gặp khách hàng KCN Đồng Văn III',
+        routeText: 'VP Kim Mã -> KCN Đồng Văn III',
+        mapsUrl: NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+          const ['VP Kim Mã', 'KCN Đồng Văn III'],
+        ),
+        note: 'Lịch riêng của Hoàng Nam',
+        colorTag: 'VIOLET',
+      ),
+    ]);
+  }
+
+  /// Strict per-user isolation: even colleagues in the same company ONLY see their own calendar!
+  List<CalendarScheduleItem> get myCalendarSchedules {
+    _ensureTestCalendarSeeded();
+    final uid = _currentUser.id;
+    final list = _calendarSchedules
+        .where((s) => s.ownerAccountId == uid && s.status != 'CANCELLED')
+        .toList()
+      ..sort((a, b) {
+        final c = a.scheduleDate.compareTo(b.scheduleDate);
+        if (c != 0) return c;
+        return a.startTime.compareTo(b.startTime);
+      });
+    return list;
+  }
+
+  List<CalendarScheduleItem> schedulesForDate(String dateIso) =>
+      myCalendarSchedules.where((s) => s.scheduleDate == dateIso).toList();
+
+  AssignedCalendarDriver get assignedCalendarDriver {
+    if (_remoteAssignedDriver != null &&
+        _remoteAssignedDriver!.hasAssignedDriver) {
+      return _remoteAssignedDriver!;
+    }
+    final myBks = _bookings
+        .where((b) =>
+            (b.userId == _currentUser.id || b.passenger == _currentUser.name) &&
+            b.driverId.isNotEmpty)
+        .toList();
+    if (myBks.isNotEmpty) {
+      final drv = driverById(myBks.first.driverId);
+      final veh = vehicleById(myBks.first.vehicleId);
+      if (drv != null) {
+        return AssignedCalendarDriver(
+          driverId: drv.id,
+          driverName: drv.name,
+          driverPhone: drv.phone,
+          vehicleId: veh?.id ?? '',
+          plateNo: veh?.plate ?? '',
+          vehicleModel: veh?.model ?? '',
+          contractId: myBks.first.cusId,
+        );
+      }
+    }
+    final compCode = _currentUser.companyCode.toUpperCase();
+    final ct = _contracts
+        .where((c) =>
+            compCode.isNotEmpty &&
+            c.code.toUpperCase() == compCode &&
+            c.pairDriver.isNotEmpty)
+        .firstOrNull;
+    if (ct != null) {
+      final drv = driverById(ct.pairDriver);
+      final vehId = drv != null
+          ? (drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh)
+          : '';
+      final veh = vehId.isNotEmpty ? vehicleById(vehId) : null;
+      return AssignedCalendarDriver(
+        driverId: ct.pairDriver,
+        driverName: drv?.name ?? '',
+        driverPhone: drv?.phone ?? '',
+        vehicleId: vehId,
+        plateNo: veh?.plate ?? '',
+        vehicleModel: veh?.model ?? '',
+        contractId: ct.id,
+      );
+    }
+    return const AssignedCalendarDriver();
+  }
+
+  Future<void> loadCalendarSchedules({String? from, String? to}) async {
+    if (NoriCustomerApiClient.isTestEnv) {
+      final wasSeeded = _calendarSeededForTests;
+      _ensureTestCalendarSeeded();
+      if (!wasSeeded) {
+        notifyListeners();
+      }
+      return;
+    }
+    if (!_api.hasSessionCredentials || _disposed) return;
+    final res = await _api.fetchCalendarSchedulesRemote(from: from, to: to);
+    if (res == null || _disposed) return;
+    _calendarSchedules
+      ..clear()
+      ..addAll(res.items);
+    _remoteAssignedDriver = res.assignedDriver;
+    notifyListeners();
+  }
+
+  CalendarScheduleItem? findCalendarOverlap({
+    required String dateIso,
+    required String startTime,
+    required String endTime,
+    String? excludeId,
+  }) {
+    for (final s in schedulesForDate(dateIso)) {
+      if (excludeId != null && s.id == excludeId) continue;
+      if (s.startTime.compareTo(endTime) < 0 &&
+          s.endTime.compareTo(startTime) > 0) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  Future<({bool ok, String? error})> saveCalendarSchedules({
+    required List<String> dates,
+    required String startTime,
+    required String endTime,
+    required String title,
+    required String routeText,
+    String mapsUrl = '',
+    String note = '',
+    String colorTag = 'BLUE',
+    String? editingId,
+  }) async {
+    _ensureTestCalendarSeeded();
+    final cleanRoute = routeText.trim();
+    if (cleanRoute.length < 2) {
+      return (
+        ok: false,
+        error: tr(
+          'Vui lòng nhập điểm đón và điểm đến.',
+          '乗降場所を入力してください。',
+          'Please enter pickup and destination.',
+        ),
+      );
+    }
+    if (startTime.compareTo(endTime) >= 0) {
+      return (
+        ok: false,
+        error: tr(
+          'Giờ kết thúc phải sau giờ bắt đầu.',
+          '終了時刻は開始時刻より後に設定してください。',
+          'End time must be after start time.',
+        ),
+      );
+    }
+    final uniqueDates = dates.toSet().toList()..sort();
+    if (uniqueDates.isEmpty) {
+      return (
+        ok: false,
+        error: tr(
+          'Vui lòng chọn ít nhất 1 ngày trong lịch.',
+          '少なくとも1日を選択してください。',
+          'Please select at least 1 day.',
+        ),
+      );
+    }
+
+    for (final dt in uniqueDates) {
+      final ov = findCalendarOverlap(
+        dateIso: dt,
+        startTime: startTime,
+        endTime: endTime,
+        excludeId: editingId,
+      );
+      if (ov != null) {
+        return (
+          ok: false,
+          error: tr(
+            'Ngày $dt trùng giờ với lịch "${ov.title}" (${ov.startTime}–${ov.endTime}).',
+            '$dt は既存の予定「${ov.title}」（${ov.startTime}–${ov.endTime}）と重複しています。',
+            'Date $dt overlaps "${ov.title}" (${ov.startTime}–${ov.endTime}).',
+          ),
+        );
+      }
+    }
+
+    final cleanTitle = title.trim().isNotEmpty
+        ? title.trim()
+        : (cleanRoute.length > 48
+            ? '${cleanRoute.substring(0, 48)}…'
+            : cleanRoute);
+    final resolvedMaps = mapsUrl.trim().isNotEmpty
+        ? mapsUrl.trim()
+        : NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
+            NoriRouteMapEngine.parseRouteStopsAndPurpose(cleanRoute).stops,
+            branch: _currentUser.branch,
+          );
+
+    if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
+      if (editingId != null && editingId.isNotEmpty) {
+        final res = await _api.updateCalendarScheduleRemote(
+          id: editingId,
+          scheduleDate: uniqueDates.first,
+          startTime: startTime,
+          endTime: endTime,
+          title: cleanTitle,
+          routeText: cleanRoute,
+          mapsUrl: resolvedMaps,
+          note: note.trim(),
+          colorTag: colorTag,
+        );
+        if (!res.ok) {
+          return (
+            ok: false,
+            error: res.detail ??
+                tr(
+                  'Không thể cập nhật lịch trình.',
+                  '予定を更新できませんでした。',
+                  'Could not update schedule.',
+                ),
+          );
+        }
+      } else {
+        final res = await _api.createCalendarSchedulesRemote(
+          dates: uniqueDates,
+          startTime: startTime,
+          endTime: endTime,
+          title: cleanTitle,
+          routeText: cleanRoute,
+          mapsUrl: resolvedMaps,
+          note: note.trim(),
+          colorTag: colorTag,
+        );
+        if (!res.ok) {
+          return (
+            ok: false,
+            error: res.detail ??
+                tr(
+                  'Không thể lưu lịch trình.',
+                  '予定を保存できませんでした。',
+                  'Could not save schedule.',
+                ),
+          );
+        }
+      }
+      await loadCalendarSchedules();
+      emitToast(
+        uniqueDates.length > 1
+            ? tr(
+                '📅 Đã lưu lịch trình cho ${uniqueDates.length} ngày và đồng bộ tới Tài xế đảm nhận!',
+                '📅 ${uniqueDates.length}日分の予定を保存し、担当運転手へ同期しました！',
+                '📅 Saved schedule for ${uniqueDates.length} days and synced to your assigned driver!',
+              )
+            : tr(
+                '📅 Đã lưu lịch đi trên ứng dụng và đồng bộ tới Tài xế đảm nhận!',
+                '📅 予定を保存し、担当運転手へ同期しました！',
+                '📅 Schedule saved and synced to your assigned driver!',
+              ),
+        forceType: NoriMsgType.success,
+      );
+      return (ok: true, error: null);
+    }
+
+    // Local / Test environment persistence
+    final drv = assignedCalendarDriver;
+    if (editingId != null && editingId.isNotEmpty) {
+      final idx = _calendarSchedules.indexWhere(
+        (s) => s.id == editingId && s.ownerAccountId == _currentUser.id,
+      );
+      if (idx >= 0) {
+        _calendarSchedules[idx] = CalendarScheduleItem(
+          id: editingId,
+          ownerAccountId: _currentUser.id,
+          companyName: _currentUser.companyCode,
+          contractId: drv.contractId,
+          assignedDriverId: drv.driverId,
+          driverName: drv.driverName,
+          driverPhone: drv.driverPhone,
+          assignedVehicleId: drv.vehicleId,
+          plateNo: drv.plateNo,
+          passengerName: _currentUser.name,
+          passengerPhone: _currentUser.phone,
+          deptName: _currentUser.deptVi,
+          scheduleDate: uniqueDates.first,
+          startTime: startTime,
+          endTime: endTime,
+          title: cleanTitle,
+          routeText: cleanRoute,
+          mapsUrl: resolvedMaps,
+          note: note.trim(),
+          colorTag: colorTag,
+        );
+      }
+    } else {
+      for (var i = 0; i < uniqueDates.length; i++) {
+        _calendarSchedules.add(
+          CalendarScheduleItem(
+            id: 'CAL-${_calendarSchedules.length + 1 + i}',
+            ownerAccountId: _currentUser.id,
+            companyName: _currentUser.companyCode,
+            contractId: drv.contractId,
+            assignedDriverId: drv.driverId,
+            driverName: drv.driverName,
+            driverPhone: drv.driverPhone,
+            assignedVehicleId: drv.vehicleId,
+            plateNo: drv.plateNo,
+            passengerName: _currentUser.name,
+            passengerPhone: _currentUser.phone,
+            deptName: _currentUser.deptVi,
+            scheduleDate: uniqueDates[i],
+            startTime: startTime,
+            endTime: endTime,
+            title: cleanTitle,
+            routeText: cleanRoute,
+            mapsUrl: resolvedMaps,
+            note: note.trim(),
+            colorTag: colorTag,
+            repeatGroupId: uniqueDates.length > 1 ? 'GRP-WEEK' : '',
+          ),
+        );
+      }
+    }
+    notifyListeners();
+    emitToast(
+      tr(
+        '📅 Đã lưu lịch trình và đồng bộ cho Tài xế đảm nhận.',
+        '📅 予定を保存し担当運転手へ共有しました。',
+        '📅 Schedule saved and shared with your assigned driver.',
+      ),
+      forceType: NoriMsgType.success,
+    );
+    return (ok: true, error: null);
+  }
+
+  Future<bool> deleteCalendarSchedule(
+    String id, {
+    bool deleteSeries = false,
+  }) async {
+    CalendarScheduleItem? targetItem;
+    for (final s in _calendarSchedules) {
+      if (s.id == id) {
+        targetItem = s;
+        break;
+      }
+    }
+    final grpId = targetItem?.repeatGroupId.trim() ?? '';
+    if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
+      final ok = await _api.deleteCalendarScheduleRemote(
+        id,
+        deleteSeries: deleteSeries && grpId.isNotEmpty,
+      );
+      if (ok) {
+        if (deleteSeries && grpId.isNotEmpty) {
+          _calendarSchedules.removeWhere((s) => s.repeatGroupId == grpId);
+        } else {
+          _calendarSchedules.removeWhere((s) => s.id == id);
+        }
+        notifyListeners();
+      }
+      return ok;
+    }
+    final before = _calendarSchedules.length;
+    if (deleteSeries && grpId.isNotEmpty) {
+      _calendarSchedules.removeWhere(
+        (s) => s.repeatGroupId == grpId && s.ownerAccountId == _currentUser.id,
+      );
+    } else {
+      _calendarSchedules.removeWhere(
+        (s) => s.id == id && s.ownerAccountId == _currentUser.id,
+      );
+    }
+    notifyListeners();
+    return _calendarSchedules.length < before;
+  }
+
+  Future<int> copyWeekCalendarSchedules({
+    required String sourceWeekStart,
+    required String targetWeekStart,
+  }) async {
+    if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
+      final cnt = await _api.copyWeekCalendarSchedulesRemote(
+        sourceWeekStart: sourceWeekStart,
+        targetWeekStart: targetWeekStart,
+      );
+      if (cnt != null && cnt > 0) {
+        await loadCalendarSchedules();
+      }
+      return cnt ?? 0;
+    }
+    final srcMon = DateTime.tryParse(sourceWeekStart);
+    final tgtMon = DateTime.tryParse(targetWeekStart);
+    if (srcMon == null || tgtMon == null) return 0;
+    final srcEnd = srcMon.add(const Duration(days: 6));
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final srcEndIso = fmt(srcEnd);
+    final candidates = myCalendarSchedules
+        .where((s) =>
+            s.scheduleDate.compareTo(sourceWeekStart) >= 0 &&
+            s.scheduleDate.compareTo(srcEndIso) <= 0)
+        .toList();
+    var copied = 0;
+    for (final c in candidates) {
+      final sd = DateTime.tryParse(c.scheduleDate);
+      if (sd == null) continue;
+      final offset = sd.difference(srcMon).inDays;
+      final newDate = fmt(tgtMon.add(Duration(days: offset)));
+      if (findCalendarOverlap(
+            dateIso: newDate,
+            startTime: c.startTime,
+            endTime: c.endTime,
+          ) !=
+          null) {
+        continue;
+      }
+      _calendarSchedules.add(
+        CalendarScheduleItem(
+          id: 'CAL-CPY-${_calendarSchedules.length + 1}',
+          ownerAccountId: _currentUser.id,
+          companyName: c.companyName,
+          contractId: c.contractId,
+          assignedDriverId: c.assignedDriverId,
+          driverName: c.driverName,
+          driverPhone: c.driverPhone,
+          assignedVehicleId: c.assignedVehicleId,
+          plateNo: c.plateNo,
+          passengerName: c.passengerName,
+          passengerPhone: c.passengerPhone,
+          deptName: c.deptName,
+          scheduleDate: newDate,
+          startTime: c.startTime,
+          endTime: c.endTime,
+          title: c.title,
+          routeText: c.routeText,
+          mapsUrl: c.mapsUrl,
+          note: c.note,
+          colorTag: c.colorTag,
+          repeatGroupId: 'GRP-COPY',
+        ),
+      );
+      copied++;
+    }
+    if (copied > 0) notifyListeners();
+    return copied;
+  }
+
+  String buildChatAttachmentUrl(String relPath) =>
+      _api.buildAttachmentUrl(relPath);
+
+  Future<bool> pickAndSendChatAttachment({
+    required String roomId,
+    String caption = '',
+  }) async {
+    if (_uploadingChatFile || roomId.trim().isEmpty) return false;
+    final picked = await pickPlatformChatFile();
+    if (picked == null) return false;
+
+    final ext = picked.fileName.contains('.')
+        ? picked.fileName.split('.').last.toLowerCase()
+        : '';
+    const allowedExts = {
+      'xlsx',
+      'xls',
+      'csv',
+      'docx',
+      'doc',
+      'pdf',
+      'jpg',
+      'jpeg',
+      'png',
+      'webp',
+      'gif',
+      'heic',
+      'heif',
+    };
+    if (!allowedExts.contains(ext)) {
+      emitToast(
+        tr(
+          'Chỉ hỗ trợ gửi file Excel, Word, PDF và Ảnh (bao gồm HEIC iPhone).',
+          'Excel・Word・PDF・画像（iPhone HEIC含む）のみ送信できます。',
+          'Only Excel, Word, PDF, and Images (incl. iPhone HEIC) are supported.',
+        ),
+        forceType: NoriMsgType.error,
+      );
+      return false;
+    }
+
+    _uploadingChatFile = true;
+    notifyListeners();
+    try {
+      if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
+        final res = await _api.uploadChatAttachmentRemote(
+          roomId: roomId,
+          fileName: picked.fileName,
+          contentType: picked.contentType,
+          dataBase64: picked.dataBase64,
+          caption: caption.trim().isNotEmpty ? caption.trim() : null,
+          origLang: _lang.code,
+        );
+        if (res.ok && res.data != null) {
+          final msg = res.data!;
+          _seenChatMsgIds.add(msg.id);
+          if (!_chatMessages.any((m) => m.id == msg.id)) {
+            _chatMessages.add(msg);
+          }
+          notifyListeners();
+          return true;
+        }
+        emitToast(
+          res.detail ??
+              tr(
+                'Không thể tải tệp lên S3.',
+                'S3へのアップロードに失敗しました。',
+                'Failed to upload file to S3.',
+              ),
+          forceType: NoriMsgType.error,
+        );
+        return false;
+      }
+
+      // Offline / Widget test simulation
+      final cat = switch (ext) {
+        'xlsx' || 'xls' || 'csv' => 'EXCEL',
+        'docx' || 'doc' => 'WORD',
+        'pdf' => 'PDF',
+        _ => 'IMAGE',
+      };
+      final isHeic = ext == 'heic' || ext == 'heif';
+      final att = ChatAttachment(
+        id: 'ATT-TEST-${_chatMessages.length + 1}',
+        fileName: picked.fileName,
+        fileExt: ext,
+        contentType: isHeic ? 'image/heic' : picked.contentType,
+        category: cat,
+        sizeBytes: (picked.dataBase64.length * 3) ~/ 4,
+        storageBackend: 'S3',
+        s3Key: 'chat-attachments/2026/12/$roomId/${picked.fileName}',
+        downloadPath: '/chat/attachments/ATT-TEST/download',
+        previewPath: (cat == 'IMAGE' && !isHeic)
+            ? '/chat/attachments/ATT-TEST/preview'
+            : null,
+        isHeic: isHeic,
+      );
+      final cap = caption.trim();
+      final textVi =
+          cap.isNotEmpty ? cap : '📎 Đã gửi tệp: ${picked.fileName}';
+      final textJa =
+          cap.isNotEmpty ? cap : '📎 ファイルを送信: ${picked.fileName}';
+      final textEn =
+          cap.isNotEmpty ? cap : '📎 Sent file: ${picked.fileName}';
+      _chatMessages.add(
+        ChatMessage(
+          id: 'CM-ATT-${_chatMessages.length + 1}',
+          roomId: roomId,
+          sender: 'cus',
+          senderName: _currentUser.name,
+          origLang: _lang.code,
+          origText: textVi,
+          createdAt: DateTime.now().toUtc().toIso8601String(),
+          time: '10:35',
+          vi: textVi,
+          ja: textJa,
+          en: textEn,
+          attachment: att,
+          readByCusTime: '10:35',
+        ),
+      );
+      notifyListeners();
+      return true;
+    } finally {
+      _uploadingChatFile = false;
+      notifyListeners();
+    }
   }
 }
 

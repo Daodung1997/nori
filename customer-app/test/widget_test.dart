@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nori_customer/core/i18n/nori_i18n.dart';
 import 'package:nori_customer/main.dart';
 import 'package:nori_customer/models/app_notification_item.dart';
+import 'package:nori_customer/services/nori_transport.dart';
 import 'package:nori_customer/state/customer_store.dart';
 import 'package:nori_customer/widgets/nori_app_header.dart';
 import 'package:nori_customer/widgets/nori_proto_bar.dart';
@@ -152,9 +153,9 @@ void main() {
 
       // R03 Corporate Manager approves pending member request MR-01 (Đỗ Minh Khôi)
       final initialBadge = store.pendingApprovalsBadgeCount;
-      expect(initialBadge, equals(3)); // MR-01, MR-02 + BK-104
+      expect(initialBadge, equals(2)); // MR-01, MR-02 only (shared-car booking approval removed)
       store.updateMemberRequestStatus('MR-01', 'approved');
-      expect(store.pendingApprovalsBadgeCount, equals(2));
+      expect(store.pendingApprovalsBadgeCount, equals(1));
 
       // Newly approved corporate member can now sign in
       final loginOutcome =
@@ -186,7 +187,7 @@ void main() {
   );
 
   testWidgets(
-    'Realtime booking request tracker on SCR_CUS_006 and smart notification deep-link routing work end-to-end',
+    'Google Calendar weekly planner on SCR_CUS_006 enforces strict same-company user isolation and S3 chat file/HEIC upload works',
     (WidgetTester tester) async {
       await tester.pumpWidget(const NoriCustomerApp());
       await tester.pumpAndSettle();
@@ -194,32 +195,80 @@ void main() {
       final innerCtx = tester.element(find.byType(Scaffold));
       final store = CustomerStoreScope.of(innerCtx);
 
-      // Sign in as Tanaka (R04) and submit a shared-car booking request
+      // 1. Sign in as Tanaka (U-C01, SAKURA-VN) -> sees ONLY Tanaka's personal calendar, NOT colleague Hoàng Nam's (U-C02, SAKURA-VN)
       final loginOk = store.loginWithCredentials('0901234567', 'Nori2026');
       expect(loginOk.ok, isTrue);
       store.dismissPostLoginBiometricPrompt();
       store.navigate(CustomerScreenId.scrCus006);
       await tester.pumpAndSettle();
 
-      final submitRes = store.submitSelfBooking(
-        date: '2026-12-20',
-        start: '13:30',
-        end: '16:00',
-        seats: 7,
-        vehicleId: '',
-        driverId: '',
-        route: 'Lotte Center → KCN Thăng Long',
-        deptNote: 'Họp kỹ thuật',
-        isSharedCarMode: true,
+      expect(
+        store.myCalendarSchedules.every((s) => s.ownerAccountId == 'U-C01'),
+        isTrue,
       );
-      expect(submitRes.ok, isTrue);
+      expect(
+        store.myCalendarSchedules.any((s) => s.passengerName.contains('Hoàng Nam')),
+        isFalse,
+      );
+
+      // Save a whole-week Mon-Fri schedule in 1 action
+      final weekSave = await store.saveCalendarSchedules(
+        dates: const [
+          '2026-12-21',
+          '2026-12-22',
+          '2026-12-23',
+          '2026-12-24',
+          '2026-12-25',
+        ],
+        startTime: '13:30',
+        endTime: '16:30',
+        title: 'Lịch công tác tuần KCN Thăng Long',
+        routeText: 'Lotte Center → KCN Thăng Long',
+        note: 'Lên lịch trước cả tuần',
+        colorTag: 'EMERALD',
+      );
+      expect(weekSave.ok, isTrue);
       await tester.pumpAndSettle();
+      expect(
+        store.myCalendarSchedules
+            .where((s) => s.title == 'Lịch công tác tuần KCN Thăng Long')
+            .length,
+        equals(5),
+      );
 
-      // Live booking request tracker immediately renders below the form
-      expect(find.byKey(const Key('card_cus_recent_requests')), findsOneWidget);
-      expect(find.textContaining('Lotte Center → KCN Thăng Long'), findsWidgets);
+      // 2. Switch to colleague Nguyễn Hoàng Nam (U-C02, SAME company SAKURA-VN) -> CANNOT see Tanaka's 5 weekly items!
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(store.loginWithCredentials('0905556677', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      expect(
+        store.myCalendarSchedules.every((s) => s.ownerAccountId == 'U-C02'),
+        isTrue,
+      );
+      expect(
+        store.myCalendarSchedules
+            .any((s) => s.title == 'Lịch công tác tuần KCN Thăng Long'),
+        isFalse,
+      );
 
-      // Smart notification routing: CORP_APPROVAL_REQ -> SCR_CUS_008, CORP_APPROVED -> SCR_CUS_006
+      // 3. Verify Chat S3 file & iPhone HEIC upload on SCR_CUS_009
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('tab_cus_chat_support')));
+      await tester.pumpAndSettle();
+      testMockPickedChatFile = (
+        fileName: 'IMG_8899.HEIC',
+        contentType: 'image/heic',
+        dataBase64: 'aGVsbG8taGVpYy1pcGhvbmUtcGhvdG8=',
+      );
+      addTearDown(() => testMockPickedChatFile = null);
+      await tester.tap(find.byKey(const Key('btn_cus_attach_file')));
+      await tester.pumpAndSettle();
+      expect(find.text('IMG_8899.HEIC'), findsOneWidget);
+      expect(find.text('HEIC'), findsOneWidget);
+
+      // Smart notification routing still works cleanly
       store.openNotificationBooking(
         const AppNotificationItem(
           id: 'AN-TEST-CORP-REQ',
@@ -227,9 +276,9 @@ void main() {
           severity: 'WARNING',
           bookingId: 'BK-104',
           bookingNo: 'BK-2612-0004',
-          titleVi: '📝 Yêu cầu xe chung chờ phê duyệt',
-          titleJa: '📝 共有車両リクエスト承認待ち',
-          titleEn: '📝 Shared car request awaiting approval',
+          titleVi: '📝 Yêu cầu duyệt thành viên',
+          titleJa: '📝 社員承認待ち',
+          titleEn: '📝 Member request awaiting approval',
           bodyVi: 'Test',
           bodyJa: 'Test',
           bodyEn: 'Test',
@@ -237,24 +286,6 @@ void main() {
         ),
       );
       expect(store.currentScreen, equals(CustomerScreenId.scrCus008));
-
-      store.openNotificationBooking(
-        const AppNotificationItem(
-          id: 'AN-TEST-CORP-APPR',
-          kind: 'CORP_APPROVED',
-          severity: 'SUCCESS',
-          bookingId: 'BK-104',
-          bookingNo: 'BK-2612-0004',
-          titleVi: '✅ Quản lý đã phê duyệt yêu cầu xe',
-          titleJa: '✅ 共有車両リクエスト承認済',
-          titleEn: '✅ Corporate manager approved your request',
-          bodyVi: 'Test',
-          bodyJa: 'Test',
-          bodyEn: 'Test',
-          createdAt: '2026-12-16T03:01:00Z',
-        ),
-      );
-      expect(store.currentScreen, equals(CustomerScreenId.scrCus006));
     },
   );
 
@@ -317,13 +348,13 @@ void main() {
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
 
-      final newest = store.bookings.first;
+      final savedCal = store.schedulesForDate(store.today).last;
       expect(
-        newest.routeVi,
+        savedCal.routeText,
         'Lotte Center -> KCN Yên Phong - KCN Thăng Long (Họp đối tác)',
       );
-      expect(newest.mapsUrl, contains('https://www.google.com/maps/dir/?api=1&'));
-      expect(newest.mapsUrl, contains('&waypoints=21.19820,105.96150'));
+      expect(savedCal.mapsUrl, contains('https://www.google.com/maps/dir/?api=1&'));
+      expect(savedCal.mapsUrl, contains('&waypoints=21.19820,105.96150'));
     },
   );
 
@@ -453,11 +484,123 @@ void main() {
       await tester.tap(submitBtn);
       await tester.pumpAndSettle();
 
-      final newest = store.bookings.first;
-      expect(newest.routeVi, isNot(contains('\n')));
+      final savedCal = store.schedulesForDate(store.today).last;
+      expect(savedCal.routeText, isNot(contains('\n')));
       expect(
-        newest.routeVi,
+        savedCal.routeText,
         contains('Tòa nhà Lotte Center, Số 54 Đường Liễu Giai, Phường Cống Vị, Quận Ba Đình, Hà Nội -> Khu Công Nghiệp Yên Phong Mở Rộng'),
+      );
+    },
+  );
+
+  testWidgets(
+    'Customer App Senior UI Mode enlarges menus & buttons in SCR_CUS_010 without overflow at 360px',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus010);
+      await tester.pumpAndSettle();
+
+      final seniorToggle = find.byKey(const Key('tgl_cus_senior_ui'));
+      await tester.ensureVisible(seniorToggle);
+      await tester.tap(seniorToggle);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isTrue);
+
+      for (final scr in [
+        CustomerScreenId.scrCus005,
+        CustomerScreenId.scrCus006,
+        CustomerScreenId.scrCus008,
+        CustomerScreenId.scrCus009,
+      ]) {
+        store.navigate(scr);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'LiveGpsMapWidget keeps on-map active pill, alt pill, header, and bottom ETA bar 100% synchronized when switching between Option 1 and Option 2',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus005);
+      await tester.pumpAndSettle();
+
+      final opt0Finder = find.byKey(const Key('btn_route_opt_0'));
+      final opt1Finder = find.byKey(const Key('btn_route_opt_1'));
+      await tester.ensureVisible(opt0Finder);
+      expect(opt0Finder, findsOneWidget);
+      expect(opt1Finder, findsOneWidget);
+
+      final activeChipFinder = find.byKey(const Key('chip_active_route_map'));
+      final altChipFinder = find.byKey(const Key('chip_alt_route_map'));
+      expect(activeChipFinder, findsOneWidget);
+      expect(altChipFinder, findsOneWidget);
+
+      // Option 0 selected initially: active map badge starts with ⚡ and ✓, alt badge starts with 🔀
+      final activeText0 = tester
+          .widget<Text>(
+            find.descendant(of: activeChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      final altText0 = tester
+          .widget<Text>(
+            find.descendant(of: altChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      expect(activeText0, startsWith('⚡ '));
+      expect(activeText0, endsWith('✓'));
+      expect(altText0, startsWith('🔀 '));
+      expect(activeText0, isNot(contains(altText0.replaceFirst('🔀 ', ''))));
+
+      // Verify screen bounding boxes of active & alt badges do not collide vertically+horizontally
+      final activeRect0 = tester.getRect(activeChipFinder);
+      final altRect0 = tester.getRect(altChipFinder);
+      expect(activeRect0.overlaps(altRect0), isFalse);
+
+      // Switch to Option 2 (btn_route_opt_1) -> active map badge must switch to 🔀 ... ✓ matching Option 2!
+      await tester.tap(opt1Finder);
+      await tester.pumpAndSettle();
+
+      final activeText1 = tester
+          .widget<Text>(
+            find.descendant(of: activeChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      final altText1 = tester
+          .widget<Text>(
+            find.descendant(of: altChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      expect(activeText1, startsWith('🔀 '));
+      expect(activeText1, endsWith('✓'));
+      expect(
+        activeText1.replaceFirst(' ✓', ''),
+        equals(altText0),
+      );
+      expect(altText1, startsWith('⚡ '));
+      expect(
+        altText1,
+        equals(activeText0.replaceFirst(' ✓', '')),
       );
     },
   );

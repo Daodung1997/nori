@@ -31,16 +31,18 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
   @override
   void initState() {
     super.initState();
-    if (store.isLiveMode &&
-        store.apiClient.hasSessionCredentials &&
-        (!store.hasCompletedInitialRemoteSync || store.drivers.isEmpty)) {
-      unawaited(
-        store.syncScreenFromRemote(
-          screenId: 'SCR_DRV_004',
-          detectDiffs: false,
-          force: true,
-        ),
-      );
+    if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
+      unawaited(store.loadDriverCheckIns());
+      unawaited(store.loadAssignedCustomerCalendar());
+      if (!store.hasCompletedInitialRemoteSync || store.drivers.isEmpty) {
+        unawaited(
+          store.syncScreenFromRemote(
+            screenId: 'SCR_DRV_004',
+            detectDiffs: false,
+            force: true,
+          ),
+        );
+      }
     }
   }
 
@@ -74,6 +76,226 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     );
   }
 
+  Color _calendarAccentColor(String tag) {
+    return switch (tag.trim().toUpperCase()) {
+      'EMERALD' => const Color(0xFF059669),
+      'AMBER' => const Color(0xFFD97706),
+      'VIOLET' => const Color(0xFF7C3AED),
+      'ROSE' => const Color(0xFFE11D48),
+      _ => const Color(0xFF2563EB),
+    };
+  }
+
+  String _formatDriverCalendarDayHeader(DriverStore store, String dateIso) {
+    final todayIso = NoriI18n.todayIso;
+    final parsed = DateTime.tryParse(dateIso);
+    final tomorrowIso = () {
+      final td = DateTime.tryParse(todayIso);
+      if (td == null) return '';
+      final tm = td.add(const Duration(days: 1));
+      return '${tm.year.toString().padLeft(4, '0')}-${tm.month.toString().padLeft(2, '0')}-${tm.day.toString().padLeft(2, '0')}';
+    }();
+    final wkLabel = parsed == null
+        ? ''
+        : switch (parsed.weekday) {
+            DateTime.monday => store.bi('Thứ 2', '月曜', 'Mon'),
+            DateTime.tuesday => store.bi('Thứ 3', '火曜', 'Tue'),
+            DateTime.wednesday => store.bi('Thứ 4', '水曜', 'Wed'),
+            DateTime.thursday => store.bi('Thứ 5', '木曜', 'Thu'),
+            DateTime.friday => store.bi('Thứ 6', '金曜', 'Fri'),
+            DateTime.saturday => store.bi('Thứ 7', '土曜', 'Sat'),
+            _ => store.bi('Chủ nhật', '日曜', 'Sun'),
+          };
+    if (dateIso == todayIso) {
+      return '📌 ${store.bi('HÔM NAY', '本日', 'TODAY')} · $wkLabel ($dateIso)';
+    }
+    if (dateIso == tomorrowIso) {
+      return '⏭️ ${store.bi('NGÀY MAI', '明日', 'TOMORROW')} · $wkLabel ($dateIso)';
+    }
+    return '📅 ${wkLabel.isNotEmpty ? '$wkLabel · ' : ''}$dateIso';
+  }
+
+  List<Widget> _buildGroupedDriverCalendarWidgets(
+    DriverStore store,
+    List<CalendarScheduleItem> items,
+  ) {
+    final sorted = List<CalendarScheduleItem>.from(items)
+      ..sort((a, b) {
+        final dCmp = a.scheduleDate.compareTo(b.scheduleDate);
+        if (dCmp != 0) return dCmp;
+        return a.startTime.compareTo(b.startTime);
+      });
+    final out = <Widget>[];
+    String lastDate = '';
+    for (final ev in sorted) {
+      if (ev.scheduleDate != lastDate) {
+        lastDate = ev.scheduleDate;
+        out.add(
+          Padding(
+            padding: EdgeInsets.only(
+              top: out.isEmpty ? 2 : 8,
+              bottom: 6,
+              left: 2,
+            ),
+            child: Text(
+              _formatDriverCalendarDayHeader(store, ev.scheduleDate),
+              style: const TextStyle(
+                fontSize: 11.8,
+                fontWeight: FontWeight.w900,
+                color: NoriColors.tealDark,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ),
+        );
+      }
+      final accent = _calendarAccentColor(ev.colorTag);
+      out.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Container(
+            key: ValueKey('drv_cal_item_${ev.id}'),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: NoriColors.border),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x0A0F172A),
+                  blurRadius: 4,
+                  offset: Offset(0, 1),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 11, 10),
+                decoration: BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: accent, width: 4.5),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.11),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '🕐 ${ev.startTime}–${ev.endTime}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            ev.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.8,
+                              fontWeight: FontWeight.w800,
+                              color: NoriColors.text,
+                            ),
+                          ),
+                        ),
+                        if (ev.passengerPhone.isNotEmpty)
+                          InkWell(
+                            onTap: () => launchPhoneDialer(ev.passengerPhone),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: NoriColors.tealLight,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: NoriColors.tealBorder,
+                                ),
+                              ),
+                              child: Text(
+                                '📞 ${ev.passengerPhone}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: NoriColors.tealDark,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      '👤 ${ev.passengerName}${ev.companyName.isNotEmpty ? ' · 🏢 ${ev.companyName}' : ''}${ev.deptName.isNotEmpty ? ' (${ev.deptName})' : ''}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: NoriColors.text,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '📍 ${ev.routeText}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: NoriColors.textSecondary,
+                      ),
+                    ),
+                    if (ev.note.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '📝 ${ev.note}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: NoriColors.textSub,
+                        ),
+                      ),
+                    ],
+                    if (ev.mapsUrl.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      InkWell(
+                        onTap: () => openExternalUrl(ev.mapsUrl),
+                        child: Text(
+                          store.bi(
+                            '🗺️ Mở chỉ đường Google Maps ↗',
+                            '🗺️ Googleマップ経路を開く ↗',
+                            '🗺️ Open Google Maps Directions ↗',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: NoriColors.primary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final drv = store.currentDriver;
@@ -82,6 +304,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     final todayTabTrips = store.todayTripsForCurrentDriver;
     final upcomingTrips = store.upcomingTripsForCurrentDriver;
     final historyTrips = store.historyTripsForCurrentDriver;
+    final customerCalendar = store.assignedCustomerCalendar;
     final visibleScheduleTrips = switch (_scheduleTab) {
       'upcoming' => upcomingTrips,
       'history' => historyTrips,
@@ -813,11 +1036,15 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                             ),
                             (
                               'upcoming',
-                              '${store.bi('Sắp tới', '今後の予定', 'Upcoming')} (${upcomingTrips.length})',
+                              '${store.bi('Sắp tới', '今後', 'Upcoming')} (${upcomingTrips.length})',
+                            ),
+                            (
+                              'calendar',
+                              '📅 ${store.bi('Lịch KH', '顧客予定', 'Calendar')} (${customerCalendar.length})',
                             ),
                             (
                               'history',
-                              '${store.bi('Lịch sử', '運行履歴', 'History')} (${historyTrips.length})',
+                              '${store.bi('Lịch sử', '履歴', 'History')} (${historyTrips.length})',
                             ),
                           ])
                             Expanded(
@@ -825,6 +1052,11 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                 key: ValueKey('tab_drv_sched_${tab.$1}'),
                                 onTap: () {
                                   setState(() => _scheduleTab = tab.$1);
+                                  if (tab.$1 == 'calendar') {
+                                    unawaited(
+                                      store.loadAssignedCustomerCalendar(),
+                                    );
+                                  }
                                   store.syncScreenFromRemote(
                                     screenId: 'SCR_DRV_004',
                                   );
@@ -862,7 +1094,32 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     ),
                     const SizedBox(height: 8),
 
-                    if (visibleScheduleTrips.isEmpty)
+                    if (_scheduleTab == 'calendar')
+                      customerCalendar.isEmpty
+                          ? NoriCard(
+                              padding: const EdgeInsets.all(14),
+                              child: Text(
+                                store.bi(
+                                  'Khách hàng do bạn đảm nhận chưa lên lịch đi trước trên ứng dụng.',
+                                  '担当するお客様がアプリに登録した事前カレンダー予定はまだありません。',
+                                  'Your assigned passengers have not saved advance calendar trips yet.',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: NoriColors.textSub,
+                                ),
+                              ),
+                            )
+                          : Column(
+                              key: const ValueKey('lst_drv_customer_calendar'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: _buildGroupedDriverCalendarWidgets(
+                                store,
+                                customerCalendar,
+                              ),
+                            )
+                    else if (visibleScheduleTrips.isEmpty)
                       NoriCard(
                         padding: const EdgeInsets.all(14),
                         child: Text(

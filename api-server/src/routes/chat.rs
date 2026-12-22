@@ -1,13 +1,18 @@
 use axum::{
+    body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, Query, State,
+        Multipart, Path, Query, State,
     },
-    http::{header::AUTHORIZATION, HeaderMap},
-    response::IntoResponse,
-    routing::get,
+    http::{
+        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE},
+        HeaderMap, StatusCode,
+    },
+    response::{IntoResponse, Response},
+    routing::{get, post},
     Json, Router,
 };
+use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
@@ -15,9 +20,15 @@ use uuid::Uuid;
 
 use crate::{
     auth_guard::{verify_active_jwt, AuthUser, Claims},
-    domain::translation::{
-        detect_source_lang, ensure_viewport_translations, is_placeholder_translation,
-        strip_placeholder_prefix,
+    domain::{
+        s3_storage::{
+            cleanup_expired_chat_attachments, compute_chat_file_expires_at,
+            try_convert_heic_to_jpeg_preview, validate_and_classify_chat_file, ChatS3Config,
+        },
+        translation::{
+            detect_source_lang, ensure_viewport_translations, is_placeholder_translation,
+            strip_placeholder_prefix,
+        },
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
@@ -31,7 +42,24 @@ pub fn router() -> Router<AppState> {
             "/chat/rooms/{id}/messages",
             get(get_room_messages).post(send_room_message),
         )
-        .route("/chat/rooms/{id}/read", axum::routing::post(mark_chat_room_read))
+        .route(
+            "/chat/rooms/{id}/attachments",
+            post(upload_room_attachment),
+        )
+        .route("/chat/rooms/{id}/read", post(mark_chat_room_read))
+        .route(
+            "/chat/attachments/{att_id}/download",
+            get(download_chat_attachment),
+        )
+        .route(
+            "/chat/attachments/{att_id}/preview",
+            get(preview_chat_attachment),
+        )
+        .route(
+            "/chat/attachments/cleanup-expired",
+            post(trigger_cleanup_expired_attachments),
+        )
+        .route("/chat/storage-status", get(get_chat_storage_status))
         .route("/ws/chat", get(ws_chat_handler))
 }
 
@@ -649,6 +677,87 @@ pub struct ViewportQuery {
     pub limit: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatAttachmentDto {
+    pub id: String,
+    pub file_name: String,
+    pub file_ext: String,
+    pub content_type: String,
+    pub category: String,
+    pub size_bytes: i64,
+    pub storage_backend: String,
+    pub s3_bucket: String,
+    pub s3_key: String,
+    pub download_path: String,
+    pub preview_path: Option<String>,
+    pub is_heic: bool,
+    pub is_expired_deleted: bool,
+    pub expires_at: String,
+}
+
+pub async fn load_room_attachments_map(
+    pool: &PgPool,
+    room_id: Option<&str>,
+) -> Result<std::collections::HashMap<String, ChatAttachmentDto>, ApiError> {
+    let rows = if let Some(rid) = room_id {
+        crate::db::query(
+            "SELECT id, message_id, file_name, file_ext, content_type, category, size_bytes,
+                    storage_backend, s3_bucket, s3_key, preview_s3_key, is_heic, is_expired_deleted, expires_at
+             FROM chat_attachments
+             WHERE room_id = ? AND message_id IS NOT NULL",
+        )
+        .bind(rid)
+        .fetch_all(pool)
+        .await?
+    } else {
+        crate::db::query(
+            "SELECT id, message_id, file_name, file_ext, content_type, category, size_bytes,
+                    storage_backend, s3_bucket, s3_key, preview_s3_key, is_heic, is_expired_deleted, expires_at
+             FROM chat_attachments
+             WHERE message_id IS NOT NULL",
+        )
+        .fetch_all(pool)
+        .await?
+    };
+
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for r in rows {
+        let Some(mid) = r.get::<Option<String>, _>("message_id") else {
+            continue;
+        };
+        let aid: String = r.get("id");
+        let cat: String = r.get("category");
+        let is_heic = r.get::<i64, _>("is_heic") != 0;
+        let is_del = r.get::<i64, _>("is_expired_deleted") != 0;
+        let prev_key: String = r.get("preview_s3_key");
+        let preview_path = if !is_del && (cat == "IMAGE" && (!is_heic || !prev_key.is_empty())) {
+            Some(format!("/chat/attachments/{}/preview", aid))
+        } else {
+            None
+        };
+        map.insert(
+            mid,
+            ChatAttachmentDto {
+                download_path: format!("/chat/attachments/{}/download", aid),
+                preview_path,
+                id: aid,
+                file_name: r.get("file_name"),
+                file_ext: r.get("file_ext"),
+                content_type: r.get("content_type"),
+                category: cat,
+                size_bytes: r.get("size_bytes"),
+                storage_backend: r.get("storage_backend"),
+                s3_bucket: r.get("s3_bucket"),
+                s3_key: r.get("s3_key"),
+                is_heic,
+                is_expired_deleted: is_del,
+                expires_at: r.get("expires_at"),
+            },
+        );
+    }
+    Ok(map)
+}
+
 #[derive(Serialize)]
 pub struct ChatMessageDto {
     pub id: String,
@@ -661,6 +770,7 @@ pub struct ChatMessageDto {
     pub orig_text: String,
     pub display_text: String,
     pub translations: std::collections::HashMap<String, String>,
+    pub attachment: Option<ChatAttachmentDto>,
     pub time: String,
     pub created_at: String,
     pub read_by_admin_at: Option<String>,
@@ -918,11 +1028,13 @@ async fn get_room_messages(
         &viewer_lang,
     )
     .await?;
+    let mut att_map = load_room_attachments_map(&state.db, Some(&room_id)).await?;
 
     let list = rows
         .into_iter()
         .map(|r| {
             let mid: String = r.get("id");
+            let attachment = att_map.remove(&mid);
             let sender_acc: Option<String> = r.get("sender_account_id");
             let srole: String = r.get("sender_role");
             let is_own = sender_acc.as_deref() == Some(auth.0.sub.as_str())
@@ -961,6 +1073,7 @@ async fn get_room_messages(
                 orig_text,
                 display_text,
                 translations: tmap,
+                attachment,
                 time: hhmm,
                 created_at: cat,
                 read_by_admin_time: r_adm.as_deref().map(format_vn_hhmm),
@@ -1133,6 +1246,7 @@ async fn send_room_message(
         orig_lang: orig_lang.to_string(),
         orig_text: trimmed.to_string(),
         translations: serde_json::to_value(&translations).unwrap_or_default(),
+        attachment: None,
         created_at: now_str.clone(),
     });
 
@@ -1149,6 +1263,7 @@ async fn send_room_message(
             orig_text: trimmed.to_string(),
             display_text: trimmed.to_string(),
             translations,
+            attachment: None,
             time: hhmm,
             created_at: now_str,
             read_by_admin_time: init_adm_read.as_deref().map(format_vn_hhmm),
@@ -1159,6 +1274,559 @@ async fn send_room_message(
             read_by_drv_at: init_drv_read,
         },
     ))
+}
+
+#[derive(Deserialize)]
+struct Base64AttachmentUploadReq {
+    file_name: String,
+    content_type: Option<String>,
+    data_base64: String,
+    caption: Option<String>,
+    orig_lang: Option<String>,
+    /// Optional ISO RFC3339 override for deterministic 2-month retention tests (R01 Admin only)
+    expires_at_override: Option<String>,
+}
+
+async fn upload_room_attachment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(room_id): Path<String>,
+    headers: HeaderMap,
+    req: axum::extract::Request,
+) -> Result<Json<SuccessEnvelope<ChatMessageDto>>, ApiError> {
+    let (room_id, _room_type) = authorize_room_access(&state.db, &auth.0, &room_id).await?;
+
+    let ct_header = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (raw_file_name, declared_mime, file_bytes, caption_opt, orig_lang_opt, expires_override) =
+        if ct_header.starts_with("multipart/form-data") {
+            use axum::extract::FromRequest;
+            let mut mp = Multipart::from_request(req, &state)
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+
+            let mut fname = String::new();
+            let mut fmime: Option<String> = None;
+            let mut fbytes: Vec<u8> = Vec::new();
+            let mut cap: Option<String> = None;
+            let mut olang: Option<String> = None;
+            let mut exp_ov: Option<String> = None;
+
+            while let Some(field) = mp
+                .next_field()
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?
+            {
+                let name = field.name().unwrap_or("").to_string();
+                match name.as_str() {
+                    "file" => {
+                        fname = field.file_name().unwrap_or("attachment").to_string();
+                        fmime = field.content_type().map(|s| s.to_string());
+                        let b: Bytes = field
+                            .bytes()
+                            .await
+                            .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+                        fbytes = b.to_vec();
+                    }
+                    "caption" | "text" => {
+                        if let Ok(txt) = field.text().await {
+                            cap = Some(txt);
+                        }
+                    }
+                    "orig_lang" => {
+                        if let Ok(txt) = field.text().await {
+                            olang = Some(txt);
+                        }
+                    }
+                    "expires_at_override" => {
+                        if let Ok(txt) = field.text().await {
+                            exp_ov = Some(txt);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (fname, fmime, fbytes, cap, olang, exp_ov)
+        } else {
+            use axum::extract::FromRequest;
+            let Json(body) = Json::<Base64AttachmentUploadReq>::from_request(req, &state)
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+            let raw_b64 = body
+                .data_base64
+                .split_once(',')
+                .map(|(_, b64)| b64)
+                .unwrap_or(body.data_base64.as_str())
+                .trim();
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(raw_b64)
+                .map_err(|_| {
+                    ApiError::bad_request_detail("MSG-COM-E01", "Dữ liệu tệp Base64 không hợp lệ.")
+                })?;
+            (
+                body.file_name,
+                body.content_type,
+                decoded,
+                body.caption,
+                body.orig_lang,
+                body.expires_at_override,
+            )
+        };
+
+    let classified =
+        validate_and_classify_chat_file(&raw_file_name, declared_mime.as_deref(), &file_bytes)?;
+    let s3_cfg = ChatS3Config::from_env();
+    let att_id = format!("ATT-{}", Uuid::new_v4());
+    let s3_key = s3_cfg.build_object_key(&room_id, &att_id, &classified.sanitized_name);
+
+    let storage_backend = s3_cfg
+        .put_object(&s3_key, &classified.content_type, &file_bytes)
+        .await?;
+
+    let mut preview_s3_key = String::new();
+    if classified.is_heic {
+        if let Some(jpeg_bytes) = try_convert_heic_to_jpeg_preview(&file_bytes).await {
+            let prev_key = format!("{}_preview.jpg", s3_key);
+            if s3_cfg
+                .put_object(&prev_key, "image/jpeg", &jpeg_bytes)
+                .await
+                .is_ok()
+            {
+                preview_s3_key = prev_key;
+            }
+        }
+    }
+
+    let sender_name: String =
+        crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
+            .bind(&auth.0.sub)
+            .fetch_optional(&state.db)
+            .await?
+            .unwrap_or_else(|| "NORI User".to_string());
+
+    let sender_role = match auth.0.role.as_str() {
+        "R01" => "ADMIN",
+        "R02" => "DRV",
+        _ => "CUS",
+    };
+
+    let fallback_lang = match orig_lang_opt
+        .as_deref()
+        .unwrap_or(&auth.0.ui_lang)
+        .to_lowercase()
+        .as_str()
+    {
+        "ja" => "ja",
+        "en" => "en",
+        _ => "vi",
+    };
+
+    let custom_caption = caption_opt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+
+    let (auto_vi, auto_ja, auto_en) = match classified.category {
+        "IMAGE" => (
+            format!("📷 Đã gửi ảnh: {}", classified.sanitized_name),
+            format!("📷 画像を送信: {}", classified.sanitized_name),
+            format!("📷 Sent image: {}", classified.sanitized_name),
+        ),
+        "EXCEL" => (
+            format!("📊 Đã gửi file Excel: {}", classified.sanitized_name),
+            format!("📊 Excelファイルを送信: {}", classified.sanitized_name),
+            format!("📊 Sent Excel file: {}", classified.sanitized_name),
+        ),
+        "WORD" => (
+            format!("📝 Đã gửi file Word: {}", classified.sanitized_name),
+            format!("📝 Wordファイルを送信: {}", classified.sanitized_name),
+            format!("📝 Sent Word file: {}", classified.sanitized_name),
+        ),
+        _ => (
+            format!("📕 Đã gửi file PDF: {}", classified.sanitized_name),
+            format!("📕 PDFファイルを送信: {}", classified.sanitized_name),
+            format!("📕 Sent PDF file: {}", classified.sanitized_name),
+        ),
+    };
+
+    let (msg_text, orig_lang, translations) = if !custom_caption.is_empty() {
+        let detected = detect_source_lang(custom_caption, fallback_lang);
+        let mut tmap = std::collections::HashMap::new();
+        tmap.insert(detected.to_string(), custom_caption.to_string());
+        for target in ["vi", "ja", "en"] {
+            if target != detected {
+                let tr = state
+                    .translator
+                    .translate_async(custom_caption, detected, target)
+                    .await;
+                tmap.insert(target.to_string(), tr);
+            }
+        }
+        (custom_caption.to_string(), detected.to_string(), tmap)
+    } else {
+        let mut tmap = std::collections::HashMap::new();
+        tmap.insert("vi".to_string(), auto_vi.clone());
+        tmap.insert("ja".to_string(), auto_ja.clone());
+        tmap.insert("en".to_string(), auto_en.clone());
+        let orig = match fallback_lang {
+            "ja" => auto_ja,
+            "en" => auto_en,
+            _ => auto_vi,
+        };
+        (orig, fallback_lang.to_string(), tmap)
+    };
+
+    let now = Utc::now();
+    let now_str = now.to_rfc3339();
+    let hhmm = format_vn_hhmm(&now_str);
+    let expires_at = if auth.0.role == "R01" {
+        expires_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| compute_chat_file_expires_at(now, s3_cfg.retention_days))
+    } else {
+        compute_chat_file_expires_at(now, s3_cfg.retention_days)
+    };
+
+    let msg_id = format!("MSG-{}", Uuid::new_v4());
+    let init_adm_read = if sender_role == "ADMIN" { Some(now_str.clone()) } else { None };
+    let init_cus_read = if sender_role == "CUS" { Some(now_str.clone()) } else { None };
+    let init_drv_read = if sender_role == "DRV" { Some(now_str.clone()) } else { None };
+
+    crate::db::query(
+        "INSERT INTO chat_messages (
+            id, room_id, sender_account_id, sender_role, sender_name, orig_lang, orig_text, created_at,
+            read_by_admin_at, read_by_cus_at, read_by_drv_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&msg_id)
+    .bind(&room_id)
+    .bind(&auth.0.sub)
+    .bind(sender_role)
+    .bind(&sender_name)
+    .bind(&orig_lang)
+    .bind(&msg_text)
+    .bind(&now_str)
+    .bind(&init_adm_read)
+    .bind(&init_cus_read)
+    .bind(&init_drv_read)
+    .execute(&state.db)
+    .await?;
+
+    for (tl, tr_txt) in &translations {
+        if tl != &orig_lang {
+            crate::db::query(
+                "INSERT INTO chat_message_translations (message_id, lang, translated_text)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT (message_id, lang) DO UPDATE SET translated_text = EXCLUDED.translated_text",
+            )
+            .bind(&msg_id)
+            .bind(tl)
+            .bind(tr_txt)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    let size_bytes = file_bytes.len() as i64;
+    crate::db::query(
+        "INSERT INTO chat_attachments (
+            id, message_id, room_id, uploader_account_id, file_name, file_ext, content_type,
+            category, size_bytes, storage_backend, s3_bucket, s3_key, preview_s3_key,
+            is_heic, is_expired_deleted, expires_at, created_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+    )
+    .bind(&att_id)
+    .bind(&msg_id)
+    .bind(&room_id)
+    .bind(&auth.0.sub)
+    .bind(&classified.sanitized_name)
+    .bind(&classified.ext)
+    .bind(&classified.content_type)
+    .bind(classified.category)
+    .bind(size_bytes)
+    .bind(storage_backend)
+    .bind(&s3_cfg.bucket)
+    .bind(&s3_key)
+    .bind(&preview_s3_key)
+    .bind(if classified.is_heic { 1_i64 } else { 0_i64 })
+    .bind(&expires_at)
+    .bind(&now_str)
+    .execute(&state.db)
+    .await?;
+
+    match sender_role {
+        "ADMIN" => {
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_admin = 0,
+                     unread_drv = CASE WHEN room_type IN ('TRIP_GROUP', 'DRV_ADMIN') AND driver_id IS NOT NULL THEN unread_drv + 1 ELSE unread_drv END,
+                     unread_cus = CASE WHEN room_type IN ('TRIP_GROUP', 'CUS_ADMIN') THEN unread_cus + 1 ELSE unread_cus END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+        "DRV" => {
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_drv = 0,
+                     unread_admin = unread_admin + 1,
+                     unread_cus = CASE WHEN room_type = 'TRIP_GROUP' THEN unread_cus + 1 ELSE unread_cus END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+        _ => {
+            crate::db::query(
+                "UPDATE chat_rooms
+                 SET updated_at = ?,
+                     unread_cus = 0,
+                     unread_admin = unread_admin + 1,
+                     unread_drv = CASE WHEN room_type = 'TRIP_GROUP' AND driver_id IS NOT NULL THEN unread_drv + 1 ELSE unread_drv END
+                 WHERE id = ?",
+            )
+            .bind(&now_str)
+            .bind(&room_id)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    let preview_path = if classified.category == "IMAGE" && (!classified.is_heic || !preview_s3_key.is_empty()) {
+        Some(format!("/chat/attachments/{}/preview", att_id))
+    } else {
+        None
+    };
+
+    let att_dto = ChatAttachmentDto {
+        download_path: format!("/chat/attachments/{}/download", att_id),
+        preview_path,
+        id: att_id,
+        file_name: classified.sanitized_name,
+        file_ext: classified.ext,
+        content_type: classified.content_type,
+        category: classified.category.to_string(),
+        size_bytes,
+        storage_backend: storage_backend.to_string(),
+        s3_bucket: s3_cfg.bucket,
+        s3_key,
+        is_heic: classified.is_heic,
+        is_expired_deleted: false,
+        expires_at,
+    };
+
+    let _ = state.ws_tx.send(WsEvent::ChatMessage {
+        room_id: room_id.clone(),
+        message_id: msg_id.clone(),
+        sender_role: sender_role.to_string(),
+        sender_name: sender_name.clone(),
+        orig_lang: orig_lang.clone(),
+        orig_text: msg_text.clone(),
+        translations: serde_json::to_value(&translations).unwrap_or_default(),
+        attachment: serde_json::to_value(&att_dto).ok(),
+        created_at: now_str.clone(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "chatMessages".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-CHAT-S01",
+        ChatMessageDto {
+            id: msg_id,
+            room_id,
+            sender_account_id: Some(auth.0.sub),
+            sender_role: sender_role.to_string(),
+            sender_name,
+            is_own_message: true,
+            orig_lang,
+            orig_text: msg_text.clone(),
+            display_text: msg_text,
+            translations,
+            attachment: Some(att_dto),
+            time: hhmm,
+            created_at: now_str,
+            read_by_admin_time: init_adm_read.as_deref().map(format_vn_hhmm),
+            read_by_admin_at: init_adm_read,
+            read_by_cus_time: init_cus_read.as_deref().map(format_vn_hhmm),
+            read_by_cus_at: init_cus_read,
+            read_by_drv_time: init_drv_read.as_deref().map(format_vn_hhmm),
+            read_by_drv_at: init_drv_read,
+        },
+    ))
+}
+
+async fn resolve_attachment_claims(
+    state: &AppState,
+    headers: &HeaderMap,
+    q: &WsAuthQuery,
+) -> Result<Claims, ApiError> {
+    let bearer_tok = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    let tok = q
+        .token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or(bearer_tok)
+        .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
+    verify_active_jwt(&state.db, &state.jwt_secret, tok).await
+}
+
+async fn download_chat_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(att_id): Path<String>,
+    Query(q): Query<WsAuthQuery>,
+) -> Result<Response, ApiError> {
+    let claims = resolve_attachment_claims(&state, &headers, &q).await?;
+    let row = crate::db::query(
+        "SELECT room_id, file_name, content_type, category, storage_backend, s3_key, is_expired_deleted, expires_at
+         FROM chat_attachments WHERE id = ? LIMIT 1",
+    )
+    .bind(&att_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Chat attachment not found"))?;
+
+    let room_id: String = row.get("room_id");
+    let _ = authorize_room_access(&state.db, &claims, &room_id).await?;
+
+    let is_del = row.get::<i64, _>("is_expired_deleted") != 0;
+    let expires_at: String = row.get("expires_at");
+    if is_del
+        || chrono::DateTime::parse_from_rfc3339(&expires_at)
+            .map(|dt| dt.with_timezone(&Utc) <= Utc::now())
+            .unwrap_or(false)
+    {
+        let _ = cleanup_expired_chat_attachments(&state.db).await;
+        return Err(ApiError::not_found(
+            "Tệp đính kèm đã quá hạn 2 tháng lưu trữ và đã được xóa tự động khỏi S3.",
+        ));
+    }
+
+    let backend: String = row.get("storage_backend");
+    let s3_key: String = row.get("s3_key");
+    let content_type: String = row.get("content_type");
+    let file_name: String = row.get("file_name");
+    let category: String = row.get("category");
+
+    let cfg = ChatS3Config::from_env();
+    let bytes = cfg.get_object(&backend, &s3_key).await?;
+    let disposition_kind = if category == "IMAGE" || category == "PDF" {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let disp = format!(
+        "{}; filename=\"{}\"",
+        disposition_kind,
+        file_name.replace('"', "_")
+    );
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_DISPOSITION, disp)
+        .header(CACHE_CONTROL, "private, max-age=3600")
+        .body(Body::from(bytes))
+        .map_err(ApiError::internal)
+}
+
+async fn preview_chat_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(att_id): Path<String>,
+    Query(q): Query<WsAuthQuery>,
+) -> Result<Response, ApiError> {
+    let claims = resolve_attachment_claims(&state, &headers, &q).await?;
+    let row = crate::db::query(
+        "SELECT room_id, file_name, content_type, storage_backend, s3_key, preview_s3_key, is_heic, is_expired_deleted
+         FROM chat_attachments WHERE id = ? LIMIT 1",
+    )
+    .bind(&att_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Chat attachment not found"))?;
+
+    let room_id: String = row.get("room_id");
+    let _ = authorize_room_access(&state.db, &claims, &room_id).await?;
+
+    if row.get::<i64, _>("is_expired_deleted") != 0 {
+        return Err(ApiError::not_found("Attachment expired after 2 months"));
+    }
+
+    let backend: String = row.get("storage_backend");
+    let s3_key: String = row.get("s3_key");
+    let prev_key: String = row.get("preview_s3_key");
+    let is_heic = row.get::<i64, _>("is_heic") != 0;
+    let content_type: String = row.get("content_type");
+    let cfg = ChatS3Config::from_env();
+
+    let (target_key, out_ct) = if is_heic && !prev_key.is_empty() {
+        (prev_key, "image/jpeg".to_string())
+    } else {
+        (s3_key, content_type)
+    };
+
+    let bytes = cfg.get_object(&backend, &target_key).await?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, out_ct)
+        .header(CACHE_CONTROL, "private, max-age=86400")
+        .body(Body::from(bytes))
+        .map_err(ApiError::internal)
+}
+
+async fn trigger_cleanup_expired_attachments(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let cfg = ChatS3Config::from_env();
+    let purged = cleanup_expired_chat_attachments(&state.db).await?;
+    if purged > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "chatMessages".to_string(),
+        });
+    }
+    Ok(api_ok(serde_json::json!({
+        "purged_count": purged,
+        "retention_days": cfg.retention_days,
+        "storage_backend": cfg.storage_backend_name(),
+        "s3_bucket": cfg.bucket,
+    })))
+}
+
+async fn get_chat_storage_status(
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let _ = auth;
+    let cfg = ChatS3Config::from_env();
+    Ok(api_ok(serde_json::json!({
+        "storage_backend": cfg.storage_backend_name(),
+        "remote_s3_configured": cfg.is_remote_s3_configured(),
+        "s3_bucket": cfg.bucket,
+        "s3_region": cfg.region,
+        "retention_days": cfg.retention_days,
+        "allowed_formats": ["xlsx", "xls", "csv", "docx", "doc", "pdf", "jpg", "jpeg", "png", "webp", "gif", "heic", "heif"],
+        "max_size_mb": 25
+    })))
 }
 
 #[derive(Deserialize)]

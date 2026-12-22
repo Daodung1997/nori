@@ -475,8 +475,10 @@ class _ScrDrv001LoginState extends State<ScrDrv001Login> {
                     ],
                   ),
                   const SizedBox(height: 11),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 10,
+                    runSpacing: 8,
                     children: [
                       _DriverBiometricPill(
                         buttonKey: const ValueKey('btn_drv_face_id'),
@@ -492,7 +494,6 @@ class _ScrDrv001LoginState extends State<ScrDrv001Login> {
                         label: 'Face ID',
                         onTap: () => _handleBiometric(isFingerprint: false),
                       ),
-                      const SizedBox(width: 10),
                       _DriverBiometricPill(
                         buttonKey: const ValueKey('btn_drv_fingerprint'),
                         enabled: bioEnabled,

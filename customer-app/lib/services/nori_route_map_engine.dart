@@ -227,19 +227,21 @@ class DrivingRouteGeometry {
   final bool isOptimal;
 
   LatLngPoint? get corridorAnchorPoint {
-    if (points.length < 3) return null;
-    return points[points.length ~/ 2];
+    if (points.length < 2) return null;
+    return NoriRouteMapEngine.sampleAlongPolyline(points, 0.50).position;
   }
 
   DrivingRouteGeometry copyWith({
+    double? distanceKm,
+    int? durationMinutes,
     bool? isOptimal,
     String? viaSummary,
     String? engineSource,
   }) {
     return DrivingRouteGeometry(
       points: points,
-      distanceKm: distanceKm,
-      durationMinutes: durationMinutes,
+      distanceKm: distanceKm ?? this.distanceKm,
+      durationMinutes: durationMinutes ?? this.durationMinutes,
       fromOsrm: fromOsrm,
       viaSummary: viaSummary ?? this.viaSummary,
       engineSource: engineSource ?? this.engineSource,
@@ -289,18 +291,6 @@ class NoriRouteMapEngine {
       area: 'Ba Đình, Hà Nội',
     ),
     (
-      keys: ['thang long', 'タンロン', 'dong anh', 'kim chung'],
-      pt: LatLngPoint(21.1186, 105.7812),
-      name: 'KCN Thăng Long (Đông Anh)',
-      area: 'Đông Anh, Hà Nội',
-    ),
-    (
-      keys: ['linh lang', 'azumaya', 'アズマヤ', 'phan ke binh'],
-      pt: LatLngPoint(21.0357, 105.8095),
-      name: 'Azumaya Linh Lang',
-      area: 'Ba Đình, Hà Nội',
-    ),
-    (
       keys: ['thang long iii', 'thang long 3', 'タンロンiii', 'binh xuyen tl3'],
       pt: LatLngPoint(21.2985, 105.6512),
       name: 'KCN Thăng Long III (Vĩnh Phúc)',
@@ -311,6 +301,24 @@ class NoriRouteMapEngine {
       pt: LatLngPoint(20.9235, 106.0512),
       name: 'KCN Thăng Long II (Hưng Yên)',
       area: 'Yên Mỹ, Hưng Yên',
+    ),
+    (
+      keys: ['big c thang long'],
+      pt: LatLngPoint(21.0079, 105.7998),
+      name: 'Big C Thăng Long · Trần Duy Hưng',
+      area: 'Cầu Giấy, Hà Nội',
+    ),
+    (
+      keys: ['thang long', 'タンロン', 'dong anh', 'kim chung'],
+      pt: LatLngPoint(21.1186, 105.7812),
+      name: 'KCN Thăng Long (Đông Anh)',
+      area: 'Đông Anh, Hà Nội',
+    ),
+    (
+      keys: ['linh lang', 'azumaya', 'アズマヤ', 'phan ke binh'],
+      pt: LatLngPoint(21.0357, 105.8095),
+      name: 'Azumaya Linh Lang',
+      area: 'Ba Đình, Hà Nội',
     ),
     (
       keys: ['metropolis', '29 lieu giai', 'lieu giai'],
@@ -1628,6 +1636,72 @@ class NoriRouteMapEngine {
     return best;
   }
 
+  static double _round1(double v) => (v * 10.0).roundToDouble() / 10.0;
+
+  /// Calibrates raw free-flow OSRM durations to realistic Vietnam urban / ring-road / highway speeds
+  /// so distances and travel times are realistic and 100% consistent across options.
+  static int _calibrateVietnamDurationMinutes(
+    double distKm,
+    int rawMinutes, {
+    required bool fromValhalla,
+  }) {
+    if (distKm <= 0.2) return 1;
+    if (fromValhalla) {
+      // Valhalla applies heavy intersection penalties (~22 km/h); nudge slightly toward ~28-32 km/h arterial flow
+      final blendedSpeed = (distKm / (math.max(1, rawMinutes) / 60.0)) * 1.14;
+      final clampedSpeed = blendedSpeed.clamp(20.0, 68.0);
+      return math.max(2, ((distKm / clampedSpeed) * 60.0).round());
+    }
+    // OSRM uses unpenalized OSM maxspeed tags (~48 km/h in Hanoi). Apply realistic traffic multiplier:
+    // 1.35x for short inner-city (<10km), 1.30x for metro ring-roads (10-25km), tapering to 1.12x on intercity highways (>55km).
+    final trafficFactor = distKm <= 10.0
+        ? 1.35
+        : (distKm <= 25.0
+            ? 1.30
+            : (distKm <= 55.0
+                ? 1.30 - ((distKm - 25.0) / 30.0) * 0.18
+                : 1.12));
+    final calibrated = (rawMinutes * trafficFactor).round();
+    final minRealistic = ((distKm / 62.0) * 60.0).round();
+    final maxRealistic = ((distKm / 18.0) * 60.0).round();
+    return math.max(2, calibrated.clamp(minRealistic, math.max(minRealistic + 1, maxRealistic)));
+  }
+
+  static bool _sharesSameRedRiverBridge(
+    List<LatLngPoint> polyA,
+    List<LatLngPoint> polyB,
+  ) {
+    if (polyA.length < 2 || polyB.length < 2) return false;
+    final origin = polyA.first;
+    final dest = polyA.last;
+
+    final crossesNorth = (origin.lat < 21.075 && dest.lat > 21.098) ||
+        (origin.lat > 21.098 && dest.lat < 21.075);
+    if (crossesNorth) {
+      const thangLong = LatLngPoint(21.0967, 105.7863);
+      const nhatTan = LatLngPoint(21.0935, 105.8215);
+      final bothThangLong = _minDistanceToPolylineKm(thangLong, polyA) < 0.75 &&
+          _minDistanceToPolylineKm(thangLong, polyB) < 0.75;
+      final bothNhatTan = _minDistanceToPolylineKm(nhatTan, polyA) < 0.75 &&
+          _minDistanceToPolylineKm(nhatTan, polyB) < 0.75;
+      if (bothThangLong || bothNhatTan) return true;
+    }
+
+    final crossesEast = (dest.lng - origin.lng).abs() > 0.18 &&
+        (dest.lng > 105.90 || origin.lng > 105.90);
+    if (crossesEast) {
+      const vinhTuy = LatLngPoint(21.0035, 105.8760);
+      const thanhTri = LatLngPoint(20.9942, 105.9015);
+      final bothVinhTuy = _minDistanceToPolylineKm(vinhTuy, polyA) < 0.75 &&
+          _minDistanceToPolylineKm(vinhTuy, polyB) < 0.75;
+      final bothThanhTri = _minDistanceToPolylineKm(thanhTri, polyA) < 0.75 &&
+          _minDistanceToPolylineKm(thanhTri, polyB) < 0.75;
+      if (bothVinhTuy || bothThanhTri) return true;
+    }
+
+    return false;
+  }
+
   static bool _isDistinctRoute(
     DrivingRouteGeometry candidate,
     DrivingRouteGeometry reference,
@@ -1637,16 +1711,93 @@ class NoriRouteMapEngine {
     }
     if (candidate.viaSummary.isNotEmpty &&
         candidate.viaSummary == reference.viaSummary &&
-        (candidate.distanceKm - reference.distanceKm).abs() < 0.35) {
+        (candidate.distanceKm - reference.distanceKm).abs() < 0.45) {
       return false;
     }
+    if (_sharesSameRedRiverBridge(candidate.points, reference.points)) {
+      return false;
+    }
+
+    final directKm = math.max(
+      1.0,
+      reference.points.first.distanceKmTo(reference.points.last),
+    );
+    final minMaxSep = (directKm * 0.16).clamp(0.55, 1.25);
+    final minAvgSep = (directKm * 0.08).clamp(0.28, 0.55);
+
+    const checkFracs = [0.18, 0.32, 0.46, 0.56, 0.70, 0.82];
     var maxSepKm = 0.0;
-    for (final frac in const [0.20, 0.35, 0.50, 0.65, 0.80]) {
-      final pt = sampleAlongPolyline(candidate.points, frac).position;
+    var sumSepKm = 0.0;
+    var firstHalfSep = 0;
+    var secondHalfSep = 0;
+    for (var idx = 0; idx < checkFracs.length; idx++) {
+      final pt = sampleAlongPolyline(candidate.points, checkFracs[idx]).position;
       final sep = _minDistanceToPolylineKm(pt, reference.points);
       if (sep > maxSepKm) maxSepKm = sep;
+      sumSepKm += sep;
+      if (sep >= minAvgSep) {
+        if (idx < 3) {
+          firstHalfSep++;
+        } else {
+          secondHalfSep++;
+        }
+      }
     }
-    return maxSepKm >= 0.45;
+    final avgSepKm = sumSepKm / checkFracs.length;
+    return maxSepKm >= minMaxSep &&
+        avgSepKm >= minAvgSep &&
+        (firstHalfSep + secondHalfSep) >= 3 &&
+        firstHalfSep >= 1 &&
+        secondHalfSep >= 1;
+  }
+
+  /// Computes well-separated geographic label anchor points along cumulative road distance
+  /// so the Selected Route badge and Alternate Route badge never collide on complex interchanges.
+  static ({LatLngPoint selectedAnchor, LatLngPoint? alternateAnchor})
+      computeSeparatedRouteAnchors(
+    DrivingRouteGeometry selected,
+    DrivingRouteGeometry? alternate,
+  ) {
+    final defaultSel = sampleAlongPolyline(selected.points, 0.48).position;
+    if (alternate == null || alternate.points.length < 2) {
+      return (selectedAnchor: defaultSel, alternateAnchor: null);
+    }
+
+    final originPt = selected.points.first;
+    final destPt = selected.points.last;
+
+    var bestAltScore = -999.0;
+    var bestAlt = sampleAlongPolyline(alternate.points, 0.50).position;
+    for (final frac in const [0.34, 0.42, 0.50, 0.58, 0.64]) {
+      final pt = sampleAlongPolyline(alternate.points, frac).position;
+      final sep = _minDistanceToPolylineKm(pt, selected.points);
+      final endClearance =
+          math.min(pt.distanceKmTo(originPt), pt.distanceKmTo(destPt));
+      final score = sep * 1.6 + math.min(2.5, endClearance) * 0.55;
+      if (score > bestAltScore) {
+        bestAltScore = score;
+        bestAlt = pt;
+      }
+    }
+
+    var bestSelScore = -999.0;
+    var bestSel = defaultSel;
+    for (final frac in const [0.34, 0.42, 0.50, 0.58, 0.64]) {
+      final pt = sampleAlongPolyline(selected.points, frac).position;
+      final sepFromAltPoly = _minDistanceToPolylineKm(pt, alternate.points);
+      final sepFromAltBadge = pt.distanceKmTo(bestAlt);
+      final endClearance =
+          math.min(pt.distanceKmTo(originPt), pt.distanceKmTo(destPt));
+      final score = sepFromAltPoly * 1.3 +
+          sepFromAltBadge +
+          math.min(2.5, endClearance) * 0.55;
+      if (score > bestSelScore) {
+        bestSelScore = score;
+        bestSel = pt;
+      }
+    }
+
+    return (selectedAnchor: bestSel, alternateAnchor: bestAlt);
   }
 
   static String _extractOsrmRoadSummary(Map<String, dynamic> routeJson) {
@@ -1844,56 +1995,113 @@ class NoriRouteMapEngine {
     return out;
   }
 
-  static LatLngPoint _computeAlternativeViaPoint(
+  static List<LatLngPoint> _computeAlternativeViaPoints(
     LatLngPoint origin,
     LatLngPoint dest,
     List<LatLngPoint> primaryPoly,
   ) {
-    final crossesRedRiver = (origin.lat < 21.07 && dest.lat > 21.10) ||
-        (origin.lat > 21.10 && dest.lat < 21.07);
+    final crossesRedRiver = (origin.lat < 21.075 && dest.lat > 21.098) ||
+        (origin.lat > 21.098 && dest.lat < 21.075);
     if (crossesRedRiver) {
-      const nhatTan = LatLngPoint(21.0920, 105.8212);
-      const thangLong = LatLngPoint(21.0967, 105.7863);
+      const nhatTan = LatLngPoint(21.09350, 105.82150);
+      const thangLong = LatLngPoint(21.09670, 105.78630);
       final distToNhatTan = _minDistanceToPolylineKm(nhatTan, primaryPoly);
       final distToThangLong = _minDistanceToPolylineKm(thangLong, primaryPoly);
-      return distToNhatTan < distToThangLong ? thangLong : nhatTan;
+      return [distToNhatTan < distToThangLong ? thangLong : nhatTan];
     }
 
-    if ((dest.lng - origin.lng).abs() > 0.25 &&
-        (dest.lng > 106.0 || origin.lng > 106.0)) {
-      const vinhTuy = LatLngPoint(21.0035, 105.8760);
-      const thanhTri = LatLngPoint(20.9942, 105.9015);
+    if ((dest.lng - origin.lng).abs() > 0.18 &&
+        (dest.lng > 105.90 || origin.lng > 105.90)) {
+      const vinhTuy = LatLngPoint(21.00350, 105.87600);
+      const thanhTri = LatLngPoint(20.99420, 105.90150);
       final dVt = _minDistanceToPolylineKm(vinhTuy, primaryPoly);
       final dTt = _minDistanceToPolylineKm(thanhTri, primaryPoly);
-      return dVt < dTt ? thanhTri : vinhTuy;
+      return [dVt < dTt ? thanhTri : vinhTuy];
     }
 
-    final midLat = (origin.lat + dest.lat) / 2.0;
-    final midLng = (origin.lng + dest.lng) / 2.0;
+    final midPt = sampleAlongPolyline(primaryPoly, 0.50).position;
     final dLat = dest.lat - origin.lat;
     final dLng = dest.lng - origin.lng;
-    var offLat = -dLng * 0.22;
-    var offLng = dLat * 0.22;
-    if (offLat.abs() < 0.004 && offLng.abs() < 0.004) {
-      offLat = 0.0075;
-      offLng = -0.0065;
-    }
-    final candA = LatLngPoint(midLat + offLat, midLng + offLng);
-    final candB = LatLngPoint(midLat - offLat, midLng - offLng);
+    final chord = math.max(0.015, math.sqrt(dLat * dLat + dLng * dLng));
+    final offDeg = (chord * 0.24).clamp(0.012, 0.038);
+    final offLat = (-dLng / chord) * offDeg;
+    final offLng = (dLat / chord) * offDeg;
+    final candA = LatLngPoint(midPt.lat + offLat, midPt.lng + offLng);
+    final candB = LatLngPoint(midPt.lat - offLat, midPt.lng - offLng);
     return _minDistanceToPolylineKm(candA, primaryPoly) >=
             _minDistanceToPolylineKm(candB, primaryPoly)
-        ? candA
-        : candB;
+        ? [candA, candB]
+        : [candB, candA];
   }
 
-  /// Queries multiple open routing engines (Valhalla + OSRM + FOSSGIS), cross-checks
-  /// travel duration & distance, and returns 2 distinct selectable route options:
+  static String _buildStopsCoordKeyWithVia(
+    List<LatLngPoint> stops,
+    LatLngPoint viaPt,
+  ) {
+    var longestIdx = 0;
+    var longestKm = -1.0;
+    for (var i = 0; i < stops.length - 1; i++) {
+      final d = stops[i].distanceKmTo(stops[i + 1]);
+      if (d > longestKm) {
+        longestKm = d;
+        longestIdx = i;
+      }
+    }
+    final augmented = <LatLngPoint>[
+      ...stops.sublist(0, longestIdx + 1),
+      viaPt,
+      ...stops.sublist(longestIdx + 1),
+    ];
+    return augmented
+        .map((p) => '${p.lng.toStringAsFixed(5)},${p.lat.toStringAsFixed(5)}')
+        .join(';');
+  }
+
+  static bool _isSameSpeedFamily(String a, String b) {
+    final aVal = a.contains('Valhalla');
+    final bVal = b.contains('Valhalla');
+    return aVal == bVal;
+  }
+
+  static DrivingRouteGeometry _normalizeRouteMetrics(
+    DrivingRouteGeometry g, {
+    DrivingRouteGeometry? speedReference,
+  }) {
+    final cleanKm = math.max(0.3, _round1(g.distanceKm));
+    final isValhalla = g.engineSource.contains('Valhalla');
+    var cleanMin = g.fromOsrm
+        ? _calibrateVietnamDurationMinutes(
+            cleanKm,
+            g.durationMinutes,
+            fromValhalla: isValhalla,
+          )
+        : math.max(2, g.durationMinutes);
+
+    if (speedReference != null &&
+        !_isSameSpeedFamily(g.engineSource, speedReference.engineSource) &&
+        speedReference.distanceKm > 0.5 &&
+        speedReference.durationMinutes > 0) {
+      final refSpeedKmh = (speedReference.distanceKm /
+              (speedReference.durationMinutes / 60.0))
+          .clamp(20.0, 58.0);
+      cleanMin = math.max(2, ((cleanKm / refSpeedKmh) * 60.0).round());
+    }
+    return g.copyWith(
+      distanceKm: cleanKm,
+      durationMinutes: cleanMin,
+    );
+  }
+
+  /// Queries OSRM / FOSSGIS (with Valhalla fallback only if OSRM is unreachable),
+  /// calibrates realistic Vietnam driving times, and returns 2 genuinely distinct corridors:
   /// - Index 0: Optimal / Fastest route (`isOptimal: true`)
-  /// - Index 1: Distinct Alternative route (`isOptimal: false`)
+  /// - Index 1: Distinct Alternative corridor (`isOptimal: false`)
   static Future<List<DrivingRouteGeometry>> fetchDrivingRouteOptions(
     List<LatLngPoint> stops,
   ) async {
-    final fallbackOptions = buildFallbackRouteOptions(stops);
+    final fallbackOptions = buildFallbackRouteOptions(stops)
+        .map((g) => _normalizeRouteMetrics(g))
+        .toList();
     if (stops.length < 2 || isFlutterTestEnv) {
       return fallbackOptions;
     }
@@ -1911,22 +2119,24 @@ class NoriRouteMapEngine {
         'User-Agent': mapTileHttpHeaders!['User-Agent']!,
     };
 
-    final results = await Future.wait<List<DrivingRouteGeometry>>([
+    // 1. Query OSRM & FOSSGIS first so both options share one consistent routing graph & speed model
+    final osrmResults = await Future.wait<List<DrivingRouteGeometry>>([
       _queryOsrmEndpoint(
-        'https://router.project-osrm.org/route/v1/driving/$key?alternatives=true&steps=true&overview=full&geometries=geojson',
+        'https://router.project-osrm.org/route/v1/driving/$key?alternatives=3&steps=true&overview=full&geometries=geojson',
         'OSRM',
         reqHeaders,
       ),
       _queryOsrmEndpoint(
-        'https://routing.openstreetmap.de/routed-car/route/v1/driving/$key?alternatives=true&steps=true&overview=full&geometries=geojson',
+        'https://routing.openstreetmap.de/routed-car/route/v1/driving/$key?alternatives=3&steps=true&overview=full&geometries=geojson',
         'FOSSGIS',
         reqHeaders,
       ),
-      _queryValhallaCandidates(stops, reqHeaders),
     ]);
 
-    final osrmCands = [...results[0], ...results[1]];
-    final valhallaCands = results[2];
+    final osrmCands = [...osrmResults[0], ...osrmResults[1]];
+    final valhallaCands = osrmCands.isEmpty
+        ? await _queryValhallaCandidates(stops, reqHeaders)
+        : const <DrivingRouteGeometry>[];
 
     final allCands = <DrivingRouteGeometry>[
       ...osrmCands,
@@ -1936,26 +2146,28 @@ class NoriRouteMapEngine {
       return fallbackOptions;
     }
 
+    final normalizedCands =
+        allCands.map((c) => _normalizeRouteMetrics(c)).toList();
+
     double routeCostScore(DrivingRouteGeometry g) {
-      final baselineMin = (g.distanceKm / 36.0) * 60.0;
-      return g.durationMinutes * 0.55 + baselineMin * 0.45;
+      final baselineMin = (g.distanceKm / 34.0) * 60.0;
+      return g.durationMinutes * 0.60 + baselineMin * 0.40;
     }
 
-    allCands.sort((a, b) => routeCostScore(a).compareTo(routeCostScore(b)));
+    normalizedCands
+        .sort((a, b) => routeCostScore(a).compareTo(routeCostScore(b)));
 
-    final bestRaw = allCands.first;
+    final bestRaw = normalizedCands.first;
     final opt1 = bestRaw.copyWith(
       isOptimal: true,
       viaSummary: bestRaw.viaSummary.isNotEmpty
           ? bestRaw.viaSummary
           : fallbackOptions.first.viaSummary,
-      engineSource: (osrmCands.isNotEmpty && valhallaCands.isNotEmpty)
-          ? '${bestRaw.engineSource} · Multi-Engine'
-          : bestRaw.engineSource,
     );
 
+    // 2. Check if direct alternatives already contain a genuinely distinct corridor (different bridge & separated halves)
     DrivingRouteGeometry? opt2;
-    for (final cand in allCands.skip(1)) {
+    for (final cand in normalizedCands.skip(1)) {
       if (_isDistinctRoute(cand, opt1)) {
         opt2 = cand.copyWith(
           isOptimal: false,
@@ -1967,23 +2179,42 @@ class NoriRouteMapEngine {
       }
     }
 
+    // 3. Probe strategic alternate bridge (e.g. Cầu Nhật Tân vs Cầu Thăng Long) or perpendicular corridor via OSRM
     if (opt2 == null) {
-      final viaPt = _computeAlternativeViaPoint(
+      final viaPts = _computeAlternativeViaPoints(
         stops.first,
         stops.last,
         opt1.points,
       );
-      final viaKey =
-          '${stops.first.lng.toStringAsFixed(5)},${stops.first.lat.toStringAsFixed(5)};'
-          '${viaPt.lng.toStringAsFixed(5)},${viaPt.lat.toStringAsFixed(5)};'
-          '${stops.last.lng.toStringAsFixed(5)},${stops.last.lat.toStringAsFixed(5)}';
-      final viaRoutes = await _queryOsrmEndpoint(
-        'https://router.project-osrm.org/route/v1/driving/$viaKey?steps=true&overview=full&geometries=geojson',
-        'OSRM Alt',
-        reqHeaders,
+      final viaRouteBatches = await Future.wait<List<DrivingRouteGeometry>>(
+        viaPts.map((viaPt) async {
+          final viaKey = _buildStopsCoordKeyWithVia(stops, viaPt);
+          final primaryVia = await _queryOsrmEndpoint(
+            'https://router.project-osrm.org/route/v1/driving/$viaKey?steps=true&overview=full&geometries=geojson',
+            'OSRM Alt',
+            reqHeaders,
+          );
+          if (primaryVia.isNotEmpty) return primaryVia;
+          return _queryOsrmEndpoint(
+            'https://routing.openstreetmap.de/routed-car/route/v1/driving/$viaKey?steps=true&overview=full&geometries=geojson',
+            'FOSSGIS Alt',
+            reqHeaders,
+          );
+        }),
       );
-      if (viaRoutes.isNotEmpty && _isDistinctRoute(viaRoutes.first, opt1)) {
-        final v0 = viaRoutes.first;
+      final validDetours = viaRouteBatches
+          .expand((list) => list)
+          .map((r) => _normalizeRouteMetrics(r, speedReference: opt1))
+          .where(
+            (r) =>
+                _isDistinctRoute(r, opt1) &&
+                r.distanceKm <= opt1.distanceKm * 1.95,
+          )
+          .toList()
+        ..sort((a, b) => a.durationMinutes.compareTo(b.durationMinutes));
+
+      if (validDetours.isNotEmpty) {
+        final v0 = validDetours.first;
         opt2 = v0.copyWith(
           isOptimal: false,
           viaSummary: v0.viaSummary.isNotEmpty
@@ -1991,7 +2222,10 @@ class NoriRouteMapEngine {
               : fallbackOptions.last.viaSummary,
         );
       } else {
-        opt2 = fallbackOptions.last;
+        opt2 = _normalizeRouteMetrics(
+          fallbackOptions.last,
+          speedReference: opt1,
+        );
       }
     }
 
@@ -2087,8 +2321,9 @@ class NoriRouteMapEngine {
 
   static PolylineSample sampleAlongPolyline(
     List<LatLngPoint> poly,
-    double progress01,
-  ) {
+    double progress01, {
+    double? reportedTotalKm,
+  }) {
     if (poly.isEmpty) {
       const p = LatLngPoint(21.0342, 105.8112);
       return const PolylineSample(
@@ -2125,6 +2360,10 @@ class NoriRouteMapEngine {
       );
     }
 
+    final effectiveTotalKm =
+        (reportedTotalKm != null && reportedTotalKm > 0.05)
+            ? reportedTotalKm
+            : totalLen;
     final targetDist = totalLen * clamped;
     var acc = 0.0;
     final traveled = <LatLngPoint>[poly.first];
@@ -2143,7 +2382,7 @@ class NoriRouteMapEngine {
         final remaining = <LatLngPoint>[pos, ...poly.sublist(i + 1)];
         return PolylineSample(
           position: pos,
-          remainingKm: math.max(0.0, totalLen - targetDist),
+          remainingKm: math.max(0.0, effectiveTotalKm * (1.0 - clamped)),
           traveled: traveled,
           remaining: remaining,
         );

@@ -146,53 +146,73 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
   Widget build(BuildContext context) {
     return CustomerStoreScope(
       store: _store,
-      child: MaterialApp(
-        title: 'NORI Booking',
-        debugShowCheckedModeBanner: false,
-        scaffoldMessengerKey: _messengerKey,
-        theme: NoriTheme.buildTheme(),
-        builder: (context, child) {
-          if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
-          return ValueListenableBuilder<bool>(
-            valueListenable: noriCustomerMapFullscreen,
-            builder: (context, isMapFull, _) {
-              final mq = MediaQuery.of(context);
-              if (isMapFull || mq.size.width <= 560) return child;
-              const phoneW = 430.0;
-              final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
-              return ColoredBox(
-                color: const Color(0xFF0F172A),
-                child: Center(
-                  child: Container(
-                    width: phoneW,
-                    height: phoneH,
-                    decoration: BoxDecoration(
-                      color: NoriTheme.bg,
-                      borderRadius: BorderRadius.circular(28),
-                      border: Border.all(
-                        color: const Color(0xFF334155),
-                        width: 3,
+      child: AnimatedBuilder(
+        animation: _store,
+        builder: (context, _) {
+          return MaterialApp(
+            title: 'NORI Booking',
+            debugShowCheckedModeBanner: false,
+            scaffoldMessengerKey: _messengerKey,
+            theme: NoriTheme.buildTheme(seniorMode: _store.seniorUiMode),
+            builder: (context, child) {
+              if (child == null) return const SizedBox.shrink();
+              final baseMq = MediaQuery.of(context);
+              final scaledChild = _store.seniorUiMode
+                  ? MediaQuery(
+                      data: baseMq.copyWith(
+                        textScaler: const TextScaler.linear(1.12),
                       ),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x88000000),
-                          blurRadius: 36,
-                          offset: Offset(0, 16),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: MediaQuery(
-                      data: mq.copyWith(size: Size(phoneW, phoneH)),
                       child: child,
+                    )
+                  : child;
+              if (!kIsWeb) return scaledChild;
+              return ValueListenableBuilder<bool>(
+                valueListenable: noriCustomerMapFullscreen,
+                builder: (context, isMapFull, _) {
+                  final mq = MediaQuery.of(context);
+                  if (isMapFull || mq.size.width <= 560) return scaledChild;
+                  const phoneW = 430.0;
+                  final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+                  return ColoredBox(
+                    color: const Color(0xFF0F172A),
+                    child: Center(
+                      child: Container(
+                        width: phoneW,
+                        height: phoneH,
+                        decoration: BoxDecoration(
+                          color: NoriTheme.bg,
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                            color: const Color(0xFF334155),
+                            width: 3,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x88000000),
+                              blurRadius: 36,
+                              offset: Offset(0, 16),
+                            ),
+                          ],
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: MediaQuery(
+                          data: mq.copyWith(
+                            size: Size(phoneW, phoneH),
+                            textScaler: _store.seniorUiMode
+                                ? const TextScaler.linear(1.12)
+                                : mq.textScaler,
+                          ),
+                          child: child,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
               );
             },
+            home: const _NoriCustomerShell(),
           );
         },
-        home: const _NoriCustomerShell(),
       ),
     );
   }

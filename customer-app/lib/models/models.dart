@@ -1,5 +1,6 @@
 export 'app_notification_item.dart';
 export 'booking.dart';
+export 'calendar_schedule_item.dart';
 export 'chat_models.dart';
 export 'customer_contract.dart';
 export 'driver.dart';

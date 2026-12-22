@@ -37,8 +37,39 @@
           <span>{{ bi('📅 Điều phối', '📅 配車・30日表', '📅 Dispatch') }}</span>
         </NuxtLink>
 
+        <NuxtLink
+          to="/morning-alerts"
+          data-testid="nav_morning_alerts"
+          :class="{ active: activeSection === 'morning-alerts' }"
+        >
+          <span>{{ bi('🚨 Cảnh báo sáng', '🚨 朝未出発アラート', '🚨 Morning Alerts') }}</span>
+          <span
+            v-if="morningAlertBadgeCount > 0"
+            data-testid="badge_header_morning_alerts"
+            class="ml-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold leading-tight shadow-xs animate-pulse"
+          >
+            {{ morningAlertBadgeCount > 99 ? '99+' : morningAlertBadgeCount }}
+          </span>
+        </NuxtLink>
+
         <NuxtLink to="/vehicles" :class="{ active: activeSection === 'vehicles' }">
           <span>{{ bi('🚘 Quản lý Xe', '🚘 車両管理', '🚘 Vehicle Mgmt') }}</span>
+          <span
+            v-if="inspectionDueCount > 0"
+            data-testid="badge_header_inspection_due"
+            class="ml-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold leading-tight"
+            :title="bi('Số xe đã đến/quá hạn đăng kiểm', '車検期限到来・超過台数', 'Vehicles with due/overdue inspection')"
+          >
+            {{ inspectionDueCount }}
+          </span>
+          <span
+            v-else-if="inspectionSoonCount > 0"
+            data-testid="badge_header_inspection_soon"
+            class="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10.5px] font-extrabold leading-tight"
+            :title="bi('Số xe sắp hết hạn đăng kiểm trong 30 ngày', '車検満了30日以内の車両数', 'Vehicles expiring within 30 days')"
+          >
+            {{ inspectionSoonCount }}
+          </span>
         </NuxtLink>
 
         <NuxtLink to="/drivers" :class="{ active: activeSection === 'drivers' }">
@@ -272,6 +303,16 @@
               <span>📅</span>
               <span>{{ bi('Điều phối Lịch chạy', '配車・30日表', 'Dispatch Schedule') }}</span>
             </NuxtLink>
+            <NuxtLink to="/morning-alerts" class="nr-drawer-link" :class="{ active: activeSection === 'morning-alerts' }" @click="closeAll">
+              <span>🚨</span>
+              <span class="flex-1">{{ bi('Cảnh báo Buổi sáng (5:00 · 15p)', '朝未出発アラート（5:00〜）', 'Morning No-Show Alerts') }}</span>
+              <span
+                v-if="morningAlertBadgeCount > 0"
+                class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold"
+              >
+                {{ morningAlertBadgeCount > 99 ? '99+' : morningAlertBadgeCount }}
+              </span>
+            </NuxtLink>
             <NuxtLink to="/vehicles" class="nr-drawer-link" :class="{ active: activeSection === 'vehicles' }" @click="closeAll">
               <span>🚘</span>
               <span>{{ bi('Quản lý Xe', '車両管理', 'Vehicle Management') }}</span>
@@ -399,6 +440,9 @@ const notifOpen = ref(false)
 const mobileMenuOpen = ref(false)
 const notifTab = ref<'all' | 'unread' | 'read'>('all')
 const chatUnreadCount = ref(0)
+const morningAlertBadgeCount = ref(0)
+const inspectionDueCount = ref(0)
+const inspectionSoonCount = ref(0)
 
 const notifItems = ref<WebNotifDto[]>([])
 const unreadCount = ref(0)
@@ -421,6 +465,8 @@ const currentSectionLabel = computed(() => {
   switch (activeSection.value) {
     case 'dispatch':
       return bi('📅 Điều phối', '📅 配車表', '📅 Dispatch')
+    case 'morning-alerts':
+      return bi('🚨 Cảnh báo sáng', '🚨 朝アラート', '🚨 Morning Alerts')
     case 'vehicles':
       return bi('🚘 Quản lý Xe', '🚘 車両管理', '🚘 Vehicles')
     case 'drivers':
@@ -475,6 +521,10 @@ watch(
 
 function notifIcon(type: string): string {
   switch (type.toUpperCase()) {
+    case 'MORNING_ALERT':
+      return '🚨'
+    case 'INSPECTION_EXPIRY':
+      return '🪪'
     case 'SUB_REMINDER':
     case 'OVER_KM':
       return '⚠️'
@@ -497,6 +547,8 @@ function notifIcon(type: string): string {
 
 function notifBadgeClass(type: string): string {
   switch (type.toUpperCase()) {
+    case 'MORNING_ALERT':
+    case 'INSPECTION_EXPIRY':
     case 'SUB_REMINDER':
     case 'VEHICLE_MAINT':
     case 'OVER_KM':
@@ -514,6 +566,10 @@ function notifBadgeClass(type: string): string {
 
 function notifBadgeLabel(type: string): string {
   switch (type.toUpperCase()) {
+    case 'MORNING_ALERT':
+      return bi('Cảnh báo sáng', '朝アラート', 'Morning Alert')
+    case 'INSPECTION_EXPIRY':
+      return bi('Hạn đăng kiểm', '車検期限', 'Inspection')
     case 'SUB_REMINDER':
       return bi('Nhắc xe BU', '代替車催促', 'BU Reminder')
     case 'NEW_BOOKING':
@@ -660,10 +716,43 @@ async function loadChatUnreadCount(silent = true): Promise<void> {
   }
 }
 
+async function loadMorningAlertBadgeCount(silent = true): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<{
+      unread_total_today?: number
+      pending_call_today?: number
+    }>('/morning-alerts', { silent })
+    if (status === 200 && envelope.ok && envelope.data) {
+      const unread = Number(envelope.data.unread_total_today) || 0
+      const pending = Number(envelope.data.pending_call_today) || 0
+      morningAlertBadgeCount.value = Math.max(unread, pending)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function loadVehicleInspectionBadgeCount(silent = true): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<{
+      inspection_due_count?: number
+      inspection_soon_count?: number
+    }>('/vehicles?page=1&per_page=1', { silent })
+    if (status === 200 && envelope.ok && envelope.data) {
+      inspectionDueCount.value = Number(envelope.data.inspection_due_count) || 0
+      inspectionSoonCount.value = Number(envelope.data.inspection_soon_count) || 0
+    }
+  } catch {
+    // ignore
+  }
+}
+
 watch(
   () => route.path,
   () => {
     void loadChatUnreadCount(true)
+    void loadMorningAlertBadgeCount(true)
+    void loadVehicleInspectionBadgeCount(true)
   }
 )
 
@@ -673,6 +762,8 @@ onMounted(() => {
   document.addEventListener('keydown', handleEsc)
   void loadNotifications(true)
   void loadChatUnreadCount(true)
+  void loadMorningAlertBadgeCount(true)
+  void loadVehicleInspectionBadgeCount(true)
   // Fallback polling runs ONLY when WebSocket is temporarily disconnected
   headerPollTimer = setInterval(() => {
     if (
@@ -682,6 +773,8 @@ onMounted(() => {
     ) {
       void loadNotifications(true)
       void loadChatUnreadCount(true)
+      void loadMorningAlertBadgeCount(true)
+      void loadVehicleInspectionBadgeCount(true)
     }
   }, 45000)
 })
@@ -704,13 +797,36 @@ onNoriRealtime(
       playSystemAlertChime()
       if (evt.title_vi) {
         const ntype = (evt.notif_type || '').toUpperCase()
-        const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
+        const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'INSPECTION_EXPIRY', 'MORNING_ALERT', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
         toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info')
       }
     }
     void loadNotifications(true)
+    void loadVehicleInspectionBadgeCount(true)
   }
 )
+
+onNoriRealtime(['morning_alerts'], (evt) => {
+  void loadMorningAlertBadgeCount(true)
+  if (evt.event === 'MorningAlertCreated') {
+    lastRealtimeChimeAt = Date.now()
+    playSystemAlertChime()
+    if (!route.path.startsWith('/morning-alerts')) {
+      const slot = evt.check_slot || '05:00'
+      const plate = evt.plate_no || '—'
+      const drv = evt.driver_name || 'Tài xế'
+      const ptime = evt.pickup_time || ''
+      toast(
+        bi(
+          `🚨 Cảnh báo sáng (${slot}): Xe ${plate} · TX ${drv} chưa thay đổi thời gian tới điểm hẹn ${ptime}! Vui lòng đọc & gọi kiểm tra.`,
+          `🚨 朝未出発アラート (${slot}): 車両 ${plate}・運転手 ${drv} の初回迎車 (${ptime}) 到着予想時間が変化していません！電話確認してください。`,
+          `🚨 Morning Alert (${slot}): Vehicle ${plate} · Driver ${drv} ETA to ${ptime} pickup unchanged! Please read & call driver.`
+        ),
+        'Warning'
+      )
+    }
+  }
+})
 
 onNoriRealtime(['chat'], (evt) => {
   void loadChatUnreadCount(true)

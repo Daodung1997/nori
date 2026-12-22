@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../models/calendar_schedule_item.dart';
+import '../models/chat_models.dart';
 import '../repositories/customer_repository.dart';
 import 'nori_transport.dart';
 
@@ -570,6 +572,7 @@ class NoriCustomerApiClient {
     String? email,
     String? uiLang,
     bool? faceIdEnabled,
+    bool? seniorUiMode,
   }) async {
     if (!hasSessionCredentials) return;
     final res = await requestJson(
@@ -579,6 +582,7 @@ class NoriCustomerApiClient {
         'email': ?email,
         'ui_lang': ?uiLang,
         'face_id_enabled': ?faceIdEnabled,
+        'senior_ui_mode': ?seniorUiMode,
       },
     );
     if (faceIdEnabled == false) {
@@ -804,6 +808,182 @@ class NoriCustomerApiClient {
     await requestJson(
       '/app-notifications/read-all',
       method: 'POST',
+    );
+  }
+
+  String buildAttachmentUrl(String relPath) {
+    final tok = authToken;
+    if (tok == null || tok.isEmpty) {
+      return '$activeBaseUrl$relPath';
+    }
+    final sep = relPath.contains('?') ? '&' : '?';
+    return '$activeBaseUrl$relPath${sep}token=${Uri.encodeQueryComponent(tok)}';
+  }
+
+  Future<
+      ({
+        List<CalendarScheduleItem> items,
+        AssignedCalendarDriver? assignedDriver,
+      })?> fetchCalendarSchedulesRemote({
+    String? from,
+    String? to,
+  }) async {
+    if (!hasSessionCredentials) return null;
+    final qp = <String>[
+      if (from != null && from.isNotEmpty)
+        'from=${Uri.encodeQueryComponent(from)}',
+      if (to != null && to.isNotEmpty) 'to=${Uri.encodeQueryComponent(to)}',
+    ];
+    final qs = qp.isEmpty ? '' : '?${qp.join('&')}';
+    final res = await requestJson('/calendar-schedules$qs');
+    if (!res.ok || res.data is! Map) return null;
+    final map = Map<String, dynamic>.from(res.data as Map);
+    final rawItems = map['items'] is List ? map['items'] as List : const [];
+    final items = rawItems
+        .whereType<Map>()
+        .map((e) => CalendarScheduleItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final assignedDriver = map['assigned_driver'] is Map
+        ? AssignedCalendarDriver.fromJson(
+            Map<String, dynamic>.from(map['assigned_driver'] as Map),
+          )
+        : null;
+    return (items: items, assignedDriver: assignedDriver);
+  }
+
+  Future<NoriApiResult<Map<String, dynamic>>> createCalendarSchedulesRemote({
+    required List<String> dates,
+    required String startTime,
+    required String endTime,
+    required String title,
+    required String routeText,
+    String? mapsUrl,
+    String? note,
+    String colorTag = 'BLUE',
+  }) async {
+    markLocalMutation();
+    final res = await requestJson(
+      '/calendar-schedules',
+      method: 'POST',
+      body: {
+        'dates': dates,
+        'start_time': startTime,
+        'end_time': endTime,
+        'title': title,
+        'route_text': routeText,
+        'maps_url': ?mapsUrl,
+        'note': ?note,
+        'color_tag': colorTag,
+      },
+    );
+    return NoriApiResult<Map<String, dynamic>>(
+      statusCode: res.statusCode,
+      ok: res.ok,
+      code: res.code,
+      detail: res.detail,
+      data: res.data is Map
+          ? Map<String, dynamic>.from(res.data as Map)
+          : null,
+    );
+  }
+
+  Future<NoriApiResult<Map<String, dynamic>>> updateCalendarScheduleRemote({
+    required String id,
+    required String scheduleDate,
+    required String startTime,
+    required String endTime,
+    required String title,
+    required String routeText,
+    String? mapsUrl,
+    String? note,
+    String colorTag = 'BLUE',
+  }) async {
+    markLocalMutation();
+    final res = await requestJson(
+      '/calendar-schedules/${Uri.encodeComponent(id)}',
+      method: 'PUT',
+      body: {
+        'schedule_date': scheduleDate,
+        'start_time': startTime,
+        'end_time': endTime,
+        'title': title,
+        'route_text': routeText,
+        'maps_url': ?mapsUrl,
+        'note': ?note,
+        'color_tag': colorTag,
+      },
+    );
+    return NoriApiResult<Map<String, dynamic>>(
+      statusCode: res.statusCode,
+      ok: res.ok,
+      code: res.code,
+      detail: res.detail,
+      data: res.data is Map
+          ? Map<String, dynamic>.from(res.data as Map)
+          : null,
+    );
+  }
+
+  Future<bool> deleteCalendarScheduleRemote(
+    String id, {
+    bool deleteSeries = false,
+  }) async {
+    if (!hasSessionCredentials) return false;
+    markLocalMutation();
+    final qs = deleteSeries ? '?scope=series' : '';
+    final res = await requestJson(
+      '/calendar-schedules/${Uri.encodeComponent(id)}$qs',
+      method: 'DELETE',
+    );
+    return res.ok;
+  }
+
+  Future<int?> copyWeekCalendarSchedulesRemote({
+    required String sourceWeekStart,
+    required String targetWeekStart,
+  }) async {
+    if (!hasSessionCredentials) return null;
+    markLocalMutation();
+    final res = await requestJson(
+      '/calendar-schedules/copy-week',
+      method: 'POST',
+      body: {
+        'source_week_start': sourceWeekStart,
+        'target_week_start': targetWeekStart,
+      },
+    );
+    if (!res.ok || res.data is! Map) return null;
+    return ((res.data as Map)['copied_count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<NoriApiResult<ChatMessage>> uploadChatAttachmentRemote({
+    required String roomId,
+    required String fileName,
+    required String contentType,
+    required String dataBase64,
+    String? caption,
+    String? origLang,
+  }) async {
+    markLocalMutation();
+    final res = await requestJson(
+      '/chat/rooms/${Uri.encodeComponent(roomId)}/attachments',
+      method: 'POST',
+      body: {
+        'file_name': fileName,
+        'content_type': contentType,
+        'data_base64': dataBase64,
+        'caption': ?caption,
+        'orig_lang': ?origLang,
+      },
+    );
+    return NoriApiResult<ChatMessage>(
+      statusCode: res.statusCode,
+      ok: res.ok,
+      code: res.code,
+      detail: res.detail,
+      data: res.data is Map
+          ? ChatMessage.fromJson(Map<String, dynamic>.from(res.data as Map))
+          : null,
     );
   }
 

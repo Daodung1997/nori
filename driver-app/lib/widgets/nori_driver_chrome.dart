@@ -115,16 +115,20 @@ class NoriDriverHeader extends StatelessWidget {
                   onTap: () => store.navigateTo('SCR_DRV_007'),
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    height: store.seniorUiMode ? 38 : 32,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: store.seniorUiMode ? 12 : 10,
+                    ),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: const Color(0x2EFFFFFF),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Text(
+                    child: Text(
                       '⚙️',
-                      style: TextStyle(fontSize: 15),
+                      style: TextStyle(
+                        fontSize: store.seniorUiMode ? 17 : 15,
+                      ),
                     ),
                   ),
                 ),
@@ -198,10 +202,11 @@ class NoriLangDropdownPill extends StatelessWidget {
   }
 }
 
-/// 3-column Driver Bottom Navigation Bar matching `NR.drvTabBarHtml`:
-/// - `SCR_DRV_004`: `📋 Lịch & Khách` / `予定・顧客メモ` / `Trips & Notes`
-/// - `SCR_DRV_005`: `🛣️ Chuyến & Km` / `運行・距離計測` / `Run & ODO`
-/// - `SCR_DRV_006`: `💬 Chat dịch` / `翻訳チャット` / `Chat`
+/// 4-column Driver Bottom Navigation Bar:
+/// 1. `SCR_DRV_004`: `📋 Lịch & Khách` / `予定・メモ` / `Trips`
+/// 2. `SCR_DRV_005`: `🛣️ Chuyến & Km` / `運行・距離` / `Run & Km`
+/// 3. `SCR_DRV_008`: `📍 Check-in` / `出勤確認` / `Check-in` (Menu #3 right after Chuyến & Km)
+/// 4. `SCR_DRV_006`: `💬 Chat dịch` / `翻訳チャット` / `Chat`
 /// Active state uses `#0D9488` on `#F0FDFA` (`NoriColors.teal` on `NoriColors.tealLight`).
 class NoriDriverBottomNav extends StatelessWidget {
   const NoriDriverBottomNav({
@@ -214,16 +219,22 @@ class NoriDriverBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final activeId = store.currentScreenId;
+    final isSenior = store.seniorUiMode;
     final items = [
       (
         'SCR_DRV_004',
         '📋',
-        store.bi('Lịch & Khách', '予定・顧客メモ', 'Trips & Notes'),
+        store.bi('Lịch & Khách', '予定・メモ', 'Trips'),
       ),
       (
         'SCR_DRV_005',
         '🛣️',
-        store.bi('Chuyến & Km', '運行・距離計測', 'Run & ODO'),
+        store.bi('Chuyến & Km', '運行・距離', 'Run & Km'),
+      ),
+      (
+        'SCR_DRV_008',
+        '📍',
+        store.bi('Check-in', '出勤確認', 'Check-in'),
       ),
       (
         'SCR_DRV_006',
@@ -237,7 +248,7 @@ class NoriDriverBottomNav extends StatelessWidget {
         color: NoriColors.surface,
         border: Border(top: BorderSide(color: NoriColors.border)),
       ),
-      padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
+      padding: EdgeInsets.fromLTRB(6, isSenior ? 8 : 6, 6, isSenior ? 10 : 8),
       child: Row(
         children: items.map((item) {
           final id = item.$1;
@@ -246,6 +257,8 @@ class NoriDriverBottomNav extends StatelessWidget {
           final isActive = activeId == id;
           final badgeCount =
               id == 'SCR_DRV_006' ? store.unreadChatMessagesCount : 0;
+          final showMissingCheckInDot =
+              id == 'SCR_DRV_008' && !store.hasCheckedInToday;
 
           return Expanded(
             child: Padding(
@@ -253,16 +266,19 @@ class NoriDriverBottomNav extends StatelessWidget {
               child: InkWell(
                 key: ValueKey('drv_tab_$id'),
                 onTap: () => store.navigateTo(id),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 140),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 5,
-                    horizontal: 4,
+                  padding: EdgeInsets.symmetric(
+                    vertical: isSenior ? 9 : 5,
+                    horizontal: 2,
                   ),
                   decoration: BoxDecoration(
                     color: isActive ? NoriColors.tealLight : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                    border: isSenior && isActive
+                        ? Border.all(color: NoriColors.teal, width: 1.4)
+                        : null,
                   ),
                   child: Stack(
                     clipBehavior: Clip.none,
@@ -273,17 +289,21 @@ class NoriDriverBottomNav extends StatelessWidget {
                         children: [
                           Text(
                             ico,
-                            style: const TextStyle(fontSize: 17, height: 1.15),
+                            style: TextStyle(
+                              fontSize: isSenior ? 20 : 17,
+                              height: 1.15,
+                            ),
                           ),
-                          const SizedBox(height: 2),
+                          SizedBox(height: isSenior ? 3 : 2),
                           Text(
                             label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight:
-                                  isActive ? FontWeight.w800 : FontWeight.w600,
+                              fontSize: isSenior ? 11.8 : 10.8,
+                              fontWeight: isSenior || isActive
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
                               color: isActive
                                   ? NoriColors.teal
                                   : NoriColors.textSub,
@@ -291,10 +311,35 @@ class NoriDriverBottomNav extends StatelessWidget {
                           ),
                         ],
                       ),
+                      if (showMissingCheckInDot)
+                        Positioned(
+                          top: -2,
+                          right: 8,
+                          child: Container(
+                            constraints: const BoxConstraints(
+                              minWidth: 16,
+                              minHeight: 15,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 3.5),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: NoriColors.danger,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Text(
+                              '!',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ),
                       if (badgeCount > 0)
                         Positioned(
                           top: -2,
-                          right: 14,
+                          right: 8,
                           child: Container(
                             constraints: const BoxConstraints(
                               minWidth: 17,

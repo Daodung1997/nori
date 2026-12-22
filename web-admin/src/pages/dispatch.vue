@@ -432,8 +432,45 @@
       </div>
     </div>
 
+    <!-- Un-checked-in Assigned Drivers Visual Alert Banner -->
+    <div
+      v-if="unCheckedInTripCount > 0 && (filterDate || TODAY) <= TODAY"
+      class="mb-3.5 px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+      data-testid="banner_uncheckin_drivers"
+    >
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold shrink-0 animate-pulse">
+          🚨 CHƯA CHECK-IN
+        </span>
+        <div class="text-[12.5px] text-rose-950 font-semibold">
+          {{ bi(
+            `Có ${unCheckedInTripCount} chuyến chạy ngày ${filterDate} tài xế CHƯA Check-in nhận ca trên App!`,
+            `${filterDate} の運行便のうち ${unCheckedInTripCount} 便で担当運転手がアプリ未チェックインです！`,
+            `${unCheckedInTripCount} scheduled trip(s) on ${filterDate} have assigned drivers NOT checked in yet!`
+          ) }}
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="btn btn-sm !bg-white !border-rose-300 !text-rose-800"
+          data-testid="btn_filter_uncheckin_day"
+          @click="curView = 'day'; filterType = 'not_checked_in'; onFilterChange()"
+        >
+          🚨 {{ bi('Lọc chuyến chưa Check-in', '未チェックイン便を絞込', 'Filter Un-checked-in') }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-primary !bg-rose-600 !border-rose-600"
+          @click="switchView('checkins')"
+        >
+          📍 {{ bi('Mở Lịch & Lịch sử Check-in', 'チェックイン状況・履歴を開く', 'Open Check-In Roster & History') }}
+        </button>
+      </div>
+    </div>
+
     <div class="card">
-      <!-- 6 Synchronized View Tabs -->
+      <!-- 8 Synchronized View Tabs -->
       <div class="tabs bg-[#F8FAFC] px-3" data-testid="tab_board_view">
         <button type="button" :class="{ active: curView === 'day' }" @click="switchView('day')">
           {{ bi('📋 Lịch trong ngày', '📋 日次スケジュール', '📋 Daily Schedule') }}
@@ -458,11 +495,41 @@
         <button type="button" :class="{ active: curView === 'avail' }" @click="switchView('avail')">
           {{ bi('🟢 Xe trống theo thời gian', '🟢 空き車両検索', '🟢 Available Vehicles') }}
         </button>
+        <button
+          type="button"
+          data-testid="tab_avail_drivers_30d"
+          :class="{ active: curView === 'avail_drv' }"
+          @click="switchView('avail_drv')"
+        >
+          {{ bi('🧑‍✈️ Lưới 30 ngày · Lái xe trống', '🧑‍✈️ 30日表 · 空き運転手', '🧑‍✈️ 30-Day · Free Drivers') }}
+        </button>
+        <button
+          type="button"
+          data-testid="tab_driver_checkins"
+          :class="{ active: curView === 'checkins' }"
+          @click="switchView('checkins')"
+        >
+          <span>{{ bi('📍 Lịch & Lịch sử Check-in', '📍 出勤チェックイン・履歴', '📍 Check-In & History') }}</span>
+          <span
+            v-if="unCheckedInTripCount > 0"
+            class="ml-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold"
+          >
+            {{ unCheckedInTripCount }}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="tab_customer_calendars"
+          :class="{ active: curView === 'cus_calendar' }"
+          @click="switchView('cus_calendar')"
+        >
+          <span>{{ bi('📅 Lịch KH lên trước', '📅 顧客予定カレンダー', '📅 Customer Plans') }}</span>
+        </button>
       </div>
 
       <!-- Filter Bar -->
       <div class="filter-bar border-b border-[var(--nr-border)]">
-        <div v-if="curView !== 'avail'" class="field w-[258px]">
+        <div v-if="curView !== 'avail' && curView !== 'avail_drv'" class="field w-[258px]">
           <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
           <div class="flex items-center gap-1.5">
             <div class="flex-1 min-w-0">
@@ -509,13 +576,30 @@
             <option value="c_green">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</option>
             <option value="c_yellow">{{ bi('🟡 Chờ bổ sung', '🟡 情報未確定', '🟡 Pending Info') }}</option>
             <option value="c_keep">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative Hold') }}</option>
+            <option v-if="curView === 'day'" value="not_checked_in">
+              🚨 {{ bi('Tài xế CHƯA Check-in', 'アプリ未チェックイン', 'Driver NOT Checked In') }}
+            </option>
+            <option v-if="curView === 'day'" value="checked_in">
+              ✅ {{ bi('Tài xế ĐÃ Check-in', 'チェックイン済み', 'Driver Checked In') }}
+            </option>
             <option v-if="curView === 'day'" value="overdue">
               ⏰ {{ bi('Ca quá hạn chưa chốt cuối ngày', '期限超過・未完了便', 'Overdue Unfinished Trips') }} ({{ kpi.overdue_count || 0 }})
             </option>
           </select>
         </div>
 
-        <div v-if="curView !== 'avail'" class="field w-[360px]">
+        <div v-if="curView === 'checkins'" class="field w-[265px]">
+          <label>{{ bi('Trạng thái Check-in', 'チェックイン状態', 'Check-In Status') }}</label>
+          <select v-model="checkinFilterStatus" class="input" data-testid="sel_checkin_status" @change="onFilterChange">
+            <option value="all">{{ bi('Tất cả nhân viên lái xe', 'すべての運転手', 'All Drivers') }}</option>
+            <option value="scheduled_not_checked_in">🚨 {{ bi('Có chuyến hôm nay · Chưa Check-in', '本日運行あり・未チェックイン', 'Has Trip · Not Checked In') }}</option>
+            <option value="not_checked_in">⚠️ {{ bi('Toàn bộ Chưa Check-in', '未チェックイン全員', 'All Not Checked In') }}</option>
+            <option value="checked_in">✅ {{ bi('Đã Check-in trong ngày', 'チェックイン済み', 'Checked In') }}</option>
+            <option value="far_from_vehicle">📍 {{ bi(`Check-in xa xe > 500m (${checkinSummary.far_from_vehicle_count})`, `車両から500m超 (${checkinSummary.far_from_vehicle_count})`, `>500m from Vehicle (${checkinSummary.far_from_vehicle_count})`) }}</option>
+          </select>
+        </div>
+
+        <div v-if="curView !== 'avail' && curView !== 'avail_drv'" class="field w-[340px]">
           <label>{{ bi('Tìm kiếm', '検索', 'Search') }}</label>
           <input
             v-model="searchKw"
@@ -559,8 +643,54 @@
           </div>
         </div>
 
+        <!-- Available Drivers 30-Day Grid Specific Filters -->
+        <div v-if="curView === 'avail_drv'" class="flex gap-2.5 flex-wrap items-end">
+          <div class="field w-[172px]">
+            <label class="req">{{ bi('Từ ngày (30 ngày)', '開始日（30日間）', 'Start Date (30d)') }}</label>
+            <NoriDatePicker v-model="availDrvFrom" test-id="inp_avail_drv_from" @change="onFilterChange" />
+          </div>
+          <div class="field w-[132px]">
+            <label>{{ bi('Khung giờ từ', '開始時刻', 'From Time') }}</label>
+            <NoriTimePicker v-model="availStart" test-id="inp_avail_drv_start" @change="onFilterChange" />
+          </div>
+          <div class="field w-[132px]">
+            <label>{{ bi('Đến giờ', '終了時刻', 'To Time') }}</label>
+            <NoriTimePicker v-model="availEnd" test-id="inp_avail_drv_end" @change="onFilterChange" />
+          </div>
+          <div class="field w-[142px]">
+            <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
+            <select v-model="availDrvLicense" class="input" data-testid="sel_avail_drv_license" @change="onFilterChange">
+              <option value="">{{ bi('Tất cả bằng', '全免許', 'All Classes') }}</option>
+              <option value="B2">B2</option>
+              <option value="C">C</option>
+              <option value="D">D</option>
+              <option value="D2">D2</option>
+              <option value="E">E</option>
+            </select>
+          </div>
+          <div class="field w-[185px]">
+            <label>{{ bi('Trạng thái Check-in', '出勤チェックイン', 'Check-In Status') }}</label>
+            <select v-model="availDrvCheckinFilter" class="input" data-testid="sel_avail_drv_checkin" @change="onFilterChange">
+              <option value="all">{{ bi('Tất cả', 'すべて', 'All') }}</option>
+              <option value="checked_in">✅ {{ bi('Đã Check-in', 'チェックイン済', 'Checked In') }}</option>
+              <option value="not_checked_in">🚨 {{ bi('Chưa Check-in', '未チェックイン', 'Not Checked In') }}</option>
+            </select>
+          </div>
+          <div class="field w-[235px]">
+            <label>{{ bi('Tìm tên / SĐT / biển số', '名前・電話・車両番号', 'Search driver / phone') }}</label>
+            <input
+              v-model="searchKw"
+              type="search"
+              class="input"
+              data-testid="inp_search_avail_drv"
+              :placeholder="bi('Tên lái xe, SĐT, biển số...', '運転手名・電話・車両...', 'Driver name, phone, plate...')"
+              @input="onSearchInput"
+            >
+          </div>
+        </div>
+
         <!-- Status Legend (Daily / Draft / Matrix views) -->
-        <div v-if="curView !== 'avail'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
+        <div v-if="curView !== 'avail' && curView !== 'avail_drv' && curView !== 'checkins'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
           <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
           <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
           <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>
@@ -626,9 +756,34 @@
                   {{ b.isWalkIn ? bi('Khách vãng lai', 'ビジター', 'Walk-in') : b.type === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : b.type === 'shared' ? bi('Xe chung', '部署共有', 'Shared') : bi('Theo chuyến', 'スポット', 'Per-Trip') }}
                 </span>
               </td>
-              <td class="max-w-[140px] leading-snug">
-                <b>{{ b.driver_name || '—' }}</b>
-                <span v-if="b.driver_on_leave" class="badge orange ml-1">🟠</span>
+              <td
+                class="max-w-[165px] leading-snug"
+                :class="b.driverId && !b.is_monthly_off && !b.driverCheckedIn && (b.date || TODAY) <= TODAY ? '!bg-rose-50/90 ring-1 ring-inset ring-rose-300' : ''"
+              >
+                <div class="flex items-center gap-1 flex-wrap">
+                  <b>{{ b.driver_name || '—' }}</b>
+                  <span v-if="b.driver_on_leave" class="badge orange">🟠</span>
+                </div>
+                <div v-if="b.driverId && !b.is_monthly_off" class="mt-1">
+                  <span
+                    v-if="b.driverCheckedIn"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10.5px] font-bold"
+                    :title="bi(
+                      `Đã Check-in lúc ${b.driverCheckinTime} | App: ${b.driver_checkin_app_address || '—'} | Xe: ${b.driver_checkin_vehicle_address || '—'}`,
+                      `${b.driverCheckinTime} チェックイン済 | アプリ位置: ${b.driver_checkin_app_address || '—'}`,
+                      `Checked in at ${b.driverCheckinTime} | App GPS: ${b.driver_checkin_app_address || '—'}`
+                    )"
+                  >
+                    ✅ {{ bi(`Check-in ${b.driverCheckinTime}`, `出勤 ${b.driverCheckinTime}`, `CI ${b.driverCheckinTime}`) }}
+                  </span>
+                  <span
+                    v-else-if="(b.date || TODAY) <= TODAY"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10.5px] font-extrabold shadow-xs animate-pulse"
+                    data-testid="badge_driver_uncheckin"
+                  >
+                    🚨 {{ bi('CHƯA CHECK-IN', '未チェックイン', 'NOT CHECKED IN') }}
+                  </span>
+                </div>
               </td>
               <td class="whitespace-nowrap">
                 <b>{{ b.plate_no || '—' }}</b>
@@ -837,12 +992,26 @@
                   <div class="muted text-[11px]">{{ row.model }} (≥{{ row.minLicense }})</div>
                 </template>
                 <template v-else-if="curView === 'mat_drv'">
-                  <b>{{ row.name }}</b>
-                  <span class="badge info text-[10px] ml-1">{{ row.license }}</span>
+                  <div class="flex items-center gap-1 flex-wrap">
+                    <b>{{ row.name }}</b>
+                    <span class="badge info text-[10px]">{{ row.license }}</span>
+                  </div>
                   <div class="mt-0.5 flex gap-1 flex-wrap">
                     <span v-for="lg in (row.langs || [])" :key="lg" class="badge teal text-[10px]">{{ lg }}</span>
+                    <span
+                      v-if="row.checked_in_today"
+                      class="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                    >
+                      ✅ {{ row.checkin_time_today }}
+                    </span>
+                    <span
+                      v-else
+                      class="inline-flex items-center px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-extrabold animate-pulse"
+                    >
+                      🚨 {{ bi('Chưa Check-in', '未出勤', 'No Check-in') }}
+                    </span>
                   </div>
-                  <div class="muted text-[11px]">
+                  <div class="muted text-[11px] mt-0.5">
                     {{ row.branch }} · {{ row.default_plate || bi('Dự phòng', '予備', 'Backup') }}
                   </div>
                 </template>
@@ -932,6 +1101,20 @@
                       </div>
                     </div>
                   </div>
+                  <div v-if="curView === 'mat_drv'" class="mt-1">
+                    <span
+                      v-if="cell.checked_in"
+                      class="inline-block px-1 py-0.2 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9.5px] font-bold"
+                    >
+                      ✅ {{ (cell.checkin_time || '').slice(0, 5) }}
+                    </span>
+                    <span
+                      v-else-if="cell.uncheckin_alert"
+                      class="inline-block px-1.5 py-0.2 rounded bg-rose-600 text-white text-[9.5px] font-extrabold animate-pulse"
+                    >
+                      🚨 {{ bi('Chưa CI', '未出勤', 'No CI') }}
+                    </span>
+                  </div>
                   <div v-if="curView === 'mat_cus' && cell.monthlyOff" class="mt-0.5 text-[9.5px] font-bold text-[#0F766E]">
                     🏖️ {{ bi('Xe cố định nghỉ', '専属運休', 'Fixed car off') }}
                   </div>
@@ -949,7 +1132,7 @@
       </div>
 
       <!-- VIEW 6: AVAILABLE VEHICLES FINDER -->
-      <div v-else class="table-wrap">
+      <div v-else-if="curView === 'avail'" class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
           <thead>
             <tr>
@@ -1020,6 +1203,525 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <!-- VIEW 7: 30-DAY AVAILABLE (FREE) DRIVERS MATRIX WITH LIVE GPS, CHECK-IN & CLICK-TO-REVEAL EMPLOYEE PHONE -->
+      <div v-else-if="curView === 'avail_drv'" data-testid="section_avail_drivers_30d">
+        <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-extrabold text-slate-800">
+              🧑‍✈️ {{ bi(
+                `Tìm thấy ${availDrvSummary.total_available_drivers} lái xe có lịch trống (${availDrvSummary.free_on_start_date_count} trống ngay ngày ${availDrvFrom})`,
+                `空き予定のある運転手 ${availDrvSummary.total_available_drivers}名（${availDrvFrom} 当日空き ${availDrvSummary.free_on_start_date_count}名）`,
+                `Found ${availDrvSummary.total_available_drivers} driver(s) with availability (${availDrvSummary.free_on_start_date_count} free on ${availDrvFrom})`
+              ) }}
+            </span>
+            <span class="badge ok">✅ {{ bi('Đã Check-in:', '出勤済:', 'Checked In:') }} {{ availDrvSummary.checked_in_count }}</span>
+            <span class="badge danger">🚨 {{ bi('Chưa Check-in:', '未出勤:', 'Not Checked In:') }} {{ availDrvSummary.not_checked_in_count }}</span>
+          </div>
+          <div class="text-[11.5px] font-bold text-blue-700">
+            👆 {{ bi(
+              'Click vào tên lái xe hoặc bất kỳ ô ngày trống nào để xem SĐT nhân viên, vị trí GPS & điều xe ngay',
+              '運転手または空き日付セルをクリックすると電話番号・GPS位置の表示と即時配車ができます',
+              'Click any driver or free day cell to view employee phone number, GPS location & dispatch'
+            ) }}
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="tbl tbl-matrix" data-testid="tbl_avail_drivers_30d">
+            <thead>
+              <tr>
+                <th class="sticky left-0 z-10 min-w-[245px] sm:min-w-[280px] !bg-[#EFF6FF]">
+                  {{ bi('🧑‍✈️ Lái xe trống · GPS & Check-in', '🧑‍✈️ 空き運転手 · GPS・出勤状況', '🧑‍✈️ Available Driver · GPS & Check-In') }}
+                </th>
+                <th
+                  v-for="day in availDrvDays"
+                  :key="day.iso"
+                  class="min-w-[92px] !text-center"
+                  :class="day.iso === availDrvFrom ? '!bg-[#1D4ED8] !text-white' : ''"
+                >
+                  {{ day.label }}{{ day.iso === availDrvFrom ? ' ★' : '' }}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!availDrvRows.length">
+                <td colspan="31" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              </tr>
+              <tr v-for="drv in availDrvRows" :key="drv.id">
+                <td
+                  class="sticky left-0 z-10 !bg-white cursor-pointer hover:!bg-blue-50/60 transition-colors"
+                  :data-testid="`cell_avail_drv_info_${drv.id}`"
+                  @click="openAvailDriverInspect(drv, drv.cells[0] || null)"
+                >
+                  <div class="flex items-center justify-between gap-1.5">
+                    <div class="flex items-center gap-1 flex-wrap">
+                      <b class="text-[13.5px] text-slate-900">{{ drv.name }}</b>
+                      <span class="badge info text-[10px]">{{ drv.license_class }}</span>
+                      <span class="badge text-[10px]">{{ drv.branch }}</span>
+                    </div>
+                    <span class="badge ok text-[10px]">
+                      {{ drv.total_available_days }}d {{ bi('trống', '空', 'free') }}
+                    </span>
+                  </div>
+
+                  <!-- Check-in Status Highlight -->
+                  <div class="mt-1 flex items-center gap-1 flex-wrap">
+                    <span
+                      v-if="drv.checked_in"
+                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10.5px] font-bold"
+                    >
+                      ✅ {{ bi(`Đã Check-in ${drv.checkin_time || ''}`, `出勤済 ${drv.checkin_time || ''}`, `Checked In ${drv.checkin_time || ''}`) }}
+                    </span>
+                    <span
+                      v-else
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10.5px] font-extrabold animate-pulse"
+                    >
+                      🚨 {{ bi('CHƯA CHECK-IN', '未チェックイン', 'NOT CHECKED IN') }}
+                    </span>
+                    <span v-for="lg in drv.langs" :key="lg" class="badge teal text-[9.5px]">{{ lg }}</span>
+                  </div>
+
+                  <!-- Live GPS Location -->
+                  <div class="mt-1 text-[11px] text-slate-700 leading-snug">
+                    <div class="truncate font-medium" :title="drv.gps_address">
+                      📍 {{ drv.gps_address }}
+                    </div>
+                    <div class="text-[10px] text-slate-500">
+                      GPS: {{ drv.gps_lat.toFixed(4) }}, {{ drv.gps_lng.toFixed(4) }}
+                      <template v-if="drv.default_plate"> · 🚘 {{ drv.default_plate }}</template>
+                    </div>
+                  </div>
+
+                  <!-- Click-to-reveal Phone badge -->
+                  <div class="mt-1 flex items-center gap-1 flex-wrap">
+                    <template v-if="revealedDriverPhones[drv.id]">
+                      <a
+                        :href="`tel:${cleanTel(drv.phone)}`"
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-extrabold !no-underline hover:bg-blue-700"
+                        @click.stop
+                      >
+                        📞 {{ drv.phone }}
+                      </a>
+                      <button
+                        type="button"
+                        class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-[10px] font-bold cursor-pointer"
+                        :title="bi('Copy số điện thoại', '電話番号をコピー', 'Copy phone number')"
+                        @click.stop="copyDriverPhone(drv.phone)"
+                      >
+                        📋
+                      </button>
+                    </template>
+                    <button
+                      v-else
+                      type="button"
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold cursor-pointer"
+                      @click.stop="revealedDriverPhones[drv.id] = true"
+                    >
+                      👆 {{ bi('Click xem SĐT nhân viên', 'クリックで電話番号表示', 'Click to view phone') }}
+                    </button>
+                  </div>
+                </td>
+
+                <td
+                  v-for="cell in drv.cells"
+                  :key="cell.date"
+                  class="text-[11px] align-top !p-1.5 cursor-pointer transition-opacity hover:opacity-90"
+                  :class="availDriverCellClass(cell)"
+                  :data-testid="`cell_avail_drv_${drv.id}_${cell.date}`"
+                  @click="openAvailDriverInspect(drv, cell)"
+                >
+                  <template v-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
+                    <div class="font-extrabold text-[10.5px] text-emerald-900">
+                      🟢 {{ cell.state === 'MONTHLY_OFF_FREE' ? bi('Trống (MO)', '運休空き', 'Free (MO)') : bi('Trống cả ngày', '終日空き', 'Free All Day') }}
+                    </div>
+                  </template>
+                  <template v-else-if="cell.state === 'FREE_SLOT'">
+                    <div class="font-extrabold text-[10.5px] text-teal-900">
+                      ⏱️ {{ bi('Trống giờ chọn', '時間帯空き', 'Free Slot') }}
+                    </div>
+                    <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-600">
+                      {{ bi('Bận:', '既存:', 'Busy:') }} {{ sl }}
+                    </div>
+                  </template>
+                  <template v-else-if="cell.state === 'LEAVE'">
+                    <div class="font-bold text-[10.5px] text-orange-900">
+                      🟠 {{ bi('Nghỉ phép', '休暇中', 'On Leave') }}
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="font-bold text-[10.5px] text-slate-600">
+                      🔒 {{ bi('Đã kín lịch', '予定あり', 'Busy') }}
+                    </div>
+                    <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-500">
+                      {{ sl }}
+                    </div>
+                  </template>
+
+                  <div v-if="cell.checked_in" class="mt-0.5 text-[9.5px] font-bold text-emerald-800">
+                    ✅ CI {{ (cell.checkin_time || '').slice(0, 5) }}
+                  </div>
+                  <div v-else-if="cell.date === TODAY" class="mt-0.5 text-[9.5px] font-extrabold text-rose-700">
+                    🚨 {{ bi('Chưa CI', '未出勤', 'No CI') }}
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- VIEW 8: DEDICATED DRIVER CHECK-IN ROSTER & AUDIT HISTORY -->
+      <div v-else-if="curView === 'checkins'" class="p-4 space-y-4" data-testid="section_driver_checkins">
+        <!-- Summary Strip -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="p-3 rounded-xl bg-rose-50 border border-rose-300">
+            <div class="text-[11.5px] font-bold text-rose-800">
+              🚨 {{ bi('Có chuyến ngày xem · CHƯA Check-in', '当日運行あり・未チェックイン', 'Scheduled · NOT Checked In') }}
+            </div>
+            <div class="text-[22px] font-extrabold text-rose-700 mt-0.5" data-testid="kpi_checkin_sched_missing">
+              {{ checkinSummary.scheduled_not_checked_in_count }}
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-amber-50 border border-amber-300">
+            <div class="text-[11.5px] font-bold text-amber-900">
+              ⚠️ {{ bi('Tổng nhân viên CHƯA Check-in', '未チェックイン運転手合計', 'Total Not Checked In') }}
+            </div>
+            <div class="text-[22px] font-extrabold text-amber-800 mt-0.5">
+              {{ checkinSummary.not_checked_in_count }} / {{ checkinSummary.total_drivers }}
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-300">
+            <div class="text-[11.5px] font-bold text-emerald-900">
+              ✅ {{ bi('Nhân viên ĐÃ Check-in trong ngày', '当日チェックイン済み', 'Checked In Today') }}
+            </div>
+            <div class="text-[22px] font-extrabold text-emerald-700 mt-0.5" data-testid="kpi_checkin_done_count">
+              {{ checkinSummary.checked_in_count }}
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-blue-50 border border-blue-200">
+            <div class="text-[11.5px] font-bold text-blue-900">
+              📜 {{ bi('Tổng bản ghi lịch sử Check-in', 'チェックイン履歴総件数', 'Total Check-In History Logs') }}
+            </div>
+            <div class="text-[22px] font-extrabold text-blue-800 mt-0.5">
+              {{ totalCount }}
+            </div>
+          </div>
+        </div>
+
+        <!-- Section A: Daily Check-In Status Roster (Eye-catching Un-checked-in Drivers at Top) -->
+        <div class="rounded-xl border border-slate-200 overflow-hidden">
+          <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-extrabold text-[13.5px] text-slate-900 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              📋 {{ bi(
+                `Bảng Theo dõi Trạng thái Check-in Nhân viên Lái xe (${filterDate})`,
+                `運転手チェックイン状況一覧 (${filterDate})`,
+                `Driver Check-In Status Roster (${filterDate})`
+              ) }}
+            </span>
+            <span class="text-[11.5px] font-semibold text-rose-700">
+              {{ bi('Các tài xế chưa check-in được tô đỏ nổi bật lên đầu bảng để dễ kiểm soát', '未チェックインの運転手を赤色で最上部に強調表示しています', 'Un-checked-in drivers are highlighted in red at the top') }}
+            </span>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl" data-testid="tbl_checkin_roster">
+              <thead>
+                <tr>
+                  <th>{{ bi('Trạng thái Check-in', '出勤状態', 'Check-In Status') }}</th>
+                  <th>{{ bi('Nhân viên Lái xe', '運転手名', 'Driver Staff') }}</th>
+                  <th>{{ bi('Số điện thoại', '電話番号', 'Phone') }}</th>
+                  <th>{{ bi('Lịch xe xếp trong ngày', '当日の配車予定', 'Scheduled Trips Today') }}</th>
+                  <th>{{ bi('Ngày & Giờ Check-in', 'チェックイン日時', 'Date & Exact Time') }}</th>
+                  <th>{{ bi('Vị trí App Check-in', 'アプリGPS位置', 'App Check-In Location') }}</th>
+                  <th>{{ bi('Vị trí Xe khi Check-in', '車両GPS位置', 'Vehicle Location at Check-In') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!checkinRoster.length">
+                  <td colspan="7" class="text-center py-6 muted">{{ msgText('MSG-COM-I01') }}</td>
+                </tr>
+                <tr
+                  v-for="r in checkinRoster"
+                  :key="r.driver_id"
+                  :class="!r.checked_in && r.has_trip_today
+                    ? 'row-danger'
+                    : !r.checked_in
+                      ? 'row-warn'
+                      : ''"
+                >
+                  <td class="whitespace-nowrap">
+                    <span
+                      v-if="!r.checked_in && r.has_trip_today"
+                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 text-white text-[11.5px] font-extrabold shadow-xs animate-pulse"
+                    >
+                      🚨 {{ bi('CHƯA CHECK-IN (CÓ LỊCH)', '未チェックイン（運行有）', 'NOT CHECKED IN (HAS TRIP)') }}
+                    </span>
+                    <span
+                      v-else-if="!r.checked_in && r.on_leave"
+                      class="badge orange"
+                    >
+                      🟠 {{ bi('Đang nghỉ phép', '休暇中', 'On Leave') }}
+                    </span>
+                    <span
+                      v-else-if="!r.checked_in"
+                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 text-white text-[11.5px] font-extrabold"
+                    >
+                      ⚠️ {{ bi('CHƯA CHECK-IN', '未チェックイン', 'NOT CHECKED IN') }}
+                    </span>
+                    <span
+                      v-else
+                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11.5px] font-extrabold"
+                    >
+                      ✅ {{ bi('ĐÃ CHECK-IN', 'チェックイン済', 'CHECKED IN') }}
+                    </span>
+                  </td>
+                  <td>
+                    <div class="font-extrabold text-slate-900">{{ r.driver_name }}</div>
+                    <div class="text-[11px] text-slate-500">{{ r.driver_id }} · {{ r.branch }} · {{ r.license_class }}</div>
+                  </td>
+                  <td class="whitespace-nowrap">
+                    <a
+                      :href="`tel:${cleanTel(r.driver_phone)}`"
+                      class="inline-flex items-center gap-1 font-extrabold text-blue-700 hover:underline"
+                    >
+                      📞 {{ r.driver_phone }}
+                    </a>
+                  </td>
+                  <td class="max-w-[230px]">
+                    <template v-if="r.has_trip_today">
+                      <div class="font-bold text-[12px] text-slate-900">
+                        🕐 {{ r.first_trip_time }} · <span class="badge info">#{{ r.first_booking_no }}</span>
+                        <span v-if="r.trip_count_today > 1" class="badge teal ml-1">+{{ r.trip_count_today - 1 }}</span>
+                      </div>
+                      <div class="text-[11px] text-slate-600 truncate">{{ r.first_route }}</div>
+                    </template>
+                    <span v-else class="badge ok">🟢 {{ bi('Đang trống lịch', '本日予定なし（空き）', 'Free Today') }}</span>
+                  </td>
+                  <td class="whitespace-nowrap">
+                    <template v-if="r.checkin">
+                      <div class="font-extrabold text-emerald-800">{{ r.checkin.checkin_date }}</div>
+                      <div class="text-[12px] font-bold text-slate-800">⏰ {{ r.checkin.checkin_time }}</div>
+                    </template>
+                    <span v-else class="text-rose-600 font-bold text-[12px]">— {{ bi('Chưa ghi nhận', '未記録', 'None') }}</span>
+                  </td>
+                  <td class="max-w-[220px] text-[12px]">
+                    <template v-if="r.checkin">
+                      <div class="font-medium text-slate-800">{{ r.checkin.app_address }}</div>
+                      <a
+                        :href="`https://www.google.com/maps?q=${r.checkin.app_lat},${r.checkin.app_lng}`"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-[11px] font-bold text-blue-700 hover:underline"
+                      >
+                        📍 {{ r.checkin.app_lat.toFixed(5) }}, {{ r.checkin.app_lng.toFixed(5) }} ↗
+                      </a>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="max-w-[230px] text-[12px]">
+                    <template v-if="r.checkin">
+                      <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="font-bold text-slate-900">🚘 {{ r.checkin.plate_no }}</span>
+                        <span
+                          class="px-1.5 py-0.2 rounded text-[10.5px] font-extrabold border"
+                          :class="checkinDistanceBadgeClass(r.checkin.distance_app_to_vehicle_m)"
+                        >
+                          {{ formatCheckinDistanceBadge(r.checkin.distance_app_to_vehicle_m) }}
+                        </span>
+                      </div>
+                      <div class="text-slate-700 truncate" :title="r.checkin.vehicle_address">{{ r.checkin.vehicle_address }}</div>
+                      <a
+                        :href="`https://www.google.com/maps?q=${r.checkin.vehicle_lat},${r.checkin.vehicle_lng}`"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-[11px] font-bold text-blue-700 hover:underline"
+                      >
+                        📍 {{ r.checkin.vehicle_lat.toFixed(5) }}, {{ r.checkin.vehicle_lng.toFixed(5) }} ↗
+                      </a>
+                    </template>
+                    <template v-else>
+                      <div class="text-[11.5px] text-slate-600">🚘 {{ r.default_plate || '—' }}</div>
+                    </template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Section B: Persisted Full Check-In History Log -->
+        <div class="rounded-xl border border-slate-200 overflow-hidden">
+          <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-extrabold text-[13.5px] text-slate-900">
+            📜 {{ bi(
+              'Lịch sử Check-in Đã lưu (Nhân viên · Ngày tháng năm · Giờ phút giây · Vị trí App · Vị trí Xe)',
+              '保存済みチェックイン履歴（社員・年月日・時分秒・アプリ位置・車両位置）',
+              'Saved Check-In Audit History (Staff · YYYY-MM-DD · HH:MM:SS · App GPS · Vehicle GPS)'
+            ) }}
+          </div>
+          <div class="table-wrap">
+            <table class="tbl" data-testid="tbl_checkin_history">
+              <thead>
+                <tr>
+                  <th>{{ bi('Mã Check-in', '記録ID', 'Check-In ID') }}</th>
+                  <th>{{ bi('Nhân viên đã Check-in', 'チェックイン社員', 'Checked-In Employee') }}</th>
+                  <th>{{ bi('Ngày tháng năm', '年月日', 'Date (YYYY-MM-DD)') }}</th>
+                  <th>{{ bi('Giờ phút giây', '時・分・秒', 'Time (HH:MM:SS)') }}</th>
+                  <th>{{ bi('Vị trí của App đã Check-in', 'チェックイン時のアプリ位置', 'App Location at Check-In') }}</th>
+                  <th>{{ bi('Vị trí của Xe khi Check-in', 'チェックイン時の車両位置', 'Vehicle Location at Check-In') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="!checkinHistoryRows.length">
+                  <td colspan="6" class="text-center py-6 muted">{{ msgText('MSG-COM-I01') }}</td>
+                </tr>
+                <tr v-for="ci in checkinHistoryRows" :key="ci.id">
+                  <td class="whitespace-nowrap"><span class="badge info">{{ ci.id }}</span></td>
+                  <td>
+                    <div class="font-extrabold text-slate-900">👤 {{ ci.driver_name }}</div>
+                    <div class="text-[11px] text-slate-600">{{ ci.driver_id }} · 📞 {{ ci.driver_phone }} · {{ ci.branch }}</div>
+                  </td>
+                  <td class="whitespace-nowrap font-bold text-slate-900">📅 {{ ci.checkin_date }}</td>
+                  <td class="whitespace-nowrap">
+                    <span class="badge ok !text-[12px]">⏰ {{ ci.checkin_time }}</span>
+                  </td>
+                  <td class="max-w-[250px] text-[12px]">
+                    <div class="font-semibold text-slate-800">{{ ci.app_address }}</div>
+                    <a
+                      :href="`https://www.google.com/maps?q=${ci.app_lat},${ci.app_lng}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-[11px] font-bold text-blue-700 hover:underline"
+                    >
+                      📍 App GPS: {{ ci.app_lat.toFixed(5) }}, {{ ci.app_lng.toFixed(5) }} ↗
+                    </a>
+                  </td>
+                  <td class="max-w-[260px] text-[12px]">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="font-bold text-slate-900">🚘 {{ ci.plate_no }}</span>
+                      <span
+                        class="px-1.5 py-0.2 rounded text-[10.5px] font-extrabold border"
+                        :class="checkinDistanceBadgeClass(ci.distance_app_to_vehicle_m)"
+                      >
+                        {{ formatCheckinDistanceBadge(ci.distance_app_to_vehicle_m) }}
+                      </span>
+                    </div>
+                    <div class="text-slate-700">{{ ci.vehicle_address }}</div>
+                    <a
+                      :href="`https://www.google.com/maps?q=${ci.vehicle_lat},${ci.vehicle_lng}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-[11px] font-bold text-blue-700 hover:underline"
+                    >
+                      📍 Xe GPS: {{ ci.vehicle_lat.toFixed(5) }}, {{ ci.vehicle_lng.toFixed(5) }} ↗
+                    </a>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 9: CUSTOMER PRE-PLANNED GOOGLE CALENDAR SCHEDULES (WITH 1-CLICK DISPATCH CONVERSION) -->
+      <div v-else-if="curView === 'cus_calendar'" class="p-4 space-y-3.5" data-testid="section_customer_calendars">
+        <div class="p-3.5 rounded-xl bg-blue-50/80 border border-blue-200 flex flex-wrap items-center justify-between gap-2.5 text-[12.5px]">
+          <div class="space-y-0.5">
+            <div class="font-extrabold text-blue-950">
+              📅 {{ bi(
+                'Lịch di chuyển khách hàng đã lên trước trên App (Google Calendar · 14 ngày từ ngày xem)',
+                '顧客アプリで事前登録された移動予定カレンダー（対象日から14日間）',
+                'Customer Pre-Planned Trip Calendar Schedules (14 days from view date)'
+              ) }}
+            </div>
+            <div class="text-[11.5px] text-blue-800">
+              {{ bi(
+                'Quyền riêng tư được bảo vệ nghiêm ngặt: người dùng cùng công ty chỉ nhìn thấy lịch cá nhân của chính họ, còn Tài xế đảm nhận & Điều phối viên nhìn thấy để chuẩn bị xe.',
+                '同一企業内でも他社員の予定は非公開です。担当運転手と配車オペレーターのみ確認・配車変換が可能です。',
+                'Strict per-user privacy: same-company colleagues only see their own plans; assigned drivers and dispatchers view & convert plans here.'
+              ) }}
+            </div>
+          </div>
+          <span class="badge info !text-[12px]">
+            {{ customerCalendarRows.length }} {{ bi('lịch dự kiến', '件の予定', 'planned items') }}
+          </span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="tbl tbl-sticky-action" data-testid="tbl_customer_calendars">
+            <thead>
+              <tr>
+                <th>{{ bi('Ngày & Giờ đi', '日付・時間帯', 'Date & Time') }}</th>
+                <th>{{ bi('Tiêu đề lịch (Google Calendar)', '予定タイトル', 'Schedule Title') }}</th>
+                <th>{{ bi('Khách hàng / Công ty', '顧客・企業', 'Customer / Company') }}</th>
+                <th>{{ bi('Lộ trình đi những đâu', '移動ルート', 'Planned Route') }}</th>
+                <th>{{ bi('Tài xế & Xe đảm nhận', '担当運転手・車両', 'Assigned Driver & Vehicle') }}</th>
+                <th>{{ bi('Thao tác Điều phối', '配車操作', 'Dispatch Action') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!customerCalendarRows.length">
+                <td colspan="6" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              </tr>
+              <tr v-for="cal in customerCalendarRows" :key="cal.id">
+                <td class="whitespace-nowrap">
+                  <div class="font-extrabold text-slate-900">📅 {{ cal.schedule_date }}</div>
+                  <div class="text-[12px] font-bold text-blue-700">🕐 {{ cal.start_time }} – {{ cal.end_time }}</div>
+                </td>
+                <td class="max-w-[230px]">
+                  <div class="flex items-center gap-1.5">
+                    <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="calendarColorDotClass(cal.color_tag)" />
+                    <b class="text-slate-900">{{ cal.title }}</b>
+                  </div>
+                  <div v-if="cal.note" class="text-[11.5px] text-slate-600 mt-0.5">{{ cal.note }}</div>
+                </td>
+                <td>
+                  <div class="font-extrabold text-slate-900">👤 {{ cal.passenger_name }}</div>
+                  <div class="text-[11.5px] text-slate-600">
+                    <template v-if="cal.company_name">🏢 {{ cal.company_name }} · </template>
+                    <template v-if="cal.dept_name">{{ cal.dept_name }} · </template>
+                    <a v-if="cal.passenger_phone" :href="`tel:${cleanTel(cal.passenger_phone)}`" class="font-bold text-blue-700 hover:underline">
+                      📞 {{ cal.passenger_phone }}
+                    </a>
+                  </div>
+                </td>
+                <td class="max-w-[280px] text-[12px]">
+                  <div class="font-semibold text-slate-800">📍 {{ cal.route_text }}</div>
+                  <a
+                    v-if="cal.maps_url"
+                    :href="cal.maps_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-[11px] font-bold text-blue-700 hover:underline"
+                  >
+                    🗺️ {{ bi('Mở lộ trình Google Maps ↗', 'Googleマップで開く ↗', 'Open in Google Maps ↗') }}
+                  </a>
+                </td>
+                <td class="whitespace-nowrap text-[12px]">
+                  <template v-if="cal.assigned_driver_name">
+                    <div class="font-bold text-slate-900">🧑‍✈️ {{ cal.assigned_driver_name }}</div>
+                    <div class="text-[11px] text-slate-600">
+                      🚘 {{ cal.plate_no || '—' }}
+                      <template v-if="cal.assigned_driver_phone"> · 📞 {{ cal.assigned_driver_phone }}</template>
+                    </div>
+                  </template>
+                  <span v-else class="badge warn">{{ bi('Chưa gán TX cố định', '担当未定', 'Unassigned') }}</span>
+                </td>
+                <td class="whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    :data-testid="`btn_convert_cal_${cal.id}`"
+                    @click="dispatchFromCustomerCalendar(cal)"
+                  >
+                    <CalendarPlus class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ bi('＋ Tạo lệnh điều phối', '＋ 配車登録へ反映', '＋ Convert to Dispatch') }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <NoriPagination
@@ -1457,6 +2159,135 @@
         </div>
       </div>
     </div>
+
+    <!-- Modal: Available Driver 30-Day Cell Inspect (Employee Phone, Live GPS, Check-In & Instant Dispatch) -->
+    <div
+      v-if="inspectedAvailDrv"
+      class="nr-modal-backdrop"
+      data-testid="dlg_avail_driver_phone"
+      @click.self="inspectedAvailDrv = null"
+    >
+      <div class="nr-modal max-w-[540px]">
+        <div class="nr-modal-head">
+          <div class="nr-modal-title">
+            <span class="nr-modal-icon !bg-blue-100 !text-blue-700">
+              <CarFront class="w-5 h-5" />
+            </span>
+            <div class="min-w-0">
+              <div>{{ bi('Thông tin Liên hệ & Vị trí GPS Lái xe trống', '空き運転手の連絡先・GPS位置・出勤状況', 'Available Driver Phone, GPS & Check-In') }}</div>
+              <div class="nr-modal-sub">
+                {{ inspectedAvailDrv.driver.name }} · {{ inspectedAvailDrv.driver.driver_id }} ({{ inspectedAvailDrv.driver.branch }})
+              </div>
+            </div>
+          </div>
+          <button type="button" class="nr-modal-close" aria-label="Close" @click="inspectedAvailDrv = null">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="nr-modal-body space-y-3">
+          <!-- Prominent Employee Phone Box -->
+          <div class="p-3.5 rounded-xl bg-blue-50 border border-blue-300 flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <div class="text-[11px] font-extrabold uppercase tracking-wide text-blue-700">
+                {{ bi('Số điện thoại nhân viên lái xe', '運転手社員の電話番号', 'Employee Phone Number') }}
+              </div>
+              <div class="text-[20px] font-extrabold text-blue-950 tracking-tight" data-testid="lbl_inspected_driver_phone">
+                📞 {{ inspectedAvailDrv.driver.phone || '—' }}
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <a
+                v-if="inspectedAvailDrv.driver.phone"
+                :href="`tel:${cleanTel(inspectedAvailDrv.driver.phone)}`"
+                class="btn btn-sm btn-primary !h-9 !px-3.5"
+                data-testid="btn_call_inspected_driver"
+              >
+                📞 {{ bi('Gọi ngay', '電話する', 'Call Now') }}
+              </a>
+              <button
+                v-if="inspectedAvailDrv.driver.phone"
+                type="button"
+                class="btn btn-sm !h-9 !px-3 !bg-white"
+                @click="copyDriverPhone(inspectedAvailDrv.driver.phone)"
+              >
+                📋 {{ bi('Copy SĐT', 'コピー', 'Copy') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Check-in & Vehicle Info -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12.5px]">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <div class="text-[11px] font-bold text-slate-500">{{ bi('Trạng thái Check-in App', 'アプリ出勤状況', 'App Check-In Status') }}</div>
+              <div v-if="inspectedAvailDrv.driver.checked_in" class="font-extrabold text-emerald-700">
+                ✅ {{ bi(`Đã Check-in lúc ${inspectedAvailDrv.driver.checkin_time}`, `${inspectedAvailDrv.driver.checkin_time} チェックイン済`, `Checked in at ${inspectedAvailDrv.driver.checkin_time}`) }}
+              </div>
+              <div v-else class="font-extrabold text-rose-600">
+                🚨 {{ bi('Chưa Check-in hôm nay', '本日未チェックイン', 'Not Checked In Today') }}
+              </div>
+              <div class="text-[11.5px] text-slate-600">
+                {{ bi('Bằng lái:', '免許:', 'License:') }} <b>{{ inspectedAvailDrv.driver.license_class }}</b>
+                · {{ (inspectedAvailDrv.driver.langs || []).join(', ') }}
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <div class="text-[11px] font-bold text-slate-500">{{ bi('Xe gắn kèm & Ngày chọn', '担当車両・選択日', 'Paired Vehicle & Selected Date') }}</div>
+              <div class="font-extrabold text-slate-900">
+                🚘 {{ inspectedAvailDrv.driver.default_plate || bi('Chưa gán xe', '車両未割当', 'Unassigned') }}
+              </div>
+              <div class="text-[11.5px] text-slate-600">
+                📅 {{ inspectedAvailDrv.selectedDate }} ·
+                <b :class="inspectedAvailDrv.cell?.is_free !== false ? 'text-emerald-700' : 'text-amber-700'">
+                  {{ inspectedAvailDrv.cell?.is_free !== false ? bi('Đang trống lịch', '空き可能', 'Available') : bi('Đã có lịch chạy', '予定あり', 'Has Schedule') }}
+                </b>
+              </div>
+              <div
+                v-if="inspectedAvailDrv.cell?.busy_slots && inspectedAvailDrv.cell.busy_slots.length"
+                class="text-[11px] text-slate-600 pt-0.5"
+              >
+                {{ bi('Khung bận:', '既存予定:', 'Busy slots:') }} {{ inspectedAvailDrv.cell.busy_slots.join(', ') }}
+              </div>
+            </div>
+          </div>
+
+          <!-- GPS Location Box -->
+          <div class="p-3 rounded-xl bg-white border border-slate-200 space-y-1 text-[12.5px]">
+            <div class="text-[11px] font-bold text-slate-500">{{ bi('Vị trí GPS hiện tại của Lái xe / Xe', '現在のGPS位置情報', 'Live GPS Location') }}</div>
+            <div class="font-semibold text-slate-900">📍 {{ inspectedAvailDrv.driver.gps_address }}</div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500">
+              <span>GPS: {{ inspectedAvailDrv.driver.gps_lat.toFixed(5) }}, {{ inspectedAvailDrv.driver.gps_lng.toFixed(5) }}</span>
+              <a
+                :href="`https://www.google.com/maps?q=${inspectedAvailDrv.driver.gps_lat},${inspectedAvailDrv.driver.gps_lng}`"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-bold text-blue-700 hover:underline"
+              >
+                🗺️ {{ bi('Xem trên Google Maps ↗', 'Googleマップで見る ↗', 'Open in Google Maps ↗') }}
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="nr-modal-foot">
+          <button type="button" class="btn nr-btn-cancel" @click="inspectedAvailDrv = null">
+            <X class="w-4 h-4 shrink-0" />
+            <span>{{ bi('Đóng', '閉じる', 'Close') }}</span>
+          </button>
+          <button
+            v-if="inspectedAvailDrv.cell?.is_free !== false"
+            type="button"
+            class="btn btn-primary nr-btn-submit"
+            data-testid="btn_dispatch_inspected_driver"
+            @click="dispatchFromAvailDriverModal"
+          >
+            <CalendarPlus class="w-4 h-4 shrink-0" />
+            <span>{{ bi(`＋ Điều phối lái xe ngày ${inspectedAvailDrv.selectedDate}`, `＋ ${inspectedAvailDrv.selectedDate} にこの運転手で配車`, `＋ Dispatch on ${inspectedAvailDrv.selectedDate}`) }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -1481,7 +2312,7 @@ import NoriMasterSelect, {
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
-type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'mat_cus' | 'avail'
+type BoardView = 'day' | 'draft' | 'mat_veh' | 'mat_drv' | 'mat_cus' | 'avail' | 'avail_drv' | 'checkins' | 'cus_calendar'
 const kpiCollapsed = ref(false)
 
 interface BranchRow {
@@ -1524,6 +2355,10 @@ interface BookingRowDto {
   driverId: string
   driver_name?: string | null
   driver_on_leave: boolean
+  driverCheckedIn?: boolean
+  driverCheckinTime?: string | null
+  driver_checkin_app_address?: string
+  driver_checkin_vehicle_address?: string
   vehicleId: string
   plate_no?: string | null
   vehicle_on_maint: boolean
@@ -1565,6 +2400,9 @@ interface MatrixTripCell {
 interface MatrixCell {
   date: string
   state: string
+  checked_in?: boolean
+  checkin_time?: string | null
+  uncheckin_alert?: boolean
   maint?: { type: string, from: string, to: string } | null
   leave?: { type: string, session: string } | null
   monthlyOff: boolean
@@ -1591,7 +2429,91 @@ interface MatrixRowDto {
   license?: string
   langs?: string[]
   default_plate?: string | null
+  gps_lat?: number
+  gps_lng?: number
+  gps_address?: string
+  checked_in_today?: boolean
+  checkin_time_today?: string | null
   cells: MatrixCell[]
+}
+
+interface AvailDriverCellDto {
+  date: string
+  state: 'FREE' | 'MONTHLY_OFF_FREE' | 'FREE_SLOT' | 'LEAVE' | 'BUSY' | string
+  is_free: boolean
+  checked_in: boolean
+  checkin_time?: string | null
+  trip_count: number
+  busy_slots: string[]
+}
+
+interface AvailDriverRowDto {
+  id: string
+  driver_id: string
+  name: string
+  phone: string
+  email: string
+  license_class: string
+  langs: string[]
+  branch: string
+  default_vehicle_id?: string | null
+  default_plate: string
+  vehicle_model: string
+  gps_lat: number
+  gps_lng: number
+  gps_address: string
+  vehicle_gps_lat: number
+  vehicle_gps_lng: number
+  vehicle_gps_address: string
+  checked_in: boolean
+  checkin_date?: string | null
+  checkin_time?: string | null
+  is_free_on_start_date: boolean
+  free_days_count: number
+  partial_free_days_count: number
+  total_available_days: number
+  cells: AvailDriverCellDto[]
+}
+
+interface DriverCheckInHistoryDto {
+  id: string
+  driver_id: string
+  driver_name: string
+  driver_phone: string
+  branch: string
+  vehicle_id?: string | null
+  plate_no: string
+  checkin_date: string
+  checkin_time: string
+  checkin_datetime: string
+  app_lat: number
+  app_lng: number
+  app_address: string
+  vehicle_lat: number
+  vehicle_lng: number
+  vehicle_address: string
+  distance_app_to_vehicle_m: number
+  note: string
+}
+
+interface DriverCheckInRosterDto {
+  driver_id: string
+  driver_name: string
+  driver_phone: string
+  branch: string
+  license_class: string
+  default_plate: string
+  gps_lat: number
+  gps_lng: number
+  gps_address: string
+  on_leave: boolean
+  has_trip_today: boolean
+  trip_count_today: number
+  first_trip_time?: string | null
+  first_booking_no?: string | null
+  first_route?: string | null
+  checked_in: boolean
+  checkin?: DriverCheckInHistoryDto | null
 }
 
 interface AvailRowDto {
@@ -1648,9 +2570,39 @@ interface FormVehicleOption {
   seats: number
   minLicense: LicenseClass
   branch: string
+  inspectionExpiryDate?: string
+  inspectionDaysLeft?: number | null
+  inspectionStatus?: string
   hasMonthlyOff: boolean
   hasConflict: boolean
   conflictReason?: string
+}
+
+interface CustomerCalendarPlanDto {
+  id: string
+  owner_account_id: string
+  customer_profile_id?: string | null
+  company_name: string
+  contract_id?: string | null
+  assigned_driver_id?: string | null
+  assigned_driver_name: string
+  assigned_driver_phone: string
+  assigned_vehicle_id?: string | null
+  plate_no: string
+  vehicle_model: string
+  passenger_name: string
+  passenger_phone: string
+  dept_name: string
+  schedule_date: string
+  start_time: string
+  end_time: string
+  title: string
+  route_text: string
+  maps_url: string
+  note: string
+  color_tag: string
+  repeat_group_id: string
+  status: string
 }
 
 interface PassengerConflictDto {
@@ -1737,6 +2689,36 @@ const mileageDaySummary = reactive({
 const matrixRows = ref<MatrixRowDto[]>([])
 const matrixDates = ref<string[]>([])
 const availRows = ref<AvailRowDto[]>([])
+const availDrvRows = ref<AvailDriverRowDto[]>([])
+const availDrvDates = ref<string[]>([])
+const availDrvSummary = reactive({
+  total_available_drivers: 0,
+  free_on_start_date_count: 0,
+  checked_in_count: 0,
+  not_checked_in_count: 0
+})
+const availDrvFrom = ref(TODAY)
+const availDrvLicense = ref('')
+const availDrvCheckinFilter = ref('all')
+const revealedDriverPhones = reactive<Record<string, boolean>>({})
+const inspectedAvailDrv = ref<{
+  driver: AvailDriverRowDto
+  cell: AvailDriverCellDto | null
+  selectedDate: string
+} | null>(null)
+
+const checkinFilterStatus = ref('all')
+const checkinRoster = ref<DriverCheckInRosterDto[]>([])
+const checkinHistoryRows = ref<DriverCheckInHistoryDto[]>([])
+const customerCalendarRows = ref<CustomerCalendarPlanDto[]>([])
+const checkinSummary = reactive({
+  total_drivers: 0,
+  checked_in_count: 0,
+  not_checked_in_count: 0,
+  scheduled_today_count: 0,
+  scheduled_not_checked_in_count: 0,
+  far_from_vehicle_count: 0
+})
 const overdueModalOpen = ref(false)
 const overdueLoading = ref(false)
 const reconcilingOverdue = ref(false)
@@ -1780,6 +2762,21 @@ const matrixDays = computed(() => {
     const iso = `${ym}-${String(day).padStart(2, '0')}`
     return { iso, label: `${day}/${monNum}` }
   })
+})
+
+const availDrvDays = computed(() => {
+  if (availDrvDates.value.length) {
+    return availDrvDates.value.map(iso => ({
+      iso,
+      label: `${Number(iso.slice(8, 10))}/${Number(iso.slice(5, 7))}`
+    }))
+  }
+  return matrixDays.value
+})
+
+const unCheckedInTripCount = computed(() => {
+  const src = allDaySnapshot.value.length ? allDaySnapshot.value : dayRows.value
+  return src.filter(r => Boolean(r.driverId) && !r.is_monthly_off && !r.driverCheckedIn).length
 })
 
 const availRangeInvalid = computed(() => {
@@ -2013,6 +3010,87 @@ async function loadActiveView(): Promise<void> {
           totalCount.value = envelope.data.total
         }
       }
+    } else if (curView.value === 'avail_drv') {
+      const qs = buildQuery({
+        from_date: availDrvFrom.value || TODAY,
+        days: 30,
+        start_time: availStart.value || '08:00',
+        end_time: availEnd.value || '17:00',
+        branch: filterBranch.value,
+        license_class: availDrvLicense.value || undefined,
+        checkin_filter: availDrvCheckinFilter.value,
+        only_free: true,
+        q: searchKw.value.trim(),
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        dates: string[]
+        summary: {
+          total_available_drivers: number
+          free_on_start_date_count: number
+          checked_in_count: number
+          not_checked_in_count: number
+        }
+        items: AvailDriverRowDto[]
+        total: number
+      }>(`/dispatch/available-drivers-matrix${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        availDrvDates.value = envelope.data.dates || []
+        Object.assign(availDrvSummary, envelope.data.summary)
+        availDrvRows.value = envelope.data.items || []
+        totalCount.value = envelope.data.total
+      }
+    } else if (curView.value === 'checkins') {
+      const qs = buildQuery({
+        date: filterDate.value || TODAY,
+        branch: filterBranch.value,
+        status: checkinFilterStatus.value,
+        q: searchKw.value.trim(),
+        page: page.value,
+        per_page: pageSize.value
+      })
+      const { status, envelope } = await apiRequest<{
+        summary: {
+          total_drivers: number
+          checked_in_count: number
+          not_checked_in_count: number
+          scheduled_today_count: number
+          scheduled_not_checked_in_count: number
+          far_from_vehicle_count?: number
+        }
+        roster: DriverCheckInRosterDto[]
+        history: {
+          items: DriverCheckInHistoryDto[]
+          total: number
+        }
+      }>(`/check-ins${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        Object.assign(checkinSummary, {
+          far_from_vehicle_count: 0,
+          ...envelope.data.summary
+        })
+        checkinRoster.value = envelope.data.roster || []
+        checkinHistoryRows.value = envelope.data.history?.items || []
+        totalCount.value = envelope.data.history?.total || 0
+      }
+    } else if (curView.value === 'cus_calendar') {
+      const startIso = filterDate.value || TODAY
+      const windowDates = buildIsoDates(startIso, 14)
+      const endIso = windowDates[windowDates.length - 1] || startIso
+      const qs = buildQuery({
+        from_date: startIso,
+        to_date: endIso,
+        q: searchKw.value.trim() || undefined
+      })
+      const { status, envelope } = await apiRequest<{
+        items: CustomerCalendarPlanDto[]
+        total: number
+      }>(`/calendar-schedules${qs}`)
+      if (status === 200 && envelope.ok && envelope.data) {
+        customerCalendarRows.value = envelope.data.items || []
+        totalCount.value = envelope.data.total ?? customerCalendarRows.value.length
+      }
     } else {
       if (availRangeInvalid.value) {
         availRows.value = []
@@ -2070,19 +3148,25 @@ watch([page, pageSize], () => {
 
 onMounted(() => {
   const v = String(route.query.view || '')
-  if (['day', 'draft', 'mat_veh', 'mat_drv', 'mat_cus', 'avail'].includes(v)) {
+  if (['day', 'draft', 'mat_veh', 'mat_drv', 'mat_cus', 'avail', 'avail_drv', 'checkins', 'cus_calendar'].includes(v)) {
     curView.value = v as BoardView
+  }
+  const qDate = String(route.query.date || '').trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(qDate)) {
+    filterDate.value = qDate
   }
   const qd = String(route.query.date || '')
   if (/^\d{4}-\d{2}-\d{2}$/.test(qd)) {
     filterDate.value = qd
     availFrom.value = qd
     availTo.value = qd
+    availDrvFrom.value = qd
   } else {
     const liveToday = getRealTodayIso()
     filterDate.value = liveToday
     availFrom.value = liveToday
     availTo.value = liveToday
+    availDrvFrom.value = liveToday
   }
   void loadBranches()
   void loadActiveView()
@@ -2111,7 +3195,7 @@ onBeforeUnmount(() => {
 })
 
 onNoriRealtime(
-  ['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts', 'mileageLogs', 'notifications', 'branches'],
+  ['bookings', 'monthlyOffPool', 'vehicles', 'drivers', 'customers', 'contracts', 'mileageLogs', 'notifications', 'branches', 'checkins', 'morning_alerts', 'calendar_schedules'],
   () => {
     if (!savingDispatch.value) {
       void loadBranches()
@@ -2438,6 +3522,7 @@ function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
     if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return '!bg-[#FEF3C7] text-[#92400E]'
   } else if (curView.value === 'mat_drv') {
     if (cell.leave) return '!bg-[#FFEDD5] text-[#9A3412]'
+    if (cell.uncheckin_alert) return '!bg-rose-50 ring-2 ring-inset ring-rose-500'
   }
   if (!cell.trips.length) {
     if (cell.monthlyOff) return '!bg-[#CCFBF1] text-[#0F766E]'
@@ -2835,17 +3920,27 @@ function mapDispatchVehicleOption(v: FormVehicleOption): MasterSelectOption {
   }
   let badge: string | undefined
   let badgeTone: MasterSelectOption['badgeTone']
-  if (v.hasConflict) {
+  if (v.inspectionStatus === 'DUE') {
+    badge = `🚨 ${bi('Đến/Quá hạn ĐK', '車検期限切れ', 'Inspection Due')}`
+    badgeTone = 'danger'
+  } else if (v.hasConflict) {
     badge = `⛔ ${bi('Trùng lịch / Bảo dưỡng', '予定重複・整備中', 'Busy / Maint')}`
     badgeTone = 'danger'
+  } else if (v.inspectionStatus === 'EXPIRING_SOON') {
+    const dl = v.inspectionDaysLeft ?? 0
+    badge = `⚠️ ${bi(`ĐK còn ${dl}d`, `車検残${dl}日`, `Insp ${dl}d`)}`
+    badgeTone = 'warn'
   } else if (v.hasMonthlyOff) {
     badge = `🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}`
     badgeTone = 'teal'
   }
+  const inspNote = v.inspectionExpiryDate && (v.inspectionStatus === 'DUE' || v.inspectionStatus === 'EXPIRING_SOON')
+    ? bi(`Hạn ĐK: ${v.inspectionExpiryDate}`, `車検: ${v.inspectionExpiryDate}`, `Insp: ${v.inspectionExpiryDate}`)
+    : ''
   return {
     value: v.id,
     label: `🚘 ${v.plate} - ${v.model} (${v.seats}c · ≥${v.minLicense})`,
-    sublabel: [v.id, v.branch, v.hasConflict && v.conflictReason ? v.conflictReason : ''].filter(Boolean).join(' · '),
+    sublabel: [v.id, v.branch, inspNote, v.hasConflict && v.conflictReason ? v.conflictReason : ''].filter(Boolean).join(' · '),
     badge,
     badgeTone,
     meta: {
@@ -2855,6 +3950,8 @@ function mapDispatchVehicleOption(v: FormVehicleOption): MasterSelectOption {
       seats: v.seats,
       minLicense: v.minLicense,
       branch: v.branch,
+      inspectionExpiryDate: v.inspectionExpiryDate || '',
+      inspectionStatus: v.inspectionStatus || 'VALID',
       hasMonthlyOff: v.hasMonthlyOff,
       hasConflict: v.hasConflict,
       conflictReason: v.conflictReason || ''
@@ -3231,6 +4328,113 @@ async function dispatchFromAvail(vehId: string, drvId: string): Promise<void> {
   await openModal(null)
   form.date = availFrom.value || TODAY
   form.endDate = availTo.value || form.date
+  form.start = availStart.value || '08:00'
+  form.end = availEnd.value || '17:00'
+  form.driverId = drvId
+  form.vehicleId = vehId
+  await loadFormOptions()
+}
+
+function cleanTel(raw: string): string {
+  return String(raw || '').replace(/[^\d+]/g, '')
+}
+
+function availDriverCellClass(cell: AvailDriverCellDto): string {
+  if (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE') {
+    return '!bg-emerald-50 hover:!bg-emerald-100/80'
+  }
+  if (cell.state === 'FREE_SLOT') {
+    return '!bg-teal-50/70 hover:!bg-teal-100/70'
+  }
+  if (cell.state === 'LEAVE') {
+    return '!bg-orange-50/80'
+  }
+  return '!bg-slate-100/80'
+}
+
+function openAvailDriverInspect(drv: AvailDriverRowDto, cell: AvailDriverCellDto | null): void {
+  revealedDriverPhones[drv.id] = true
+  inspectedAvailDrv.value = {
+    driver: drv,
+    cell,
+    selectedDate: cell?.date || availDrvFrom.value || TODAY
+  }
+}
+
+async function copyDriverPhone(phone: string): Promise<void> {
+  if (!import.meta.client || !navigator.clipboard) return
+  try {
+    await navigator.clipboard.writeText(phone)
+    toast(
+      bi(`📋 Đã copy SĐT nhân viên: ${phone}`, `📋 電話番号をコピーしました: ${phone}`, `📋 Copied employee phone: ${phone}`),
+      'Success'
+    )
+  } catch {
+    // ignore
+  }
+}
+
+function formatCheckinDistanceBadge(distM?: number | null): string {
+  const d = Math.max(0, Math.round(Number(distM) || 0))
+  if (d <= 300) {
+    return bi(`✅ Cạnh xe (${d}m)`, `✅ 車両付近 (${d}m)`, `✅ Near Car (${d}m)`)
+  }
+  if (d <= 500) {
+    return bi(`🟡 Gần xe (${d}m)`, `🟡 車庫圏内 (${d}m)`, `🟡 Within ${d}m`)
+  }
+  const kmLabel = d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${d}m`
+  return bi(`⚠️ Cách xe ${kmLabel}`, `⚠️ 車両から ${kmLabel}`, `⚠️ ${kmLabel} away`)
+}
+
+function checkinDistanceBadgeClass(distM?: number | null): string {
+  const d = Math.max(0, Math.round(Number(distM) || 0))
+  if (d <= 300) return 'bg-emerald-50 text-emerald-800 border-emerald-300'
+  if (d <= 500) return 'bg-amber-50 text-amber-800 border-amber-300'
+  return 'bg-rose-50 text-rose-800 border-rose-300'
+}
+
+function calendarColorDotClass(tag?: string): string {
+  switch ((tag || '').toUpperCase()) {
+    case 'EMERALD':
+      return 'bg-emerald-500'
+    case 'AMBER':
+      return 'bg-amber-500'
+    case 'VIOLET':
+      return 'bg-violet-500'
+    case 'ROSE':
+      return 'bg-rose-500'
+    default:
+      return 'bg-blue-600'
+  }
+}
+
+async function dispatchFromCustomerCalendar(cal: CustomerCalendarPlanDto): Promise<void> {
+  await openModal(null)
+  form.date = cal.schedule_date || TODAY
+  form.endDate = cal.schedule_date || TODAY
+  form.start = cal.start_time || '08:00'
+  form.end = cal.end_time || '17:00'
+  form.cusSelect = cal.customer_profile_id ? `PROF:${cal.customer_profile_id}` : 'WALKIN'
+  form.userId = cal.owner_account_id || ''
+  form.passenger = cal.passenger_name || cal.title || ''
+  form.guestPhone = cal.passenger_phone || ''
+  form.driverId = cal.assigned_driver_id || ''
+  form.vehicleId = cal.assigned_vehicle_id || ''
+  form.route = cal.route_text || cal.title || ''
+  form.mapsUrl = cal.maps_url || ''
+  await loadFormOptions()
+}
+
+async function dispatchFromAvailDriverModal(): Promise<void> {
+  const ctx = inspectedAvailDrv.value
+  if (!ctx) return
+  const targetDate = ctx.selectedDate || availDrvFrom.value || TODAY
+  const drvId = ctx.driver.driver_id
+  const vehId = ctx.driver.default_vehicle_id || ''
+  inspectedAvailDrv.value = null
+  await openModal(null)
+  form.date = targetDate
+  form.endDate = targetDate
   form.start = availStart.value || '08:00'
   form.end = availEnd.value || '17:00'
   form.driverId = drvId

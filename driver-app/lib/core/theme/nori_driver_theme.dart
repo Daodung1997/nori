@@ -77,7 +77,7 @@ class NoriColors {
 class NoriDriverTheme {
   NoriDriverTheme._();
 
-  static ThemeData light() {
+  static ThemeData light({bool seniorMode = false}) {
     final base = ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
@@ -92,6 +92,12 @@ class NoriDriverTheme {
     );
 
     return base.copyWith(
+      materialTapTargetSize: seniorMode
+          ? MaterialTapTargetSize.padded
+          : MaterialTapTargetSize.shrinkWrap,
+      visualDensity: seniorMode
+          ? const VisualDensity(horizontal: 0.4, vertical: 0.8)
+          : VisualDensity.standard,
       textTheme: base.textTheme.apply(
         bodyColor: NoriColors.text,
         displayColor: NoriColors.text,
@@ -110,9 +116,9 @@ class NoriDriverTheme {
         filled: true,
         fillColor: NoriColors.surface,
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
+        contentPadding: EdgeInsets.symmetric(
           horizontal: 12,
-          vertical: 11,
+          vertical: seniorMode ? 14 : 11,
         ),
         hintStyle: const TextStyle(
           color: Color(0xFF94A3B8),

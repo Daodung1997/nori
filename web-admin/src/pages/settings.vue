@@ -40,6 +40,36 @@
       </div>
     </div>
 
+    <div
+      class="card card-pad mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+      :class="seniorMode ? '!border-blue-400 bg-blue-50/50' : ''"
+      data-testid="crd_web_senior_ui"
+    >
+      <div class="space-y-1 min-w-0">
+        <div class="font-bold text-[15px] text-[#1E3A8A] flex items-center gap-2 flex-wrap">
+          <span>👓 {{ bi('Chế độ Giao diện Người lớn tuổi (Menu & Nút bấm to)', 'シニア向けUIモード（大きなメニュー・大きなボタン）', 'Senior-Friendly UI Mode (Larger Menus & Buttons)') }}</span>
+          <span v-if="seniorMode" class="badge ok">{{ bi('Đang bật', '有効', 'Active') }}</span>
+        </div>
+        <div class="text-[12.5px] text-slate-600 leading-relaxed">
+          {{ bi(
+            'Tăng kích thước thanh menu điều hướng, các tab, nút bấm, ô nhập liệu và chữ hiển thị giúp dễ nhìn, dễ bấm hơn.',
+            'ナビゲーションメニュー、タブ、ボタン、入力欄、文字サイズを大きくし、見やすく押しやすい画面に切り替えます。',
+            'Enlarges navigation menus, tabs, action buttons, form inputs, and typography for easier reading and tapping.'
+          ) }}
+        </div>
+      </div>
+      <button
+        type="button"
+        class="btn shrink-0"
+        :class="seniorMode ? 'btn-primary' : ''"
+        data-testid="tgl_web_senior_ui"
+        :aria-pressed="seniorMode"
+        @click="setSeniorMode(!seniorMode)"
+      >
+        <span>{{ seniorMode ? bi('✅ Đang bật · Bấm để tắt', '✅ 有効中 · タップで標準へ', '✅ Enabled · Switch Standard') : bi('👓 Bật giao diện cỡ lớn', '👓 大文字・大ボタンを有効化', '👓 Enable Large UI Mode') }}</span>
+      </button>
+    </div>
+
     <div class="card card-pad nr-form-card flex flex-col gap-3.5">
       <div class="font-bold text-[15px] text-[#1E3A8A]">
         {{ bi('🔐 Đổi mật khẩu & Email bảo mật', '🔐 パスワード・登録メール変更', '🔐 Change Password & Security Email') }}
@@ -141,7 +171,9 @@ const route = useRoute()
 const {
   authAccount,
   lang,
+  seniorMode,
   setLang,
+  setSeniorMode,
   bi,
   tri,
   msgText,
@@ -244,7 +276,8 @@ async function saveSettings(): Promise<void> {
   try {
     const setRes = await updateSettingsApi({
       email,
-      ui_lang: lang.value
+      ui_lang: lang.value,
+      senior_ui_mode: seniorMode.value
     })
     if (!setRes.ok) {
       toast(setRes.errorMsg || 'MSG-WEB-E06', 'Error')

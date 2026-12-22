@@ -712,9 +712,14 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         })
         .collect();
 
+    let mut att_map_boot =
+        crate::routes::chat::load_room_attachments_map(&state.db, None).await?;
     let mut chat_messages = Vec::with_capacity(cm_rows.len());
     for r in cm_rows {
         let mid: String = r.get("id");
+        let att_val = att_map_boot
+            .remove(&mid)
+            .and_then(|a| serde_json::to_value(a).ok());
         let olang: String = r.get("orig_lang");
         let otext: String = r.get("orig_text");
         let created_at: String = r.get("created_at");
@@ -763,6 +768,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "vi": vi,
             "ja": ja,
             "en": en,
+            "attachment": att_val,
             "readByAdminTime": r_adm,
             "readByCusTime": r_cus,
             "readByDrvTime": r_drv,
@@ -1032,6 +1038,7 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
         });
     }
     let mut own_contract_ids = std::collections::HashSet::new();
+    let mut personal_assigned_contract_ids = std::collections::HashSet::new();
     for key in ["contracts", "customers"] {
         if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
             arr.retain(|ct| {
@@ -1039,17 +1046,31 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
                 if keep {
                     if let Some(cid) = ct["id"].as_str() {
                         own_contract_ids.insert(cid.to_string());
+                        let explicitly_assigned = ct["assignedUserIds"]
+                            .as_array()
+                            .map(|ids| ids.iter().any(|x| x.as_str() == Some(acc_id)))
+                            .unwrap_or(false);
+                        if explicitly_assigned {
+                            personal_assigned_contract_ids.insert(cid.to_string());
+                        }
                     }
                 }
                 keep
             });
         }
     }
+    // Strict per-account schedule privacy within the same company:
+    // Each user in a company ONLY sees bookings requested by themselves (or unassigned bookings on their personally assigned contract).
     let mut own_booking_ids = std::collections::HashSet::new();
     if let Some(arr) = obj.get_mut("bookings").and_then(Value::as_array_mut) {
         arr.retain(|b| {
-            let keep = (!cprof.is_empty() && b["cusProfileId"].as_str() == Some(cprof))
-                || b["userId"].as_str() == Some(acc_id);
+            let b_user = b["userId"].as_str().unwrap_or("").trim();
+            let b_ct = b["cusId"].as_str().unwrap_or("").trim();
+            let keep = if !b_user.is_empty() {
+                b_user == acc_id
+            } else {
+                !b_ct.is_empty() && personal_assigned_contract_ids.contains(b_ct)
+            };
             if keep {
                 if let Some(bid) = b["id"].as_str() {
                     own_booking_ids.insert(bid.to_string());
@@ -1368,17 +1389,20 @@ async fn build_mobile_screen_sync_payload(
                  LEFT JOIN customer_profiles cp ON cp.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
                  WHERE b.status != 'CANCELLED'
                    AND (
-                       (? != '' AND (b.customer_profile_id = ? OR ct.customer_profile_id = ?))
-                       OR b.requester_account_id = ?
+                       b.requester_account_id = ?
+                       OR (
+                           COALESCE(b.requester_account_id, '') = ''
+                           AND b.contract_id IN (
+                               SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
+                           )
+                       )
                    )
                  ORDER BY
                    CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0 WHEN b.start_date > ? THEN 1 ELSE 2 END ASC,
                    CASE WHEN b.start_date > ? THEN b.start_date END ASC,
                    b.start_date DESC, b.start_time ASC, REPLACE(b.created_at, 'T', ' ') DESC, LENGTH(b.id) DESC, b.id DESC",
             )
-            .bind(cprof)
-            .bind(cprof)
-            .bind(cprof)
+            .bind(acc_id)
             .bind(acc_id)
             .bind(&today_iso)
             .bind(&today_iso)
@@ -2062,20 +2086,22 @@ async fn build_mobile_screen_sync_payload(
                        r.customer_account_id = ?
                        OR r.booking_id IN (
                            SELECT b.id FROM bookings b
-                           LEFT JOIN contracts ct ON ct.id = b.contract_id
                            WHERE b.status != 'CANCELLED'
                              AND (
-                                 (? != '' AND (b.customer_profile_id = ? OR ct.customer_profile_id = ?))
-                                 OR b.requester_account_id = ?
+                                 b.requester_account_id = ?
+                                 OR (
+                                     COALESCE(b.requester_account_id, '') = ''
+                                     AND b.contract_id IN (
+                                         SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
+                                     )
+                                 )
                              )
                        )
                    )
                  ORDER BY r.updated_at DESC, r.id ASC",
             )
             .bind(acc_id)
-            .bind(cprof)
-            .bind(cprof)
-            .bind(cprof)
+            .bind(acc_id)
             .bind(acc_id)
             .fetch_all(&state.db)
             .await?
@@ -2182,11 +2208,15 @@ async fn build_mobile_screen_sync_payload(
                            r.customer_account_id = ?
                            OR r.booking_id IN (
                                SELECT b.id FROM bookings b
-                               LEFT JOIN contracts ct ON ct.id = b.contract_id
                                WHERE b.status != 'CANCELLED'
                                  AND (
-                                     (? != '' AND (b.customer_profile_id = ? OR ct.customer_profile_id = ?))
-                                     OR b.requester_account_id = ?
+                                     b.requester_account_id = ?
+                                     OR (
+                                         COALESCE(b.requester_account_id, '') = ''
+                                         AND b.contract_id IN (
+                                             SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
+                                         )
+                                     )
                                  )
                            )
                        )
@@ -2197,9 +2227,7 @@ async fn build_mobile_screen_sync_payload(
                               END ASC, m.id ASC",
                 )
                 .bind(acc_id)
-                .bind(cprof)
-                .bind(cprof)
-                .bind(cprof)
+                .bind(acc_id)
                 .bind(acc_id)
                 .fetch_all(&state.db)
                 .await?
@@ -2208,6 +2236,8 @@ async fn build_mobile_screen_sync_payload(
             let fmt_opt_vn = |opt: Option<String>| -> Option<String> {
                 opt.map(|ts| crate::routes::chat::format_vn_hhmm(&ts))
             };
+            let mut att_map_sync =
+                crate::routes::chat::load_room_attachments_map(&state.db, None).await?;
 
             let mut chat_messages = Vec::with_capacity(cm_rows.len());
             for r in cm_rows {
@@ -2215,6 +2245,10 @@ async fn build_mobile_screen_sync_payload(
                 if !allowed_room_ids.contains(&rid) {
                     continue;
                 }
+                let mid_val: String = r.get("id");
+                let att_val = att_map_sync
+                    .remove(&mid_val)
+                    .and_then(|a| serde_json::to_value(a).ok());
                 let olang: String = r.get("orig_lang");
                 let otext: String = r.get("orig_text");
                 let created_at: String = r.get("created_at");
@@ -2252,7 +2286,7 @@ async fn build_mobile_screen_sync_payload(
                     })
                 };
                 chat_messages.push(json!({
-                    "id": r.get::<String, _>("id"),
+                    "id": mid_val,
                     "roomId": rid,
                     "sender": r.get::<String, _>("sender_role").to_lowercase(),
                     "senderName": r.get::<String, _>("sender_name"),
@@ -2263,6 +2297,7 @@ async fn build_mobile_screen_sync_payload(
                     "vi": vi,
                     "ja": ja,
                     "en": en,
+                    "attachment": att_val,
                     "readByAdminTime": fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_admin_at").ok().flatten()),
                     "readByCusTime": fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_cus_at").ok().flatten()),
                     "readByDrvTime": fmt_opt_vn(r.try_get::<Option<String>, _>("read_by_drv_at").ok().flatten()),

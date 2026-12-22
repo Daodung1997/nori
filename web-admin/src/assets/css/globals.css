@@ -1964,3 +1964,97 @@ select.nr-ss-open {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------------- Senior / Elder-Friendly Large Menu & Button UI Mode ---------------- */
+html.nr-senior-ui body {
+  font-size: 15.5px;
+}
+html.nr-senior-ui .nr-web-header-inner {
+  min-height: 62px;
+}
+html.nr-senior-ui .nr-web-nav > a,
+html.nr-senior-ui .nr-nav-trigger {
+  font-size: 15px !important;
+  font-weight: 800 !important;
+  padding: 9px 13px !important;
+  min-height: 44px;
+}
+html.nr-senior-ui .nr-nav-menu a,
+html.nr-senior-ui .nr-drawer-link {
+  font-size: 15.5px !important;
+  padding: 12px 15px !important;
+  min-height: 46px;
+}
+html.nr-senior-ui .nr-lang-select {
+  height: 40px;
+  font-size: 14px;
+  padding: 0 30px 0 12px;
+}
+html.nr-senior-ui .nr-notif-btn {
+  width: 42px;
+  height: 42px;
+  font-size: 19px;
+}
+html.nr-senior-ui .page-head h1 {
+  font-size: 22px;
+}
+html.nr-senior-ui .btn {
+  height: 46px;
+  padding: 0 18px;
+  font-size: 15px;
+  font-weight: 700;
+  border-radius: 10px;
+}
+html.nr-senior-ui .btn-sm {
+  height: 38px;
+  padding: 0 14px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+html.nr-senior-ui .btn-lg {
+  height: 52px;
+  padding: 0 24px;
+  font-size: 16.5px;
+}
+html.nr-senior-ui .tabs button {
+  padding: 13px 15px;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+html.nr-senior-ui .seg button {
+  padding: 10px 14px;
+  font-size: 14px;
+}
+html.nr-senior-ui .field > label {
+  font-size: 14px;
+  font-weight: 700;
+}
+html.nr-senior-ui .input,
+html.nr-senior-ui select.input {
+  height: 46px;
+  font-size: 15.5px;
+}
+html.nr-senior-ui textarea.input {
+  font-size: 15.5px;
+  min-height: 92px;
+}
+html.nr-senior-ui table.tbl {
+  font-size: 14.5px;
+}
+html.nr-senior-ui .tbl th {
+  font-size: 13.5px;
+  padding: 12px 13px;
+}
+html.nr-senior-ui .tbl td {
+  padding: 12px 13px;
+}
+html.nr-senior-ui .badge {
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+html.nr-senior-ui .nr-pg-btn {
+  min-width: 40px;
+  height: 38px;
+  font-size: 14px;
+}

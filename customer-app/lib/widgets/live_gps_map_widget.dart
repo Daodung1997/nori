@@ -227,6 +227,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   /// Steps 0..1: approaching pickup; Step 2: arrived at pickup; Steps 3..4: cruising to destination.
   ({
     LatLngPoint carPos,
+    List<LatLngPoint> approachPoly,
     List<LatLngPoint> traveledPoly,
     List<LatLngPoint> activePoly,
     String statusLeft,
@@ -237,6 +238,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
     if (widget.needSubstitute) {
       return (
         carPos: _stops.pickup,
+        approachPoly: const <LatLngPoint>[],
         traveledPoly: const <LatLngPoint>[],
         activePoly: _serviceRoute.points,
         statusLeft: bi(
@@ -268,26 +270,30 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
           NoriRouteMapEngine.sampleAlongPolyline(_approachRoute.points, frac);
       final remKm = math.max(0.3, sample.remainingKm);
       final etaMin = math.max(1, (remKm / 26.0 * 60.0).round());
+      final routeKmTxt = _serviceRoute.distanceKm.toStringAsFixed(1);
+      final optTag = _selectedRouteIndex == 0
+          ? bi(lang, 'Tối ưu', '最適', 'Optimal')
+          : bi(lang, 'Tuyến 2', 'ルート2', 'Option 2');
       return (
         carPos: sample.position,
-        traveledPoly: sample.traveled,
-        activePoly: <LatLngPoint>[
-          ...sample.remaining,
-          ..._serviceRoute.points.skip(1),
-        ],
+        approachPoly: sample.remaining,
+        traveledPoly: const <LatLngPoint>[],
+        activePoly: _serviceRoute.points,
         statusLeft: bi(
           lang,
-          'Xe đang tới điểm đón · cách ${remKm.toStringAsFixed(1)} km',
-          '迎車地点へ移動中 · 残り ${remKm.toStringAsFixed(1)} km',
-          'Approaching pickup · ${remKm.toStringAsFixed(1)} km away',
+          'Xe tới đón (${remKm.toStringAsFixed(1)} km · ~${etaMin}p) · $optTag $routeKmTxt km',
+          '迎車中（残り ${remKm.toStringAsFixed(1)} km · ~$etaMin分）· $optTag $routeKmTxt km',
+          'Approaching (${remKm.toStringAsFixed(1)} km · ~${etaMin}m) · $optTag $routeKmTxt km',
         ),
-        statusRight: '~$etaMin ${bi(lang, 'phút', '分', 'min')}',
+        statusRight:
+            '~${_serviceRoute.durationMinutes} ${bi(lang, 'phút', '分', 'min')}',
         showPickupApproachFocus: false,
       );
     } else if (stage == 2) {
       return (
         carPos: _stops.pickup,
-        traveledPoly: _approachRoute.points,
+        approachPoly: const <LatLngPoint>[],
+        traveledPoly: const <LatLngPoint>[],
         activePoly: _serviceRoute.points,
         statusLeft: bi(
           lang,
@@ -300,22 +306,23 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
         showPickupApproachFocus: false,
       );
     } else if (stage == 3) {
-      final sample =
-          NoriRouteMapEngine.sampleAlongPolyline(_serviceRoute.points, 0.52);
+      final sample = NoriRouteMapEngine.sampleAlongPolyline(
+        _serviceRoute.points,
+        0.52,
+        reportedTotalKm: _serviceRoute.distanceKm,
+      );
       final etaMin =
           math.max(2, (_serviceRoute.durationMinutes * 0.48).round());
       return (
         carPos: sample.position,
-        traveledPoly: <LatLngPoint>[
-          ..._approachRoute.points,
-          ...sample.traveled.skip(1),
-        ],
+        approachPoly: const <LatLngPoint>[],
+        traveledPoly: sample.traveled,
         activePoly: sample.remaining,
         statusLeft: bi(
           lang,
-          '🛣️ Đang di chuyển trên tuyến · còn ${sample.remainingKm.toStringAsFixed(1)} km',
-          '🛣️ 目的地へ走行中 · 残り ${sample.remainingKm.toStringAsFixed(1)} km',
-          '🛣️ En route to destination · ${sample.remainingKm.toStringAsFixed(1)} km left',
+          '🛣️ Đang di chuyển (${_serviceRoute.distanceKm.toStringAsFixed(1)} km) · còn ${sample.remainingKm.toStringAsFixed(1)} km',
+          '🛣️ 走行中（${_serviceRoute.distanceKm.toStringAsFixed(1)} km）· 残り ${sample.remainingKm.toStringAsFixed(1)} km',
+          '🛣️ En route (${_serviceRoute.distanceKm.toStringAsFixed(1)} km) · ${sample.remainingKm.toStringAsFixed(1)} km left',
         ),
         statusRight: '~$etaMin ${bi(lang, 'phút', '分', 'min')}',
         showPickupApproachFocus: false,
@@ -323,10 +330,8 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
     } else {
       return (
         carPos: _stops.dropoff,
-        traveledPoly: <LatLngPoint>[
-          ..._approachRoute.points,
-          ..._serviceRoute.points.skip(1),
-        ],
+        approachPoly: const <LatLngPoint>[],
+        traveledPoly: _serviceRoute.points,
         activePoly: <LatLngPoint>[_stops.dropoff],
         statusLeft: bi(
           lang,
@@ -408,10 +413,13 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
           final pickupPx = project(_stops.pickup);
           final dropoffPx = project(_stops.dropoff);
           final carPx = project(vehState.carPos);
+          final approachOffsets = vehState.approachPoly.map(project).toList();
           final traveledOffsets = vehState.traveledPoly.map(project).toList();
           final activeOffsets = vehState.activePoly.map(project).toList();
-          final carHeadingRad =
-              _computeCarHeadingRad(activeOffsets, traveledOffsets);
+          final carHeadingRad = _computeCarHeadingRad(
+            approachOffsets.length >= 2 ? approachOffsets : activeOffsets,
+            traveledOffsets,
+          );
 
           final markerEntries = <_MapMarkerMeta>[
             for (var i = 0; i < _stops.midWaypoints.length; i++)
@@ -548,7 +556,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                           ),
                         ),
 
-                        // Real Road Route Polyline Overlay (Alternative Option + Traveled + Active + Chevrons)
+                        // Real Road Route Polyline Overlay (Alternative Option + Selected Corridor + Traveled + Active + Chevrons)
                         Positioned.fill(
                           child: IgnorePointer(
                             child: CustomPaint(
@@ -556,6 +564,9 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                                 alternateOffsets: altRoute != null
                                     ? altRoute.points.map(project).toList()
                                     : const <Offset>[],
+                                approachOffsets: approachOffsets,
+                                selectedFullOffsets:
+                                    _serviceRoute.points.map(project).toList(),
                                 traveledOffsets: traveledOffsets,
                                 activeOffsets: activeOffsets,
                                 primaryColor: const Color(0xFF2563EB),
@@ -649,57 +660,167 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                   vh: vh,
                 ),
 
-              // Interactive Floating Chip on Map for Alternative Route Option (1-tap switch)
-              if (altRoute != null && altRoute.corridorAnchorPoint != null)
-                Builder(
-                  builder: (_) {
-                    final altMidPx = project(altRoute.corridorAnchorPoint!);
-                    if (altMidPx.dx < 36 ||
-                        altMidPx.dx > vw - 86 ||
-                        altMidPx.dy < 26 ||
-                        altMidPx.dy > vh - 66) {
-                      return const SizedBox.shrink();
-                    }
-                    final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
-                    return Positioned(
-                      left: altMidPx.dx - 42,
-                      top: altMidPx.dy - 12,
-                      child: InkWell(
-                        key: const Key('chip_alt_route_map'),
-                        onTap: () => _selectRouteOption(altIdx),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0xFF64748B),
-                              width: 1.2,
-                            ),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x260F172A),
-                                blurRadius: 5,
-                                offset: Offset(0, 2),
+              // Dual On-Map Route Badges: Highlighted Selected Route Pill + Separated Alternative Route Pill
+              if (_serviceRoute.points.length >= 2)
+                Positioned.fill(
+                  child: Builder(
+                    builder: (_) {
+                      final anchors =
+                          NoriRouteMapEngine.computeSeparatedRouteAnchors(
+                        _serviceRoute,
+                        altRoute,
+                      );
+                      final unit = bi(lang, 'p', '分', 'm');
+                      final selIcon = _selectedRouteIndex == 0 ? '⚡' : '🔀';
+                      final selMidPx = project(anchors.selectedAnchor);
+                      final altRawPx = anchors.alternateAnchor != null
+                          ? project(anchors.alternateAnchor!)
+                          : null;
+                      final maxRight = math.max(12.0, vw - 142.0);
+                      final maxBottom = math.max(12.0, vh - 72.0);
+                      final selBiasX = (altRawPx != null &&
+                              (selMidPx.dx - altRawPx.dx).abs() >= 6.0)
+                          ? (selMidPx.dx <= altRawPx.dx ? -82.0 : -20.0)
+                          : -54.0;
+                      var selLeft = (selMidPx.dx + selBiasX)
+                          .clamp(8.0, maxRight)
+                          .toDouble();
+                      var selTop =
+                          (selMidPx.dy - 13.0).clamp(8.0, maxBottom).toDouble();
+
+                      Widget? altChip;
+                      if (altRoute != null && altRawPx != null) {
+                        final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
+                        final altIcon = altIdx == 0 ? '⚡' : '🔀';
+                        final altMidPx = altRawPx;
+                        final altBiasX =
+                            (altMidPx.dx - selMidPx.dx).abs() >= 6.0
+                                ? (altMidPx.dx >= selMidPx.dx ? -16.0 : -76.0)
+                                : -46.0;
+                        var altLeft = (altMidPx.dx + altBiasX)
+                            .clamp(8.0, maxRight)
+                            .toDouble();
+                        var altTop = (altMidPx.dy - 12.0)
+                            .clamp(8.0, maxBottom)
+                            .toDouble();
+
+                        // Keep alt pill clear of Pickup (A) & Dropoff (B) pins
+                        for (final pinPx in [dropoffPx, pickupPx]) {
+                          if ((pinPx.dx - (altLeft + 46.0)).abs() < 56.0 &&
+                              (pinPx.dy - (altTop + 11.0)).abs() < 22.0) {
+                            altTop = (altTop + 22.0 <= maxBottom)
+                                ? altTop + 22.0
+                                : math.max(8.0, altTop - 22.0);
+                          }
+                        }
+
+                        // Prevent screen-space collision so unselected pill never covers selected route pill
+                        if ((altLeft - selLeft).abs() < 104.0 &&
+                            (altTop - selTop).abs() < 27.0) {
+                          if (selTop <= altTop) {
+                            selTop = math.max(8.0, selTop - 14.0);
+                            altTop = math.min(maxBottom, selTop + 28.0);
+                          } else {
+                            altTop = math.max(8.0, altTop - 14.0);
+                            selTop = math.min(maxBottom, altTop + 28.0);
+                          }
+                        }
+
+                        if (altMidPx.dx >= 12 &&
+                            altMidPx.dx <= vw - 24 &&
+                            altMidPx.dy >= 12 &&
+                            altMidPx.dy <= vh - 36) {
+                          altChip = Positioned(
+                            left: altLeft,
+                            top: altTop,
+                            child: InkWell(
+                              key: const Key('chip_alt_route_map'),
+                              onTap: () => _selectRouteOption(altIdx),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFF94A3B8),
+                                    width: 1.1,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x220F172A),
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  '$altIcon ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}$unit',
+                                  style: const TextStyle(
+                                    fontSize: 9.3,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF475569),
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                          child: Text(
-                            '🔀 ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}${bi(lang, 'p', '分', 'm')}',
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF334155),
                             ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                          );
+                        }
+                      }
+
+                      final showSel = selMidPx.dx >= 8 &&
+                          selMidPx.dx <= vw - 16 &&
+                          selMidPx.dy >= 8 &&
+                          selMidPx.dy <= vh - 30;
+
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ?altChip,
+                          if (showSel)
+                            Positioned(
+                              left: selLeft,
+                              top: selTop,
+                              child: IgnorePointer(
+                                child: Container(
+                                  key: const Key('chip_active_route_map'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1D4ED8),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 1.4,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x380F172A),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit ✓',
+                                    style: const TextStyle(
+                                      fontSize: 9.8,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
 
               // Top-right Zoom, Vehicle Focus, Fit & Fullscreen Controls
@@ -1026,14 +1147,14 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                   ),
                 ),
                 if (!isFull) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 5),
                   InkWell(
                     key: const Key('btn_cus_map_fullscreen'),
                     onTap: () => _openFullscreenMap(context),
                     borderRadius: BorderRadius.circular(6),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 3),
+                          horizontal: 6, vertical: 3),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(6),
@@ -1047,11 +1168,11 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                             size: 11.5,
                             color: Color(0xFF0F172A),
                           ),
-                          const SizedBox(width: 3.5),
+                          const SizedBox(width: 3),
                           Text(
-                            bi(lang, 'Toàn màn', '全画面', 'Full'),
+                            bi(lang, 'Mở rộng', '全画面', 'Full'),
                             style: const TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 10,
                               fontWeight: FontWeight.w800,
                               color: Color(0xFF0F172A),
                             ),
@@ -1061,22 +1182,22 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                     ),
                   ),
                 ],
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 InkWell(
                   onTap: _handleOpenGoogleMaps,
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                     decoration: BoxDecoration(
                       color: NoriTheme.primaryLight,
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: NoriTheme.primaryBorder),
                     ),
                     child: Text(
-                      bi(lang, '↗ Google Maps', '↗ マップ起動', '↗ Google Maps'),
+                      bi(lang, '↗ Bản đồ', '↗ マップ', '↗ Maps'),
                       style: const TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w800,
                         color: NoriTheme.primary,
                       ),
@@ -1478,6 +1599,8 @@ class _OfflineGridBackdropPainter extends CustomPainter {
 class _RealRoutePolylinePainter extends CustomPainter {
   const _RealRoutePolylinePainter({
     this.alternateOffsets = const [],
+    this.approachOffsets = const [],
+    this.selectedFullOffsets = const [],
     required this.traveledOffsets,
     required this.activeOffsets,
     required this.primaryColor,
@@ -1485,6 +1608,8 @@ class _RealRoutePolylinePainter extends CustomPainter {
   });
 
   final List<Offset> alternateOffsets;
+  final List<Offset> approachOffsets;
+  final List<Offset> selectedFullOffsets;
   final List<Offset> traveledOffsets;
   final List<Offset> activeOffsets;
   final Color primaryColor;
@@ -1495,7 +1620,7 @@ class _RealRoutePolylinePainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
 
-    // 0. Alternative selectable route option (white halo + dashed slate-indigo corridor)
+    // 0. Alternative selectable route option (white halo + dashed slate corridor)
     if (alternateOffsets.length >= 2) {
       final altPath = _buildPath(alternateOffsets);
       canvas.drawPath(
@@ -1503,7 +1628,7 @@ class _RealRoutePolylinePainter extends CustomPainter {
         Paint()
           ..color = Colors.white.withValues(alpha: 0.88)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 6.6
+          ..strokeWidth = 6.2
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
@@ -1511,22 +1636,68 @@ class _RealRoutePolylinePainter extends CustomPainter {
         canvas,
         alternateOffsets,
         Paint()
-          ..color = const Color(0xFF64748B).withValues(alpha: 0.85)
+          ..color = const Color(0xFF64748B).withValues(alpha: 0.82)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.8
+          ..strokeWidth = 3.5
           ..strokeCap = StrokeCap.round,
       );
     }
 
-    // 1. Traveled path (muted slate)
+    // 0a. Vehicle -> Pickup A approach indicator (distinct emerald dashed line so A->B route stays pure)
+    if (approachOffsets.length >= 2) {
+      final appPath = _buildPath(approachOffsets);
+      canvas.drawPath(
+        appPath,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.90)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      _drawDashedPath(
+        canvas,
+        approachOffsets,
+        Paint()
+          ..color = const Color(0xFF16A34A).withValues(alpha: 0.92)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.8
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 0b. Selected full route base corridor (ensures selected option A->B stays visibly highlighted in every stage)
+    if (selectedFullOffsets.length >= 2) {
+      final selBase = _buildPath(selectedFullOffsets);
+      canvas.drawPath(
+        selBase,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.92)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 7.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(
+        selBase,
+        Paint()
+          ..color = primaryColor.withValues(alpha: 0.42)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // 1. Traveled path (tinted steel-blue so it stays distinct from dashed grey alt route)
     if (traveledOffsets.length >= 2) {
       final tPath = _buildPath(traveledOffsets);
       canvas.drawPath(
         tPath,
         Paint()
-          ..color = const Color(0xFF64748B).withValues(alpha: 0.55)
+          ..color = primaryColor.withValues(alpha: 0.52)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 5.5
+          ..strokeWidth = 5.2
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
