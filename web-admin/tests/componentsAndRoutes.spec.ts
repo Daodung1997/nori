@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -16,6 +16,30 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/dispatch', query: {}, fullPath: '/dispatch' }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
 }))
+
+function collectVueFilesRecursively(dir: string): string[] {
+  const results: string[] = []
+  for (const entry of readdirSync(dir)) {
+    const fullPath = join(dir, entry)
+    const st = statSync(fullPath)
+    if (st.isDirectory()) {
+      results.push(...collectVueFilesRecursively(fullPath))
+    } else if (entry.endsWith('.vue')) {
+      results.push(fullPath)
+    }
+  }
+  return results.sort()
+}
+
+function readDispatchFeatureSources(): string {
+  const pagesDir = resolve(__dirname, '../src/pages')
+  const dispatchComponentsDir = resolve(__dirname, '../src/components/dispatch')
+  const parts = [readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')]
+  for (const file of collectVueFilesRecursively(dispatchComponentsDir)) {
+    parts.push(readFileSync(file, 'utf8'))
+  }
+  return parts.join('\n')
+}
 
 describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
   beforeEach(() => {
@@ -135,15 +159,17 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
 
     let totalStickyTables = 0
     for (const [relFile, expectedCount] of actionPages) {
-      const src = readFileSync(resolve(pagesDir, relFile), 'utf8')
+      const src = relFile === 'dispatch.vue'
+        ? readDispatchFeatureSources()
+        : readFileSync(resolve(pagesDir, relFile), 'utf8')
       const matches = src.match(/class="tbl tbl-sticky-action"/g) || []
       expect(matches.length, `sticky action count in ${relFile}`).toBe(expectedCount)
       totalStickyTables += matches.length
     }
     expect(totalStickyTables).toBe(16)
 
-    // Verify 30-day matrix, hourly timeline & check-in tables in dispatch.vue use tbl-matrix with vertical borders
-    const dispatchSrc = readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')
+    // Verify 30-day matrix, hourly timeline & check-in tables in dispatch feature use tbl-matrix with vertical borders
+    const dispatchSrc = readDispatchFeatureSources()
     const allDispatchTables = dispatchSrc.match(/<table class="tbl[^"]*"/g) || []
     expect(allDispatchTables.length).toBe(10)
     expect(dispatchSrc).toContain('class="tbl tbl-matrix"')
@@ -593,8 +619,8 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       { id: 'BK-491', action: 'COMPLETE', km: 74.5 }
     ])
 
-    // Verify dispatch.vue removes tab_fleet_map and wires tab_matrix_customer right after mat_drv
-    const dispatchSrc = readFileSync(resolve(__dirname, '../src/pages/dispatch.vue'), 'utf8')
+    // Verify dispatch feature removes tab_fleet_map and wires tab_matrix_customer right after mat_drv
+    const dispatchSrc = readDispatchFeatureSources()
     expect(dispatchSrc).not.toContain('data-testid="tab_fleet_map"')
     expect(dispatchSrc).toContain('data-testid="tab_matrix_customer"')
     const drvIdx = dispatchSrc.indexOf("switchView('mat_drv')")
@@ -606,6 +632,21 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(dispatchSrc).toContain('data-testid="dlg_overdue_reconcile"')
     expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
     wrapper.unmount()
+  })
+
+  it('enforces max 1000 lines per Vue component across the entire web-admin src tree', () => {
+    const srcRoot = resolve(__dirname, '../src')
+    const vueFiles = collectVueFilesRecursively(srcRoot)
+    expect(vueFiles.length).toBeGreaterThan(30)
+
+    const oversized: string[] = []
+    for (const filePath of vueFiles) {
+      const lineCount = readFileSync(filePath, 'utf8').split('\n').length
+      if (lineCount > 1000) {
+        oversized.push(`${relative(srcRoot, filePath)} (${lineCount} lines)`)
+      }
+    }
+    expect(oversized, `Components exceeding 1000 lines: ${oversized.join(', ')}`).toEqual([])
   })
 
   it('removes delete and standalone monthly generation buttons from contracts list and merges generation into contract creation', () => {

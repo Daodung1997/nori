@@ -1,0 +1,318 @@
+<template>
+  <!-- VIEW 1: DAILY SCHEDULE -->
+  <div v-if="mode === 'day'" class="table-wrap">
+    <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
+      <thead>
+        <tr>
+          <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+          <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
+          <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
+          <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
+          <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
+          <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
+          <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+          <th>{{ bi('Loại hình thuê', '契約区分', 'Rental Type') }}</th>
+          <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
+          <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+          <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
+          <th>{{ bi('Email xác nhận', '確定メール', 'Confirmation Email') }}</th>
+          <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-if="!dayRows.length">
+          <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+        </tr>
+        <tr
+          v-for="b in dayRows"
+          :key="b.id"
+          :class="[
+            b.ui_status === 'need_sub' && !b.is_monthly_off ? 'row-warn' : '',
+            b.is_monthly_off ? 'row-teal' : ''
+          ]"
+        >
+          <td class="whitespace-nowrap">
+            <span class="badge info">{{ b.bookingNo || b.id }}</span>
+            <span
+              v-if="b.is_multi_leg && !b.is_monthly_off"
+              class="badge teal ml-1"
+              :title="bi('Xe chạy nối chuyến (nhiều chuyến trong ngày)', '同日に複数便（連続運行）あり', 'Multi-leg vehicle with multiple trips today')"
+            >+</span>
+          </td>
+          <td class="whitespace-nowrap">{{ b.date }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
+          <td class="whitespace-nowrap"><b>{{ b.start }} – {{ b.end }}</b></td>
+          <td class="min-w-[130px] max-w-[180px]">
+            <b>{{ b.passenger }}</b>
+            <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
+          </td>
+          <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') }}</td>
+          <td class="max-w-[135px] font-semibold leading-snug" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+            {{ paymentDisplay(b) }}
+          </td>
+          <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
+          <td>
+            <span class="badge" :class="b.type === 'fixed' ? 'info' : 'teal'">
+              {{ b.isWalkIn ? bi('Khách vãng lai', 'ビジター', 'Walk-in') : b.type === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : b.type === 'shared' ? bi('Xe chung', '部署共有', 'Shared') : bi('Theo chuyến', 'スポット', 'Per-Trip') }}
+            </span>
+          </td>
+          <td
+            class="max-w-[165px] leading-snug"
+            :class="b.driverId && !b.is_monthly_off && !b.driverCheckedIn && (b.date || TODAY) <= TODAY ? '!bg-rose-50/90 ring-1 ring-inset ring-rose-300' : ''"
+          >
+            <div class="flex items-center gap-1 flex-wrap">
+              <b>{{ b.driver_name || '—' }}</b>
+              <span v-if="b.driver_on_leave" class="badge orange">🟠</span>
+            </div>
+            <div v-if="b.driverId && !b.is_monthly_off" class="mt-1">
+              <span
+                v-if="b.driverCheckedIn"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 text-[10.5px] font-bold"
+                :title="bi(
+                  `Đã Check-in lúc ${b.driverCheckinTime} | App: ${b.driver_checkin_app_address || '—'} | Xe: ${b.driver_checkin_vehicle_address || '—'}`,
+                  `${b.driverCheckinTime} チェックイン済 | アプリ位置: ${b.driver_checkin_app_address || '—'}`,
+                  `Checked in at ${b.driverCheckinTime} | App GPS: ${b.driver_checkin_app_address || '—'}`
+                )"
+              >
+                ✅ {{ bi(`Check-in ${b.driverCheckinTime}`, `出勤 ${b.driverCheckinTime}`, `CI ${b.driverCheckinTime}`) }}
+              </span>
+              <span
+                v-else-if="(b.date || TODAY) <= TODAY"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10.5px] font-extrabold shadow-xs animate-pulse"
+                data-testid="badge_driver_uncheckin"
+              >
+                🚨 {{ bi('CHƯA CHECK-IN', '未チェックイン', 'NOT CHECKED IN') }}
+              </span>
+            </div>
+          </td>
+          <td class="whitespace-nowrap">
+            <b>{{ b.plate_no || '—' }}</b>
+            <span v-if="b.vehicle_on_maint" class="badge danger ml-1">🔴</span>
+          </td>
+          <td>
+            <div class="flex flex-col gap-1 items-start">
+              <span v-if="b.is_overdue && (b.overdue_kind === 'UNFINISHED_ONBOARD' || b.overdue_kind === 'UNFINISHED_PICKUP')" class="badge warn">
+                ⏰ {{ bi('Quá hạn chưa chốt ca', '超過・未完了', 'Overdue Unfinished') }}
+              </span>
+              <span v-else-if="b.is_overdue" class="badge danger">
+                ⚠️ {{ bi('Hết ngày chưa đón', '未乗車のまま超過', 'Overdue Unpicked') }}
+              </span>
+              <span v-else-if="b.is_monthly_off" class="badge teal">
+                🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}
+              </span>
+              <span v-else-if="b.ui_status === 'need_sub'" class="badge warn">
+                🟡 {{ bi('Cần xe thay thế', '代替手配要', 'Needs Replacement') }}
+              </span>
+              <span v-else-if="b.colorState === 'keep'" class="badge">
+                ⚪ {{ bi('Giữ chỗ tạm', '仮予約', 'Tentative Hold') }}
+              </span>
+              <span v-else-if="b.colorState === 'yellow' || b.ui_status === 'pending_corp'" class="badge warn">
+                🟡 {{ bi('Chờ bổ sung', '要確認', 'Pending') }}
+              </span>
+              <span v-else class="badge ok">
+                🟢 {{ bi('Đủ thông tin', '手配完了', 'Confirmed') }}
+              </span>
+
+              <span
+                v-if="!b.is_monthly_off && b.trip_step"
+                class="text-[10.5px] font-bold px-1.5 py-0.2 rounded border"
+                :class="tripStepChipClass(b.trip_step)"
+              >
+                {{ tripStepDisplay(b.trip_step) }}
+              </span>
+            </div>
+          </td>
+          <td class="whitespace-nowrap">
+            <template v-if="b.type === 'fixed'">
+              <template v-if="b.ui_status === 'sub_assigned'">
+                <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi (BU)', '送信済 (BU)', 'Sent (BU)') }}</span>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-sm !h-6 !text-[11px]"
+                  :disabled="sendingMailId === b.id"
+                  @click="emit('sendMail', b.id)"
+                >
+                  {{ sendingMailId === b.id ? '⏳ ...' : `📧 ${bi('Gửi TB đổi xe', '代替通知送信', 'Send BU Notice')}` }}
+                </button>
+              </template>
+              <span v-else class="muted">—</span>
+            </template>
+            <template v-else-if="b.isWalkIn && !b.guestEmail">
+              <span class="muted">—</span>
+            </template>
+            <template v-else>
+              <span v-if="b.mailSent" class="badge ok">✉️ {{ bi('Đã gửi', '送信済', 'Sent') }}</span>
+              <button
+                v-else
+                type="button"
+                class="btn btn-sm !h-6 !text-[11px]"
+                :disabled="sendingMailId === b.id"
+                @click="emit('sendMail', b.id)"
+              >
+                {{ sendingMailId === b.id ? '⏳ ...' : `📧 ${bi('Gửi xác nhận', '確定通知', 'Send Email')}` }}
+              </button>
+            </template>
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="flex gap-1.5 flex-nowrap">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="b.ui_status === 'need_sub' && !b.is_monthly_off ? 'btn-warn' : ''"
+                @click="emit('edit', b.id)"
+              >
+                {{ b.ui_status === 'need_sub' && !b.is_monthly_off ? bi('🔄 Đổi xe', '🔄 車両変更', '🔄 Reassign') : bi('✏️ Sửa', '✏️ 編集', '✏️ Edit') }}
+              </button>
+              <button
+                v-if="b.type === 'fixed' && b.vehicleId && !b.is_overdue"
+                type="button"
+                class="btn btn-sm"
+                :class="b.is_monthly_off ? 'btn-teal' : ''"
+                @click="emit('toggleMonthlyOff', b)"
+              >
+                {{ b.is_monthly_off ? bi('↩️ Hủy nghỉ', '運休解除', 'Undo Off') : bi('🏖️ Báo nghỉ', '運休登録', 'Report Off') }}
+              </button>
+              <template v-if="b.is_overdue">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  @click="emit('quickResolve', { id: b.id, action: 'COMPLETE', km: b.gps_service_km })"
+                >
+                  ✅ {{ bi('Chốt xong', '完了確定', 'Complete') }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger"
+                  @click="emit('quickResolve', { id: b.id, action: 'NO_SHOW_CANCEL' })"
+                >
+                  🚫 {{ bi('Hủy No-Show', '未乗車取消', 'No-Show') }}
+                </button>
+              </template>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- VIEW 2: DRAFTS -->
+  <div v-else class="table-wrap">
+    <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
+      <thead>
+        <tr>
+          <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+          <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
+          <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
+          <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
+          <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
+          <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
+          <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+          <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
+          <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+          <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
+          <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-if="!draftRows.length">
+          <td colspan="11" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+        </tr>
+        <tr v-for="b in draftRows" :key="b.id" class="row-warn">
+          <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
+          <td class="whitespace-nowrap">{{ b.date || '—' }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
+          <td class="whitespace-nowrap"><b>{{ b.start && b.end ? `${b.start} – ${b.end}` : '—' }}</b></td>
+          <td class="min-w-[130px] max-w-[180px]">
+            <b v-if="b.passenger">{{ b.passenger }}</b>
+            <span v-else class="muted">—</span>
+            <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
+          </td>
+          <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') || '—' }}</td>
+          <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+            {{ paymentDisplay(b) }}
+          </td>
+          <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
+          <td class="whitespace-nowrap">
+            <b v-if="b.driver_name">{{ b.driver_name }}</b>
+            <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+          </td>
+          <td class="whitespace-nowrap">
+            <b v-if="b.plate_no">{{ b.plate_no }}</b>
+            <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+          </td>
+          <td><span class="badge warn">📝 {{ bi('Đơn nháp', '下書き', 'Draft') }}</span></td>
+          <td class="whitespace-nowrap">
+            <div class="flex gap-1.5 flex-nowrap">
+              <button type="button" class="btn btn-sm btn-primary" @click="emit('edit', b.id)">
+                ✏️ {{ bi('Hoàn thiện', '編集・確定', 'Complete') }}
+              </button>
+              <button type="button" class="btn btn-sm btn-danger" @click="emit('deleteDraft', b.id)">
+                🗑️ {{ bi('Xóa', '削除', 'Delete') }}
+              </button>
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { useNori } from '~/composables/useNori'
+import type { BookingRowDto, BranchRow, QuickResolvePayload } from '~/types/dispatch'
+
+defineProps<{
+  mode: 'day' | 'draft'
+  dayRows: BookingRowDto[]
+  draftRows: BookingRowDto[]
+  branchList: BranchRow[]
+  sendingMailId: string | null
+}>()
+
+const emit = defineEmits<{
+  edit: [id: string]
+  toggleMonthlyOff: [row: BookingRowDto]
+  sendMail: [id: string]
+  deleteDraft: [id: string]
+  quickResolve: [payload: QuickResolvePayload]
+}>()
+
+const { TODAY, bi, tri, msgText, branchName } = useNori()
+
+function paymentDisplay(b: BookingRowDto): string {
+  if (b.paymentType === 'cash') {
+    const amt = b.cashAmount || 0
+    if (amt > 0) {
+      const fmt = amt.toLocaleString('en-US')
+      return bi(`Thu tiền mặt: ${fmt} ₫`, `現金精算: ${fmt} VND`, `Cash: ${fmt} VND`)
+    }
+    return bi('Thu tiền mặt', '現金精算', 'Cash Payment')
+  }
+  return bi('Công nợ', '請求書払い', 'Corporate Invoice')
+}
+
+function tripStepDisplay(step?: string): string {
+  switch ((step || '').toUpperCase()) {
+    case 'PICKUP':
+      return bi('🟣 1. Đang đón', '🟣 1. 迎車中', '🟣 1. En Route')
+    case 'ONBOARD':
+      return bi('🔵 2. Khách trên xe', '🔵 2. 乗車中', '🔵 2. On Board')
+    case 'DONE':
+      return bi('✅ 3. Đã hoàn thành', '✅ 3. 運行完了', '✅ 3. Completed')
+    default:
+      return bi('⏳ Chờ xuất phát', '⏳ 出発待機', '⏳ Waiting')
+  }
+}
+
+function tripStepChipClass(step?: string): string {
+  switch ((step || '').toUpperCase()) {
+    case 'PICKUP':
+      return 'bg-violet-50 text-violet-800 border-violet-200'
+    case 'ONBOARD':
+      return 'bg-blue-50 text-blue-800 border-blue-200'
+    case 'DONE':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200'
+    default:
+      return 'bg-slate-50 text-slate-600 border-slate-200'
+  }
+}
+</script>
