@@ -15,6 +15,7 @@ import UserNotifications
   private var pendingLocationResults: [FlutterResult] = []
   private var locationTimeoutWork: DispatchWorkItem?
   private var pendingChatFileResult: FlutterResult?
+  private var pendingChatMultiMode: Bool = false
 
   override func application(
     _ application: UIApplication,
@@ -143,32 +144,42 @@ import UserNotifications
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     let cb = pendingChatFileResult
+    let isMulti = pendingChatMultiMode
     pendingChatFileResult = nil
-    guard let cb = cb, let url = urls.first else {
-      cb?(nil)
+    pendingChatMultiMode = false
+    guard let cb = cb, !urls.isEmpty else {
+      cb?(isMulti ? [] : nil)
       return
     }
-    let accessed = url.startAccessingSecurityScopedResource()
-    defer {
-      if accessed { url.stopAccessingSecurityScopedResource() }
+    var items: [[String: String]] = []
+    for url in urls.prefix(10) {
+      let accessed = url.startAccessingSecurityScopedResource()
+      defer {
+        if accessed { url.stopAccessingSecurityScopedResource() }
+      }
+      if let data = try? Data(contentsOf: url), !data.isEmpty {
+        let ext = url.pathExtension.lowercased()
+        let mime = (ext == "heic") ? "image/heic" : ((ext == "heif") ? "image/heif" : "application/octet-stream")
+        items.append([
+          "fileName": url.lastPathComponent,
+          "contentType": mime,
+          "dataBase64": data.base64EncodedString(),
+        ])
+      }
     }
-    guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-      cb(nil)
-      return
+    if isMulti {
+      cb(items)
+    } else {
+      cb(items.first)
     }
-    let ext = url.pathExtension.lowercased()
-    let mime = (ext == "heic") ? "image/heic" : ((ext == "heif") ? "image/heif" : "application/octet-stream")
-    cb([
-      "fileName": url.lastPathComponent,
-      "contentType": mime,
-      "dataBase64": data.base64EncodedString(),
-    ])
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     let cb = pendingChatFileResult
+    let isMulti = pendingChatMultiMode
     pendingChatFileResult = nil
-    cb?(nil)
+    pendingChatMultiMode = false
+    cb?(isMulti ? [] : nil)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -305,17 +316,19 @@ import UserNotifications
         } else {
           result("SOFT_CONFIRM")
         }
-      } else if call.method == "pickChatFile" {
+      } else if call.method == "pickChatFile" || call.method == "pickChatFiles" {
+        let isMulti = (call.method == "pickChatFiles")
         DispatchQueue.main.async {
           self.pendingChatFileResult?(nil)
           self.pendingChatFileResult = result
+          self.pendingChatMultiMode = isMulti
           if #available(iOS 14.0, *) {
             let picker = UIDocumentPickerViewController(
               forOpeningContentTypes: [.image, .pdf, .spreadsheet, .data],
               asCopy: true
             )
             picker.delegate = self
-            picker.allowsMultipleSelection = false
+            picker.allowsMultipleSelection = isMulti
             UIApplication.shared.connectedScenes
               .compactMap { $0 as? UIWindowScene }
               .flatMap { $0.windows }
@@ -324,7 +337,8 @@ import UserNotifications
               .present(picker, animated: true)
           } else {
             self.pendingChatFileResult = nil
-            result(nil)
+            self.pendingChatMultiMode = false
+            result(isMulti ? [] : nil)
           }
         }
       } else {

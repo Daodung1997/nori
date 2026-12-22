@@ -153,10 +153,13 @@
           >
             <div
               class="chat-bubble"
-              :class="isAdminMsg(m) ? '!bg-[#3730A3] !text-white' : (m.sender_role === 'DRV' ? '!bg-[#F0FDFA] !border !border-[#99F6E4] !text-[#134E4A]' : '!bg-[#F1F5F9] !text-[#0F172A]')"
+              :class="[
+                isAdminMsg(m) ? '!bg-[#3730A3] !text-white' : (m.sender_role === 'DRV' ? '!bg-[#F0FDFA] !border !border-[#99F6E4] !text-[#134E4A]' : '!bg-[#F1F5F9] !text-[#0F172A]'),
+                isFramelessPhotoBubble(m) ? '!p-1.5' : ''
+              ]"
             >
-              <!-- Rich S3 File & Photo Attachment Card (Excel, Word, PDF, Images & iPhone HEIC) -->
-              <div v-if="m.attachment" class="mb-1.5" :data-testid="`chat_att_${m.attachment.id}`">
+              <!-- Modern Zalo / Messenger / Slack Chat Attachment Card -->
+              <div v-if="m.attachment" :class="shouldShowBubbleCaption(m) ? 'mb-1.5' : ''" :data-testid="`chat_att_${m.attachment.id}`">
                 <div
                   v-if="m.attachment.is_expired_deleted"
                   class="px-3 py-2 rounded-lg border text-[11.5px] font-semibold"
@@ -164,90 +167,79 @@
                 >
                   🗑️ {{ bi('Tệp đính kèm đã tự động xóa khỏi S3 sau 2 tháng lưu trữ.', '添付ファイルは2ヶ月の保存期間経過後にS3から自動削除されました。', 'Attachment automatically purged from S3 after 2-month retention.') }}
                 </div>
-                <template v-else-if="m.attachment.category === 'IMAGE'">
-                  <div v-if="!failedPreviewIds.has(m.attachment.id) && (m.attachment.preview_path || !m.attachment.is_heic)" class="space-y-1">
-                    <a
-                      :href="buildAttachmentUrl(m.attachment.download_path)"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="block overflow-hidden rounded-lg border"
-                      :class="isAdminMsg(m) ? 'border-white/30' : 'border-slate-300'"
-                    >
-                      <img
-                        :src="buildAttachmentUrl(m.attachment.preview_path || m.attachment.download_path)"
-                        :alt="m.attachment.file_name"
-                        class="max-w-[260px] max-h-[220px] object-cover block bg-slate-900/10"
-                        @error="onImgPreviewError(m.attachment.id)"
-                      >
-                    </a>
-                    <div class="flex items-center justify-between gap-2 text-[11px] opacity-90">
-                      <span class="truncate max-w-[190px]">
-                        <span v-if="m.attachment.is_heic" class="px-1.5 py-0.5 rounded bg-black/20 font-extrabold mr-1">HEIC</span>
-                        {{ m.attachment.file_name }} ({{ formatFileSize(m.attachment.size_bytes) }})
-                      </span>
-                      <a
-                        :href="buildAttachmentUrl(m.attachment.download_path)"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="font-bold underline shrink-0"
-                        :class="isAdminMsg(m) ? '!text-white' : '!text-blue-700'"
-                      >
-                        ⬇ {{ bi('Tải gốc', '保存', 'Download') }}
-                      </a>
-                    </div>
-                  </div>
-                  <a
-                    v-else
-                    :href="buildAttachmentUrl(m.attachment.download_path)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="flex items-center gap-2.5 px-3 py-2 rounded-lg border !no-underline transition-opacity hover:opacity-90"
-                    :class="isAdminMsg(m) ? 'bg-white/18 border-white/35 !text-white' : 'bg-white border-slate-300 !text-slate-900'"
+
+                <!-- 1. In-App Lightbox Previewable Photo Card -->
+                <template v-else-if="m.attachment.category === 'IMAGE' && !failedPreviewIds.has(m.attachment.id) && (m.attachment.preview_path || !m.attachment.is_heic)">
+                  <button
+                    type="button"
+                    :data-testid="`btn_preview_img_${m.attachment.id}`"
+                    class="group relative block overflow-hidden rounded-xl border-0 p-0 bg-slate-900/10 cursor-zoom-in text-left"
+                    @click="openImageLightbox(m.attachment.id)"
                   >
-                    <span class="px-2 py-1 rounded-md text-[10.5px] font-extrabold bg-violet-600 text-white shrink-0">
-                      {{ m.attachment.is_heic ? 'iPhone HEIC' : 'IMAGE' }}
+                    <img
+                      :src="buildAttachmentUrl(m.attachment.preview_path || m.attachment.download_path)"
+                      :alt="m.attachment.file_name"
+                      class="max-w-[268px] max-h-[210px] min-w-[140px] min-h-[100px] object-cover block transition-transform duration-200 group-hover:scale-[1.02]"
+                      @error="onImgPreviewError(m.attachment.id)"
+                    >
+                    <span
+                      v-if="m.attachment.is_heic"
+                      class="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[9.5px] font-extrabold tracking-wide"
+                    >
+                      HEIC
                     </span>
-                    <div class="min-w-0 flex-1">
-                      <div class="font-bold text-[12.5px] truncate">{{ m.attachment.file_name }}</div>
-                      <div class="text-[11px] opacity-80">
-                        {{ formatFileSize(m.attachment.size_bytes) }} · S3
-                        <template v-if="m.attachment.expires_at">
-                          · {{ bi(`Tự xóa ${m.attachment.expires_at.slice(0, 10)}`, `${m.attachment.expires_at.slice(0, 10)} 自動削除`, `Auto-delete ${m.attachment.expires_at.slice(0, 10)}`) }}
-                        </template>
-                      </div>
+                    <span class="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/50 text-white inline-flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                      <Maximize2 class="w-3.5 h-3.5" />
+                    </span>
+                    <div class="absolute inset-x-0 bottom-0 px-2.5 pt-4 pb-1.5 bg-gradient-to-t from-black/75 via-black/35 to-transparent flex items-center justify-between gap-2 text-white">
+                      <span class="text-[11px] font-semibold truncate max-w-[175px]">{{ m.attachment.file_name }}</span>
+                      <span class="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold shrink-0">
+                        {{ formatFileSize(m.attachment.size_bytes) }}
+                      </span>
                     </div>
-                    <Download class="w-4 h-4 shrink-0" />
-                  </a>
+                  </button>
                 </template>
+
+                <!-- 2. Modern Colored Document Card (Excel, Word, PDF, or raw HEIC) — Direct Download -->
                 <a
                   v-else
-                  :href="buildAttachmentUrl(m.attachment.download_path)"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2.5 px-3 py-2 rounded-lg border !no-underline transition-opacity hover:opacity-90"
-                  :class="isAdminMsg(m) ? 'bg-white/18 border-white/35 !text-white' : 'bg-white border-slate-300 !text-slate-900'"
+                  :href="buildAttachmentDownloadUrl(m.attachment.download_path)"
+                  :download="m.attachment.file_name"
+                  class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl border !no-underline transition-all hover:opacity-95 max-w-[300px]"
+                  :class="isAdminMsg(m) ? 'bg-white/16 border-white/30 !text-white' : 'bg-white border-slate-200 shadow-xs !text-slate-900'"
                 >
-                  <span
-                    class="px-2 py-1 rounded-md text-[10.5px] font-extrabold text-white shrink-0"
+                  <div
+                    class="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs"
                     :class="attachmentBadgeColor(m.attachment.category)"
                   >
-                    {{ m.attachment.category }}
-                  </span>
+                    <FileSpreadsheet v-if="m.attachment.category === 'EXCEL'" class="w-5 h-5" />
+                    <FileText v-else-if="m.attachment.category === 'WORD' || m.attachment.category === 'PDF'" class="w-5 h-5" />
+                    <ImageIcon v-else class="w-5 h-5" />
+                  </div>
                   <div class="min-w-0 flex-1">
-                    <div class="font-bold text-[12.5px] truncate">{{ m.attachment.file_name }}</div>
-                    <div class="text-[11px] opacity-80">
-                      {{ formatFileSize(m.attachment.size_bytes) }} · {{ m.attachment.file_ext.toUpperCase() }} · S3
-                      <template v-if="m.attachment.expires_at">
-                        ({{ bi(`xóa ${m.attachment.expires_at.slice(0, 10)}`, `${m.attachment.expires_at.slice(0, 10)} 削除`, `exp ${m.attachment.expires_at.slice(0, 10)}`) }})
-                      </template>
+                    <div class="font-bold text-[12.5px] leading-snug line-clamp-2 break-all">{{ m.attachment.file_name }}</div>
+                    <div class="mt-0.5 flex items-center gap-1.5 text-[10.5px] opacity-85">
+                      <span
+                        class="px-1.5 py-0.5 rounded text-[9.5px] font-extrabold"
+                        :class="isAdminMsg(m) ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'"
+                      >
+                        {{ m.attachment.is_heic ? 'iPhone HEIC' : m.attachment.category }}
+                      </span>
+                      <span class="truncate">{{ formatFileSize(m.attachment.size_bytes) }} · S3</span>
                     </div>
                   </div>
-                  <Download class="w-4 h-4 shrink-0" />
+                  <span
+                    class="w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0"
+                    :class="isAdminMsg(m) ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-600'"
+                  >
+                    <Download class="w-4 h-4" />
+                  </span>
                 </a>
               </div>
-              <div class="whitespace-pre-wrap break-words">{{ displayBubbleText(m) }}</div>
+
+              <div v-if="shouldShowBubbleCaption(m)" class="whitespace-pre-wrap break-words">{{ displayBubbleText(m) }}</div>
               <a
-                v-if="extractGpsInfo(displayBubbleText(m))"
+                v-if="shouldShowBubbleCaption(m) && extractGpsInfo(displayBubbleText(m))"
                 :href="extractGpsInfo(displayBubbleText(m))!.url"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -261,7 +253,7 @@
                 </span>
                 <span>↗</span>
               </a>
-              <div v-if="!isAdminMsg(m) && effectiveOrigLang(m) !== lang && displayBubbleText(m) !== m.orig_text" class="chat-orig">
+              <div v-if="shouldShowBubbleCaption(m) && !isAdminMsg(m) && effectiveOrigLang(m) !== lang && displayBubbleText(m) !== m.orig_text" class="chat-orig">
                 🌐 ({{ effectiveOrigLang(m).toUpperCase() }}) {{ m.orig_text }}
               </div>
             </div>
@@ -388,10 +380,11 @@
                 </div>
               </div>
 
-              <!-- Hidden File Input (Excel, Word, PDF, Images incl. iPhone HEIC/HEIF) -->
+              <!-- Hidden Multi-File Input (Excel, Word, PDF, Multiple Images incl. iPhone HEIC/HEIF) -->
               <input
                 ref="fileInputRef"
                 type="file"
+                multiple
                 class="hidden"
                 data-testid="inp_admin_chat_file"
                 accept=".xlsx,.xls,.csv,.docx,.doc,.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,image/*,application/pdf"
@@ -400,12 +393,15 @@
               <button
                 type="button"
                 data-testid="btn_admin_attach_file"
-                class="w-8 h-8 rounded-lg inline-flex items-center justify-center border-0 bg-transparent text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] cursor-pointer transition-colors disabled:opacity-50"
+                class="h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 border-0 bg-transparent text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] cursor-pointer transition-colors disabled:opacity-50"
                 :disabled="uploadingFile || !activeRoom"
-                :title="bi('Gửi file Excel, Word, PDF, Ảnh & HEIC iPhone (Lưu S3 · Tự xóa sau 2 tháng)', 'Excel・Word・PDF・画像(iPhone HEIC対応)を送信（S3保存・2ヶ月自動削除）', 'Send Excel, Word, PDF, Images & iPhone HEIC (S3 · 2-month auto-cleanup)')"
+                :title="bi('Gửi nhiều ảnh hoặc file Excel, Word, PDF, HEIC iPhone (Lưu S3 · Tự xóa sau 2 tháng)', '複数の画像・Excel・Word・PDF・HEICを送信（S3保存・2ヶ月自動削除）', 'Send multiple photos or Excel, Word, PDF, iPhone HEIC (S3 · 2-month auto-cleanup)')"
                 @click="triggerFilePicker"
               >
-                <Loader2 v-if="uploadingFile" class="w-4 h-4 animate-spin shrink-0 text-[#2563EB]" />
+                <template v-if="uploadingFile">
+                  <Loader2 class="w-4 h-4 animate-spin shrink-0 text-[#2563EB]" />
+                  <span v-if="uploadProgressText" class="text-[10.5px] font-extrabold text-[#2563EB]">{{ uploadProgressText }}</span>
+                </template>
                 <Paperclip v-else class="w-4 h-4 shrink-0" />
               </button>
 
@@ -440,13 +436,137 @@
         </form>
       </div>
     </div>
+
+    <!-- In-App Fullscreen Photo Gallery Lightbox (Zalo / Messenger style) -->
+    <Teleport to="body">
+      <div
+        v-if="curLightboxItem"
+        data-testid="dlg_admin_chat_lightbox"
+        class="fixed inset-0 z-[1200] bg-slate-950/92 backdrop-blur-xs flex flex-col select-none"
+        @click.self="closeImageLightbox"
+      >
+        <!-- Lightbox Top Bar -->
+        <div class="flex items-center justify-between gap-3 px-4 py-3 bg-gradient-to-b from-black/80 to-transparent text-white shrink-0">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span
+              v-if="roomLightboxImages.length > 1"
+              class="px-2.5 py-1 rounded-full bg-white/15 text-[11.5px] font-extrabold shrink-0"
+            >
+              {{ curLightboxIndex + 1 }} / {{ roomLightboxImages.length }}
+            </span>
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-bold truncate">{{ curLightboxItem.fileName }}</div>
+              <div class="text-[11px] text-white/70">
+                {{ formatFileSize(curLightboxItem.sizeBytes) }}<template v-if="curLightboxItem.isHeic"> · iPhone HEIC</template> · S3
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              class="w-9 h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white border-0 inline-flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40"
+              :disabled="lightboxZoomStep === 0"
+              :title="bi('Thu nhỏ', '縮小', 'Zoom out')"
+              @click="stepLightboxZoom(-1)"
+            >
+              <ZoomOut class="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              class="w-9 h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white border-0 inline-flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40"
+              :disabled="lightboxZoomStep === 3"
+              :title="bi('Phóng to', '拡大', 'Zoom in')"
+              @click="stepLightboxZoom(1)"
+            >
+              <ZoomIn class="w-4 h-4" />
+            </button>
+            <a
+              :href="curLightboxItem.downloadUrl"
+              :download="curLightboxItem.fileName"
+              data-testid="btn_admin_lightbox_download"
+              class="h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 !text-white !no-underline text-[12.5px] font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Download class="w-4 h-4" />
+              <span>{{ bi('Tải về', '保存', 'Download') }}</span>
+            </a>
+            <button
+              type="button"
+              data-testid="btn_admin_lightbox_close"
+              class="w-9 h-9 rounded-lg bg-white/15 hover:bg-rose-600 text-white border-0 inline-flex items-center justify-center cursor-pointer transition-colors"
+              :title="bi('Đóng (Esc)', '閉じる (Esc)', 'Close (Esc)')"
+              @click="closeImageLightbox"
+            >
+              <X class="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <!-- Lightbox Main Image Canvas -->
+        <div
+          class="relative flex-1 min-h-0 flex items-center justify-center overflow-auto p-4"
+          @click.self="closeImageLightbox"
+        >
+          <button
+            v-if="roomLightboxImages.length > 1 && curLightboxIndex > 0"
+            type="button"
+            data-testid="btn_admin_lightbox_prev"
+            class="absolute left-4 z-10 w-11 h-11 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/20 inline-flex items-center justify-center cursor-pointer transition-colors"
+            @click.stop="navigateLightbox(-1)"
+          >
+            <ChevronLeft class="w-6 h-6" />
+          </button>
+
+          <img
+            :src="curLightboxItem.previewUrl"
+            :alt="curLightboxItem.fileName"
+            class="max-w-full max-h-full object-contain rounded-lg shadow-2xl transition-transform duration-200"
+            :class="[
+              lightboxScaleClass,
+              lightboxZoomStep < 3 ? 'cursor-zoom-in' : 'cursor-zoom-out'
+            ]"
+            @dblclick="toggleLightboxDoubleClickZoom"
+          >
+
+          <button
+            v-if="roomLightboxImages.length > 1 && curLightboxIndex < roomLightboxImages.length - 1"
+            type="button"
+            data-testid="btn_admin_lightbox_next"
+            class="absolute right-4 z-10 w-11 h-11 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/20 inline-flex items-center justify-center cursor-pointer transition-colors"
+            @click.stop="navigateLightbox(1)"
+          >
+            <ChevronRight class="w-6 h-6" />
+          </button>
+        </div>
+      </div>
+    </Teleport>
   </main>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Check, CheckCheck, ChevronDown, Download, Loader2, MapPin, MessageSquarePlus, Paperclip, Search, SendHorizontal, X } from 'lucide-vue-next'
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  MapPin,
+  Maximize2,
+  MessageSquarePlus,
+  Paperclip,
+  Search,
+  SendHorizontal,
+  X,
+  ZoomIn,
+  ZoomOut
+} from 'lucide-vue-next'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, buildQuery, getAuthToken, markLocalSyncActivity, resolveApiBase, wsConnectedRef } from '~/lib/noriApi'
@@ -534,13 +654,61 @@ const promptSearchKw = ref('')
 const promptCat = ref<'all' | 'pickup' | 'time' | 'location' | 'dropoff' | 'eta'>('all')
 const sharingGps = ref(false)
 const uploadingFile = ref(false)
+const uploadProgressText = ref('')
 const failedPreviewIds = ref<Set<string>>(new Set())
+const lightboxAttId = ref<string | null>(null)
+const lightboxZoomStep = ref<0 | 1 | 2 | 3>(0)
 const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 const chatInputRef = ref<HTMLInputElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const promptSearchRef = ref<HTMLInputElement | null>(null)
 const composerWrapRef = ref<HTMLElement | null>(null)
+
+interface AdminLightboxImageItem {
+  id: string
+  fileName: string
+  sizeBytes: number
+  isHeic: boolean
+  previewUrl: string
+  downloadUrl: string
+}
+
+const AUTO_ATTACHMENT_PREFIXES = [
+  '📎 Đã gửi tệp:',
+  '📎 ファイルを送信:',
+  '📎 Sent file:',
+  '📷 Đã gửi ảnh:',
+  '📷 画像を送信:',
+  '📷 Sent image:',
+  '📊 Đã gửi file Excel:',
+  '📊 Excelファイルを送信:',
+  '📊 Sent Excel file:',
+  '📝 Đã gửi file Word:',
+  '📝 Wordファイルを送信:',
+  '📝 Sent Word file:',
+  '📕 Đã gửi file PDF:',
+  '📕 PDFファイルを送信:',
+  '📕 Sent PDF file:'
+]
+
+function isAutoAttachmentText(raw?: string): boolean {
+  const t = String(raw || '').trim()
+  if (!t) return true
+  return AUTO_ATTACHMENT_PREFIXES.some(p => t.startsWith(p))
+}
+
+function shouldShowBubbleCaption(m: ChatMessageDto): boolean {
+  if (!m.attachment) return true
+  return !isAutoAttachmentText(m.orig_text)
+}
+
+function isFramelessPhotoBubble(m: ChatMessageDto): boolean {
+  if (!m.attachment || shouldShowBubbleCaption(m)) return false
+  if (m.attachment.is_expired_deleted || m.attachment.category !== 'IMAGE') return false
+  if (failedPreviewIds.value.has(m.attachment.id)) return false
+  return Boolean(m.attachment.preview_path || !m.attachment.is_heic)
+}
 
 function formatFileSize(bytes: number): string {
   const b = Number(bytes || 0)
@@ -563,6 +731,78 @@ function buildAttachmentUrl(relPath: string): string {
   const tok = getAuthToken() || ''
   const sep = relPath.includes('?') ? '&' : '?'
   return `${base}${relPath}${tok ? `${sep}token=${encodeURIComponent(tok)}` : ''}`
+}
+
+function buildAttachmentDownloadUrl(relPath: string): string {
+  const url = buildAttachmentUrl(relPath)
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}download=1`
+}
+
+const roomLightboxImages = computed<AdminLightboxImageItem[]>(() => {
+  const list: AdminLightboxImageItem[] = []
+  for (const m of activeMessages.value) {
+    const att = m.attachment
+    if (!att || att.is_expired_deleted || att.category !== 'IMAGE') continue
+    if (failedPreviewIds.value.has(att.id)) continue
+    if (!att.preview_path && att.is_heic) continue
+    list.push({
+      id: att.id,
+      fileName: att.file_name,
+      sizeBytes: att.size_bytes,
+      isHeic: att.is_heic,
+      previewUrl: buildAttachmentUrl(att.preview_path || att.download_path),
+      downloadUrl: buildAttachmentDownloadUrl(att.download_path)
+    })
+  }
+  return list
+})
+
+const curLightboxIndex = computed<number>(() => {
+  if (!lightboxAttId.value) return -1
+  return roomLightboxImages.value.findIndex(item => item.id === lightboxAttId.value)
+})
+
+const curLightboxItem = computed<AdminLightboxImageItem | null>(() => {
+  const idx = curLightboxIndex.value
+  return idx >= 0 ? (roomLightboxImages.value[idx] || null) : null
+})
+
+const lightboxScaleClass = computed<string>(() => {
+  switch (lightboxZoomStep.value) {
+    case 1: return 'scale-125'
+    case 2: return 'scale-150'
+    case 3: return 'scale-200'
+    default: return 'scale-100'
+  }
+})
+
+function openImageLightbox(attId: string): void {
+  lightboxAttId.value = attId
+  lightboxZoomStep.value = 0
+}
+
+function closeImageLightbox(): void {
+  lightboxAttId.value = null
+  lightboxZoomStep.value = 0
+}
+
+function stepLightboxZoom(delta: -1 | 1): void {
+  const next = Math.max(0, Math.min(3, lightboxZoomStep.value + delta)) as 0 | 1 | 2 | 3
+  lightboxZoomStep.value = next
+}
+
+function toggleLightboxDoubleClickZoom(): void {
+  lightboxZoomStep.value = lightboxZoomStep.value > 0 ? 0 : 2
+}
+
+function navigateLightbox(delta: -1 | 1): void {
+  const nextIdx = curLightboxIndex.value + delta
+  const target = roomLightboxImages.value[nextIdx]
+  if (target) {
+    lightboxAttId.value = target.id
+    lightboxZoomStep.value = 0
+  }
 }
 
 function onImgPreviewError(attId: string): void {
@@ -591,64 +831,83 @@ function readFileAsBase64(file: File): Promise<string> {
 
 async function onChatFileChosen(e: Event): Promise<void> {
   const input = e.target as HTMLInputElement | null
-  const file = input?.files?.[0]
+  const chosenFiles = Array.from(input?.files || []).slice(0, 10)
   if (input) input.value = ''
   const room = activeRoom.value
-  if (!file || !room) return
+  if (!chosenFiles.length || !room) return
 
-  if (file.size > 25 * 1024 * 1024) {
-    toast(
-      bi('Dung lượng file vượt quá 25 MB.', 'ファイルサイズが25MBを超えています。', 'File size exceeds 25 MB limit.'),
-      'Error'
-    )
-    return
-  }
-
-  uploadingFile.value = true
-  try {
-    const b64 = await readFileAsBase64(file)
-    markLocalSyncActivity()
-    const caption = draftText.value.trim()
-    const { status, envelope } = await apiRequest<ChatMessageDto>(
-      `/chat/rooms/${encodeURIComponent(room.id)}/attachments`,
-      {
-        method: 'POST',
-        body: {
-          file_name: file.name,
-          content_type: file.type || undefined,
-          data_base64: b64,
-          caption: caption || undefined,
-          orig_lang: caption ? detectChatSourceLang(caption, lang.value) : lang.value
-        }
-      }
-    )
-    if (status === 200 && envelope.ok && envelope.data) {
-      if (caption) draftText.value = ''
-      recentSentCache.set(envelope.data.id, {
-        msg: envelope.data,
-        expiresAt: Date.now() + 15000
-      })
-      if (!activeMessages.value.some(m => m.id === envelope.data!.id)) {
-        activeMessages.value = sortChatMessages([...activeMessages.value, envelope.data])
-      }
-      await scrollToBottom()
-      applyRoomLastMessageInMemory(room.id, {
-        origText: envelope.data.orig_text,
-        translations: envelope.data.translations,
-        timeLabel: envelope.data.time || formatNowVnHhMm(envelope.data.created_at),
-        senderRole: 'ADMIN',
-        isActiveRoom: true
-      })
-    } else {
+  const validFiles: File[] = []
+  for (const f of chosenFiles) {
+    if (f.size > 25 * 1024 * 1024) {
       toast(
-        envelope.detail || bi('Chỉ hỗ trợ Excel, Word, PDF và Ảnh (bao gồm HEIC).', 'Excel・Word・PDF・画像(HEIC)のみ対応しています。', 'Only Excel, Word, PDF, and Images (incl. HEIC) are supported.'),
+        bi(`Tệp "${f.name}" vượt quá 25 MB.`, `「${f.name}」が25MBを超えています。`, `File "${f.name}" exceeds 25 MB limit.`),
         'Error'
       )
+      continue
+    }
+    validFiles.push(f)
+  }
+  if (!validFiles.length) return
+
+  uploadingFile.value = true
+  uploadProgressText.value = validFiles.length > 1 ? `1/${validFiles.length}` : ''
+  const initialCaption = draftText.value.trim()
+  let captionConsumed = false
+
+  try {
+    for (let i = 0; i < validFiles.length; i++) {
+      const file = validFiles[i]!
+      if (validFiles.length > 1) {
+        uploadProgressText.value = `${i + 1}/${validFiles.length}`
+      }
+      const b64 = await readFileAsBase64(file)
+      markLocalSyncActivity()
+      const itemCaption = !captionConsumed && initialCaption ? initialCaption : ''
+      const { status, envelope } = await apiRequest<ChatMessageDto>(
+        `/chat/rooms/${encodeURIComponent(room.id)}/attachments`,
+        {
+          method: 'POST',
+          body: {
+            file_name: file.name,
+            content_type: file.type || undefined,
+            data_base64: b64,
+            caption: itemCaption || undefined,
+            orig_lang: itemCaption ? detectChatSourceLang(itemCaption, lang.value) : lang.value
+          }
+        }
+      )
+      if (status === 200 && envelope.ok && envelope.data) {
+        if (itemCaption && !captionConsumed) {
+          captionConsumed = true
+          draftText.value = ''
+        }
+        recentSentCache.set(envelope.data.id, {
+          msg: envelope.data,
+          expiresAt: Date.now() + 15000
+        })
+        if (!activeMessages.value.some(m => m.id === envelope.data!.id)) {
+          activeMessages.value = sortChatMessages([...activeMessages.value, envelope.data])
+        }
+        await scrollToBottom()
+        applyRoomLastMessageInMemory(room.id, {
+          origText: envelope.data.orig_text,
+          translations: envelope.data.translations,
+          timeLabel: envelope.data.time || formatNowVnHhMm(envelope.data.created_at),
+          senderRole: 'ADMIN',
+          isActiveRoom: true
+        })
+      } else {
+        toast(
+          envelope.detail || bi('Chỉ hỗ trợ Excel, Word, PDF và Ảnh (bao gồm HEIC).', 'Excel・Word・PDF・画像(HEIC)のみ対応しています。', 'Only Excel, Word, PDF, and Images (incl. HEIC) are supported.'),
+          'Error'
+        )
+      }
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
     uploadingFile.value = false
+    uploadProgressText.value = ''
   }
 }
 
@@ -970,6 +1229,20 @@ function handleOutsidePromptClick(e: MouseEvent): void {
 }
 
 function handlePromptEsc(e: KeyboardEvent): void {
+  if (lightboxAttId.value) {
+    if (e.key === 'Escape') {
+      closeImageLightbox()
+      return
+    }
+    if (e.key === 'ArrowLeft') {
+      navigateLightbox(-1)
+      return
+    }
+    if (e.key === 'ArrowRight') {
+      navigateLightbox(1)
+      return
+    }
+  }
   if (e.key === 'Escape' && promptMenuOpen.value) {
     promptMenuOpen.value = false
   }

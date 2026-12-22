@@ -98,8 +98,23 @@ Future<({double lat, double lng})?> requestBrowserGps() async => null;
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
 
+List<({String fileName, String contentType, String dataBase64})>?
+    testMockPickedChatFiles;
+
 Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async => testMockPickedChatFile;
+
+Future<List<({String fileName, String contentType, String dataBase64})>>
+    pickPlatformChatFiles() async {
+  if (testMockPickedChatFiles != null) return testMockPickedChatFiles!;
+  if (testMockPickedChatFile != null) return [testMockPickedChatFile!];
+  return const [];
+}
+
+bool downloadChatAttachmentUrl(String url, {String fileName = ''}) {
+  final sep = url.contains('?') ? '&' : '?';
+  return openExternalUrl('$url${sep}download=1');
+}
 
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');

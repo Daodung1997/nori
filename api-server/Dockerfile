@@ -17,7 +17,7 @@ RUN cargo build --release
 FROM debian:bookworm-slim AS runner
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libheif-examples \
   && rm -rf /var/lib/apt/lists/* \
   && useradd -r -u 10001 -m nori \
   && mkdir -p /app/releases/android /app/releases/ios

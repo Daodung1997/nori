@@ -3486,8 +3486,14 @@ class DriverStore extends ChangeNotifier {
       <CalendarScheduleItem>[];
   bool _drvCalendarSeededForTests = false;
   bool _uploadingChatFile = false;
+  int _uploadingChatBatchIndex = 0;
+  int _uploadingChatBatchTotal = 0;
 
   bool get uploadingChatFile => _uploadingChatFile;
+  String get uploadingChatProgressLabel =>
+      (_uploadingChatFile && _uploadingChatBatchTotal > 1)
+          ? '$_uploadingChatBatchIndex/$_uploadingChatBatchTotal'
+          : '';
 
   void _ensureTestDriverCalendarSeeded() {
     if (_drvCalendarSeededForTests || !NoriDriverApiClient.isTestEnv) return;
@@ -3588,12 +3594,9 @@ class DriverStore extends ChangeNotifier {
     String caption = '',
   }) async {
     if (_uploadingChatFile || roomId.trim().isEmpty) return false;
-    final picked = await pickPlatformChatFile();
-    if (picked == null) return false;
+    final pickedList = await pickPlatformChatFiles();
+    if (pickedList.isEmpty) return false;
 
-    final ext = picked.fileName.contains('.')
-        ? picked.fileName.split('.').last.toLowerCase()
-        : '';
     const allowedExts = {
       'xlsx',
       'xls',
@@ -3609,39 +3612,117 @@ class DriverStore extends ChangeNotifier {
       'heic',
       'heif',
     };
-    if (!allowedExts.contains(ext)) {
-      emitToast(
-        bi(
-          'Chỉ hỗ trợ gửi file Excel, Word, PDF và Ảnh (bao gồm HEIC iPhone).',
-          'Excel・Word・PDF・画像（iPhone HEIC含む）のみ送信できます。',
-          'Only Excel, Word, PDF, and Images (incl. iPhone HEIC) are supported.',
-        ),
-        forceType: NoriMsgType.error,
-      );
-      return false;
+    final validFiles =
+        <({String fileName, String contentType, String dataBase64, String ext})>[];
+    for (final picked in pickedList) {
+      final ext = picked.fileName.contains('.')
+          ? picked.fileName.split('.').last.toLowerCase()
+          : '';
+      if (!allowedExts.contains(ext)) {
+        emitToast(
+          bi(
+            'Chỉ hỗ trợ gửi file Excel, Word, PDF và Ảnh (bao gồm HEIC iPhone).',
+            'Excel・Word・PDF・画像（iPhone HEIC含む）のみ送信できます。',
+            'Only Excel, Word, PDF, and Images (incl. iPhone HEIC) are supported.',
+          ),
+          forceType: NoriMsgType.error,
+        );
+        continue;
+      }
+      validFiles.add((
+        fileName: picked.fileName,
+        contentType: picked.contentType,
+        dataBase64: picked.dataBase64,
+        ext: ext,
+      ));
     }
+    if (validFiles.isEmpty) return false;
 
     _uploadingChatFile = true;
+    _uploadingChatBatchTotal = validFiles.length;
+    _uploadingChatBatchIndex = 0;
     notifyListeners();
+    var sentCount = 0;
     try {
-      if (!NoriDriverApiClient.isTestEnv && _api.hasSessionCredentials) {
-        final res = await _api.uploadChatAttachment(
-          roomId: roomId,
-          fileName: picked.fileName,
-          contentType: picked.contentType,
-          dataBase64: picked.dataBase64,
-          caption: caption.trim().isNotEmpty ? caption.trim() : null,
-          origLang: lang.code,
-        );
-        if (res.ok && res.data != null) {
-          final msg = res.data!;
-          _seenChatMsgIds.add(msg.id);
-          if (!_chatMessages.any((m) => m.id == msg.id)) {
-            _chatMessages.add(msg);
+      for (var i = 0; i < validFiles.length; i++) {
+        final item = validFiles[i];
+        _uploadingChatBatchIndex = i + 1;
+        notifyListeners();
+        final itemCaption = (i == 0 && caption.trim().isNotEmpty)
+            ? caption.trim()
+            : '';
+
+        if (!NoriDriverApiClient.isTestEnv && _api.hasSessionCredentials) {
+          final res = await _api.uploadChatAttachment(
+            roomId: roomId,
+            fileName: item.fileName,
+            contentType: item.contentType,
+            dataBase64: item.dataBase64,
+            caption: itemCaption.isNotEmpty ? itemCaption : null,
+            origLang: lang.code,
+          );
+          if (res.ok && res.data != null) {
+            final msg = res.data!;
+            _seenChatMsgIds.add(msg.id);
+            if (!_chatMessages.any((m) => m.id == msg.id)) {
+              _chatMessages.add(msg);
+            }
+            sentCount++;
+            notifyListeners();
           }
-          notifyListeners();
-          return true;
+          continue;
         }
+
+        final cat = switch (item.ext) {
+          'xlsx' || 'xls' || 'csv' => 'EXCEL',
+          'docx' || 'doc' => 'WORD',
+          'pdf' => 'PDF',
+          _ => 'IMAGE',
+        };
+        final isHeic = item.ext == 'heic' || item.ext == 'heif';
+        final att = ChatAttachment(
+          id: 'ATT-DRV-${_chatMessages.length + 1}',
+          fileName: item.fileName,
+          fileExt: item.ext,
+          contentType: isHeic ? 'image/heic' : item.contentType,
+          category: cat,
+          sizeBytes: (item.dataBase64.length * 3) ~/ 4,
+          storageBackend: 'S3',
+          s3Key: 'chat-attachments/2026/12/$roomId/${item.fileName}',
+          downloadPath: '/chat/attachments/ATT-DRV-${_chatMessages.length + 1}/download',
+          previewPath: (cat == 'IMAGE' && !isHeic)
+              ? '/chat/attachments/ATT-DRV-${_chatMessages.length + 1}/preview'
+              : null,
+          isHeic: isHeic,
+        );
+        final textVi =
+            itemCaption.isNotEmpty ? itemCaption : '📎 Đã gửi tệp: ${item.fileName}';
+        final textJa =
+            itemCaption.isNotEmpty ? itemCaption : '📎 ファイルを送信: ${item.fileName}';
+        final textEn =
+            itemCaption.isNotEmpty ? itemCaption : '📎 Sent file: ${item.fileName}';
+        _chatMessages.add(
+          ChatMessage(
+            id: 'CM-DRV-ATT-${_chatMessages.length + 1}',
+            roomId: roomId,
+            sender: 'drv',
+            senderName: currentDriver.name,
+            origLang: lang.code,
+            origText: textVi,
+            createdAt: DateTime.now().toUtc().toIso8601String(),
+            time: '10:36',
+            vi: textVi,
+            ja: textJa,
+            en: textEn,
+            attachment: att,
+            readByDrvTime: '10:36',
+          ),
+        );
+        sentCount++;
+        notifyListeners();
+      }
+
+      if (sentCount == 0) {
         emitToast(
           bi(
             'Không thể tải tệp lên S3.',
@@ -3652,57 +3733,11 @@ class DriverStore extends ChangeNotifier {
         );
         return false;
       }
-
-      final cat = switch (ext) {
-        'xlsx' || 'xls' || 'csv' => 'EXCEL',
-        'docx' || 'doc' => 'WORD',
-        'pdf' => 'PDF',
-        _ => 'IMAGE',
-      };
-      final isHeic = ext == 'heic' || ext == 'heif';
-      final att = ChatAttachment(
-        id: 'ATT-DRV-${_chatMessages.length + 1}',
-        fileName: picked.fileName,
-        fileExt: ext,
-        contentType: isHeic ? 'image/heic' : picked.contentType,
-        category: cat,
-        sizeBytes: (picked.dataBase64.length * 3) ~/ 4,
-        storageBackend: 'S3',
-        s3Key: 'chat-attachments/2026/12/$roomId/${picked.fileName}',
-        downloadPath: '/chat/attachments/ATT-DRV/download',
-        previewPath: (cat == 'IMAGE' && !isHeic)
-            ? '/chat/attachments/ATT-DRV/preview'
-            : null,
-        isHeic: isHeic,
-      );
-      final cap = caption.trim();
-      final textVi =
-          cap.isNotEmpty ? cap : '📎 Đã gửi tệp: ${picked.fileName}';
-      final textJa =
-          cap.isNotEmpty ? cap : '📎 ファイルを送信: ${picked.fileName}';
-      final textEn =
-          cap.isNotEmpty ? cap : '📎 Sent file: ${picked.fileName}';
-      _chatMessages.add(
-        ChatMessage(
-          id: 'CM-DRV-ATT-${_chatMessages.length + 1}',
-          roomId: roomId,
-          sender: 'drv',
-          senderName: currentDriver.name,
-          origLang: lang.code,
-          origText: textVi,
-          createdAt: DateTime.now().toUtc().toIso8601String(),
-          time: '10:36',
-          vi: textVi,
-          ja: textJa,
-          en: textEn,
-          attachment: att,
-          readByDrvTime: '10:36',
-        ),
-      );
-      notifyListeners();
       return true;
     } finally {
       _uploadingChatFile = false;
+      _uploadingChatBatchIndex = 0;
+      _uploadingChatBatchTotal = 0;
       notifyListeners();
     }
   }

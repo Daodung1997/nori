@@ -645,9 +645,18 @@ Future<NoriWsSubscription> transportConnectWs(
 extension type _JSFileInputElement._(JSObject _) implements JSObject {
   external set type(String value);
   external set accept(String value);
+  external set multiple(bool value);
   external set onchange(JSFunction? fn);
   external set oncancel(JSFunction? fn);
   external _JSFileList? get files;
+  external void click();
+  external void remove();
+}
+
+extension type _JSDownloadAnchor._(JSObject _) implements JSObject {
+  external set href(String value);
+  external set download(String value);
+  external set rel(String value);
   external void click();
   external void remove();
 }
@@ -675,61 +684,115 @@ extension type _JSFileReader._(JSObject _) implements JSObject {
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
 
+List<({String fileName, String contentType, String dataBase64})>?
+    testMockPickedChatFiles;
+
 Future<({String fileName, String contentType, String dataBase64})?>
-    pickPlatformChatFile() {
+    _readJsBlobFile(_JSBlobFile file) {
+  final c =
+      Completer<({String fileName, String contentType, String dataBase64})?>();
+  final reader = _JSFileReader();
+  reader.onload = ((JSObject _) {
+    final raw = reader.result;
+    if (raw != null && raw.isA<JSString>()) {
+      final dataUrl = (raw as JSString).toDart;
+      final idx = dataUrl.indexOf(',');
+      final b64 = idx >= 0 ? dataUrl.substring(idx + 1) : dataUrl;
+      if (!c.isCompleted) {
+        c.complete((
+          fileName: file.name,
+          contentType:
+              file.type.isNotEmpty ? file.type : 'application/octet-stream',
+          dataBase64: b64,
+        ));
+      }
+    } else if (!c.isCompleted) {
+      c.complete(null);
+    }
+  }).toJS;
+  reader.onerror = ((JSObject _) {
+    if (!c.isCompleted) c.complete(null);
+  }).toJS;
+  reader.readAsDataURL(file as JSObject);
+  return c.future;
+}
+
+Future<({String fileName, String contentType, String dataBase64})?>
+    pickPlatformChatFile() async {
+  final list = await pickPlatformChatFiles(allowMultiple: false);
+  return list.isNotEmpty ? list.first : null;
+}
+
+Future<List<({String fileName, String contentType, String dataBase64})>>
+    pickPlatformChatFiles({bool allowMultiple = true}) {
+  if (testMockPickedChatFiles != null) {
+    return Future.value(testMockPickedChatFiles!);
+  }
   if (testMockPickedChatFile != null) {
-    return Future.value(testMockPickedChatFile);
+    return Future.value([testMockPickedChatFile!]);
   }
   final doc = _jsDocument;
-  if (doc == null) return Future.value(null);
+  if (doc == null) return Future.value(const []);
   final completer =
-      Completer<({String fileName, String contentType, String dataBase64})?>();
+      Completer<List<({String fileName, String contentType, String dataBase64})>>();
   final input = _JSFileInputElement._(doc.createElement('input') as JSObject);
   input.type = 'file';
+  input.multiple = allowMultiple;
   input.accept =
       '.xlsx,.xls,.csv,.docx,.doc,.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,image/*,application/pdf';
 
   input.oncancel = ((JSObject _) {
     input.remove();
-    if (!completer.isCompleted) completer.complete(null);
+    if (!completer.isCompleted) completer.complete(const []);
   }).toJS;
 
   input.onchange = ((JSObject _) {
     final files = input.files;
-    final file = (files != null && files.length > 0) ? files.item(0) : null;
-    if (file == null) {
+    final count = files != null ? files.length : 0;
+    if (files == null || count <= 0) {
       input.remove();
-      if (!completer.isCompleted) completer.complete(null);
+      if (!completer.isCompleted) completer.complete(const []);
       return;
     }
-    final reader = _JSFileReader();
-    reader.onload = ((JSObject _) {
-      input.remove();
-      final raw = reader.result;
-      if (raw != null && raw.isA<JSString>()) {
-        final dataUrl = (raw as JSString).toDart;
-        final idx = dataUrl.indexOf(',');
-        final b64 = idx >= 0 ? dataUrl.substring(idx + 1) : dataUrl;
-        if (!completer.isCompleted) {
-          completer.complete((
-            fileName: file.name,
-            contentType:
-                file.type.isNotEmpty ? file.type : 'application/octet-stream',
-            dataBase64: b64,
-          ));
-        }
-      } else if (!completer.isCompleted) {
-        completer.complete(null);
+    final maxCount = count > 10 ? 10 : count;
+    final blobList = <_JSBlobFile>[];
+    for (var i = 0; i < maxCount; i++) {
+      final f = files.item(i);
+      if (f != null) blobList.add(f);
+    }
+    input.remove();
+    unawaited(() async {
+      final out = <({String fileName, String contentType, String dataBase64})>[];
+      for (final f in blobList) {
+        final item = await _readJsBlobFile(f);
+        if (item != null) out.add(item);
       }
-    }).toJS;
-    reader.onerror = ((JSObject _) {
-      input.remove();
-      if (!completer.isCompleted) completer.complete(null);
-    }).toJS;
-    reader.readAsDataURL(file as JSObject);
+      if (!completer.isCompleted) completer.complete(out);
+    }());
   }).toJS;
 
   doc.body?.appendChild(input as JSObject);
   input.click();
   return completer.future;
+}
+
+bool downloadChatAttachmentUrl(String url, {String fileName = ''}) {
+  final doc = _jsDocument;
+  final sep = url.contains('?') ? '&' : '?';
+  final dlUrl = '$url${sep}download=1';
+  if (doc == null) return openExternalUrl(dlUrl);
+  try {
+    final a = _JSDownloadAnchor._(doc.createElement('a') as JSObject);
+    a.href = dlUrl;
+    if (fileName.trim().isNotEmpty) {
+      a.download = fileName.trim();
+    }
+    a.rel = 'noopener';
+    doc.body?.appendChild(a as JSObject);
+    a.click();
+    a.remove();
+    return true;
+  } catch (_) {
+    return openExternalUrl(dlUrl);
+  }
 }

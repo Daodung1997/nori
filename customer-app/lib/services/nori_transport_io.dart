@@ -319,6 +319,9 @@ String resolveWebAwareBaseUrl(String configured) =>
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
 
+List<({String fileName, String contentType, String dataBase64})>?
+    testMockPickedChatFiles;
+
 Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async {
   if (testMockPickedChatFile != null) {
@@ -344,6 +347,46 @@ Future<({String fileName, String contentType, String dataBase64})?>
   } catch (_) {
     return null;
   }
+}
+
+Future<List<({String fileName, String contentType, String dataBase64})>>
+    pickPlatformChatFiles() async {
+  if (testMockPickedChatFiles != null) {
+    return testMockPickedChatFiles!;
+  }
+  if (testMockPickedChatFile != null) {
+    return [testMockPickedChatFile!];
+  }
+  if (isFlutterTestEnv || !(Platform.isIOS || Platform.isAndroid)) {
+    return const [];
+  }
+  try {
+    final rawList = await _kLauncherChannel.invokeMethod<dynamic>('pickChatFiles');
+    if (rawList is List) {
+      final out = <({String fileName, String contentType, String dataBase64})>[];
+      for (final entry in rawList) {
+        if (entry is Map) {
+          final fn = (entry['fileName'] ?? '').toString().trim();
+          final ct = (entry['contentType'] ?? 'application/octet-stream').toString();
+          final b64 = (entry['dataBase64'] ?? '').toString().trim();
+          if (fn.isNotEmpty && b64.isNotEmpty) {
+            out.add((fileName: fn, contentType: ct, dataBase64: b64));
+          }
+        }
+      }
+      return out;
+    }
+    final single = await pickPlatformChatFile();
+    return single != null ? [single] : const [];
+  } catch (_) {
+    final single = await pickPlatformChatFile();
+    return single != null ? [single] : const [];
+  }
+}
+
+bool downloadChatAttachmentUrl(String url, {String fileName = ''}) {
+  final sep = url.contains('?') ? '&' : '?';
+  return openExternalUrl('$url${sep}download=1');
 }
 
 Future<({int statusCode, String body})> transportHttpRequest({

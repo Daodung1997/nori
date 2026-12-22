@@ -279,6 +279,38 @@ void main() {
 
       expect(find.text('Bang_ke_Km_T12.xlsx'), findsOneWidget);
       expect(find.text('EXCEL'), findsOneWidget);
+      expect(find.textContaining('📎 Đã gửi tệp:'), findsNothing);
+
+      // Multi-photo batch upload & In-App Lightbox viewer in Driver Chat
+      testMockPickedChatFile = null;
+      testMockPickedChatFiles = [
+        (
+          fileName: 'odo_start.jpg',
+          contentType: 'image/jpeg',
+          dataBase64: 'b2RvLTEtYnl0ZXM=',
+        ),
+        (
+          fileName: 'odo_end.jpg',
+          contentType: 'image/jpeg',
+          dataBase64: 'b2RvLTItYnl0ZXM=',
+        ),
+      ];
+      addTearDown(() => testMockPickedChatFiles = null);
+      await tester.tap(find.byKey(const ValueKey('btn_drv_attach_file')));
+      await tester.pumpAndSettle();
+      expect(find.text('odo_start.jpg'), findsOneWidget);
+      expect(find.text('odo_end.jpg'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('odo_start.jpg'));
+      await tester.tap(find.text('odo_start.jpg'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_chat_image_lightbox')),
+        findsOneWidget,
+      );
+      expect(find.text('1 / 2'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('btn_lightbox_close')));
+      await tester.pumpAndSettle();
     },
   );
 

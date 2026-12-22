@@ -39,6 +39,44 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingChatFileResult: MethodChannel.Result? = null
+    private var pendingChatMultiMode: Boolean = false
+
+    private fun ensureExtensionFromMime(rawName: String, mime: String): String {
+        if (rawName.contains('.')) return rawName
+        val ext = when (mime.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            "application/pdf" -> "pdf"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            "application/vnd.ms-excel" -> "xls"
+            "text/csv" -> "csv"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/msword" -> "doc"
+            else -> ""
+        }
+        return if (ext.isNotEmpty()) "$rawName.$ext" else rawName
+    }
+
+    private fun readPickedUriMap(uri: Uri): Map<String, String>? {
+        val cr = contentResolver
+        val mime = cr.getType(uri) ?: "application/octet-stream"
+        var fileName = "attachment"
+        cr.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0 && cursor.moveToFirst()) {
+                fileName = cursor.getString(nameIdx) ?: fileName
+            }
+        }
+        fileName = ensureExtensionFromMime(fileName, mime)
+        val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        if (bytes.isEmpty()) return null
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return mapOf("fileName" to fileName, "contentType" to mime, "dataBase64" to b64)
+    }
 
     private var ttsEngine: TextToSpeech? = null
     private var ttsInitialized = false
@@ -267,32 +305,33 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_CODE_PICK_CHAT_FILE) {
             val cb = pendingChatFileResult
+            val isMulti = pendingChatMultiMode
             pendingChatFileResult = null
+            pendingChatMultiMode = false
             if (cb == null) return
-            val uri = if (resultCode == RESULT_OK) data?.data else null
-            if (uri == null) {
-                cb.success(null)
+            if (resultCode != RESULT_OK || data == null) {
+                cb.success(if (isMulti) emptyList<Map<String, String>>() else null)
                 return
             }
             try {
-                val cr = contentResolver
-                val mime = cr.getType(uri) ?: "application/octet-stream"
-                var fileName = "attachment"
-                cr.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx >= 0 && cursor.moveToFirst()) {
-                        fileName = cursor.getString(nameIdx) ?: fileName
+                val uris = mutableListOf<Uri>()
+                val clip = data.clipData
+                if (clip != null && clip.itemCount > 0) {
+                    val limit = minOf(clip.itemCount, 10)
+                    for (i in 0 until limit) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
                     }
-                }
-                val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || bytes.isEmpty()) {
-                    cb.success(null)
                 } else {
-                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    cb.success(mapOf("fileName" to fileName, "contentType" to mime, "dataBase64" to b64))
+                    data.data?.let { uris.add(it) }
+                }
+                val items = uris.mapNotNull { u -> readPickedUriMap(u) }
+                if (isMulti) {
+                    cb.success(items)
+                } else {
+                    cb.success(items.firstOrNull())
                 }
             } catch (_: Exception) {
-                cb.success(null)
+                cb.success(if (isMulti) emptyList<Map<String, String>>() else null)
             }
         }
     }
@@ -598,13 +637,16 @@ class MainActivity : FlutterActivity() {
                         finishOnce("SOFT_CONFIRM")
                     }
                 }
-                "pickChatFile" -> {
+                "pickChatFile", "pickChatFiles" -> {
+                    val isMulti = call.method == "pickChatFiles"
                     pendingChatFileResult?.success(null)
                     pendingChatFileResult = result
+                    pendingChatMultiMode = isMulti
                     try {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, isMulti)
                             putExtra(
                                 Intent.EXTRA_MIME_TYPES,
                                 arrayOf(
@@ -621,7 +663,8 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(intent, REQ_CODE_PICK_CHAT_FILE)
                     } catch (_: Exception) {
                         pendingChatFileResult = null
-                        result.success(null)
+                        pendingChatMultiMode = false
+                        result.success(if (isMulti) emptyList<Map<String, String>>() else null)
                     }
                 }
                 else -> result.notImplemented()

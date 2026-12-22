@@ -1728,15 +1728,46 @@ async fn download_chat_attachment(
 
     let cfg = ChatS3Config::from_env();
     let bytes = cfg.get_object(&backend, &s3_key).await?;
-    let disposition_kind = if category == "IMAGE" || category == "PDF" {
+    let force_download = q
+        .download
+        .as_deref()
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let disposition_kind = if !force_download && (category == "IMAGE" || category == "PDF") {
         "inline"
     } else {
         "attachment"
     };
+    let ascii_fallback: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let utf8_encoded: String = file_name
+        .as_bytes()
+        .iter()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'-' | b'_') {
+                (*b as char).to_string()
+            } else {
+                format!("%{:02X}", b)
+            }
+        })
+        .collect();
     let disp = format!(
-        "{}; filename=\"{}\"",
+        "{}; filename=\"{}\"; filename*=UTF-8''{}",
         disposition_kind,
-        file_name.replace('"', "_")
+        if ascii_fallback.trim().is_empty() {
+            "attachment"
+        } else {
+            ascii_fallback.trim()
+        },
+        utf8_encoded
     );
 
     Response::builder()
@@ -1832,6 +1863,7 @@ async fn get_chat_storage_status(
 #[derive(Deserialize)]
 pub struct WsAuthQuery {
     pub token: Option<String>,
+    pub download: Option<String>,
 }
 
 async fn ws_chat_handler(

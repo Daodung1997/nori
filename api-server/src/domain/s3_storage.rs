@@ -554,6 +554,10 @@ pub async fn try_convert_heic_to_jpeg_preview(heic_bytes: &[u8]) -> Option<Vec<u
     let mut converted = false;
     for (bin, args) in [
         (
+            "heif-convert",
+            vec!["-q", "84", in_str.as_str(), out_str.as_str()],
+        ),
+        (
             "magick",
             vec![
                 in_str.as_str(),

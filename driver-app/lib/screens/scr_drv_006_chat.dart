@@ -5,6 +5,7 @@ import '../core/theme/nori_driver_theme.dart';
 import '../models/nori_models.dart';
 import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
+import '../widgets/chat_attachment_viewer.dart';
 import '../widgets/nori_driver_chrome.dart';
 
 /// SCR_DRV_006 — Driver 3-Party Auto-Translated Chat
@@ -478,6 +479,10 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
     final messages = effectiveRoomId.isEmpty
         ? const <ChatMessage>[]
         : _store.messagesForRoom(effectiveRoomId);
+    final roomImages = collectRoomLightboxImages(
+      messages: messages,
+      buildUrl: _store.buildChatAttachmentUrl,
+    );
 
     if (_lastRoomId != effectiveRoomId || _lastMsgCount != messages.length) {
       _lastRoomId = effectiveRoomId;
@@ -729,6 +734,7 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                           passengerName: passengerName,
                           driverName: _store.currentDriver.name,
                           store: _store,
+                          roomImages: roomImages,
                         );
                       },
                     ),
@@ -1083,16 +1089,20 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                                 ),
                               ),
                               SizedBox(
-                                width: 30,
+                                width: _store.uploadingChatFile &&
+                                        _store.uploadingChatProgressLabel
+                                            .isNotEmpty
+                                    ? 46
+                                    : 30,
                                 height: 32,
                                 child: IconButton(
                                   key: const ValueKey('btn_drv_attach_file'),
                                   padding: EdgeInsets.zero,
                                   visualDensity: VisualDensity.compact,
                                   tooltip: _store.bi(
-                                    'Gửi file Excel, Word, PDF, Ảnh & HEIC iPhone',
-                                    'Excel・Word・PDF・画像(HEIC)を送信',
-                                    'Attach Excel, Word, PDF, Photo or iPhone HEIC',
+                                    'Gửi nhiều ảnh hoặc file Excel, Word, PDF, HEIC iPhone',
+                                    '複数の画像・Excel・Word・PDF・HEICを送信',
+                                    'Attach multiple photos or Excel, Word, PDF, iPhone HEIC',
                                   ),
                                   onPressed: _store.uploadingChatFile ||
                                           effectiveRoomId.isEmpty
@@ -1114,12 +1124,31 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                                           }
                                         },
                                   icon: _store.uploadingChatFile
-                                      ? const SizedBox(
-                                          width: 14,
-                                          height: 14,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
+                                      ? Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const SizedBox(
+                                              width: 13,
+                                              height: 13,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                            if (_store
+                                                .uploadingChatProgressLabel
+                                                .isNotEmpty) ...[
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                _store
+                                                    .uploadingChatProgressLabel,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: NoriColors.tealDark,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
                                         )
                                       : const Icon(
                                           Icons.attach_file_rounded,
@@ -1197,158 +1226,6 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
   }
 }
 
-class _DrvAttachmentCard extends StatelessWidget {
-  const _DrvAttachmentCard({
-    required this.attachment,
-    required this.isMe,
-    required this.store,
-  });
-
-  final ChatAttachment attachment;
-  final bool isMe;
-  final DriverStore store;
-
-  Color _badgeColor() {
-    switch (attachment.category.toUpperCase()) {
-      case 'EXCEL':
-        return const Color(0xFF059669);
-      case 'WORD':
-        return const Color(0xFF2563EB);
-      case 'PDF':
-        return const Color(0xFFE11D48);
-      default:
-        return const Color(0xFF7C3AED);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (attachment.isExpiredDeleted) {
-      return Container(
-        key: ValueKey('drv_att_expired_${attachment.id}'),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: isMe
-              ? Colors.white.withValues(alpha: 0.16)
-              : const Color(0xFFF1F5F9),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          store.bi(
-            '🗑️ Tệp đã tự động xóa khỏi S3 sau 2 tháng lưu trữ.',
-            '🗑️ 2ヶ月の保存期間経過によりS3から自動削除されました。',
-            '🗑️ Automatically deleted from S3 after 2-month retention.',
-          ),
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            color: isMe ? Colors.white : NoriColors.textSub,
-          ),
-        ),
-      );
-    }
-
-    final downloadUrl = store.buildChatAttachmentUrl(attachment.downloadPath);
-    final previewUrl = attachment.previewPath != null
-        ? store.buildChatAttachmentUrl(attachment.previewPath!)
-        : (!attachment.isHeic && attachment.category == 'IMAGE'
-            ? downloadUrl
-            : null);
-
-    return InkWell(
-      key: ValueKey('drv_att_card_${attachment.id}'),
-      onTap: () => openExternalUrl(downloadUrl),
-      borderRadius: BorderRadius.circular(9),
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: isMe
-              ? Colors.white.withValues(alpha: 0.16)
-              : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-            color: isMe
-                ? Colors.white.withValues(alpha: 0.32)
-                : NoriColors.border,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (previewUrl != null && attachment.category == 'IMAGE') ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(7),
-                child: Image.network(
-                  previewUrl,
-                  width: 210,
-                  height: 145,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                ),
-              ),
-              const SizedBox(height: 6),
-            ],
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: _badgeColor(),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text(
-                    attachment.isHeic ? 'HEIC' : attachment.category,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        attachment.fileName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: isMe ? Colors.white : NoriColors.text,
-                        ),
-                      ),
-                      Text(
-                        '${attachment.formattedSize} · S3',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: isMe
-                              ? Colors.white.withValues(alpha: 0.85)
-                              : NoriColors.textSub,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Icon(
-                  Icons.download_rounded,
-                  size: 16,
-                  color: isMe ? Colors.white : NoriColors.tealDark,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _SegmentTabButton extends StatelessWidget {
   const _SegmentTabButton({
     super.key,
@@ -1412,6 +1289,7 @@ class _ChatBubbleRow extends StatelessWidget {
     required this.passengerName,
     required this.driverName,
     required this.store,
+    required this.roomImages,
   });
 
   final ChatMessage message;
@@ -1420,6 +1298,7 @@ class _ChatBubbleRow extends StatelessWidget {
   final String passengerName;
   final String driverName;
   final DriverStore store;
+  final List<NoriLightboxImageItem> roomImages;
 
   static final RegExp _gpsUrlRe = RegExp(
     r'https?://(?:www\.)?(?:maps\.google\.com/\?q=[-0-9.,]+|google\.com/maps\S*)',
@@ -1505,8 +1384,17 @@ class _ChatBubbleRow extends StatelessWidget {
     final primaryText = message.textFor(uiLang);
     final origText = message.originalText;
     final effOrigLang = message.effectiveOrigLang;
-    final showOriginalBlock =
-        effOrigLang != uiLang.code && origText != primaryText;
+    final hasCustomText = message.attachment == null ||
+        !isAutoGeneratedAttachmentCaption(origText);
+    final isFramelessPhotoOnly = message.attachment != null &&
+        !hasCustomText &&
+        message.attachment!.category.toUpperCase() == 'IMAGE' &&
+        !message.attachment!.isExpiredDeleted &&
+        (message.attachment!.previewPath != null ||
+            !message.attachment!.isHeic);
+    final showOriginalBlock = hasCustomText &&
+        effOrigLang != uiLang.code &&
+        origText != primaryText;
     final showTranslatedMeta = !isMe && showOriginalBlock;
 
     final bubbleBg = isMe
@@ -1544,7 +1432,9 @@ class _ChatBubbleRow extends StatelessWidget {
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 340),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            padding: isFramelessPhotoOnly
+                ? const EdgeInsets.all(5)
+                : const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
             decoration: BoxDecoration(
               color: bubbleBg,
               borderRadius: BorderRadius.only(
@@ -1566,23 +1456,36 @@ class _ChatBubbleRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (message.attachment != null) ...[
-                  _DrvAttachmentCard(
+                  NoriChatAttachmentView(
                     attachment: message.attachment!,
                     isMe: isMe,
-                    store: store,
+                    buildUrl: store.buildChatAttachmentUrl,
+                    roomImages: roomImages,
+                    expiredLabel: store.bi(
+                      '🗑️ Tệp đã tự động xóa khỏi S3 sau 2 tháng lưu trữ.',
+                      '🗑️ 2ヶ月の保存期間経過によりS3から自動削除されました。',
+                      '🗑️ Automatically deleted from S3 after 2-month retention.',
+                    ),
+                    downloadLabel: store.bi('Tải về', '保存', 'Download'),
+                    zoomHintLabel:
+                        store.bi('Chạm để xem', 'タップで拡大', 'Tap to view'),
+                    cardKeyPrefix: 'drv_att',
+                    accentColor: NoriColors.tealDark,
                   ),
-                  const SizedBox(height: 6),
+                  if (hasCustomText) const SizedBox(height: 6),
                 ],
-                Text(
-                  primaryText,
-                  style: TextStyle(
-                    color: bubbleFg,
-                    fontSize: 13.5,
-                    height: 1.42,
-                    fontWeight: FontWeight.w500,
+                if (hasCustomText)
+                  Text(
+                    primaryText,
+                    style: TextStyle(
+                      color: bubbleFg,
+                      fontSize: 13.5,
+                      height: 1.42,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-                if (_gpsUrlRe.firstMatch(primaryText) != null) ...[
+                if (hasCustomText &&
+                    _gpsUrlRe.firstMatch(primaryText) != null) ...[
                   const SizedBox(height: 7),
                   InkWell(
                     onTap: () {

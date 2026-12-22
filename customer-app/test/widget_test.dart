@@ -267,6 +267,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('IMG_8899.HEIC'), findsOneWidget);
       expect(find.text('HEIC'), findsOneWidget);
+      expect(find.textContaining('📎 Đã gửi tệp:'), findsNothing);
+
+      // 4. Verify Multi-Image batch upload & In-App Fullscreen Lightbox gallery preview
+      testMockPickedChatFile = null;
+      testMockPickedChatFiles = [
+        (
+          fileName: 'pickup_gate_1.jpg',
+          contentType: 'image/jpeg',
+          dataBase64: 'cGhvdG8tMS1ieXRlcw==',
+        ),
+        (
+          fileName: 'pickup_gate_2.jpg',
+          contentType: 'image/jpeg',
+          dataBase64: 'cGhvdG8tMi1ieXRlcw==',
+        ),
+      ];
+      addTearDown(() => testMockPickedChatFiles = null);
+      await tester.tap(find.byKey(const Key('btn_cus_attach_file')));
+      await tester.pumpAndSettle();
+      expect(find.text('pickup_gate_1.jpg'), findsOneWidget);
+      expect(find.text('pickup_gate_2.jpg'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('pickup_gate_1.jpg'));
+      await tester.tap(find.text('pickup_gate_1.jpg'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_chat_image_lightbox')),
+        findsOneWidget,
+      );
+      expect(find.text('1 / 2'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('btn_lightbox_next')));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 2'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('btn_lightbox_close')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_chat_image_lightbox')),
+        findsNothing,
+      );
 
       // Smart notification routing still works cleanly
       store.openNotificationBooking(

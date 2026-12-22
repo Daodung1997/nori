@@ -185,6 +185,34 @@ describe('Vehicle Inspection 1-Month Advance Alerts & Chat S3 File/HEIC Attachme
                 },
                 time: '08:00',
                 created_at: '2026-09-20T01:00:00Z'
+              },
+              {
+                id: 'MSG-JPG-3',
+                room_id: 'ROOM-TRIP-101',
+                sender_role: 'DRV',
+                sender_name: 'Phùng Văn Đạt',
+                is_own_message: false,
+                orig_lang: 'vi',
+                orig_text: '📷 Đã gửi ảnh: lobby_pickup.jpg',
+                display_text: '📷 Đã gửi ảnh: lobby_pickup.jpg',
+                translations: { vi: '📷 Đã gửi ảnh: lobby_pickup.jpg' },
+                attachment: {
+                  id: 'ATT-JPG-3',
+                  file_name: 'lobby_pickup.jpg',
+                  file_ext: 'jpg',
+                  content_type: 'image/jpeg',
+                  category: 'IMAGE',
+                  size_bytes: 245760,
+                  storage_backend: 'S3',
+                  s3_key: 'chat-attachments/2026/12/ROOM-TRIP-101/ATT-JPG-3_lobby_pickup.jpg',
+                  download_path: '/chat/attachments/ATT-JPG-3/download',
+                  preview_path: '/chat/attachments/ATT-JPG-3/preview',
+                  is_heic: false,
+                  is_expired_deleted: false,
+                  expires_at: '2027-02-22T00:00:00Z'
+                },
+                time: '09:20',
+                created_at: '2026-12-21T02:20:00Z'
               }
             ]
           }),
@@ -232,8 +260,16 @@ describe('Vehicle Inspection 1-Month Advance Alerts & Chat S3 File/HEIC Attachme
     await flushPromises()
 
     expect(wrapper.find('[data-testid="btn_admin_attach_file"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inp_admin_chat_file"]').attributes('multiple')).toBeDefined()
     expect(wrapper.find('[data-testid="chat_att_ATT-HEIC-1"]').text()).toContain('iPhone HEIC')
     expect(wrapper.find('[data-testid="chat_att_ATT-HEIC-1"]').text()).toContain('IMG_9012.HEIC')
     expect(wrapper.find('[data-testid="chat_att_ATT-OLD-2M"]').text()).toContain('2 tháng')
+    expect(wrapper.text()).not.toContain('📷 Đã gửi ảnh:')
+
+    const previewBtn = wrapper.find('[data-testid="btn_preview_img_ATT-JPG-3"]')
+    expect(previewBtn.exists()).toBe(true)
+    await previewBtn.trigger('click')
+    expect(document.body.querySelector('[data-testid="dlg_admin_chat_lightbox"]')).not.toBeNull()
+    wrapper.unmount()
   })
 })
