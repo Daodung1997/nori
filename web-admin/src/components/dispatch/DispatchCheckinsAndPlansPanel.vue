@@ -347,7 +347,9 @@
               >
                 <CalendarPlus class="w-3.5 h-3.5 shrink-0" />
                 <span>{{ cal.linked_booking_id
-                  ? bi('＋ Tạo thêm chuyến', '＋ 追加配車作成', '＋ Add Another Trip')
+                  ? (cal.status === 'AWAITING_DISPATCH' || cal.status === 'NEED_SUB'
+                    ? bi(`🚘 Gán xe ngay (#${cal.linked_booking_no || 'Đơn'})`, `🚘 車両割当 (#${cal.linked_booking_no || '予約'})`, `🚘 Assign Vehicle (#${cal.linked_booking_no || 'Trip'})`)
+                    : bi(`✏️ Xem / Đổi xe (#${cal.linked_booking_no || 'Đơn'})`, `✏️ 配車確認・変更 (#${cal.linked_booking_no || '予約'})`, `✏️ View / Reassign (#${cal.linked_booking_no || 'Trip'})`))
                   : bi('＋ Tạo lệnh điều phối', '＋ 配車登録へ反映', '＋ Convert to Dispatch')
                 }}</span>
               </button>

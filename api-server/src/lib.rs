@@ -189,6 +189,7 @@ pub async fn init_state_with_schema(
     let initial_seeded_date = if is_live_mode && isolated_schema.is_none() {
         let live_today = state::live_vietnam_today_iso();
         seed_extended::ensure_live_today_operational_data(&pool, &live_today).await?;
+        let _ = routes::calendar::heal_unlinked_calendar_schedules(&pool, &live_today, true).await;
         routes::operations::ensure_operational_checkins_and_morning_alerts(&pool, &live_today)
             .await?;
         live_today

@@ -22,6 +22,9 @@ class CalendarScheduleItem {
     this.colorTag = 'BLUE',
     this.repeatGroupId = '',
     this.status = 'PLANNED',
+    this.linkedBookingId = '',
+    this.linkedBookingNo = '',
+    this.linkedTripStep = '',
   });
 
   final String id;
@@ -46,6 +49,9 @@ class CalendarScheduleItem {
   final String colorTag;
   final String repeatGroupId;
   final String status;
+  final String linkedBookingId;
+  final String linkedBookingNo;
+  final String linkedTripStep;
 
   factory CalendarScheduleItem.fromJson(Map<String, dynamic> json) {
     return CalendarScheduleItem(
@@ -71,6 +77,9 @@ class CalendarScheduleItem {
       colorTag: (json['color_tag'] ?? 'BLUE').toString().toUpperCase(),
       repeatGroupId: (json['repeat_group_id'] ?? '').toString(),
       status: (json['status'] ?? 'PLANNED').toString(),
+      linkedBookingId: (json['linked_booking_id'] ?? '').toString(),
+      linkedBookingNo: (json['linked_booking_no'] ?? '').toString(),
+      linkedTripStep: (json['linked_trip_step'] ?? '').toString(),
     );
   }
 }

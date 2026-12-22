@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::{domain::validation::hash_password, error::ApiError};
 
@@ -960,6 +960,78 @@ pub async fn ensure_live_today_operational_data(
             .await;
     }
 
+    // Heal legacy duplicate FIXED contract pairings on D01/V01 (C01 belongs exclusively to Sakura/Tanaka Kenji)
+    // and move any today walk-in demo trip BK-LIVE-*-02 off dedicated fixed driver D01 onto Pool Spot D04/V04.
+    let dup_d01_contracts: Vec<String> = crate::db::query_scalar(
+        "SELECT id FROM contracts
+         WHERE id != 'C01'
+           AND rental_model = 'FIXED'
+           AND (paired_driver_id = 'D01' OR paired_vehicle_id = 'V01')",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for dup_cid in &dup_d01_contracts {
+        crate::db::query(
+            "UPDATE contracts
+             SET paired_driver_id = 'D05', paired_vehicle_id = 'V05'
+             WHERE id = ?",
+        )
+        .bind(dup_cid)
+        .execute(pool)
+        .await?;
+
+        // Cancel duplicate today bookings if that passenger already has another active booking on today_iso
+        crate::db::query(
+            "UPDATE bookings b
+             SET status = 'CANCELLED'
+             WHERE b.contract_id = ?
+               AND b.start_date = ?
+               AND b.trip_step = 'WAITING'
+               AND EXISTS (
+                   SELECT 1 FROM bookings b2
+                   WHERE b2.id != b.id
+                     AND b2.start_date = b.start_date
+                     AND b2.status NOT IN ('CANCELLED', 'REJECTED')
+                     AND (
+                         (b.customer_profile_id IS NOT NULL AND b2.customer_profile_id = b.customer_profile_id)
+                         OR LOWER(b2.passenger_name) = LOWER(b.passenger_name)
+                     )
+               )",
+        )
+        .bind(dup_cid)
+        .bind(today_iso)
+        .execute(pool)
+        .await?;
+
+        // Move remaining future/active WAITING bookings of that contract off D01/V01 onto D05/V05
+        crate::db::query(
+            "UPDATE bookings
+             SET driver_id = 'D05', vehicle_id = 'V05'
+             WHERE contract_id = ?
+               AND start_date >= ?
+               AND (driver_id = 'D01' OR vehicle_id = 'V01')
+               AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND trip_step = 'WAITING'",
+        )
+        .bind(dup_cid)
+        .bind(today_iso)
+        .execute(pool)
+        .await?;
+    }
+
+    let b02_existing_id = format!("BK-LIVE-{}-02", ymd);
+    crate::db::query(
+        "UPDATE bookings
+         SET contract_id = NULL, customer_profile_id = 'CP-01', driver_id = 'D04', vehicle_id = 'V04', requested_seats = 7
+         WHERE id = ?
+           AND driver_id = 'D01'
+           AND trip_step = 'WAITING'",
+    )
+    .bind(&b02_existing_id)
+    .execute(pool)
+    .await?;
+
     let marker_id = format!("BK-LIVE-{}-01", ymd);
     let exists: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM bookings WHERE id = ?")
         .bind(&marker_id)
@@ -1101,7 +1173,7 @@ pub async fn ensure_live_today_operational_data(
         &str, &str, &str, &str, &str, i64, f64,
     )> = vec![
         (&b01_id, &b01_no, "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", 0, "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", today_iso, today_iso, "07:30", "11:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 62.0),
-        (&b02_id, &b02_no, "BR-01", Some("C01"), Some("CP-01"), None, "SPOT", 0, "Mr. Arino", "0901234599", "arino.vip@sakura-jp.co.jp", "ja", today_iso, today_iso, "13:30", "16:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 1, 0.0),
+        (&b02_id, &b02_no, "BR-01", None, Some("CP-01"), None, "SPOT", 0, "Mr. Arino", "0901234599", "arino.vip@sakura-jp.co.jp", "ja", today_iso, today_iso, "13:30", "16:30", 7, Some("D04"), Some("V04"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 1, 0.0),
         (&b03_id, &b03_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", 0, "Nguyễn Hoàng Nam", "0905556677", "nam.nguyen@sakura-vn.co.jp", "vi", today_iso, today_iso, "08:15", "11:45", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 48.5),
         (&b04_id, &b04_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", 0, "Lê Thu Trang", "0901234567", "tanaka@sakura-vn.co.jp", "vi", today_iso, today_iso, "14:00", "17:00", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
         (&b05_id, &b05_no, "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", 0, "Sato Hiroshi", "0906667777", "sato@keihin-vn.co.jp", "ja", today_iso, today_iso, "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
@@ -1112,17 +1184,55 @@ pub async fn ensure_live_today_operational_data(
         (&b10_id, &b10_no, "BR-01", Some("C04"), Some("CP-03"), None, "SPOT", 0, "OMORI KAISOTEN — Mr. Morita", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "09:00", "18:00", 10, None, None, "YELLOW", "DRAFT", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:30 · Bảng đón: Mr. MORITA", "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long", "ノイバイ空港T2 → アズマヤ → タンロン工業団地", "Noi Bai T2 → Azumaya Linh Lang → Thang Long IP", "https://maps.google.com/?q=Azumaya+Hotel+Linh+Lang", 0, 0.0),
     ];
 
-    let mut qb = QueryBuilder::<Postgres>::new("INSERT INTO bookings (id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang, start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id, color_state, status, trip_step, payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km) ");
-    qb.push_values(live_bookings, |mut b, r| {
-        b.push_bind(r.0).push_bind(r.1).push_bind(r.2).push_bind(r.3).push_bind(r.4).push_bind(r.5)
-         .push_bind(r.6).push_bind(r.7).push_bind(r.8).push_bind(r.9).push_bind(r.10).push_bind(r.11)
-         .push_bind(r.12).push_bind(r.13).push_bind(r.14).push_bind(r.15).push_bind(r.16).push_bind(r.17)
-         .push_bind(r.18).push_bind(r.19).push_bind(r.20).push_bind(r.21).push_bind(r.22).push_bind(r.23)
-         .push_bind(r.24).push_bind(r.25).push_bind(r.26).push_bind(r.27).push_bind(r.28).push_bind(r.29)
-         .push_bind(r.30);
-    });
-    qb.push(" ON CONFLICT DO NOTHING");
-    qb.build().execute(pool).await?;
+    // Skip any demo row whose assigned driver, vehicle, or requester account already has an overlapping
+    // pre-scheduled booking on today_iso (e.g., created in advance via Customer Calendar).
+    let existing_today_bks = crate::db::query(
+        "SELECT driver_id, vehicle_id, requester_account_id, start_time, end_time
+         FROM bookings
+         WHERE status NOT IN ('CANCELLED', 'REJECTED')
+           AND ? BETWEEN start_date AND COALESCE(NULLIF(end_date, ''), start_date)",
+    )
+    .bind(today_iso)
+    .fetch_all(pool)
+    .await?;
+
+    let filtered_live_bookings: Vec<_> = live_bookings
+        .into_iter()
+        .filter(|r| {
+            let r_req = r.5;
+            let r_st = r.14;
+            let r_et = r.15;
+            let r_did = r.17;
+            let r_vid = r.18;
+            !existing_today_bks.iter().any(|eb| {
+                let eb_st: String = eb.get("start_time");
+                let eb_et: String = eb.get("end_time");
+                if !(r_st < eb_et.as_str() && r_et > eb_st.as_str()) {
+                    return false;
+                }
+                let eb_did: Option<String> = eb.get("driver_id");
+                let eb_vid: Option<String> = eb.get("vehicle_id");
+                let eb_req: Option<String> = eb.get("requester_account_id");
+                (r_did.is_some() && r_did == eb_did.as_deref())
+                    || (r_vid.is_some() && r_vid == eb_vid.as_deref())
+                    || (r_req.is_some() && r_req == eb_req.as_deref())
+            })
+        })
+        .collect();
+
+    if !filtered_live_bookings.is_empty() {
+        let mut qb = QueryBuilder::<Postgres>::new("INSERT INTO bookings (id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id, rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang, start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id, color_state, status, trip_step, payment_type, cash_amount_vnd, flight_info, route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km) ");
+        qb.push_values(filtered_live_bookings, |mut b, r| {
+            b.push_bind(r.0).push_bind(r.1).push_bind(r.2).push_bind(r.3).push_bind(r.4).push_bind(r.5)
+             .push_bind(r.6).push_bind(r.7).push_bind(r.8).push_bind(r.9).push_bind(r.10).push_bind(r.11)
+             .push_bind(r.12).push_bind(r.13).push_bind(r.14).push_bind(r.15).push_bind(r.16).push_bind(r.17)
+             .push_bind(r.18).push_bind(r.19).push_bind(r.20).push_bind(r.21).push_bind(r.22).push_bind(r.23)
+             .push_bind(r.24).push_bind(r.25).push_bind(r.26).push_bind(r.27).push_bind(r.28).push_bind(r.29)
+             .push_bind(r.30);
+        });
+        qb.push(" ON CONFLICT DO NOTHING");
+        qb.build().execute(pool).await?;
+    }
 
     // 5. Seed today's daily GPS mileage logs for V01, V02, V06, V08
     let ml01 = format!("ML-LIVE-{}-01", ymd);
@@ -1156,7 +1266,15 @@ pub async fn ensure_live_today_operational_data(
         .await?;
     }
 
-    // 6. Seed 3-party chat room for today's primary trip (Tanaka Kenji & Nguyễn Văn Hùng)
+    // 6. Seed 3-party chat room for today's primary trip (Tanaka Kenji & Nguyễn Văn Hùng) if b01_id was inserted
+    let b01_present: Option<String> =
+        crate::db::query_scalar("SELECT id FROM bookings WHERE id = ? LIMIT 1")
+            .bind(&b01_id)
+            .fetch_optional(pool)
+            .await?;
+    if b01_present.is_none() {
+        return Ok(());
+    }
     let room_id = format!("ROOM-TRIP-LIVE-{}-01", ymd);
     crate::db::query(
         "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)

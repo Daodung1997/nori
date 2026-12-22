@@ -4826,6 +4826,23 @@ class CustomerStore extends ChangeNotifier {
       );
     }
 
+    CalendarScheduleItem? editingItem;
+    if (editingId != null && editingId.isNotEmpty) {
+      for (final s in myCalendarSchedules) {
+        if (s.id == editingId) {
+          editingItem = s;
+          break;
+        }
+      }
+    }
+    final excludeBkId = editingItem != null
+        ? (editingItem.linkedBookingId.isNotEmpty
+            ? editingItem.linkedBookingId
+            : (resolveCalendarScheduleStatus(editingItem).linkedBooking?.id ??
+                ''))
+        : '';
+    final drvInfo = assignedCalendarDriver;
+
     for (final dt in uniqueDates) {
       final ov = findCalendarOverlap(
         dateIso: dt,
@@ -4842,6 +4859,52 @@ class CustomerStore extends ChangeNotifier {
             'Date $dt overlaps "${ov.title}" (${ov.startTime}–${ov.endTime}).',
           ),
         );
+      }
+
+      for (final b in _bookings) {
+        if (b.id == 'BK-STANDBY' ||
+            b.monthlyOff ||
+            b.id == excludeBkId ||
+            b.status == 'cancelled' ||
+            b.status == 'rejected') {
+          continue;
+        }
+        if (!_isBookingActiveOnDate(b, dt)) continue;
+        final overlapsTime =
+            b.start.compareTo(endTime) < 0 && b.end.compareTo(startTime) > 0;
+        if (!overlapsTime) continue;
+
+        final bno = b.bookingNo.isNotEmpty ? b.bookingNo : b.id;
+        if (_isPersonalBookingOfCurrentUser(b)) {
+          return (
+            ok: false,
+            error: tr(
+              'Ngày $dt bị trùng khung giờ với chuyến đi đã xếp #$bno (${b.start}–${b.end}).',
+              '$dt は手配済みの便 #$bno（${b.start}–${b.end}）と重複しています。',
+              'Date $dt overlaps scheduled trip #$bno (${b.start}–${b.end}).',
+            ),
+          );
+        }
+
+        final activeDriverTrip =
+            !const {'draft', 'pending_corp', 'unassigned'}.contains(b.status) &&
+            drvInfo.hasAssignedDriver &&
+            (b.driverId == drvInfo.driverId ||
+                (drvInfo.vehicleId.isNotEmpty &&
+                    b.vehicleId == drvInfo.vehicleId));
+        if (activeDriverTrip) {
+          final dName = drvInfo.driverName.isNotEmpty
+              ? drvInfo.driverName
+              : drvInfo.driverId;
+          return (
+            ok: false,
+            error: tr(
+              'Ngày $dt tài xế $dName đã bận chuyến #$bno (${b.start}–${b.end}). Vui lòng chọn giờ khác.',
+              '$dt は担当運転手 $dName が他便 #$bno（${b.start}–${b.end}）を運行予定です。別の時間帯を選択してください。',
+              'On $dt driver $dName is already assigned to #$bno (${b.start}–${b.end}). Please choose another time.',
+            ),
+          );
+        }
       }
     }
 
@@ -4905,7 +4968,10 @@ class CustomerStore extends ChangeNotifier {
           );
         }
       }
-      await loadCalendarSchedules();
+      await Future.wait([
+        loadCalendarSchedules(),
+        syncScreenFromRemote(collection: 'bookings', detectDiffs: false),
+      ]);
       if (!hadTodayTripBeforeSave && uniqueDates.contains(_today)) {
         final todayItems = schedulesForDate(_today);
         if (todayItems.isNotEmpty) {
@@ -5041,6 +5107,9 @@ class CustomerStore extends ChangeNotifier {
           _calendarSchedules.removeWhere((s) => s.id == id);
         }
         notifyListeners();
+        unawaited(
+          syncScreenFromRemote(collection: 'bookings', detectDiffs: false),
+        );
       }
       return ok;
     }

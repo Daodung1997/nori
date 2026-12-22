@@ -171,6 +171,12 @@ impl AppState {
                     .await
                     .is_ok()
             {
+                let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(
+                    &self.db,
+                    &today,
+                    !self.is_test_schema,
+                )
+                .await;
                 if let Ok(mut g) = self.last_live_seeded_date.lock() {
                     *g = today.clone();
                 }

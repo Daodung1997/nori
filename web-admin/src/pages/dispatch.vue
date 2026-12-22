@@ -680,6 +680,10 @@ function onDispatchRange(prefill: DispatchPrefillPayload): void {
 }
 
 function dispatchFromCustomerCalendar(cal: CustomerCalendarPlanDto): void {
+  if (cal.linked_booking_id) {
+    void bookingModalRef.value?.openForBooking(cal.linked_booking_id)
+    return
+  }
   void bookingModalRef.value?.openForBooking(null, {
     startDate: cal.schedule_date || filterDate.value || TODAY,
     endDate: cal.schedule_date || filterDate.value || TODAY,

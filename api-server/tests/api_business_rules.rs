@@ -1684,3 +1684,189 @@ async fn test_security_hardening_otp_jwt_rbac_ssrf_and_storage() {
 
     let _ = drop_isolated_schema(&db_url, &test_schema).await;
 }
+
+#[tokio::test]
+async fn test_customer_calendar_auto_syncs_to_driver_today_trips_and_blocks_driver_conflicts() {
+    let harness = setup_test_harness().await;
+    let app = &harness.app;
+
+    // Login as Customer Tanaka Kenji (U-C01, paired to D01 / V01 on C01), Driver Hùng (D01), and Admin (R01)
+    let (_, tanaka_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0901234567", "password": "Nori@2026" })),
+    )
+    .await;
+    let tanaka_jwt = tanaka_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (_, drv_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/driver/login",
+        None,
+        Some(json!({ "identifier": "0912345678", "password": "Nori@2026" })),
+    )
+    .await;
+    let drv_jwt = drv_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (_, adm_login) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = adm_login["data"]["token"].as_str().unwrap().to_string();
+
+    // 1. Driver D01 already has BK-105 on 2026-12-07 (13:30-16:30).
+    //    Tanaka trying to create a calendar schedule overlapping 14:00-15:30 MUST fail with 409 MSG-CUS-E01!
+    let (st_drv_busy, drv_busy_res) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/calendar-schedules",
+        Some(&tanaka_jwt),
+        Some(json!({
+            "dates": ["2026-12-07"],
+            "start_time": "14:00",
+            "end_time": "15:30",
+            "title": "Họp trùng ca chiều tài xế",
+            "route_text": "Đào Tấn -> Lotte Center"
+        })),
+    )
+    .await;
+    assert_eq!(st_drv_busy, StatusCode::CONFLICT);
+    assert_eq!(drv_busy_res["code"], "MSG-CUS-E01");
+
+    // 2. Tanaka creates a non-overlapping evening schedule today (2026-12-07, 18:00-21:30)
+    //    -> succeeds AND immediately materializes an operational booking in Driver Hùng's Today trips!
+    let (st_cal_ok, cal_ok_res) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/calendar-schedules",
+        Some(&tanaka_jwt),
+        Some(json!({
+            "dates": ["2026-12-07"],
+            "start_time": "18:00",
+            "end_time": "21:30",
+            "title": "Tiệc đối tác Lotte Center",
+            "route_text": "KCN Thăng Long -> Lotte Center Hà Nội",
+            "note": "Đón tại cổng chính nhà máy"
+        })),
+    )
+    .await;
+    assert_eq!(st_cal_ok, StatusCode::OK);
+    let created_cal_id = cal_ok_res["data"]["created_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Driver Hùng's `/api/v1/driver/trips/today` immediately includes the 18:00-21:30 trip!
+    let (st_drv_today, drv_today_res) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/driver/trips/today",
+        Some(&drv_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st_drv_today, StatusCode::OK);
+    let today_arr = drv_today_res["data"].as_array().unwrap();
+    assert!(
+        today_arr.iter().any(|t| t["start_time"] == "18:00"
+            && t["end_time"] == "21:30"
+            && t["passenger_name"] == "Tanaka Kenji"),
+        "Newly created today customer schedule must appear in Driver's Today trips!"
+    );
+
+    // 3. Updating the calendar schedule time to 18:30-22:00 updates Driver's Today operational booking in lockstep
+    let (st_upd_cal, _) = send_json(
+        app,
+        Method::PUT,
+        &format!("/api/v1/calendar-schedules/{}", created_cal_id),
+        Some(&tanaka_jwt),
+        Some(json!({
+            "schedule_date": "2026-12-07",
+            "start_time": "18:30",
+            "end_time": "22:00",
+            "title": "Tiệc đối tác Lotte Center (Đổi giờ)",
+            "route_text": "KCN Thăng Long -> Lotte Center Hà Nội"
+        })),
+    )
+    .await;
+    assert_eq!(st_upd_cal, StatusCode::OK);
+
+    let (_, drv_today_after_upd) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/driver/trips/today",
+        Some(&drv_jwt),
+        None,
+    )
+    .await;
+    assert!(
+        drv_today_after_upd["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["start_time"] == "18:30" && t["end_time"] == "22:00"),
+        "Updated schedule time must reflect in Driver's Today operational booking!"
+    );
+
+    // 4. Deleting the calendar schedule cancels the linked operational booking from Driver's Today trips
+    let (st_del_cal, _) = send_json(
+        app,
+        Method::DELETE,
+        &format!("/api/v1/calendar-schedules/{}", created_cal_id),
+        Some(&tanaka_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_cal, StatusCode::OK);
+
+    let (_, drv_today_after_del) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/driver/trips/today",
+        Some(&drv_jwt),
+        None,
+    )
+    .await;
+    assert!(
+        !drv_today_after_del["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["start_time"] == "18:30" && t["end_time"] == "22:00"),
+        "Deleted customer schedule must cancel its operational booking from Driver's Today trips!"
+    );
+
+    // 5. Dedicated FIXED Contract Protection:
+    //    On Thursday 2026-12-10 (Mon-Fri 07:30-17:30, NO Monthly-Off on C01), Admin trying to assign
+    //    an unrelated walk-in customer onto Tanaka's dedicated D01/V01 MUST fail with 409 MSG-WEB-E01!
+    let (st_fixed_guard, fixed_guard_res) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings",
+        Some(&admin_jwt),
+        Some(json!({
+            "is_walk_in": true,
+            "passenger_name": "Khách Vãng Lai Chèn Xe Tháng",
+            "guest_phone": "0909111222",
+            "start_date": "2026-12-10",
+            "start_time": "14:00",
+            "end_time": "16:00",
+            "driver_id": "D01",
+            "vehicle_id": "V01",
+            "save_as_draft": false,
+            "route_vi": "Nội Bài → Khách sạn Daewoo"
+        })),
+    )
+    .await;
+    assert_eq!(st_fixed_guard, StatusCode::CONFLICT);
+    assert_eq!(fixed_guard_res["code"], "MSG-WEB-E01");
+
+    harness.cleanup().await;
+}

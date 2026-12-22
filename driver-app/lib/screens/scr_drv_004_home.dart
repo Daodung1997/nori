@@ -267,6 +267,62 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                         ),
                       ),
                     ],
+                    if (ev.linkedBookingNo.isNotEmpty ||
+                        ev.linkedBookingId.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          InkWell(
+                            onTap: ev.linkedBookingId.isNotEmpty
+                                ? () {
+                                    store.selectBooking(ev.linkedBookingId);
+                                    setState(() {
+                                      _scheduleTab = ev.scheduleDate ==
+                                              NoriI18n.todayIso
+                                          ? 'today'
+                                          : 'upcoming';
+                                    });
+                                  }
+                                : null,
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: const Color(0xFFA7F3D0),
+                                ),
+                              ),
+                              child: Text(
+                                ev.scheduleDate == NoriI18n.todayIso
+                                    ? store.bi(
+                                        '✅ Đã vào Tab Hôm nay · #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                        '✅ 本日タブへ反映済 · #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                        '✅ Synced to Today Tab · #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                      )
+                                    : store.bi(
+                                        '✅ Đã xếp chuyến #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                        '✅ 配車確定済 #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                        '✅ Dispatched #${ev.linkedBookingNo.isNotEmpty ? ev.linkedBookingNo : ev.linkedBookingId} ↗',
+                                      ),
+                                style: const TextStyle(
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF047857),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (ev.mapsUrl.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       InkWell(

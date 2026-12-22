@@ -700,3 +700,5 @@ CREATE INDEX IF NOT EXISTS idx_chat_attachments_expiry ON chat_attachments(is_ex
 
 -- 36. Allow extended web_notifications types (CUSTOMER_CALENDAR, INSPECTION_EXPIRY, MORNING_ALERT, etc.) on existing schemas
 ALTER TABLE web_notifications DROP CONSTRAINT IF EXISTS web_notifications_notif_type_check;
+ALTER TABLE customer_calendar_schedules ADD COLUMN IF NOT EXISTS linked_booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_cus_cal_linked_booking ON customer_calendar_schedules(linked_booking_id);

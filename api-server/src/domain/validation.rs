@@ -746,6 +746,163 @@ pub async fn check_booking_conflicts(
                 }
             }
         }
+
+        // 4b. Check customer pre-planned calendar schedules assigned to this driver/vehicle
+        let cal_candidates = crate::db::query(
+            "SELECT id, owner_account_id, customer_profile_id, assigned_driver_id, assigned_vehicle_id,
+                    linked_booking_id, passenger_name, schedule_date, start_time, end_time, title
+             FROM customer_calendar_schedules
+             WHERE status != 'CANCELLED'
+               AND schedule_date >= ?
+               AND schedule_date <= ?
+               AND (linked_booking_id IS NULL OR linked_booking_id != ?)
+               AND (
+                 (? IS NOT NULL AND assigned_vehicle_id = ?)
+                 OR (? IS NOT NULL AND assigned_driver_id = ?)
+               )",
+        )
+        .bind(params.start_date)
+        .bind(params.end_date)
+        .bind(excl)
+        .bind(vid)
+        .bind(vid)
+        .bind(did)
+        .bind(did)
+        .fetch_all(pool)
+        .await?;
+
+        let req_acc_clean = params
+            .requester_account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_cprof_clean = params
+            .customer_profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_pax_key = params.passenger_name.and_then(normalize_passenger_key);
+
+        for cal in &cal_candidates {
+            let cal_dt: String = cal.get("schedule_date");
+            if is_fixed_trip_monthly_off(pool, req_rtype, 0, vid, did, &cal_dt).await? {
+                continue;
+            }
+            let cal_linked: Option<String> = cal.get("linked_booking_id");
+            let cal_owner: String = cal.get("owner_account_id");
+            let cal_cprof: Option<String> = cal.get("customer_profile_id");
+            let cal_pax: String = cal.get("passenger_name");
+            let same_owner = req_acc_clean == Some(cal_owner.as_str())
+                || (req_cprof_clean.is_some()
+                    && req_cprof_clean == cal_cprof.as_deref()
+                    && req_pax_key.is_some()
+                    && req_pax_key == normalize_passenger_key(&cal_pax));
+            // Allow Admin converting an unlinked calendar plan of the SAME customer into an operational booking
+            if cal_linked.is_none() && same_owner {
+                continue;
+            }
+
+            let c_st: String = cal.get("start_time");
+            let c_et: String = cal.get("end_time");
+            let c_smin = parse_hhmm(&c_st).unwrap_or(0);
+            let c_emin = parse_hhmm(&c_et).unwrap_or(24 * 60);
+            if req_start_min < (c_emin + buffer_min) && (req_end_min + buffer_min) > c_smin {
+                let cal_did: Option<String> = cal.get("assigned_driver_id");
+                let same_drv = did.is_some() && did == cal_did.as_deref();
+                let target_lbl = if same_drv { "Tài xế" } else { "Xe" };
+                return Err(ApiError::conflict(
+                    "MSG-WEB-E01",
+                    format!(
+                        "{} đã có lịch trình khách '{}' ({}–{}) ngày {}",
+                        target_lbl, cal_pax, c_st, c_et, cal_dt
+                    ),
+                ));
+            }
+        }
+
+        // 4c. Protect dedicated FIXED contract driver/vehicle pairs from being assigned to unrelated customers
+        //     during active contract operating weekdays & hours unless Monthly-Off has been reported for that day.
+        let fixed_contracts = crate::db::query(
+            "SELECT ct.id, ct.customer_profile_id, ct.name, ct.start_date, ct.end_date,
+                    ct.operating_weekdays_csv, ct.fixed_start_time, ct.fixed_end_time,
+                    ct.paired_driver_id, COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id
+             FROM contracts ct
+             LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+             WHERE ct.rental_model = 'FIXED'
+               AND NOT (ct.end_date < ? OR ct.start_date > ?)
+               AND (
+                 (? IS NOT NULL AND COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) = ?)
+                 OR (? IS NOT NULL AND ct.paired_driver_id = ?)
+               )",
+        )
+        .bind(params.start_date)
+        .bind(params.end_date)
+        .bind(vid)
+        .bind(vid)
+        .bind(did)
+        .bind(did)
+        .fetch_all(pool)
+        .await?;
+
+        let req_cid_clean = params.contract_id.map(str::trim).filter(|s| !s.is_empty());
+        for ct in &fixed_contracts {
+            let ct_id: String = ct.get("id");
+            let ct_cprof: String = ct.get("customer_profile_id");
+            // Same contract or same corporate customer profile is allowed (Step 4 still prevents any time overlap)
+            if req_cid_clean == Some(ct_id.as_str())
+                || (req_cprof_clean.is_some() && req_cprof_clean == Some(ct_cprof.as_str()))
+            {
+                continue;
+            }
+            let ct_sd: String = ct.get("start_date");
+            let ct_ed: String = ct.get("end_date");
+            let ct_wdays: String = ct.get("operating_weekdays_csv");
+            let ct_fst: String = ct.get("fixed_start_time");
+            let ct_fet: String = ct.get("fixed_end_time");
+            let fst_min = parse_hhmm(&ct_fst).unwrap_or(0);
+            let fet_min = parse_hhmm(&ct_fet).unwrap_or(24 * 60);
+            if !(req_start_min < fet_min && req_end_min > fst_min) {
+                continue;
+            }
+            let ct_did: Option<String> = ct.get("paired_driver_id");
+            let ct_vid: Option<String> = ct.get("eff_vehicle_id");
+
+            for day in dates_between(sd, ed) {
+                if validate_within_contract(day, &ct_sd, &ct_ed, Some(&ct_wdays)).is_err() {
+                    continue;
+                }
+                let day_str = day.format("%Y-%m-%d").to_string();
+                let moff_exists: Option<String> = crate::db::query_scalar(
+                    "SELECT id FROM monthly_off_schedules
+                     WHERE off_date = ?
+                       AND (
+                         contract_id = ?
+                         OR (? IS NOT NULL AND vehicle_id = ?)
+                         OR (? IS NOT NULL AND driver_id = ?)
+                       )
+                     LIMIT 1",
+                )
+                .bind(&day_str)
+                .bind(&ct_id)
+                .bind(ct_vid.as_deref())
+                .bind(ct_vid.as_deref())
+                .bind(ct_did.as_deref())
+                .bind(ct_did.as_deref())
+                .fetch_optional(pool)
+                .await?;
+                if moff_exists.is_some() {
+                    continue;
+                }
+                let ct_name: String = ct.get("name");
+                let same_drv = did.is_some() && did == ct_did.as_deref();
+                let target_lbl = if same_drv { "Tài xế" } else { "Xe" };
+                return Err(ApiError::conflict(
+                    "MSG-WEB-E01",
+                    format!(
+                        "{} đang chuyên trách hợp đồng cố định #{} ({} · {}–{}) ngày {} (chưa báo nghỉ Monthly-Off)",
+                        target_lbl, ct_id, ct_name, ct_fst, ct_fet, day_str
+                    ),
+                ));
+            }
+        }
     }
 
     // 5. Shared Contract (`SHARED`) concurrent slot & paired car check (even before Admin assigns vehicle_id)
