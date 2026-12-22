@@ -2,7 +2,7 @@ import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 
 export type MatrixEntityKind = 'mat_veh' | 'mat_drv' | 'mat_cus'
 export type MatrixScopeOption = 'all' | MatrixEntityKind
-export type AvailTargetOption = 'all' | 'veh' | 'drv'
+export type AvailTargetOption = 'veh' | 'drv'
 
 export type BoardView =
   | 'day'

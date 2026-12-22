@@ -49,7 +49,7 @@
           {{ bi('Các tài xế chưa check-in được tô đỏ nổi bật lên đầu bảng để dễ kiểm soát', '未チェックインの運転手を赤色で最上部に強調表示しています', 'Un-checked-in drivers are highlighted in red at the top') }}
         </span>
       </div>
-      <div class="table-wrap">
+      <NoriDispatchTableScroll>
         <table class="tbl" data-testid="tbl_checkin_roster">
           <thead>
             <tr>
@@ -169,7 +169,7 @@
             </tr>
           </tbody>
         </table>
-      </div>
+      </NoriDispatchTableScroll>
     </div>
 
     <div class="rounded-xl border border-slate-200 overflow-hidden">
@@ -180,7 +180,7 @@
           'Saved Check-In Audit History (Staff · YYYY-MM-DD · HH:MM:SS · App GPS · Vehicle GPS)'
         ) }}
       </div>
-      <div class="table-wrap">
+      <NoriDispatchTableScroll>
         <table class="tbl" data-testid="tbl_checkin_history">
           <thead>
             <tr>
@@ -240,7 +240,7 @@
             </tr>
           </tbody>
         </table>
-      </div>
+      </NoriDispatchTableScroll>
     </div>
   </div>
 
@@ -268,7 +268,7 @@
       </span>
     </div>
 
-    <div class="table-wrap">
+    <NoriDispatchTableScroll>
       <table class="tbl tbl-sticky-action" data-testid="tbl_customer_calendars">
         <thead>
           <tr>
@@ -342,12 +342,13 @@
           </tr>
         </tbody>
       </table>
-    </div>
+    </NoriDispatchTableScroll>
   </div>
 </template>
 
 <script setup lang="ts">
 import { CalendarPlus } from 'lucide-vue-next'
+import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import {
   cleanTel,

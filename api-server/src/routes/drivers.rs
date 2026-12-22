@@ -25,8 +25,13 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/drivers", get(list_drivers).post(create_driver))
         .route("/drivers/leaves", get(list_monthly_leaves))
+        .route("/drivers/leaves/batch-delete", post(batch_remove_leaves_global))
         .route("/drivers/{id}", get(get_driver).put(update_driver))
         .route("/drivers/{id}/leaves", post(add_driver_leave))
+        .route(
+            "/drivers/{id}/leaves/batch-delete",
+            post(batch_remove_driver_leaves),
+        )
         .route(
             "/drivers/{id}/leaves/{leave_id}",
             delete(remove_driver_leave),
@@ -967,6 +972,11 @@ async fn add_driver_leave(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct BatchDeleteLeavesReq {
+    pub ids: Vec<String>,
+}
+
 async fn remove_driver_leave(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -984,5 +994,89 @@ async fn remove_driver_leave(
     Ok(api_ok_msg(
         "MSG-COM-S01",
         serde_json::json!({ "deleted": leave_id }),
+    ))
+}
+
+async fn batch_remove_driver_leaves(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(driver_id): Path<String>,
+    Json(req): Json<BatchDeleteLeavesReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let mut ids: Vec<String> = Vec::new();
+    for raw in req.ids {
+        let s = raw.trim().to_string();
+        if !s.is_empty() && !ids.contains(&s) {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E02",
+            "Danh sách kỳ nghỉ cần xóa không được để trống.",
+        ));
+    }
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for lid in &ids {
+        let res = crate::db::query("DELETE FROM driver_leave_periods WHERE id = ? AND driver_id = ?")
+            .bind(lid)
+            .bind(&driver_id)
+            .execute(&state.db)
+            .await?;
+        if res.rows_affected() > 0 {
+            deleted_ids.push(lid.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
+    ))
+}
+
+async fn batch_remove_leaves_global(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchDeleteLeavesReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let mut ids: Vec<String> = Vec::new();
+    for raw in req.ids {
+        let s = raw.trim().to_string();
+        if !s.is_empty() && !ids.contains(&s) {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E02",
+            "Danh sách kỳ nghỉ cần xóa không được để trống.",
+        ));
+    }
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for lid in &ids {
+        let res = crate::db::query("DELETE FROM driver_leave_periods WHERE id = ?")
+            .bind(lid)
+            .execute(&state.db)
+            .await?;
+        if res.rows_affected() > 0 {
+            deleted_ids.push(lid.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
     ))
 }

@@ -26,8 +26,11 @@ pub fn router() -> Router<AppState> {
         .route("/validate/unique", post(post_validate_unique))
         .route("/sync/{collection}", put(put_sync_collection))
         .route("/branches/{id}", delete(delete_branch))
+        .route("/vehicles/batch-delete", post(batch_delete_vehicles))
         .route("/vehicles/{id}", delete(delete_vehicle))
+        .route("/drivers/batch-delete", post(batch_delete_drivers))
         .route("/drivers/{id}", delete(delete_driver))
+        .route("/customers/batch-delete", post(batch_delete_customers))
         .route("/customers/{id}", delete(delete_customer))
         .route("/contracts/{id}", delete(delete_contract))
         .route("/accounts/customers/{id}", delete(delete_account))
@@ -3492,71 +3495,118 @@ async fn delete_branch(
     Ok(api_ok_msg("MSG-WEB-S05", json!({ "id": id })))
 }
 
+#[derive(Deserialize)]
+struct BatchDeleteReq {
+    ids: Vec<String>,
+}
+
+fn sanitize_batch_ids(raw: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for item in raw {
+        let s = item.trim().to_string();
+        if !s.is_empty() && !cleaned.contains(&s) {
+            cleaned.push(s);
+        }
+    }
+    if cleaned.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E02",
+            "Danh sách bản ghi cần xóa không được để trống.",
+        ));
+    }
+    Ok(cleaned)
+}
+
+async fn exec_delete_vehicle_by_id(state: &AppState, id: &str) -> Result<u64, ApiError> {
+    crate::db::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    let res = crate::db::query("DELETE FROM vehicles WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(res.rows_affected())
+}
+
 async fn delete_vehicle(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    crate::db::query("UPDATE bookings SET vehicle_id = NULL WHERE vehicle_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("UPDATE contracts SET paired_vehicle_id = NULL WHERE paired_vehicle_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("UPDATE driver_profiles SET default_vehicle_id = NULL WHERE default_vehicle_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("UPDATE driver_profiles SET today_vehicle_id = NULL WHERE today_vehicle_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("DELETE FROM daily_mileage_settlements WHERE vehicle_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("DELETE FROM vehicles WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
+    exec_delete_vehicle_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
     });
     Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
 }
 
-async fn delete_driver(
+async fn batch_delete_vehicles(
     State(state): State<AppState>,
     auth: AuthUser,
-    Path(id): Path<String>,
+    Json(req): Json<BatchDeleteReq>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
+    let ids = sanitize_batch_ids(req.ids)?;
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if exec_delete_vehicle_by_id(&state, id).await? > 0 {
+            deleted_ids.push(id.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
+    ))
+}
+
+async fn exec_delete_driver_by_id(state: &AppState, id: &str) -> Result<u64, ApiError> {
     let acc_id: Option<String> =
         crate::db::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
-            .bind(&id)
+            .bind(id)
             .fetch_optional(&state.db)
             .await?;
     crate::db::query("UPDATE bookings SET driver_id = NULL WHERE driver_id = ?")
-        .bind(&id)
+        .bind(id)
         .execute(&state.db)
         .await?;
     crate::db::query("UPDATE contracts SET paired_driver_id = NULL WHERE paired_driver_id = ?")
-        .bind(&id)
+        .bind(id)
         .execute(&state.db)
         .await?;
     crate::db::query("UPDATE chat_rooms SET driver_id = NULL WHERE driver_id = ?")
-        .bind(&id)
+        .bind(id)
         .execute(&state.db)
         .await?;
     crate::db::query("DELETE FROM daily_mileage_settlements WHERE driver_id = ?")
-        .bind(&id)
+        .bind(id)
         .execute(&state.db)
         .await?;
-    crate::db::query("DELETE FROM driver_profiles WHERE id = ?")
-        .bind(&id)
+    let res = crate::db::query("DELETE FROM driver_profiles WHERE id = ?")
+        .bind(id)
         .execute(&state.db)
         .await?;
     if let Some(aid) = acc_id {
@@ -3569,10 +3619,69 @@ async fn delete_driver(
             .execute(&state.db)
             .await?;
     }
+    Ok(res.rows_affected())
+}
+
+async fn delete_driver(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    exec_delete_driver_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "drivers".to_string(),
     });
     Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn batch_delete_drivers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchDeleteReq>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    let ids = sanitize_batch_ids(req.ids)?;
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if exec_delete_driver_by_id(&state, id).await? > 0 {
+            deleted_ids.push(id.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "drivers".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
+    ))
+}
+
+async fn exec_delete_customer_by_id(state: &AppState, id: &str) -> Result<u64, ApiError> {
+    crate::db::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    crate::db::query("DELETE FROM contracts WHERE customer_profile_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    let res = crate::db::query("DELETE FROM customer_profiles WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(res.rows_affected())
 }
 
 async fn delete_customer(
@@ -3581,30 +3690,36 @@ async fn delete_customer(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
     auth.require_admin()?;
-    crate::db::query("UPDATE bookings SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("UPDATE daily_mileage_settlements SET contract_id = NULL, customer_profile_id = NULL WHERE customer_profile_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("UPDATE accounts SET customer_profile_id = NULL WHERE customer_profile_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("DELETE FROM contracts WHERE customer_profile_id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-    crate::db::query("DELETE FROM customer_profiles WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
+    exec_delete_customer_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "customerProfiles".to_string(),
     });
     Ok(api_ok_msg("MSG-COM-S01", json!({ "deleted": id })))
+}
+
+async fn batch_delete_customers(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchDeleteReq>,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    let ids = sanitize_batch_ids(req.ids)?;
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if exec_delete_customer_by_id(&state, id).await? > 0 {
+            deleted_ids.push(id.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "customerProfiles".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
+    ))
 }
 
 async fn delete_contract(

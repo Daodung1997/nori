@@ -144,10 +144,30 @@
         </div>
       </div>
 
+      <NoriBulkActionBar
+        :count="bulk.selectedCount.value"
+        :busy="deletingVeh"
+        :label="bi('Phương tiện đã chọn để xóa hàng loạt', '一括削除する車両を選択中', 'Vehicles selected for batch deletion')"
+        :delete-label="bi(`Xóa ${bulk.selectedCount.value} xe`, `${bulk.selectedCount.value}台の車両を削除`, `Delete ${bulk.selectedCount.value} Vehicle(s)`)"
+        @clear="bulk.clearSelection"
+        @delete-selected="batchDeleteVehicles"
+      />
+
       <div class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_vehicles">
           <thead>
             <tr>
+              <th class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  data-testid="chk_select_all_vehicles"
+                  :checked="bulk.allOnPageSelected.value"
+                  :indeterminate.prop="bulk.someOnPageSelected.value"
+                  :disabled="!vehicles.length"
+                  @change="bulk.toggleAllOnPage"
+                >
+              </th>
               <th>{{ bi('Mã xe', '車両ID', 'Vehicle ID') }}</th>
               <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
               <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
@@ -165,15 +185,24 @@
           </thead>
           <tbody>
             <tr v-if="!vehicles.length">
-              <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="14" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="v in vehicles"
               :key="v.id"
               :data-testid="`row_vehicle_${v.id}`"
               :data-inspection-status="v.inspection_status || 'UNSET'"
-              :class="vehicleRowClass(v)"
+              :class="bulk.isSelected(v.id) ? 'is-row-selected' : vehicleRowClass(v)"
             >
+              <td class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  :data-testid="`chk_vehicle_${v.id}`"
+                  :checked="bulk.isSelected(v.id)"
+                  @change="bulk.toggleOne(v.id)"
+                >
+              </td>
               <td><b>{{ v.id }}</b></td>
               <td><span class="badge">{{ branchName(v.branch, branchList) }}</span></td>
               <td class="whitespace-nowrap">
@@ -260,7 +289,8 @@
                   <button
                     type="button"
                     class="btn btn-sm btn-danger"
-                    @click="deleteVeh(v.id)"
+                    :disabled="deletingVeh"
+                    @click="deleteVeh(v)"
                   >
                     🗑️
                   </button>
@@ -278,274 +308,35 @@
       />
     </div>
 
-    <!-- Modal Add / Edit Vehicle -->
-    <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_vehicle_form" @click.self="!savingVeh && (modalOpen = false)">
-      <div class="nr-modal nr-modal-lg">
-        <div class="nr-modal-head">
-          <div class="nr-modal-title">
-            <span class="nr-modal-icon">
-              <Car class="w-5 h-5" />
-            </span>
-            <div class="min-w-0">
-              <div>{{ curVehId ? bi('Chỉnh sửa Phương tiện & Bảo dưỡng', '車両情報・整備設定の編集', 'Edit Vehicle & Maintenance') : bi('Thêm Phương tiện mới', '新規車両の登録', 'Register New Vehicle') }}</div>
-              <div class="nr-modal-sub">{{ bi('Cấu hình thông số xe, hạng bằng lái tối thiểu và lịch khóa kỹ thuật', 'ナンバー・定員・必要免許・整備期間を設定', 'Configure plate, seating, license requirement, and maintenance schedule') }}</div>
-            </div>
-          </div>
-          <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingVeh" @click="modalOpen = false">
-            <X class="w-4 h-4" />
-          </button>
-        </div>
-        <div class="nr-modal-body">
-          <NoriFormLoading :loading="vehModalLoading" :submitting="savingVeh" :rows="4">
-            <div class="form-grid">
-              <div class="field">
-                <label class="req">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
-                <input
-                  v-model="form.plate"
-                  class="input"
-                  :class="{ invalid: Boolean(err('plate')) }"
-                  data-testid="inp_veh_plate"
-                  :disabled="savingVeh"
-                  placeholder="VD: 29K-111.22"
-                  maxlength="20"
-                  @input="onPlateInput"
-                  @blur="touch('plate')"
-                >
-                <div v-if="err('plate')" class="field-error">{{ err('plate') }}</div>
-              </div>
-              <div class="field">
-                <label class="req">{{ bi('Dòng xe & Năm SX', '車種・年式', 'Vehicle Model & Year') }}</label>
-                <input
-                  v-model="form.model"
-                  class="input"
-                  :class="{ invalid: Boolean(err('model')) }"
-                  data-testid="inp_veh_model"
-                  :disabled="savingVeh"
-                  placeholder="VD: Toyota Innova Cross (2026)"
-                  maxlength="100"
-                  @input="touch('model')"
-                  @blur="touch('model')"
-                >
-                <div v-if="err('model')" class="field-error">{{ err('model') }}</div>
-              </div>
-              <div class="field">
-                <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
-                <NoriMasterSelect
-                  v-model="form.branch"
-                  :fetch-page="activeBranchLoader.fetchPage"
-                  :resolve-selected="activeBranchLoader.resolveSelected"
-                  :disabled="savingVeh"
-                  :clearable="false"
-                  :placeholder="bi('-- Chọn chi nhánh --', '-- 拠点を選択 --', '-- Select branch --')"
-                  :search-placeholder="bi('Tìm mã, tên chi nhánh, khu vực...', '拠点コード・名称で検索...', 'Search branch code, name...')"
-                  test-id="sel_veh_form_branch"
-                />
-              </div>
-              <div class="field">
-                <label>{{ bi('Màu xe', '車体色', 'Color') }}</label>
-                <input v-model="form.color" class="input" data-testid="inp_veh_color" :disabled="savingVeh" placeholder="VD: Trắng" maxlength="30">
-              </div>
-              <div class="field">
-                <label>{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
-                <input
-                  v-model.number="form.seats"
-                  type="number"
-                  class="input"
-                  :class="{ invalid: Boolean(err('seats')) }"
-                  data-testid="inp_veh_seats"
-                  :disabled="savingVeh"
-                  @input="onSeatsInput(); touch('seats')"
-                  @blur="touch('seats')"
-                >
-                <div v-if="err('seats')" class="field-error">{{ err('seats') }}</div>
-              </div>
-              <div class="field">
-                <label>{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
-                <select v-model="form.minLicense" class="input" data-testid="sel_veh_min_license" :disabled="savingVeh">
-                  <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
-                  <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
-                  <option value="D">{{ bi('Hạng D', '免許 D', 'Class D') }}</option>
-                  <option value="D2">{{ bi('Hạng D2', '免許 D2', 'Class D2') }}</option>
-                  <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
-                <input
-                  v-model.number="form.odo"
-                  type="number"
-                  class="input"
-                  :class="{ invalid: Boolean(err('odo')) }"
-                  data-testid="inp_veh_odo"
-                  :disabled="savingVeh"
-                  @input="touch('odo')"
-                  @blur="touch('odo')"
-                >
-                <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
-              </div>
-              <div class="field">
-                <div class="flex items-center justify-between gap-1.5 mb-1">
-                  <label class="!mb-0">{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
-                  <div class="flex items-center gap-1">
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
-                      :disabled="savingVeh"
-                      @click="applyInspectionPresetMonths(6)"
-                    >
-                      +6T
-                    </button>
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
-                      :disabled="savingVeh"
-                      @click="applyInspectionPresetMonths(12)"
-                    >
-                      +1N
-                    </button>
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
-                      :disabled="savingVeh"
-                      @click="applyInspectionPresetMonths(24)"
-                    >
-                      +2N
-                    </button>
-                  </div>
-                </div>
-                <NoriDatePicker
-                  v-model="form.inspectionExpiry"
-                  test-id="inp_veh_inspection_expiry"
-                  :disabled="savingVeh"
-                />
-              </div>
-              <div class="field">
-                <label>{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
-                <select v-model="form.maintType" class="input" data-testid="sel_veh_maint_type" :disabled="savingVeh">
-                  <option value="">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
-                  <option value="Repair">{{ bi('Đang sửa chữa', '修理中', 'Under Repair') }}</option>
-                  <option value="Registry">{{ bi('Đi đăng kiểm', '車検中', 'Inspection') }}</option>
-                  <option value="Repaint">{{ bi('Đồng sơn / Bảo dưỡng', '塗装・定期整備', 'Bodywork & Maintenance') }}</option>
-                </select>
-              </div>
-              <template v-if="form.maintType">
-                <div class="field">
-                  <label class="req">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
-                  <NoriDatePicker
-                    v-model="form.maintFrom"
-                    :invalid="Boolean(err('maintFrom'))"
-                    test-id="inp_veh_maint_from"
-                    :disabled="savingVeh"
-                    @input="touch('maintFrom'); touch('maintTo')"
-                    @blur="touch('maintFrom')"
-                  />
-                  <div v-if="err('maintFrom')" class="field-error">{{ err('maintFrom') }}</div>
-                </div>
-                <div class="field">
-                  <label class="req">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
-                  <NoriDatePicker
-                    v-model="form.maintTo"
-                    :invalid="Boolean(err('maintTo'))"
-                    test-id="inp_veh_maint_to"
-                    :disabled="savingVeh"
-                    @input="touch('maintTo')"
-                    @blur="touch('maintTo')"
-                  />
-                  <div v-if="err('maintTo')" class="field-error">{{ err('maintTo') }}</div>
-                </div>
-              </template>
-            </div>
-          </NoriFormLoading>
-        </div>
-        <div class="nr-modal-foot">
-          <button type="button" class="btn nr-btn-cancel" data-testid="btn_veh_cancel" :disabled="savingVeh" @click="modalOpen = false">
-            <X class="w-4 h-4 shrink-0" />
-            <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
-          </button>
-          <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_veh_save" :disabled="vehModalLoading || savingVeh" @click="saveVeh">
-            <Loader2 v-if="savingVeh" class="w-4 h-4 animate-spin shrink-0" />
-            <Save v-else class="w-4 h-4 shrink-0" />
-            <span>{{ savingVeh ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thông tin Xe', '車両を保存', 'Save Vehicle') }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
+    <VehicleFormModal
+      ref="vehicleFormModalRef"
+      :default-branch-code="defaultActiveBranchCode"
+      @saved="loadVehicles"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { Car, Loader2, Plus, Save, X } from 'lucide-vue-next'
-import type { LicenseClass, MaintType } from '~/types/nori'
-import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { useFormValidation } from '~/composables/useFormValidation'
-import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
-import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
-import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { Plus } from 'lucide-vue-next'
+import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
-
-interface BranchRow {
-  id: string
-  code: string
-  name_vi: string
-  name_ja: string
-  name_en: string
-  status: string
-}
-
-interface MaintPeriodDto {
-  id: string
-  type: MaintType
-  from: string
-  to: string
-  note: string
-}
-
-interface VehicleRowDto {
-  id: string
-  branch: string
-  branch_id: string
-  plate: string
-  model: string
-  seats: number
-  minLicense: LicenseClass
-  color_vi: string
-  color_ja: string
-  color_en: string
-  odo: number
-  idleDays: number
-  inspection_expiry_date?: string
-  inspection_days_left?: number | null
-  inspection_status?: 'DUE' | 'EXPIRING_SOON' | 'VALID' | 'UNSET' | string
-  paired_driver_id?: string | null
-  paired_driver_name?: string | null
-  active_maint?: MaintPeriodDto | null
-  next_maint?: MaintPeriodDto | null
-  maintPeriods: MaintPeriodDto[]
-}
-
-interface IdleVehicleDto {
-  id: string
-  plate: string
-  model: string
-  idleDays: number
-}
-
-interface InspectionAlertDto {
-  id: string
-  plate: string
-  model: string
-  branch: string
-  inspection_expiry_date: string
-  inspection_days_left: number
-  inspection_status: 'DUE' | 'EXPIRING_SOON' | string
-}
+import VehicleFormModal from '~/components/vehicles/VehicleFormModal.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
+import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
+import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
+import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import type {
+  IdleVehicleDto,
+  InspectionAlertDto,
+  VehicleBranchRow,
+  VehicleRowDto
+} from '~/types/vehicles'
 
 const {
   TODAY,
-  addDaysIso,
   bi,
   tri,
   shortDate,
@@ -555,13 +346,18 @@ const {
   maintTypeLabel
 } = useNori()
 
-const branchList = ref<BranchRow[]>([])
+const branchList = ref<VehicleBranchRow[]>([])
 const vehicles = ref<VehicleRowDto[]>([])
 const idleVehicles = ref<IdleVehicleDto[]>([])
 const inspectionAlerts = ref<InspectionAlertDto[]>([])
 const inspectionDueCount = ref(0)
 const inspectionSoonCount = ref(0)
 const totalCount = ref(0)
+const deletingVeh = ref(false)
+const renewingVehId = ref<string | null>(null)
+const vehLabelCache = ref<Record<string, string>>({})
+
+const bulk = useBulkSelection(vehicles, v => v.id)
 
 const filterBranch = ref('')
 const filterStatus = ref('')
@@ -570,16 +366,24 @@ const page = ref(1)
 const pageSize = ref(10)
 
 const vehBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
+const vehicleFormModalRef = ref<InstanceType<typeof VehicleFormModal> | null>(null)
 const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
-const activeBranchLoader = createBranchMasterLoader({ activeOnly: true, valueField: 'code' })
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
-const activeBranches = computed(() => branchList.value.filter(b => b.status !== 'inactive'))
+const defaultActiveBranchCode = computed(
+  () => branchList.value.find(b => b.status !== 'inactive')?.code || 'HN'
+)
+
+function formatVehiclePreview(v: VehicleRowDto): string {
+  const parts = [`${v.id} · 🚘 ${v.plate}`, `${v.model} (${v.seats} chỗ)`]
+  if (v.paired_driver_name) parts.push(`TX: ${v.paired_driver_name}`)
+  return parts.join(' · ')
+}
 
 async function loadBranches(): Promise<void> {
   try {
-    const { status, envelope } = await apiRequest<{ items: BranchRow[] }>('/branches?per_page=100')
+    const { status, envelope } = await apiRequest<{ items: VehicleBranchRow[] }>('/branches?per_page=100')
     if (status === 200 && envelope.ok && envelope.data) {
       branchList.value = envelope.data.items
     }
@@ -612,6 +416,11 @@ async function loadVehicles(): Promise<void> {
       inspectionDueCount.value = envelope.data.inspection_due_count || 0
       inspectionSoonCount.value = envelope.data.inspection_soon_count || 0
       totalCount.value = envelope.data.total
+      const nextCache = { ...vehLabelCache.value }
+      for (const v of envelope.data.items) {
+        nextCache[v.id] = formatVehiclePreview(v)
+      }
+      vehLabelCache.value = nextCache
     }
   } catch {
     // handled by apiRequest
@@ -620,6 +429,7 @@ async function loadVehicles(): Promise<void> {
 
 function onFilterChange(): void {
   page.value = 1
+  bulk.clearSelection()
   void loadVehicles()
 }
 
@@ -645,6 +455,11 @@ onNoriRealtime(['vehicles', 'drivers', 'branches'], () => {
   void loadVehicles()
   void vehBranchFilterRef.value?.reload()
 })
+
+function openVeh(id: string | null): void {
+  const cached = id ? vehicles.value.find(v => v.id === id) || null : null
+  void vehicleFormModalRef.value?.openForVehicle(id, cached)
+}
 
 async function toggleMaint(v: VehicleRowDto): Promise<void> {
   try {
@@ -680,8 +495,6 @@ async function toggleMaint(v: VehicleRowDto): Promise<void> {
     toast('MSG-WEB-S05', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
-  } finally {
-    savingVeh.value = false
   }
 }
 
@@ -701,263 +514,100 @@ async function scheduleEngineStart(vehId: string): Promise<void> {
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
-  } finally {
-    savingVeh.value = false
   }
 }
 
-async function deleteVeh(vehId: string): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+async function deleteVeh(v: VehicleRowDto): Promise<void> {
+  if (deletingVeh.value) return
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(`Xác nhận xóa phương tiện ${v.plate}?`, `車両 ${v.plate} を削除しますか？`, `Delete vehicle ${v.plate}?`),
+    description: msgText('MSG-COM-C01'),
+    items: [formatVehiclePreview(v)],
+    impactNote: bi(
+      'Các chuyến xe, tài xế phụ trách và hợp đồng đang gắn với xe này sẽ được gỡ liên kết an toàn.',
+      'この車両に紐づく予約・担当運転手・契約の参照は安全に解除されます。',
+      'Linked bookings, assigned drivers, and contracts will be safely unlinked.'
+    )
+  })
+  if (!ok) return
+  deletingVeh.value = true
   try {
     markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(`/vehicles/${encodeURIComponent(vehId)}`, {
+    const { status, envelope } = await apiRequest(`/vehicles/${encodeURIComponent(v.id)}`, {
       method: 'DELETE'
     })
     if (status === 200 && envelope.ok) {
+      bulk.removeIds([v.id])
       await loadVehicles()
       toast('MSG-COM-S01', 'Success')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
-    savingVeh.value = false
+    deletingVeh.value = false
   }
 }
 
-function vehicleRowClass(v: VehicleRowDto): string {
-  if (v.inspection_status === 'DUE') {
-    return 'row-danger !bg-rose-50/90 text-rose-950'
-  }
-  if (v.active_maint) {
-    return 'row-danger'
-  }
-  if (v.inspection_status === 'EXPIRING_SOON' || v.idleDays >= 5) {
-    return 'row-warn'
-  }
-  return ''
-}
-
-function formatInspectionDaysLabel(daysLeft?: number | null, st?: string): string {
-  const d = Number(daysLeft ?? 0)
-  if (st === 'DUE' || d <= 0) {
-    return d === 0
-      ? bi('🚨 Đến hạn hôm nay', '🚨 本日満了', '🚨 Due today')
-      : bi(`🚨 Quá hạn ${Math.abs(d)} ngày`, `🚨 ${Math.abs(d)}日超過`, `🚨 Overdue ${Math.abs(d)}d`)
-  }
-  if (st === 'EXPIRING_SOON' || d <= 30) {
-    return bi(`⚠️ Còn ${d} ngày`, `⚠️ 残り${d}日`, `⚠️ ${d}d left`)
-  }
-  return bi(`✅ Còn ${d} ngày`, `✅ 残り${d}日`, `✅ ${d}d left`)
-}
-
-function applyInspectionPresetMonths(months: number): void {
-  form.inspectionExpiry = addDaysIso(TODAY, months * 30)
-}
-
-const modalOpen = ref(false)
-const curVehId = ref<string | null>(null)
-const editingMaintPeriods = ref<MaintPeriodDto[]>([])
-const form = reactive({
-  plate: '',
-  model: '',
-  branch: 'HN',
-  color: 'Trắng',
-  seats: 7,
-  minLicense: 'B2' as LicenseClass,
-  odo: 0,
-  inspectionExpiry: addDaysIso(TODAY, 365),
-  maintType: '' as MaintType,
-  maintFrom: TODAY,
-  maintTo: TODAY
-})
-
-type VehField = 'plate' | 'model' | 'seats' | 'odo' | 'maintFrom' | 'maintTo'
-
-const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<VehField>(() => {
-  const plate = form.plate.trim()
-  const model = form.model.trim()
-  const seatsNum = Number(form.seats)
-  const odoNum = Number(form.odo)
-  return {
-    plate: !plate
-      ? msgText('MSG-COM-E02', ['Biển số xe', '車両番号', 'License Plate'])
-      : '',
-    model: !model
-      ? msgText('MSG-COM-E02', ['Dòng xe', '車種', 'Vehicle Model'])
-      : '',
-    seats: !Number.isFinite(seatsNum) || seatsNum < 2 || seatsNum > 60
-      ? bi('Số chỗ ngồi phải từ 2 đến 60 chỗ.', '乗車定員は2〜60席の範囲で入力してください。', 'Seats must be between 2 and 60.')
-      : '',
-    odo: Number.isNaN(odoNum) || odoNum < 0
-      ? bi('Chỉ số ODO không được âm.', 'ODOメーターは0以上で入力してください。', 'ODO cannot be negative.')
-      : '',
-    maintFrom: form.maintType && !form.maintFrom
-      ? msgText('MSG-COM-E02', ['Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From'])
-      : '',
-    maintTo: form.maintType
-      ? (!form.maintTo
-          ? msgText('MSG-COM-E02', ['Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To'])
-          : (form.maintFrom && form.maintTo < form.maintFrom
-              ? bi('Ngày kết thúc bảo dưỡng phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
-              : ''))
-      : ''
-  }
-})
-
-function onPlateInput(): void {
-  touch('plate')
-  scheduleRemoteUniqueCheck(
-    () => ({ plate_no: form.plate.trim(), exclude_vehicle_id: curVehId.value }),
-    key => key === 'plate_no'
-      ? {
-          field: 'plate',
-          text: bi('Biển số xe này đã tồn tại trên CSDL.', 'この車両番号は既に登録されています。', 'License plate already exists in database.')
-        }
-      : null
-  )
-}
-
-function onSeatsInput(): void {
-  const s = Number(form.seats) || 7
-  form.minLicense = s >= 29 ? 'E' : s >= 10 ? 'D' : 'B2'
-}
-
-const vehModalLoading = ref(false)
-const savingVeh = ref(false)
-
-async function openVeh(id: string | null): Promise<void> {
-  resetValidation()
-  curVehId.value = id
-  const activeBr = activeBranches.value[0]?.code || 'HN'
-  modalOpen.value = true
-  if (id) {
-    let v = vehicles.value.find(x => x.id === id) || null
-    vehModalLoading.value = true
-    try {
-      const { status, envelope } = await apiRequest<VehicleRowDto>(`/vehicles/${encodeURIComponent(id)}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        v = envelope.data
-      }
-    } catch {
-      // use table row if available
-    } finally {
-      vehModalLoading.value = false
-    }
-    if (!v) {
-      modalOpen.value = false
-      return
-    }
-    const curM = v.active_maint || v.next_maint || null
-    editingMaintPeriods.value = curM ? [curM] : []
-    form.plate = v.plate
-    form.model = v.model
-    form.branch = v.branch || activeBr
-    form.color = tri(v, 'color')
-    form.seats = v.seats
-    form.minLicense = v.minLicense
-    form.odo = v.odo
-    form.inspectionExpiry = v.inspection_expiry_date || addDaysIso(TODAY, 365)
-    form.maintType = curM ? curM.type : ''
-    form.maintFrom = curM ? curM.from : TODAY
-    form.maintTo = curM ? curM.to : addDaysIso(TODAY, 2)
-  } else {
-    vehModalLoading.value = false
-    editingMaintPeriods.value = []
-    form.plate = ''
-    form.model = ''
-    form.branch = activeBr
-    form.color = 'Trắng'
-    form.seats = 7
-    form.minLicense = 'B2'
-    form.odo = 0
-    form.inspectionExpiry = addDaysIso(TODAY, 365)
-    form.maintType = ''
-    form.maintFrom = TODAY
-    form.maintTo = TODAY
-  }
-}
-
-async function saveVeh(): Promise<void> {
-  if (savingVeh.value || vehModalLoading.value) return
-  if (!validateAll()) return
-  const plate = form.plate.trim()
-  const model = form.model.trim()
-  const colorVal = form.color.trim() || 'Trắng'
-  savingVeh.value = true
+async function batchDeleteVehicles(): Promise<void> {
+  const ids = [...bulk.selectedIds.value]
+  if (!ids.length || deletingVeh.value) return
+  const labels = ids.map(id => vehLabelCache.value[id] || id)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} phương tiện đã chọn?`,
+      `選択した ${ids.length} 台の車両を削除しますか？`,
+      `Delete ${ids.length} selected vehicles?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels,
+    impactNote: bi(
+      'Toàn bộ phương tiện được đánh dấu sẽ được gỡ liên kết hợp đồng/lịch chạy và xóa hàng loạt an toàn.',
+      '選択された全車両の契約・配車参照を安全に解除し、一括削除します。',
+      'All selected vehicles will be safely unlinked from contracts/bookings and deleted in batch.'
+    )
+  })
+  if (!ok) return
+  deletingVeh.value = true
   try {
     markLocalSyncActivity()
-    const path = curVehId.value ? `/vehicles/${encodeURIComponent(curVehId.value)}` : '/vehicles'
-    const method = curVehId.value ? 'PUT' : 'POST'
-    const { status, envelope } = await apiRequest<{ id: string }>(path, {
-      method,
-      body: {
-        branch_id: form.branch,
-        plate_no: plate,
-        model_name: model,
-        seats: Number(form.seats) || 7,
-        min_license: form.minLicense,
-        color_vi: colorVal,
-        current_odo_km: Number(form.odo) || 0,
-        inspection_expiry_date: form.inspectionExpiry || ''
-      }
+    const { status, envelope } = await apiRequest('/vehicles/batch-delete', {
+      method: 'POST',
+      body: { ids }
     })
-    if (status !== 200 || !envelope.ok || !envelope.data) {
-      toast(
-        envelope.message
-          ? bi(envelope.message.vi, envelope.message.ja, envelope.message.en)
-          : (envelope.code || 'MSG-WEB-E03'),
-        'Error'
-      )
-      return
+    if (status === 200 && envelope.ok) {
+      bulk.clearSelection()
+      await loadVehicles()
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
     }
-    const vid = curVehId.value || envelope.data.id
-    const prevMaint = editingMaintPeriods.value[0] || null
-    const maintChanged = !prevMaint
-      || prevMaint.type !== form.maintType
-      || prevMaint.from !== form.maintFrom
-      || prevMaint.to !== form.maintTo
-    if (prevMaint && (!form.maintType || maintChanged)) {
-      await apiRequest(`/vehicles/${encodeURIComponent(vid)}/maintenance/${encodeURIComponent(prevMaint.id)}`, {
-        method: 'DELETE'
-      }).catch(() => {})
-    }
-    if (form.maintType && form.maintFrom && form.maintTo && maintChanged) {
-      await apiRequest(`/vehicles/${encodeURIComponent(vid)}/maintenance`, {
-        method: 'POST',
-        body: {
-          maint_type: form.maintType.toUpperCase(),
-          from_date: form.maintFrom,
-          to_date: form.maintTo,
-          note: prevMaint?.note || ''
-        }
-      }).catch(() => {})
-    }
-    modalOpen.value = false
-    await loadVehicles()
-    toast('MSG-WEB-S09', 'Success')
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
-    savingVeh.value = false
+    deletingVeh.value = false
   }
 }
 
-const renewingVehId = ref<string | null>(null)
-
 async function quickRenewInspection(v: VehicleRowDto): Promise<void> {
   if (renewingVehId.value) return
-  if (
-    import.meta.client
-    && !window.confirm(
-      bi(
-        `Xác nhận gia hạn đăng kiểm thêm 12 tháng cho xe ${v.plate}?`,
-        `車両 ${v.plate} の車検満了日を12ヶ月更新しますか？`,
-        `Confirm renewing inspection by +12 months for vehicle ${v.plate}?`
-      )
-    )
-  ) {
-    return
-  }
+  const ok = await confirmNori({
+    tone: 'teal',
+    title: bi(
+      `Gia hạn đăng kiểm +12 tháng cho xe ${v.plate}?`,
+      `車両 ${v.plate} の車検満了日を12ヶ月更新しますか？`,
+      `Renew inspection +12 months for ${v.plate}?`
+    ),
+    description: bi(
+      `Hệ thống sẽ tự động cộng thêm 12 tháng vào hạn đăng kiểm hiện tại (${v.inspection_expiry_date || TODAY}) và gỡ cờ cảnh báo đỏ cho xe này.`,
+      `現在の満了日（${v.inspection_expiry_date || TODAY}）から12ヶ月延長し、期限アラートを解除します。`,
+      `Extends current expiry (${v.inspection_expiry_date || TODAY}) by +12 months and clears the due alert.`
+    ),
+    items: [formatVehiclePreview(v)],
+    confirmText: bi('Xác nhận gia hạn +12T', '+12ヶ月更新する', 'Renew +12 Months')
+  })
+  if (!ok) return
   renewingVehId.value = v.id
   try {
     markLocalSyncActivity()
@@ -985,5 +635,31 @@ async function quickRenewInspection(v: VehicleRowDto): Promise<void> {
   } finally {
     renewingVehId.value = null
   }
+}
+
+function vehicleRowClass(v: VehicleRowDto): string {
+  if (v.inspection_status === 'DUE') {
+    return 'row-danger !bg-rose-50/90 text-rose-950'
+  }
+  if (v.active_maint) {
+    return 'row-danger'
+  }
+  if (v.inspection_status === 'EXPIRING_SOON' || v.idleDays >= 5) {
+    return 'row-warn'
+  }
+  return ''
+}
+
+function formatInspectionDaysLabel(daysLeft?: number | null, st?: string): string {
+  const d = Number(daysLeft ?? 0)
+  if (st === 'DUE' || d <= 0) {
+    return d === 0
+      ? bi('🚨 Đến hạn hôm nay', '🚨 本日満了', '🚨 Due today')
+      : bi(`🚨 Quá hạn ${Math.abs(d)} ngày`, `🚨 ${Math.abs(d)}日超過`, `🚨 Overdue ${Math.abs(d)}d`)
+  }
+  if (st === 'EXPIRING_SOON' || d <= 30) {
+    return bi(`⚠️ Còn ${d} ngày`, `⚠️ 残り${d}日`, `⚠️ ${d}d left`)
+  }
+  return bi(`✅ Còn ${d} ngày`, `✅ 残り${d}日`, `✅ ${d}d left`)
 }
 </script>

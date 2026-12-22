@@ -446,13 +446,13 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
     await flushPromises()
 
-    // 3. Unified Available Vehicles & Drivers tab (select: All / Vehicles / Drivers + Day Hourly & Month 30-Day range selection)
+    // 3. Unified Available Vehicles & Drivers tab (2 select options: Vehicles vs Drivers — never stacked)
     await wrapper.find('[data-testid="tab_avail_vehicles"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="filter_unified_availability"]').exists()).toBe(true)
-    expect((wrapper.find('[data-testid="sel_avail_target"]').element as HTMLSelectElement).value).toBe('all')
+    expect((wrapper.find('[data-testid="sel_avail_target"]').element as HTMLSelectElement).value).toBe('veh')
     expect(wrapper.find('[data-testid="section_avail_vehicles"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(false)
 
     // Pin cell 09h (single click: mousedown + window mouseup)
     const hr9 = wrapper.find('[data-testid="cell_avail_veh_hr_V01_9"]')

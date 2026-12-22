@@ -77,11 +77,41 @@
         </div>
       </div>
 
+      <NoriBulkActionBar
+        v-if="curTab === 'list'"
+        :count="drvBulk.selectedCount.value"
+        :busy="deletingDrivers"
+        :label="bi('Nhân sự tài xế đã chọn để xóa hàng loạt', '一括削除する運転手を選択中', 'Drivers selected for batch deletion')"
+        :delete-label="bi(`Xóa ${drvBulk.selectedCount.value} tài xế`, `${drvBulk.selectedCount.value}名の運転手を削除`, `Delete ${drvBulk.selectedCount.value} Driver(s)`)"
+        @clear="drvBulk.clearSelection"
+        @delete-selected="batchDeleteDrivers"
+      />
+      <NoriBulkActionBar
+        v-else
+        :count="leaveBulk.selectedCount.value"
+        :busy="deletingDrivers"
+        :label="bi('Kỳ nghỉ phép đã chọn để xóa hàng loạt', '一括削除する休暇期間を選択中', 'Leave records selected for batch deletion')"
+        :delete-label="bi(`Xóa ${leaveBulk.selectedCount.value} lịch nghỉ`, `${leaveBulk.selectedCount.value}件の休暇を削除`, `Delete ${leaveBulk.selectedCount.value} Leave(s)`)"
+        @clear="leaveBulk.clearSelection"
+        @delete-selected="batchDeleteMonthlyLeaves"
+      />
+
       <!-- TAB 1: DRIVER LIST -->
       <div v-if="curTab === 'list'" class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_drivers">
           <thead>
             <tr>
+              <th class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  data-testid="chk_select_all_drivers"
+                  :checked="drvBulk.allOnPageSelected.value"
+                  :indeterminate.prop="drvBulk.someOnPageSelected.value"
+                  :disabled="!driverRows.length"
+                  @change="drvBulk.toggleAllOnPage"
+                >
+              </th>
               <th>{{ bi('Mã tài xế', '運転手ID', 'Driver ID') }}</th>
               <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
               <th>{{ bi('Họ tên tài xế', '運転手氏名', 'Driver Name') }}</th>
@@ -99,13 +129,22 @@
           </thead>
           <tbody>
             <tr v-if="!driverRows.length">
-              <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="14" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="d in driverRows"
               :key="d.id"
-              :class="d.active_leave ? 'row-warn' : ''"
+              :class="drvBulk.isSelected(d.id) ? 'is-row-selected' : (d.active_leave ? 'row-warn' : '')"
             >
+              <td class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  :data-testid="`chk_driver_${d.id}`"
+                  :checked="drvBulk.isSelected(d.id)"
+                  @change="drvBulk.toggleOne(d.id)"
+                >
+              </td>
               <td class="min-w-[95px] whitespace-nowrap"><b>{{ d.id }}</b></td>
               <td><span class="badge">{{ branchName(d.branch, branchList) }}</span></td>
               <td class="whitespace-nowrap"><b>{{ d.name }}</b></td>
@@ -170,7 +209,7 @@
                   >
                     📅 {{ bi('Nghỉ', '休暇', 'Leave') }} ({{ (d.leaves || []).length }})
                   </button>
-                  <button type="button" class="btn btn-sm btn-danger" @click="deleteDrv(d.id)">
+                  <button type="button" class="btn btn-sm btn-danger" :disabled="deletingDrivers" @click="deleteDrv(d)">
                     🗑️ {{ bi('Xóa', '削除', 'Delete') }}
                   </button>
                 </div>
@@ -185,6 +224,17 @@
         <table class="tbl tbl-sticky-action" data-testid="tbl_drivers">
           <thead>
             <tr>
+              <th class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  data-testid="chk_select_all_monthly_leaves"
+                  :checked="leaveBulk.allOnPageSelected.value"
+                  :indeterminate.prop="leaveBulk.someOnPageSelected.value"
+                  :disabled="!leaveRows.length"
+                  @change="leaveBulk.toggleAllOnPage"
+                >
+              </th>
               <th>{{ bi('Mã tài xế', '運転手ID', 'Driver ID') }}</th>
               <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
               <th>{{ bi('Họ tên tài xế', '運転手氏名', 'Driver Name') }}</th>
@@ -201,13 +251,22 @@
           </thead>
           <tbody>
             <tr v-if="!leaveRows.length">
-              <td colspan="12" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="row in leaveRows"
               :key="`${row.driver_id}-${row.id}`"
-              :class="row.is_now || row.is_alert_3d ? 'row-warn' : ''"
+              :class="leaveBulk.isSelected(row.id) ? 'is-row-selected' : (row.is_now || row.is_alert_3d ? 'row-warn' : '')"
             >
+              <td class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  :data-testid="`chk_monthly_leave_${row.id}`"
+                  :checked="leaveBulk.isSelected(row.id)"
+                  @change="leaveBulk.toggleOne(row.id)"
+                >
+              </td>
               <td><b>{{ row.driver_id }}</b></td>
               <td><span class="badge">{{ branchName(row.branch, branchList) }}</span></td>
               <td class="whitespace-nowrap"><b>{{ row.driver_name }}</b></td>
@@ -228,9 +287,14 @@
                 <span v-else class="badge info">📅 {{ bi('Trong tháng', '当月予定', 'Scheduled') }}</span>
               </td>
               <td class="whitespace-nowrap">
-                <button type="button" class="btn btn-sm btn-teal" @click="openLeaveModal(row.driver_id)">
-                  📅 {{ bi('Quản lý nghỉ', '休暇管理', 'Manage Leave') }}
-                </button>
+                <div class="flex gap-1.5 flex-nowrap">
+                  <button type="button" class="btn btn-sm btn-teal" @click="openLeaveModal(row.driver_id)">
+                    📅 {{ bi('Quản lý nghỉ', '休暇管理', 'Manage Leave') }}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-danger" :disabled="deletingDrivers" @click="deleteMonthlyLeaveRow(row)">
+                    🗑️ {{ bi('Xóa', '削除', 'Delete') }}
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -270,11 +334,14 @@ import { useRoute } from 'vue-router'
 import { Plus } from 'lucide-vue-next'
 import DriverFormModal from '~/components/drivers/DriverFormModal.vue'
 import DriverLeaveModal from '~/components/drivers/DriverLeaveModal.vue'
+import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import type { BranchRow, DriverLeaveDto, DriverRowDto } from '~/types/drivers'
 
@@ -295,6 +362,12 @@ const branchList = ref<BranchRow[]>([])
 const driverRows = ref<DriverRowDto[]>([])
 const leaveRows = ref<DriverLeaveDto[]>([])
 const totalCount = ref(0)
+const deletingDrivers = ref(false)
+const drvLabelCache = ref<Record<string, string>>({})
+const leaveLabelCache = ref<Record<string, string>>({})
+
+const drvBulk = useBulkSelection(driverRows, d => d.id)
+const leaveBulk = useBulkSelection(leaveRows, r => r.id)
 
 const drvBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
 const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
@@ -356,6 +429,11 @@ async function loadActiveTab(): Promise<void> {
       if (status === 200 && envelope.ok && envelope.data) {
         driverRows.value = envelope.data.items
         totalCount.value = envelope.data.total
+        const next = { ...drvLabelCache.value }
+        for (const d of envelope.data.items) {
+          next[d.id] = `${d.id} · ${d.name} · ${d.phone}${d.email ? ` · ${d.email}` : ''}`
+        }
+        drvLabelCache.value = next
       }
     } else {
       const qs = buildQuery({
@@ -372,6 +450,11 @@ async function loadActiveTab(): Promise<void> {
       if (status === 200 && envelope.ok && envelope.data) {
         leaveRows.value = envelope.data.items
         totalCount.value = envelope.data.total
+        const nextLv = { ...leaveLabelCache.value }
+        for (const r of envelope.data.items) {
+          nextLv[r.id] = `${r.driver_name} (${r.from} → ${r.to})`
+        }
+        leaveLabelCache.value = nextLv
       }
     }
   } catch {
@@ -382,11 +465,15 @@ async function loadActiveTab(): Promise<void> {
 function switchTab(t: 'list' | 'leave'): void {
   curTab.value = t
   page.value = 1
+  drvBulk.clearSelection()
+  leaveBulk.clearSelection()
   void loadActiveTab()
 }
 
 function onFilterChange(): void {
   page.value = 1
+  drvBulk.clearSelection()
+  leaveBulk.clearSelection()
   void loadActiveTab()
 }
 
@@ -430,19 +517,138 @@ function openLeaveModal(id: string): void {
   leaveModalOpen.value = true
 }
 
-async function deleteDrv(id: string): Promise<void> {
-  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
+async function deleteDrv(d: DriverRowDto): Promise<void> {
+  if (deletingDrivers.value) return
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(`Xác nhận xóa tài xế ${d.name}?`, `運転手 ${d.name} を削除しますか？`, `Delete driver ${d.name}?`),
+    description: msgText('MSG-COM-C01'),
+    items: [`${d.id} · ${d.name} · ${d.phone}${d.email ? ` · ${d.email}` : ''}`],
+    impactNote: bi(
+      'Tài khoản đăng nhập App Tài xế sẽ được thu hồi và các lịch chạy/hợp đồng liên kết được gỡ tham chiếu an toàn.',
+      '運転手アプリのアカウントは無効化され、関連予約・契約の参照は安全に解除されます。',
+      'Driver app login account will be revoked while linked bookings and contracts are safely unlinked.'
+    )
+  })
+  if (!ok) return
+  deletingDrivers.value = true
   try {
     markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(`/drivers/${encodeURIComponent(id)}`, {
+    const { status, envelope } = await apiRequest(`/drivers/${encodeURIComponent(d.id)}`, {
       method: 'DELETE'
     })
     if (status === 200 && envelope.ok) {
+      drvBulk.removeIds([d.id])
       await loadActiveTab()
       toast('MSG-WEB-S10', 'Success')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingDrivers.value = false
+  }
+}
+
+async function batchDeleteDrivers(): Promise<void> {
+  const ids = [...drvBulk.selectedIds.value]
+  if (!ids.length || deletingDrivers.value) return
+  const labels = ids.map(id => drvLabelCache.value[id] || id)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} tài xế đã chọn?`,
+      `選択した ${ids.length} 名の運転手を削除しますか？`,
+      `Delete ${ids.length} selected drivers?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels,
+    impactNote: bi(
+      'Toàn bộ hồ sơ & tài khoản App của các tài xế được đánh dấu sẽ được xóa hàng loạt an toàn.',
+      '選択された運転手のプロフィールとアプリアカウントを一括削除します。',
+      'All selected driver profiles and mobile app accounts will be deleted in batch safely.'
+    )
+  })
+  if (!ok) return
+  deletingDrivers.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/drivers/batch-delete', {
+      method: 'POST',
+      body: { ids }
+    })
+    if (status === 200 && envelope.ok) {
+      drvBulk.clearSelection()
+      await loadActiveTab()
+      toast('MSG-WEB-S10', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingDrivers.value = false
+  }
+}
+
+async function deleteMonthlyLeaveRow(row: DriverLeaveDto): Promise<void> {
+  if (deletingDrivers.value) return
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa lịch nghỉ phép?', '休暇スケジュールを削除しますか？', 'Delete leave schedule?'),
+    description: msgText('MSG-COM-C01'),
+    items: [`${row.driver_name || row.driver_id} · ${row.from} → ${row.to}`]
+  })
+  if (!ok) return
+  deletingDrivers.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(
+      `/drivers/${encodeURIComponent(row.driver_id)}/leaves/${encodeURIComponent(row.id)}`,
+      { method: 'DELETE' }
+    )
+    if (status === 200 && envelope.ok) {
+      leaveBulk.removeIds([row.id])
+      await loadActiveTab()
+      toast('MSG-WEB-S07', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingDrivers.value = false
+  }
+}
+
+async function batchDeleteMonthlyLeaves(): Promise<void> {
+  const ids = [...leaveBulk.selectedIds.value]
+  if (!ids.length || deletingDrivers.value) return
+  const labels = ids.map(id => leaveLabelCache.value[id] || id)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} lịch nghỉ đã chọn?`,
+      `選択した ${ids.length} 件の休暇スケジュールを削除しますか？`,
+      `Delete ${ids.length} selected leave schedules?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels
+  })
+  if (!ok) return
+  deletingDrivers.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/drivers/leaves/batch-delete', {
+      method: 'POST',
+      body: { ids }
+    })
+    if (status === 200 && envelope.ok) {
+      leaveBulk.clearSelection()
+      await loadActiveTab()
+      toast('MSG-WEB-S07', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingDrivers.value = false
   }
 }
 </script>

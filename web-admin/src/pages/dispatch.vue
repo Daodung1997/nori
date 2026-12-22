@@ -82,10 +82,12 @@
         :draft-rows="draftRows"
         :branch-list="branchList"
         :sending-mail-id="sendingMailId"
+        :deleting-drafts="savingDispatch"
         @edit="openModal"
         @toggle-monthly-off="toggleMonthlyOff"
         @send-mail="sendMailM"
         @delete-draft="deleteDraft"
+        @batch-delete-drafts="batchDeleteDrafts"
         @quick-resolve="quickResolveBooking"
       />
 
@@ -100,10 +102,10 @@
         @dispatch-range="onDispatchRange"
       />
 
-      <!-- View 4: Unified Free Vehicles & Free Drivers (All / Vehicles / Drivers, Day Hourly vs Month 30-Day Grid) -->
+      <!-- View 4: Unified Free Vehicles & Free Drivers (2 Options: Free Vehicles vs Free Drivers) -->
       <div v-else-if="curView === 'avail'">
         <DispatchAvailVehiclesPanel
-          v-if="availTarget === 'all' || availTarget === 'veh'"
+          v-if="availTarget === 'veh'"
           :view-scale="availViewScale"
           :avail-from="availFrom"
           :avail-start="availStart"
@@ -117,13 +119,8 @@
           @dispatch-range="onDispatchRange"
         />
 
-        <div
-          v-if="availTarget === 'all'"
-          class="h-2.5 bg-slate-100 border-y border-slate-200"
-        />
-
         <DispatchAvailDriversPanel
-          v-if="availTarget === 'all' || availTarget === 'drv'"
+          v-else
           :view-scale="availViewScale"
           :avail-from="availFrom"
           :avail-start="availStart"
@@ -198,6 +195,7 @@ import {
   synthesizeCustomerMatrixFallback
 } from '~/composables/useDispatchFallbacks'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import {
   buildIsoDates,
@@ -230,7 +228,7 @@ const { TODAY, bi, msgText, toast } = useNori()
 const kpiCollapsed = ref(false)
 const curView = ref<BoardView>('day')
 const matrixScope = ref<MatrixScopeOption>('all')
-const availTarget = ref<AvailTargetOption>('all')
+const availTarget = ref<AvailTargetOption>('veh')
 const filterDate = ref(TODAY)
 const filterBranch = ref('')
 const filterType = ref('')
@@ -571,17 +569,9 @@ async function loadActiveView(): Promise<void> {
     }
 
     if (curView.value === 'avail') {
-      if (availTarget.value === 'veh') {
-        totalCount.value = await fetchAvailableVehiclesPart()
-      } else if (availTarget.value === 'drv') {
-        totalCount.value = await fetchAvailableDriversPart()
-      } else {
-        const [vehTot, drvTot] = await Promise.all([
-          fetchAvailableVehiclesPart(),
-          fetchAvailableDriversPart()
-        ])
-        totalCount.value = Math.max(vehTot, drvTot)
-      }
+      totalCount.value = availTarget.value === 'drv'
+        ? await fetchAvailableDriversPart()
+        : await fetchAvailableVehiclesPart()
       return
     }
 
@@ -845,8 +835,24 @@ async function sendMailM(id: string): Promise<void> {
   }
 }
 
-async function deleteDraft(id: string): Promise<void> {
-  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
+async function deleteDraft(rowOrId: BookingRowDto | string): Promise<void> {
+  const id = typeof rowOrId === 'string' ? rowOrId : rowOrId.id
+  const b = typeof rowOrId === 'string' ? draftRows.value.find(r => r.id === id) : rowOrId
+  const label = b
+    ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}${b.date ? ` (${b.date})` : ''}`
+    : `#${id}`
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa đơn nháp điều phối?', '下書き配車予約を削除しますか？', 'Delete draft dispatch booking?'),
+    description: msgText('MSG-COM-C01'),
+    items: [label],
+    impactNote: bi(
+      'Đơn nháp chưa phát hành sẽ được xóa vĩnh viễn khỏi danh sách nháp điều phối.',
+      '未確定の下書き予約はリストから完全に削除されます。',
+      'Unpublished draft booking will be permanently removed from the drafts queue.'
+    )
+  })
+  if (!ok) return
   savingDispatch.value = true
   try {
     markLocalSyncActivity()
@@ -854,6 +860,49 @@ async function deleteDraft(id: string): Promise<void> {
     if (status === 200 && envelope.ok) {
       await loadActiveView()
       toast('MSG-COM-S01', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingDispatch.value = false
+  }
+}
+
+async function batchDeleteDrafts(payload: { ids: string[], clear: () => void }): Promise<void> {
+  if (!payload.ids.length || savingDispatch.value) return
+  const previewLabels = payload.ids.map((id) => {
+    const b = draftRows.value.find(r => r.id === id)
+    return b ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}` : `#${id}`
+  })
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${payload.ids.length} đơn nháp đã chọn?`,
+      `選択した ${payload.ids.length} 件の下書き予約を削除しますか？`,
+      `Delete ${payload.ids.length} selected draft bookings?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: previewLabels,
+    impactNote: bi(
+      'Toàn bộ các đơn nháp được đánh dấu sẽ được xóa hàng loạt chỉ trong 1 yêu cầu bảo mật.',
+      '選択された下書き予約は1回のセキュア通信で一括削除されます。',
+      'All checked draft bookings will be removed in a single authenticated batch operation.'
+    )
+  })
+  if (!ok) return
+  savingDispatch.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/bookings/batch-delete', {
+      method: 'POST',
+      body: { ids: payload.ids }
+    })
+    if (status === 200 && envelope.ok) {
+      payload.clear()
+      await loadActiveView()
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')

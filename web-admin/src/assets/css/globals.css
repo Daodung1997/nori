@@ -2058,3 +2058,221 @@ html.nr-senior-ui .nr-pg-btn {
   height: 38px;
   font-size: 14px;
 }
+
+/* ==========================================================================
+   Dispatch Ergonomic Dual Horizontal/Vertical Scroll Viewport & Bulk Select
+   ========================================================================== */
+.nr-dispatch-scroll-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nr-hscroll-btn {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #334155;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.nr-hscroll-btn:hover:not(:disabled) {
+  background: #EFF6FF;
+  border-color: #93C5FD;
+  color: #1D4ED8;
+}
+.nr-hscroll-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.nr-top-hscroll-bar {
+  position: sticky;
+  top: 54px;
+  z-index: 36;
+}
+
+.nr-top-hscroll-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 9px;
+  border-radius: 999px;
+  background: #CBD5E1;
+  outline: none;
+  cursor: pointer;
+}
+.nr-top-hscroll-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 52px;
+  height: 13px;
+  border-radius: 999px;
+  background: #475569;
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+  cursor: grab;
+  transition: background-color 0.14s ease;
+}
+.nr-top-hscroll-range::-webkit-slider-thumb:hover {
+  background: #1D4ED8;
+}
+.nr-top-hscroll-range::-webkit-slider-thumb:active {
+  background: #1E3A8A;
+  cursor: grabbing;
+}
+.nr-top-hscroll-range::-moz-range-thumb {
+  width: 52px;
+  height: 13px;
+  border-radius: 999px;
+  background: #475569;
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+  cursor: grab;
+}
+
+/* Hide bottom horizontal scrollbar completely — horizontal navigation uses ONLY the top bar! */
+.nr-dispatch-scroll-viewport {
+  overflow-x: hidden !important;
+}
+
+/* Locked viewport height keeps sticky column headers visible while scrolling vertically */
+.nr-dispatch-scroll-root.is-locked-height .nr-dispatch-scroll-viewport {
+  max-height: clamp(390px, calc(100vh - 236px), 840px);
+  overflow-y: auto;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+}
+.nr-dispatch-scroll-viewport::-webkit-scrollbar:horizontal {
+  height: 0 !important;
+  display: none !important;
+}
+.nr-dispatch-scroll-viewport::-webkit-scrollbar:vertical {
+  width: 9px;
+}
+.nr-dispatch-scroll-viewport::-webkit-scrollbar-track {
+  background: #F1F5F9;
+}
+.nr-dispatch-scroll-viewport::-webkit-scrollbar-thumb {
+  background: #94A3B8;
+  border-radius: 999px;
+  border: 2px solid #F1F5F9;
+}
+.nr-dispatch-scroll-viewport::-webkit-scrollbar-thumb:hover {
+  background: #64748B;
+}
+
+/* Sticky Table Header + Sticky Left/Right Intersection Layering */
+.nr-dispatch-scroll-viewport table.tbl {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.nr-dispatch-scroll-viewport table.tbl thead th {
+  position: sticky;
+  top: 0;
+  z-index: 22;
+  background: #F8FAFC;
+  box-shadow: inset 0 -1px 0 var(--nr-border);
+  cursor: grab;
+}
+.nr-dispatch-scroll-root.is-panning .nr-dispatch-scroll-viewport table.tbl thead th,
+.nr-dispatch-scroll-root.is-panning .nr-dispatch-scroll-viewport {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+.nr-dispatch-scroll-root.is-pan-mode .nr-dispatch-scroll-viewport {
+  cursor: grab;
+}
+
+/* Top-Left & Top-Right Sticky Header Intersections must stay above both sticky axes */
+.nr-dispatch-scroll-viewport table.tbl.tbl-matrix thead th:first-child,
+.nr-dispatch-scroll-viewport table.tbl thead th.sticky-col-left {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 32 !important;
+}
+.nr-dispatch-scroll-viewport table.tbl.tbl-sticky-action thead th:last-child {
+  position: sticky;
+  top: 0;
+  right: 0;
+  z-index: 32 !important;
+}
+
+/* Sticky Left Body Column for Wide Daily / Draft Tables */
+.nr-dispatch-scroll-viewport table.tbl tbody td.sticky-col-left {
+  position: sticky;
+  left: 0;
+  z-index: 12;
+  background: #FFFFFF;
+}
+.nr-dispatch-scroll-viewport.has-scrolled-left table.tbl tbody td.sticky-col-left,
+.nr-dispatch-scroll-viewport.has-scrolled-left table.tbl thead th.sticky-col-left {
+  box-shadow: inset -1px 0 0 #CBD5E1, 6px 0 12px -6px rgba(15, 23, 42, 0.14);
+}
+.nr-dispatch-scroll-viewport table.tbl tbody tr:hover td.sticky-col-left {
+  background: #EFF6FF;
+}
+.nr-dispatch-scroll-viewport table.tbl tbody tr.row-warn td.sticky-col-left {
+  background: #FFFBEB;
+}
+.nr-dispatch-scroll-viewport table.tbl tbody tr.row-warn:hover td.sticky-col-left {
+  background: #FEF3C7;
+}
+.nr-dispatch-scroll-viewport table.tbl tbody tr.row-teal td.sticky-col-left {
+  background: #F0FDFA;
+}
+.nr-dispatch-scroll-viewport table.tbl tbody tr.row-teal:hover td.sticky-col-left {
+  background: #CCFBF1;
+}
+
+/* Crosshair Row Highlight on Wide Matrix Hover */
+.nr-dispatch-scroll-viewport table.tbl.tbl-matrix tbody tr:hover td:first-child {
+  background: #EFF6FF !important;
+  box-shadow: inset 3px 0 0 #2563EB, inset -2px 0 0 #93C5FD, 4px 0 10px -2px rgba(29, 78, 216, 0.14);
+}
+
+/* Compact Column Density Mode for 30-Day & 24-Hour Matrices */
+.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix thead th:not(:first-child) {
+  min-width: 64px !important;
+  padding: 7px 4px !important;
+  font-size: 11px !important;
+}
+.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix tbody td:not(:first-child) {
+  padding: 4px !important;
+  font-size: 10.5px !important;
+}
+
+/* Crisp Table Multi-Select Checkboxes & Selected Row Highlight */
+.nr-chk-cell {
+  width: 40px;
+  min-width: 40px;
+  max-width: 40px;
+  text-align: center !important;
+  padding-left: 10px !important;
+  padding-right: 6px !important;
+}
+.nr-row-chk {
+  width: 16.5px;
+  height: 16.5px;
+  border-radius: 4px;
+  accent-color: #1D4ED8;
+  cursor: pointer;
+  vertical-align: middle;
+}
+table.tbl tbody tr.is-row-selected td {
+  background: #EFF6FF !important;
+}
+table.tbl.tbl-sticky-action tbody tr.is-row-selected td:last-child:not([colspan]) {
+  background: #EFF6FF !important;
+}

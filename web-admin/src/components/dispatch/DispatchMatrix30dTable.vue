@@ -60,7 +60,12 @@
       </div>
     </div>
 
-    <div class="table-wrap">
+    <NoriDispatchTableScroll
+      :key="`mat-${scope}`"
+      :allow-compact="true"
+      :always-show-bar="true"
+      :focus-label="bi('Ngày chọn ★', '選択日★', 'Target Date ★')"
+    >
       <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
         <thead>
           <tr>
@@ -72,6 +77,7 @@
               :key="day.iso"
               class="min-w-[96px] !text-center"
               :class="day.iso === filterDate ? '!bg-[#1D4ED8] !text-white' : ''"
+              :data-scroll-focus="day.iso === filterDate ? 'true' : undefined"
             >
               {{ day.label }}{{ day.iso === filterDate ? ' ★' : '' }}
             </th>
@@ -286,12 +292,13 @@
           </tr>
         </tbody>
       </table>
-    </div>
+    </NoriDispatchTableScroll>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import type {
   DayColumnHeader,

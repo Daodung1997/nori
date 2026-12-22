@@ -20,6 +20,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/app-versions", get(list_app_versions).post(create_app_version))
+        .route("/app-versions/batch-delete", post(batch_delete_app_versions))
         .route("/app-versions/check", get(check_mobile_version))
         .route(
             "/app-versions/upload",
@@ -895,6 +896,11 @@ async fn patch_app_version_status(
     Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
 }
 
+#[derive(Deserialize)]
+pub struct BatchDeleteAppVersionsReq {
+    pub ids: Vec<String>,
+}
+
 async fn delete_app_version(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -911,6 +917,49 @@ async fn delete_app_version(
     });
 
     Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "deleted": id })))
+}
+
+async fn batch_delete_app_versions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchDeleteAppVersionsReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let mut ids: Vec<String> = Vec::new();
+    for raw in req.ids {
+        let s = raw.trim().to_string();
+        if !s.is_empty() && !ids.contains(&s) {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E02",
+            "Danh sách phiên bản cần xóa không được để trống.",
+        ));
+    }
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let res = crate::db::query("DELETE FROM app_versions WHERE id = ?")
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+        if res.rows_affected() > 0 {
+            deleted_ids.push(id.clone());
+        }
+    }
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "appVersions".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]

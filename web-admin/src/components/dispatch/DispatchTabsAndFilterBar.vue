@@ -169,17 +169,16 @@
         data-testid="filter_unified_availability"
         class="flex gap-2.5 flex-wrap items-end"
       >
-        <div class="field w-[214px]">
-          <label class="req">{{ bi('Đối tượng trống', '空き表示対象', 'Availability Scope') }}</label>
+        <div class="field w-[195px]">
+          <label class="req">{{ bi('Chế độ xem', '表示対象', 'View Option') }}</label>
           <select
             :value="availTarget"
             class="input font-bold text-slate-900"
             data-testid="sel_avail_target"
             @change="emit('update:availTarget', ($event.target as HTMLSelectElement).value as AvailTargetOption); emit('filterChange')"
           >
-            <option value="all">🌐 {{ bi('Tất cả (Xe & Lái xe)', 'すべて（空き車両・運転手）', 'All (Vehicles & Drivers)') }}</option>
-            <option value="veh">🚘 {{ bi('Chỉ xem Xe trống', '空き車両のみ', 'Free Vehicles Only') }}</option>
-            <option value="drv">🧑‍✈️ {{ bi('Chỉ xem Lái xe trống', '空き運転手のみ', 'Free Drivers Only') }}</option>
+            <option value="veh">🚘 {{ bi('Xe trống', '空き車両', 'Free Vehicles') }}</option>
+            <option value="drv">🧑‍✈️ {{ bi('Lái xe trống', '空き運転手', 'Free Drivers') }}</option>
           </select>
         </div>
 

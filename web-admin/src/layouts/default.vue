@@ -6,6 +6,7 @@
       <slot />
     </div>
     <NoriMorningAlertQuickDrawer v-if="authReady" />
+    <NoriConfirmDialog />
     <NoriToastContainer />
   </div>
 </template>
@@ -16,6 +17,7 @@ import { useRoute, useRouter } from 'vue-router'
 import NoriTopProgressBar from '~/components/nori/NoriTopProgressBar.vue'
 import NoriWebHeader from '~/components/nori/NoriWebHeader.vue'
 import NoriMorningAlertQuickDrawer from '~/components/nori/NoriMorningAlertQuickDrawer.vue'
+import NoriConfirmDialog from '~/components/nori/NoriConfirmDialog.vue'
 import NoriToastContainer from '~/components/nori/NoriToastContainer.vue'
 import { getAuthToken, restoreAuthSession } from '~/lib/noriApi'
 

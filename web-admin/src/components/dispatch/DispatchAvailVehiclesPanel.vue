@@ -88,7 +88,13 @@
     </div>
 
     <!-- MODE A: DAY VIEW WITH 24 HOURLY SLOTS (00h – 23h) -->
-    <div v-if="viewScale === 'day'" class="table-wrap">
+    <NoriDispatchTableScroll
+      v-if="viewScale === 'day'"
+      key="avail-veh-day"
+      :allow-compact="true"
+      :always-show-bar="true"
+      :focus-label="bi('Khung giờ ★', '時間帯★', 'Slot ★')"
+    >
       <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
         <thead>
           <tr>
@@ -98,8 +104,9 @@
             <th
               v-for="hr in AVAIL_HOURS"
               :key="hr.hour"
-              class="min-w-[60px] !text-center"
+              class="min-w-[78px] !text-center"
               :class="isHourInSelectedRange(hr.hour) ? '!bg-[#1D4ED8] !text-white' : ''"
+              :data-scroll-focus="isFirstSelectedHour(hr.hour) ? 'true' : undefined"
             >
               {{ hr.label }}{{ isHourInSelectedRange(hr.hour) ? ' ★' : '' }}
             </th>
@@ -201,10 +208,16 @@
           </tr>
         </tbody>
       </table>
-    </div>
+    </NoriDispatchTableScroll>
 
     <!-- MODE B: MONTH VIEW WITH 30-DAY VEHICLE AVAILABILITY MATRIX -->
-    <div v-else class="table-wrap">
+    <NoriDispatchTableScroll
+      v-else
+      key="avail-veh-month"
+      :allow-compact="true"
+      :always-show-bar="true"
+      :focus-label="bi('Ngày chọn ★', '選択日★', 'Target Date ★')"
+    >
       <table class="tbl tbl-matrix" data-testid="tbl_avail_vehicles_30d">
         <thead>
           <tr>
@@ -216,6 +229,7 @@
               :key="day.iso"
               class="min-w-[92px] !text-center"
               :class="day.iso === availFrom ? '!bg-[#1D4ED8] !text-white' : ''"
+              :data-scroll-focus="day.iso === availFrom ? 'true' : undefined"
             >
               {{ day.label }}{{ day.iso === availFrom ? ' ★' : '' }}
             </th>
@@ -334,12 +348,13 @@
           </tr>
         </tbody>
       </table>
-    </div>
+    </NoriDispatchTableScroll>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import {
   AVAIL_HOURS,
@@ -406,6 +421,12 @@ function isHourInSelectedRange(hour: number): boolean {
   const st = parseClockMinutes(props.availStart || '08:00', 480)
   const et = parseClockMinutes(props.availEnd || '17:00', 1020)
   return hour * 60 < et && (hour + 1) * 60 > st
+}
+
+function isFirstSelectedHour(hour: number): boolean {
+  if (props.timeInvalid) return false
+  const st = parseClockMinutes(props.availStart || '08:00', 480)
+  return Math.floor(st / 60) === hour
 }
 
 function evalHourSlot(veh: AvailVehicleMatrixRowDto, hour: number): EvaluatedHourSlot {

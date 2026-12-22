@@ -214,10 +214,30 @@
         </div>
       </div>
 
+      <NoriBulkActionBar
+        :count="bulk.selectedCount.value"
+        :busy="deletingVersions"
+        :label="bi('Bản phát hành ứng dụng đã chọn để xóa hàng loạt', '一括削除するアプリバージョンを選択中', 'App versions selected for batch deletion')"
+        :delete-label="bi(`Xóa ${bulk.selectedCount.value} phiên bản`, `${bulk.selectedCount.value}件のバージョンを削除`, `Delete ${bulk.selectedCount.value} Version(s)`)"
+        @clear="bulk.clearSelection"
+        @delete-selected="batchDeleteVersions"
+      />
+
       <div class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_app_versions">
           <thead>
             <tr>
+              <th class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  data-testid="chk_select_all_app_versions"
+                  :checked="bulk.allOnPageSelected.value"
+                  :indeterminate.prop="bulk.someOnPageSelected.value"
+                  :disabled="!items.length"
+                  @change="bulk.toggleAllOnPage"
+                >
+              </th>
               <th>{{ bi('Ứng dụng', 'アプリ', 'Application') }}</th>
               <th>{{ bi('Nền tảng', 'OS・形式', 'Platform') }}</th>
               <th>{{ bi('Phiên bản', 'バージョン', 'Version') }}</th>
@@ -230,13 +250,22 @@
           </thead>
           <tbody>
             <tr v-if="!items.length">
-              <td colspan="8" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="9" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="v in items"
               :key="v.id"
-              :class="v.status === 'deprecated' ? 'row-muted' : ''"
+              :class="bulk.isSelected(v.id) ? 'is-row-selected' : (v.status === 'deprecated' ? 'row-muted' : '')"
             >
+              <td class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  :data-testid="`chk_app_version_${v.id}`"
+                  :checked="bulk.isSelected(v.id)"
+                  @change="bulk.toggleOne(v.id)"
+                >
+              </td>
               <td class="whitespace-nowrap">
                 <div class="flex items-center gap-2">
                   <img
@@ -343,7 +372,7 @@
                   >
                     {{ v.status === 'active' ? bi('⏸️ Thu hồi', '⏸️ 停止', '⏸️ Deprecate') : bi('▶️ Phát hành', '▶️ 公開', '▶️ Publish') }}
                   </button>
-                  <button type="button" class="btn btn-sm btn-danger" @click="deleteVer(v)">
+                  <button type="button" class="btn btn-sm btn-danger" :disabled="deletingVersions" @click="deleteVer(v)">
                     🗑️
                   </button>
                 </div>
@@ -375,8 +404,11 @@ import { Package, Plus, ShieldAlert } from 'lucide-vue-next'
 import customerLogoUrl from '~/assets/images/nori-customer-logo.png'
 import driverLogoUrl from '~/assets/images/nori-driver-logo.png'
 import AppVersionFormModal from '~/components/app-versions/AppVersionFormModal.vue'
+import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import {
   resolveDownloadHref,
@@ -388,6 +420,9 @@ const { bi, tri, msgText, toast } = useNori()
 
 const items = ref<AppVersionRow[]>([])
 const totalCount = ref(0)
+const deletingVersions = ref(false)
+const verLabelCache = ref<Record<string, string>>({})
+const bulk = useBulkSelection(items, v => v.id)
 const page = ref(1)
 const pageSize = ref(10)
 
@@ -443,6 +478,12 @@ async function loadVersions(): Promise<void> {
       items.value = envelope.data.items
       totalCount.value = envelope.data.total
       Object.assign(summary, envelope.data.summary)
+      const next = { ...verLabelCache.value }
+      for (const v of envelope.data.items) {
+        const appName = v.app_code === 'DRIVER' ? 'NORI Partner' : 'NORI Booking'
+        next[v.id] = `${appName} · ${v.platform} · v${v.version_name} (#${v.build_number})`
+      }
+      verLabelCache.value = next
     }
   } catch {
     // handled by apiRequest
@@ -460,6 +501,7 @@ function onSearchInput(): void {
 
 function onFilterChange(): void {
   page.value = 1
+  bulk.clearSelection()
   void loadVersions()
 }
 
@@ -514,18 +556,72 @@ async function toggleForceUpdate(v: AppVersionRow): Promise<void> {
 }
 
 async function deleteVer(v: AppVersionRow): Promise<void> {
-  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
+  if (deletingVersions.value) return
+  const appName = v.app_code === 'DRIVER' ? 'NORI Partner' : 'NORI Booking'
+  const label = `${appName} · ${v.platform} · v${v.version_name} (#${v.build_number})`
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(`Xác nhận xóa bản phát hành v${v.version_name}?`, `リリース v${v.version_name} を削除しますか？`, `Delete release v${v.version_name}?`),
+    description: msgText('MSG-COM-C01'),
+    items: [label],
+    impactNote: bi(
+      'Thông tin phiên bản & liên kết tải xuống sẽ bị gỡ khỏi danh sách phát hành ứng dụng.',
+      'バージョン情報と配布リンクがリリース一覧から削除されます。',
+      'Version metadata and download link will be removed from the release registry.'
+    )
+  })
+  if (!ok) return
+  deletingVersions.value = true
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/app-versions/${encodeURIComponent(v.id)}`, {
       method: 'DELETE'
     })
     if (status === 200 && envelope.ok) {
+      bulk.removeIds([v.id])
       await loadVersions()
       toast('MSG-COM-S01', 'Success')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingVersions.value = false
+  }
+}
+
+async function batchDeleteVersions(): Promise<void> {
+  const ids = [...bulk.selectedIds.value]
+  if (!ids.length || deletingVersions.value) return
+  const labels = ids.map(id => verLabelCache.value[id] || id)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} phiên bản ứng dụng đã chọn?`,
+      `選択した ${ids.length} 件のアプリバージョンを削除しますか？`,
+      `Delete ${ids.length} selected app versions?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels
+  })
+  if (!ok) return
+  deletingVersions.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/app-versions/batch-delete', {
+      method: 'POST',
+      body: { ids }
+    })
+    if (status === 200 && envelope.ok) {
+      bulk.clearSelection()
+      await loadVersions()
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingVersions.value = false
   }
 }
 

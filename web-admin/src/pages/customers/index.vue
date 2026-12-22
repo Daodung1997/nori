@@ -44,10 +44,30 @@
         </div>
       </div>
 
+      <NoriBulkActionBar
+        :count="bulk.selectedCount.value"
+        :busy="deletingCustomers"
+        :label="bi('Hồ sơ khách hàng đã chọn để xóa hàng loạt', '一括削除する顧客プロフィールを選択中', 'Customer profiles selected for batch deletion')"
+        :delete-label="bi(`Xóa ${bulk.selectedCount.value} khách hàng`, `${bulk.selectedCount.value}件の顧客を削除`, `Delete ${bulk.selectedCount.value} Customer(s)`)"
+        @clear="bulk.clearSelection"
+        @delete-selected="batchDeleteCustomers"
+      />
+
       <div class="table-wrap">
         <table class="tbl tbl-sticky-action" data-testid="tbl_customers">
           <thead>
             <tr>
+              <th class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  data-testid="chk_select_all_customers"
+                  :checked="bulk.allOnPageSelected.value"
+                  :indeterminate.prop="bulk.someOnPageSelected.value"
+                  :disabled="!rows.length"
+                  @change="bulk.toggleAllOnPage"
+                >
+              </th>
               <th>{{ bi('Mã khách hàng', '顧客コード', 'Customer Code') }}</th>
               <th>{{ bi('Tên khách hàng', '顧客名', 'Customer Name') }}</th>
               <th>{{ bi('Phân loại', '種別', 'Type') }}</th>
@@ -61,13 +81,24 @@
           </thead>
           <tbody>
             <tr v-if="!rows.length">
-              <td colspan="9" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="10" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="row in rows"
               :key="row.id"
-              :class="row.has_expired ? 'row-danger' : (row.has_expiring ? 'row-warn' : '')"
+              :class="[
+                bulk.isSelected(row.id) ? 'is-row-selected' : (row.has_expired ? 'row-danger' : (row.has_expiring ? 'row-warn' : ''))
+              ]"
             >
+              <td class="nr-chk-cell">
+                <input
+                  type="checkbox"
+                  class="nr-row-chk"
+                  :data-testid="`chk_customer_${row.id}`"
+                  :checked="bulk.isSelected(row.id)"
+                  @change="bulk.toggleOne(row.id)"
+                >
+              </td>
               <td class="whitespace-nowrap"><span class="badge">{{ row.code }}</span></td>
               <td class="whitespace-nowrap"><b>{{ row.name }}</b></td>
               <td>
@@ -107,7 +138,8 @@
                   <button
                     type="button"
                     class="btn btn-sm btn-danger"
-                    @click="deleteCustomer(row.id)"
+                    :disabled="deletingCustomers"
+                    @click="deleteCustomer(row)"
                   >
                     🗑️
                   </button>
@@ -130,9 +162,12 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
+import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
+import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
+import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 
 interface CustomerRowDto {
   id: string
@@ -155,6 +190,10 @@ const { bi, tri, msgText, toast } = useNori()
 
 const rows = ref<CustomerRowDto[]>([])
 const totalCount = ref(0)
+const deletingCustomers = ref(false)
+const rowLabelCache = ref<Record<string, string>>({})
+
+const bulk = useBulkSelection(rows, r => r.id)
 
 const filterType = ref('')
 const filterModel = ref('')
@@ -163,6 +202,13 @@ const page = ref(1)
 const pageSize = ref(10)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+function formatCustomerPreview(r: CustomerRowDto): string {
+  const parts = [`${r.code} · ${r.name}`]
+  if (r.phone) parts.push(r.phone)
+  if (r.email) parts.push(r.email)
+  return parts.join(' · ')
+}
 
 async function loadCustomers(): Promise<void> {
   try {
@@ -180,6 +226,11 @@ async function loadCustomers(): Promise<void> {
     if (status === 200 && envelope.ok && envelope.data) {
       rows.value = envelope.data.items
       totalCount.value = envelope.data.total
+      const nextCache = { ...rowLabelCache.value }
+      for (const r of envelope.data.items) {
+        nextCache[r.id] = formatCustomerPreview(r)
+      }
+      rowLabelCache.value = nextCache
     }
   } catch {
     // handled by apiRequest
@@ -188,6 +239,7 @@ async function loadCustomers(): Promise<void> {
 
 function onFilterChange(): void {
   page.value = 1
+  bulk.clearSelection()
   void loadCustomers()
 }
 
@@ -214,19 +266,76 @@ onNoriRealtime(['customerProfiles', 'customers', 'users'], () => {
   void loadCustomers()
 })
 
-async function deleteCustomer(id: string): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+async function deleteCustomer(row: CustomerRowDto): Promise<void> {
+  if (deletingCustomers.value) return
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa hồ sơ khách hàng?', '顧客プロフィールを削除しますか？', 'Delete customer profile?'),
+    description: msgText('MSG-COM-C01'),
+    items: [formatCustomerPreview(row)],
+    impactNote: bi(
+      'Các hợp đồng trực thuộc sẽ được dọn sạch, còn lịch sử chuyến xe & tài khoản liên kết được gỡ tham chiếu an toàn.',
+      '紐づく契約は整理され、運行履歴と関連アカウントは安全に参照解除されます。',
+      'Associated contracts will be cleaned up while trip history and user accounts are safely unlinked.'
+    )
+  })
+  if (!ok) return
+  deletingCustomers.value = true
   try {
     markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(`/customers/${encodeURIComponent(id)}`, {
+    const { status, envelope } = await apiRequest(`/customers/${encodeURIComponent(row.id)}`, {
       method: 'DELETE'
     })
     if (status === 200 && envelope.ok) {
+      bulk.removeIds([row.id])
       await loadCustomers()
       toast('MSG-COM-S01', 'Success')
     }
   } catch {
     toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingCustomers.value = false
+  }
+}
+
+async function batchDeleteCustomers(): Promise<void> {
+  const ids = [...bulk.selectedIds.value]
+  if (!ids.length || deletingCustomers.value) return
+  const labels = ids.map(id => rowLabelCache.value[id] || id)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} khách hàng đã chọn?`,
+      `選択した ${ids.length} 件の顧客プロフィールを削除しますか？`,
+      `Delete ${ids.length} selected customers?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels,
+    impactNote: bi(
+      'Toàn bộ hồ sơ khách hàng được đánh dấu sẽ xóa hàng loạt an toàn và tự động bảo toàn lịch sử chuyến xe.',
+      '選択された顧客プロフィールは一括削除され、過去の運行履歴は安全に保持されます。',
+      'All selected customer profiles will be batch-deleted safely while preserving historical trip records.'
+    )
+  })
+  if (!ok) return
+  deletingCustomers.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/customers/batch-delete', {
+      method: 'POST',
+      body: { ids }
+    })
+    if (status === 200 && envelope.ok) {
+      bulk.clearSelection()
+      await loadCustomers()
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    deletingCustomers.value = false
   }
 }
 </script>

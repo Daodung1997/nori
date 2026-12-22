@@ -1,10 +1,10 @@
 <template>
   <!-- VIEW 1: DAILY SCHEDULE -->
-  <div v-if="mode === 'day'" class="table-wrap">
+  <NoriDispatchTableScroll v-if="mode === 'day'">
     <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
       <thead>
         <tr>
-          <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+          <th class="sticky-col-left">{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
           <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
           <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
           <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
@@ -31,7 +31,7 @@
             b.is_monthly_off ? 'row-teal' : ''
           ]"
         >
-          <td class="whitespace-nowrap">
+          <td class="whitespace-nowrap sticky-col-left">
             <span class="badge info">{{ b.bookingNo || b.id }}</span>
             <span
               v-if="b.is_multi_leg && !b.is_monthly_off"
@@ -193,90 +193,149 @@
         </tr>
       </tbody>
     </table>
-  </div>
+  </NoriDispatchTableScroll>
 
-  <!-- VIEW 2: DRAFTS -->
-  <div v-else class="table-wrap">
-    <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
-      <thead>
-        <tr>
-          <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
-          <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
-          <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
-          <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
-          <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
-          <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
-          <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
-          <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
-          <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
-          <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
-          <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-if="!draftRows.length">
-          <td colspan="11" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
-        </tr>
-        <tr v-for="b in draftRows" :key="b.id" class="row-warn">
-          <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
-          <td class="whitespace-nowrap">{{ b.date || '—' }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
-          <td class="whitespace-nowrap"><b>{{ b.start && b.end ? `${b.start} – ${b.end}` : '—' }}</b></td>
-          <td class="min-w-[130px] max-w-[180px]">
-            <b v-if="b.passenger">{{ b.passenger }}</b>
-            <span v-else class="muted">—</span>
-            <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
-          </td>
-          <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') || '—' }}</td>
-          <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
-            {{ paymentDisplay(b) }}
-          </td>
-          <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
-          <td class="whitespace-nowrap">
-            <b v-if="b.driver_name">{{ b.driver_name }}</b>
-            <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
-          </td>
-          <td class="whitespace-nowrap">
-            <b v-if="b.plate_no">{{ b.plate_no }}</b>
-            <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
-          </td>
-          <td><span class="badge warn">📝 {{ bi('Đơn nháp', '下書き', 'Draft') }}</span></td>
-          <td class="whitespace-nowrap">
-            <div class="flex gap-1.5 flex-nowrap">
-              <button type="button" class="btn btn-sm btn-primary" @click="emit('edit', b.id)">
-                ✏️ {{ bi('Hoàn thiện', '編集・確定', 'Complete') }}
-              </button>
-              <button type="button" class="btn btn-sm btn-danger" @click="emit('deleteDraft', b.id)">
-                🗑️ {{ bi('Xóa', '削除', 'Delete') }}
-              </button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+  <!-- VIEW 2: DRAFTS (WITH MULTI-SELECT CHECKBOXES & BATCH DELETE) -->
+  <div v-else>
+    <NoriBulkActionBar
+      :count="draftBulk.selectedCount.value"
+      :busy="deletingDrafts"
+      :label="bi('Đơn nháp đã chọn để xóa hàng loạt', '一括削除する下書き予約を選択中', 'Draft bookings selected for batch deletion')"
+      :delete-label="bi(`Xóa ${draftBulk.selectedCount.value} đơn nháp`, `${draftBulk.selectedCount.value}件の下書きを削除`, `Delete ${draftBulk.selectedCount.value} Draft(s)`)"
+      @clear="draftBulk.clearSelection"
+      @delete-selected="onClickBatchDeleteDrafts"
+    />
+
+    <NoriDispatchTableScroll>
+      <table class="tbl tbl-sticky-action" data-testid="tbl_dispatch_board">
+        <thead>
+          <tr>
+            <th class="nr-chk-cell sticky-col-left">
+              <input
+                type="checkbox"
+                class="nr-row-chk"
+                data-testid="chk_select_all_drafts"
+                :checked="draftBulk.allOnPageSelected.value"
+                :indeterminate.prop="draftBulk.someOnPageSelected.value"
+                :disabled="!draftRows.length"
+                @change="draftBulk.toggleAllOnPage"
+              >
+            </th>
+            <th>{{ bi('Mã Booking', '予約番号', 'Booking ID') }}</th>
+            <th>{{ bi('Ngày chạy', '運行日', 'Trip Date') }}</th>
+            <th>{{ bi('Khung giờ', '時間帯', 'Time Slot') }}</th>
+            <th>{{ bi('Hành khách', '乗客名', 'Passenger') }}</th>
+            <th>{{ bi('Lộ trình', 'ルート', 'Route') }}</th>
+            <th>{{ bi('Thanh toán', '決済・集金', 'Payment') }}</th>
+            <th>{{ bi('Chi nhánh', '拠点', 'Branch') }}</th>
+            <th>{{ bi('Tài xế', '運転手', 'Driver') }}</th>
+            <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
+            <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
+            <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="!draftRows.length">
+            <td colspan="12" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+          </tr>
+          <tr
+            v-for="b in draftRows"
+            :key="b.id"
+            :class="draftBulk.isSelected(b.id) ? 'is-row-selected' : 'row-warn'"
+          >
+            <td class="nr-chk-cell sticky-col-left">
+              <input
+                type="checkbox"
+                class="nr-row-chk"
+                :data-testid="`chk_draft_${b.id}`"
+                :checked="draftBulk.isSelected(b.id)"
+                @change="draftBulk.toggleOne(b.id)"
+              >
+            </td>
+            <td class="whitespace-nowrap"><span class="badge">{{ b.bookingNo || b.id }}</span></td>
+            <td class="whitespace-nowrap">{{ b.date || '—' }}{{ b.endDate && b.endDate !== b.date ? ` → ${b.endDate}` : '' }}</td>
+            <td class="whitespace-nowrap"><b>{{ b.start && b.end ? `${b.start} – ${b.end}` : '—' }}</b></td>
+            <td class="min-w-[130px] max-w-[180px]">
+              <b v-if="b.passenger">{{ b.passenger }}</b>
+              <span v-else class="muted">—</span>
+              <div v-if="b.isWalkIn" class="text-[11px] muted">📞 {{ b.guestPhone || '—' }}</div>
+            </td>
+            <td class="min-w-[155px] max-w-[230px]">{{ tri(b, 'route') || '—' }}</td>
+            <td class="whitespace-nowrap font-semibold" :class="b.paymentType === 'cash' ? 'text-[#B91C1C]' : 'text-[#15803D]'">
+              {{ paymentDisplay(b) }}
+            </td>
+            <td><span class="badge">{{ branchName(b.branch, branchList) }}</span></td>
+            <td class="whitespace-nowrap">
+              <b v-if="b.driver_name">{{ b.driver_name }}</b>
+              <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+            </td>
+            <td class="whitespace-nowrap">
+              <b v-if="b.plate_no">{{ b.plate_no }}</b>
+              <span v-else class="muted">{{ bi('Chưa gán', '未割当', 'Unassigned') }}</span>
+            </td>
+            <td><span class="badge warn">📝 {{ bi('Đơn nháp', '下書き', 'Draft') }}</span></td>
+            <td class="whitespace-nowrap">
+              <div class="flex gap-1.5 flex-nowrap">
+                <button type="button" class="btn btn-sm btn-primary" @click="emit('edit', b.id)">
+                  ✏️ {{ bi('Hoàn thiện', '編集・確定', 'Complete') }}
+                </button>
+                <button type="button" class="btn btn-sm btn-danger" @click="emit('deleteDraft', b)">
+                  🗑️ {{ bi('Xóa', '削除', 'Delete') }}
+                </button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </NoriDispatchTableScroll>
   </div>
 </template>
 
 <script setup lang="ts">
+import { toRef, watch } from 'vue'
+import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
+import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
 import { useNori } from '~/composables/useNori'
 import type { BookingRowDto, BranchRow, QuickResolvePayload } from '~/types/dispatch'
 
-defineProps<{
+const props = defineProps<{
   mode: 'day' | 'draft'
   dayRows: BookingRowDto[]
   draftRows: BookingRowDto[]
   branchList: BranchRow[]
   sendingMailId: string | null
+  deletingDrafts?: boolean
 }>()
 
 const emit = defineEmits<{
   edit: [id: string]
   toggleMonthlyOff: [row: BookingRowDto]
   sendMail: [id: string]
-  deleteDraft: [id: string]
+  deleteDraft: [row: BookingRowDto]
+  batchDeleteDrafts: [payload: { ids: string[], clear: () => void }]
   quickResolve: [payload: QuickResolvePayload]
 }>()
 
 const { TODAY, bi, tri, msgText, branchName } = useNori()
+
+const draftRowsRef = toRef(props, 'draftRows')
+const draftBulk = useBulkSelection(draftRowsRef, r => r.id)
+
+watch(
+  () => props.mode,
+  () => {
+    draftBulk.clearSelection()
+  }
+)
+
+function onClickBatchDeleteDrafts(): void {
+  if (!draftBulk.selectedIds.value.length) return
+  emit('batchDeleteDrafts', {
+    ids: [...draftBulk.selectedIds.value],
+    clear: draftBulk.clearSelection
+  })
+}
 
 function paymentDisplay(b: BookingRowDto): string {
   if (b.paymentType === 'cash') {

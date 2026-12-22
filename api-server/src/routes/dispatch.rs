@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/dispatch/form-options", get(get_dispatch_form_options))
         .route("/dispatch/select-options", get(get_dispatch_select_options))
         .route("/bookings", post(create_booking))
+        .route("/bookings/batch-delete", post(batch_cancel_bookings))
         .route("/bookings/customer-request", post(customer_request_booking))
         .route(
             "/bookings/{id}",
@@ -3780,35 +3781,85 @@ async fn update_booking(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct BatchCancelBookingsReq {
+    pub ids: Vec<String>,
+}
+
+async fn exec_cancel_booking_by_id(state: &AppState, id: &str) -> Result<u64, ApiError> {
+    let cur_status: Option<String> =
+        crate::db::query_scalar("SELECT status FROM bookings WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    if cur_status.is_none() {
+        return Ok(0);
+    }
+    notify_booking_lifecycle_event(state, id, "TRIP_CANCELLED", None, false).await;
+    let res = if cur_status.as_deref() == Some("DRAFT") {
+        crate::db::query("DELETE FROM bookings WHERE id = ?")
+            .bind(id)
+            .execute(&state.db)
+            .await?
+    } else {
+        crate::db::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
+            .bind(id)
+            .execute(&state.db)
+            .await?
+    };
+    Ok(res.rows_affected())
+}
+
 async fn cancel_booking(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let cur_status: Option<String> =
-        crate::db::query_scalar("SELECT status FROM bookings WHERE id = ?")
-            .bind(&id)
-            .fetch_optional(&state.db)
-            .await?;
-    notify_booking_lifecycle_event(&state, &id, "TRIP_CANCELLED", None, false).await;
-    if cur_status.as_deref() == Some("DRAFT") {
-        crate::db::query("DELETE FROM bookings WHERE id = ?")
-            .bind(&id)
-            .execute(&state.db)
-            .await?;
-    } else {
-        crate::db::query("UPDATE bookings SET status = 'CANCELLED' WHERE id = ?")
-            .bind(&id)
-            .execute(&state.db)
-            .await?;
-    }
+    exec_cancel_booking_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-COM-S01",
         serde_json::json!({ "id": id, "status": "CANCELLED" }),
+    ))
+}
+
+async fn batch_cancel_bookings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<BatchCancelBookingsReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let mut ids: Vec<String> = Vec::new();
+    for raw in req.ids {
+        let s = raw.trim().to_string();
+        if !s.is_empty() && !ids.contains(&s) {
+            ids.push(s);
+        }
+    }
+    if ids.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E02",
+            "Danh sách đơn cần xóa không được để trống.",
+        ));
+    }
+    let mut deleted_ids = Vec::with_capacity(ids.len());
+    for id in &ids {
+        if exec_cancel_booking_by_id(&state, id).await? > 0 {
+            deleted_ids.push(id.clone());
+        }
+    }
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "deleted_count": deleted_ids.len(),
+            "deleted_ids": deleted_ids,
+        }),
     ))
 }
 

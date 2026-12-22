@@ -97,8 +97,34 @@
             </div>
 
             <div>
-              <div class="font-bold text-[13.5px] mb-2">
-                {{ bi('Các kỳ nghỉ phép đã đăng ký:', '登録済み休暇スケジュール一覧：', 'Registered Leave Periods:') }}
+              <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
+                <div class="font-bold text-[13.5px]">
+                  {{ bi('Các kỳ nghỉ phép đã đăng ký:', '登録済み休暇スケジュール一覧：', 'Registered Leave Periods:') }}
+                </div>
+                <div v-if="sortedActiveLeaves.length" class="flex items-center gap-2">
+                  <label class="inline-flex items-center gap-1.5 text-[12px] font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      class="nr-row-chk"
+                      data-testid="chk_select_all_modal_leaves"
+                      :checked="leaveBulk.allOnPageSelected.value"
+                      :indeterminate.prop="leaveBulk.someOnPageSelected.value"
+                      @change="leaveBulk.toggleAllOnPage"
+                    >
+                    <span>{{ bi('Chọn tất cả', 'すべて選択', 'Select All') }}</span>
+                  </label>
+                  <button
+                    v-if="leaveBulk.selectedCount.value > 0"
+                    type="button"
+                    data-testid="btn_batch_delete_modal_leaves"
+                    class="btn btn-sm btn-danger"
+                    :disabled="savingLeave"
+                    @click="batchDeleteLeaves"
+                  >
+                    <Trash2 class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ bi(`Xóa đã chọn (${leaveBulk.selectedCount.value})`, `選択した${leaveBulk.selectedCount.value}件を削除`, `Delete (${leaveBulk.selectedCount.value})`) }}</span>
+                  </button>
+                </div>
               </div>
               <div v-if="!sortedActiveLeaves.length" class="muted p-4 text-center border border-dashed border-[var(--nr-border)] rounded-lg">
                 {{ bi('Chưa có lịch nghỉ phép nào được đăng ký.', '登録された休暇スケジュールはありません。', 'No leave periods registered yet.') }}
@@ -108,8 +134,17 @@
                   v-for="lv in sortedActiveLeaves"
                   :key="lv.id"
                   class="flex items-center justify-between gap-3 px-3.5 py-2.5 border border-[var(--nr-border)] rounded-lg"
-                  :class="TODAY >= lv.from && TODAY <= (lv.to || lv.from) ? 'bg-[#FFF7ED]' : 'bg-white'"
+                  :class="leaveBulk.isSelected(lv.id)
+                    ? 'bg-blue-50/90 border-blue-300'
+                    : (TODAY >= lv.from && TODAY <= (lv.to || lv.from) ? 'bg-[#FFF7ED]' : 'bg-white')"
                 >
+                  <input
+                    type="checkbox"
+                    class="nr-row-chk shrink-0"
+                    :data-testid="`chk_modal_leave_${lv.id}`"
+                    :checked="leaveBulk.isSelected(lv.id)"
+                    @change="leaveBulk.toggleOne(lv.id)"
+                  >
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span v-if="TODAY >= lv.from && TODAY <= (lv.to || lv.from)" class="badge orange">
@@ -152,8 +187,10 @@ import { computed, reactive, ref, watch } from 'vue'
 import { CalendarDays, Loader2, Plus, Trash2, X } from 'lucide-vue-next'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import { useBulkSelection } from '~/composables/useBulkSelection'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import { countLeaveDays, type BranchRow, type DriverRowDto } from '~/types/drivers'
 import type { LeaveSession, LeaveType } from '~/types/nori'
@@ -197,6 +234,8 @@ const sortedActiveLeaves = computed(() =>
   [...(activeLeaveDriver.value?.leaves || [])]
 )
 
+const leaveBulk = useBulkSelection(sortedActiveLeaves, lv => lv.id)
+
 const {
   touch: lvTouch,
   err: lvErr,
@@ -224,6 +263,7 @@ async function fetchDriverDetailForLeave(id: string): Promise<void> {
 
 async function initLeaveModal(id: string): Promise<void> {
   resetLeaveValidation()
+  leaveBulk.clearSelection()
   activeLeaveDriver.value = props.cachedDriver
   leaveForm.from = addDaysIso(TODAY, 1)
   leaveForm.to = addDaysIso(TODAY, 3)
@@ -289,6 +329,14 @@ async function deleteLeave(lvId: string): Promise<void> {
   if (savingLeave.value) return
   const d = activeLeaveDriver.value
   if (!d) return
+  const lv = sortedActiveLeaves.value.find(x => x.id === lvId)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa kỳ nghỉ phép?', '休暇期間を削除しますか？', 'Delete leave period?'),
+    description: msgText('MSG-COM-C01'),
+    items: [lv ? `${d.name} · ${lv.from} → ${lv.to}` : lvId]
+  })
+  if (!ok) return
   savingLeave.value = true
   try {
     markLocalSyncActivity()
@@ -297,6 +345,50 @@ async function deleteLeave(lvId: string): Promise<void> {
       { method: 'DELETE' }
     )
     if (status === 200 && envelope.ok) {
+      leaveBulk.removeIds([lvId])
+      await fetchDriverDetailForLeave(d.id)
+      emit('changed')
+      toast('MSG-WEB-S07', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingLeave.value = false
+  }
+}
+
+async function batchDeleteLeaves(): Promise<void> {
+  const ids = [...leaveBulk.selectedIds.value]
+  if (!ids.length || savingLeave.value) return
+  const d = activeLeaveDriver.value
+  if (!d) return
+  const labels = ids.map((id) => {
+    const lv = sortedActiveLeaves.value.find(x => x.id === id)
+    return lv ? `${d.name} · ${lv.from} → ${lv.to}` : id
+  })
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(
+      `Xác nhận xóa ${ids.length} kỳ nghỉ phép đã chọn?`,
+      `選択した ${ids.length} 件の休暇期間を削除しますか？`,
+      `Delete ${ids.length} selected leave periods?`
+    ),
+    description: msgText('MSG-COM-C01'),
+    items: labels
+  })
+  if (!ok) return
+  savingLeave.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(
+      `/drivers/${encodeURIComponent(d.id)}/leaves/batch-delete`,
+      {
+        method: 'POST',
+        body: { ids }
+      }
+    )
+    if (status === 200 && envelope.ok) {
+      leaveBulk.clearSelection()
       await fetchDriverDetailForLeave(d.id)
       emit('changed')
       toast('MSG-WEB-S07', 'Success')
