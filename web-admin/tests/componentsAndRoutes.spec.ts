@@ -116,10 +116,10 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(runMiddleware({ path: '/app-versions', query: {} })).toBeUndefined()
   })
 
-  it('applies tbl-sticky-action to all 17 action tables (excluding 30-day matrix) and anti-overflow CSS rules', () => {
+  it('applies tbl-sticky-action to all 16 action tables (excluding matrix & hourly/30-day availability grids) and anti-overflow CSS rules', () => {
     const pagesDir = resolve(__dirname, '../src/pages')
     const actionPages: Array<[string, number]> = [
-      ['dispatch.vue', 4],
+      ['dispatch.vue', 3],
       ['vehicles.vue', 1],
       ['drivers.vue', 2],
       ['customers/index.vue', 1],
@@ -140,13 +140,17 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       expect(matches.length, `sticky action count in ${relFile}`).toBe(expectedCount)
       totalStickyTables += matches.length
     }
-    expect(totalStickyTables).toBe(17)
+    expect(totalStickyTables).toBe(16)
 
-    // Verify 30-day matrix & check-in tables in dispatch.vue use tbl-matrix with vertical day borders
+    // Verify 30-day matrix, hourly timeline & check-in tables in dispatch.vue use tbl-matrix with vertical borders
     const dispatchSrc = readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')
     const allDispatchTables = dispatchSrc.match(/<table class="tbl[^"]*"/g) || []
-    expect(allDispatchTables.length).toBe(8)
+    expect(allDispatchTables.length).toBe(10)
     expect(dispatchSrc).toContain('class="tbl tbl-matrix"')
+    expect(dispatchSrc).toContain('data-testid="filter_unified_availability"')
+    expect(dispatchSrc).toContain('data-testid="btn_avail_scale_day"')
+    expect(dispatchSrc).toContain('data-testid="btn_avail_scale_month"')
+    expect(dispatchSrc).toContain('data-testid="tbl_avail_vehicles_30d"')
 
     // Verify globals.css defines sticky-right action rules, matrix day borders, and overflow prevention
     const css = readFileSync(resolve(__dirname, '../src/assets/css/globals.css'), 'utf8')

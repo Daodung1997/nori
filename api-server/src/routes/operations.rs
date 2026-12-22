@@ -27,6 +27,10 @@ pub fn router() -> Router<AppState> {
             "/dispatch/available-drivers-matrix",
             get(get_available_drivers_matrix),
         )
+        .route(
+            "/dispatch/available-vehicles-matrix",
+            get(get_available_vehicles_matrix),
+        )
         .route("/morning-alerts", get(list_morning_alerts))
         .route("/morning-alerts/run-scan", post(trigger_morning_scan))
         .route("/morning-alerts/{id}/read", patch(mark_morning_alert_read))
@@ -818,8 +822,10 @@ pub struct AvailableDriversMatrixQuery {
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub branch: Option<String>,
+    pub min_seats: Option<i64>,
     pub license_class: Option<String>,
     pub checkin_filter: Option<String>,
+    pub view_scale: Option<String>,
     pub only_free: Option<bool>,
     pub q: Option<String>,
     pub page: Option<i64>,
@@ -844,7 +850,13 @@ async fn get_available_drivers_matrix(
         .unwrap_or(&today_iso)
         .to_string();
     let start_dt = parse_date(&start_str)?;
-    let num_days = q.days.unwrap_or(30).clamp(7, 31);
+    let view_scale = q
+        .view_scale
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("month")
+        .to_lowercase();
+    let num_days = q.days.unwrap_or(if view_scale == "day" { 1 } else { 30 }).clamp(1, 31);
     let end_dt = start_dt + chrono::Duration::days(num_days - 1);
     let end_str = end_dt.format("%Y-%m-%d").to_string();
 
@@ -912,6 +924,17 @@ async fn get_available_drivers_matrix(
         qb.push(" AND UPPER(d.license_class) = UPPER(")
             .push_bind(lic)
             .push(")");
+    }
+    if let Some(ms) = q.min_seats.filter(|&x| x > 0) {
+        if ms >= 29 {
+            qb.push(" AND (COALESCE(v.seats, 0) >= 29 OR UPPER(d.license_class) IN ('D2', 'E'))");
+        } else if ms >= 10 {
+            qb.push(" AND (COALESCE(v.seats, 0) >= 10 OR UPPER(d.license_class) IN ('D', 'D2', 'E'))");
+        } else {
+            qb.push(" AND (COALESCE(v.seats, 4) >= ")
+                .push_bind(ms)
+                .push(" OR UPPER(d.license_class) IN ('B2', 'C', 'D', 'D2', 'E'))");
+        }
     }
     if let Some(kw) = search_kw {
         let pat = format!("%{}%", kw.to_lowercase());
@@ -1147,8 +1170,14 @@ async fn get_available_drivers_matrix(
         }
 
         let total_avail_days = free_days_count + partial_free_days_count;
-        if only_free && total_avail_days == 0 {
-            continue;
+        if only_free {
+            if view_scale == "day" {
+                if !is_free_on_start_date {
+                    continue;
+                }
+            } else if total_avail_days == 0 {
+                continue;
+            }
         }
 
         if is_free_on_start_date {
@@ -1249,6 +1278,539 @@ async fn get_available_drivers_matrix(
         "dates": day_list,
         "summary": {
             "total_available_drivers": total,
+            "free_on_start_date_count": free_on_focus_count,
+            "checked_in_count": checked_in_focus_count,
+            "not_checked_in_count": not_checked_in_focus_count,
+        },
+        "items": paged_items,
+        "rows": paged_items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AvailableVehiclesMatrixQuery {
+    pub from_date: Option<String>,
+    pub days: Option<i64>,
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
+    pub branch: Option<String>,
+    pub min_seats: Option<i64>,
+    pub license_class: Option<String>,
+    pub checkin_filter: Option<String>,
+    pub view_scale: Option<String>,
+    pub only_free: Option<bool>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+/// GET /api/v1/dispatch/available-vehicles-matrix — Unified Day Hourly (00:00–23:00) & 30-Day Grid of Available Vehicles
+async fn get_available_vehicles_matrix(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AvailableVehiclesMatrixQuery>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let today_iso = state.active_today_iso().await;
+    ensure_operational_checkins_and_morning_alerts(&state.db, &today_iso).await?;
+
+    let start_str = q
+        .from_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&today_iso)
+        .to_string();
+    let start_dt = parse_date(&start_str)?;
+    let view_scale = q
+        .view_scale
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("month")
+        .to_lowercase();
+    let num_days = q
+        .days
+        .unwrap_or(if view_scale == "day" { 1 } else { 30 })
+        .clamp(1, 31);
+    let end_dt = start_dt + chrono::Duration::days(num_days - 1);
+    let end_str = end_dt.format("%Y-%m-%d").to_string();
+
+    let req_st_mins = q
+        .start_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| parse_hhmm(s).ok());
+    let req_et_mins = q
+        .end_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| parse_hhmm(s).ok());
+
+    let branch_filter = q
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+    let min_seats = q.min_seats.unwrap_or(0).max(0);
+    let lic_filter = q
+        .license_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+    let checkin_filter = q
+        .checkin_filter
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_lowercase();
+    let only_free = q.only_free.unwrap_or(true);
+    let search_kw = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(15).clamp(1, 100);
+
+    let day_list: Vec<String> = dates_between(start_dt, end_dt)
+        .into_iter()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .collect();
+
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT sub.* FROM (
+            SELECT DISTINCT ON (v.id)
+                   v.id, v.branch_id, v.created_at, v.plate_no, v.model_name, v.seats, v.min_license,
+                   COALESCE(v.gps_lat, d.gps_lat, 21.0321) AS gps_lat, COALESCE(v.gps_lng, d.gps_lng, 105.8126) AS gps_lng,
+                   COALESCE(d.gps_address, '') AS gps_address,
+                   COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date,
+                   COALESCE(br.code, 'HN') AS branch_code, COALESCE(br.name_vi, 'Hà Nội') AS branch_name_vi,
+                   d.id AS paired_driver_id, d.license_class AS paired_driver_license,
+                   COALESCE(d.spoken_langs_csv, '') AS paired_driver_langs,
+                   COALESCE(a.full_name, '') AS paired_driver_name,
+                   COALESCE(a.phone, '') AS paired_driver_phone
+            FROM vehicles v
+            JOIN branches br ON br.id = v.branch_id
+            LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
+            LEFT JOIN accounts a ON a.id = d.account_id
+            WHERE br.status = 'ACTIVE' AND v.seats >= ",
+    );
+    qb.push_bind(min_seats);
+    if let Some(br) = branch_filter {
+        qb.push(" AND (UPPER(br.code) = UPPER(")
+            .push_bind(br)
+            .push(") OR UPPER(v.branch_id) = UPPER(")
+            .push_bind(br)
+            .push("))");
+    }
+    if let Some(lic) = lic_filter {
+        qb.push(" AND (UPPER(v.min_license) = UPPER(")
+            .push_bind(lic)
+            .push(") OR UPPER(COALESCE(d.license_class, '')) = UPPER(")
+            .push_bind(lic)
+            .push("))");
+    }
+    if let Some(kw) = search_kw {
+        let pat = format!("%{}%", kw.to_lowercase());
+        qb.push(" AND (LOWER(v.plate_no) LIKE ")
+            .push_bind(pat.clone())
+            .push(" OR LOWER(v.model_name) LIKE ")
+            .push_bind(pat.clone())
+            .push(" OR LOWER(v.id) LIKE ")
+            .push_bind(pat.clone())
+            .push(" OR LOWER(COALESCE(a.full_name, '')) LIKE ")
+            .push_bind(pat.clone())
+            .push(" OR LOWER(COALESCE(a.phone, '')) LIKE ")
+            .push_bind(pat)
+            .push(")");
+    }
+    qb.push(" ORDER BY v.id ASC, d.id ASC) sub ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC");
+    let veh_rows = qb.build().fetch_all(&state.db).await?;
+
+    // Batch fetch fixed contracts by vehicle_id
+    let fixed_ct_rows = crate::db::query(
+        "SELECT paired_vehicle_id FROM contracts WHERE rental_model = 'FIXED' AND paired_vehicle_id IS NOT NULL",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut fixed_veh_set: HashSet<String> = HashSet::new();
+    for r in fixed_ct_rows {
+        if let Some(vid) = r.get::<Option<String>, _>("paired_vehicle_id") {
+            fixed_veh_set.insert(vid);
+        }
+    }
+
+    // Batch fetch check-ins across [start_str, end_str] + today_iso
+    let ci_rows = crate::db::query(
+        "SELECT dci.*, br.code AS branch_code
+         FROM driver_checkins dci
+         LEFT JOIN branches br ON br.id = dci.branch_id
+         WHERE (dci.checkin_date >= ? AND dci.checkin_date <= ?) OR dci.checkin_date = ?
+         ORDER BY dci.checkin_time ASC",
+    )
+    .bind(&start_str)
+    .bind(&end_str)
+    .bind(&today_iso)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut ci_by_drv: HashMap<(String, String), DriverCheckInDto> = HashMap::new();
+    let mut ci_by_veh: HashMap<(String, String), DriverCheckInDto> = HashMap::new();
+    for r in &ci_rows {
+        let dto = row_to_checkin_dto(r);
+        ci_by_drv.insert((dto.driver_id.clone(), dto.checkin_date.clone()), dto.clone());
+        if let Some(ref vid) = dto.vehicle_id {
+            ci_by_veh.insert((vid.clone(), dto.checkin_date.clone()), dto);
+        }
+    }
+
+    // Batch fetch bookings across [start_str, end_str]
+    let bk_rows = crate::db::query(
+        "SELECT b.id, b.booking_no, b.vehicle_id, b.driver_id, b.passenger_name,
+                b.rental_type, b.status, b.start_date, b.end_date, b.start_time, b.end_time,
+                b.route_vi, COALESCE(a.full_name, '') AS driver_name
+         FROM bookings b
+         LEFT JOIN driver_profiles d ON d.id = b.driver_id
+         LEFT JOIN accounts a ON a.id = d.account_id
+         WHERE b.vehicle_id IS NOT NULL
+           AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+           AND NOT (b.end_date < ? OR b.start_date > ?)
+         ORDER BY b.start_time ASC, b.booking_no ASC",
+    )
+    .bind(&start_str)
+    .bind(&end_str)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut bks_by_veh: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+    for bk in bk_rows {
+        if let Some(vid) = bk.get::<Option<String>, _>("vehicle_id") {
+            bks_by_veh.entry(vid).or_default().push(bk);
+        }
+    }
+
+    // Batch fetch vehicle maintenance periods
+    let maint_rows = crate::db::query(
+        "SELECT vehicle_id, maint_type, from_date, to_date, note
+         FROM vehicle_maintenance_periods
+         WHERE NOT (to_date < ? OR from_date > ?)",
+    )
+    .bind(&start_str)
+    .bind(&end_str)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut maints_by_veh: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+    for m in maint_rows {
+        let vid: String = m.get("vehicle_id");
+        maints_by_veh.entry(vid).or_default().push(m);
+    }
+
+    // Batch fetch driver leaves (to show if paired driver is on leave on `start_str`)
+    let leave_rows = crate::db::query(
+        "SELECT driver_id, from_date, to_date
+         FROM driver_leave_periods
+         WHERE NOT (to_date < ? OR from_date > ?)",
+    )
+    .bind(&start_str)
+    .bind(&end_str)
+    .fetch_all(&state.db)
+    .await?;
+    let mut leaves_by_drv: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for lv in leave_rows {
+        let did: String = lv.get("driver_id");
+        let f: String = lv.get("from_date");
+        let t: String = lv.get("to_date");
+        leaves_by_drv.entry(did).or_default().push((f, t));
+    }
+
+    // Batch fetch monthly offs
+    let moff_rows = crate::db::query(
+        "SELECT vehicle_id, off_date
+         FROM monthly_off_schedules
+         WHERE vehicle_id IS NOT NULL AND off_date >= ? AND off_date <= ?",
+    )
+    .bind(&start_str)
+    .bind(&end_str)
+    .fetch_all(&state.db)
+    .await?;
+    let mut veh_moff_set: HashSet<(String, String)> = HashSet::new();
+    for mo in moff_rows {
+        if let Some(vid) = mo.get::<Option<String>, _>("vehicle_id") {
+            let od: String = mo.get("off_date");
+            veh_moff_set.insert((vid, od));
+        }
+    }
+
+    let soon_limit = (parse_date(&today_iso).unwrap_or(start_dt) + chrono::Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let mut free_on_focus_count = 0_i64;
+    let mut checked_in_focus_count = 0_i64;
+    let mut not_checked_in_focus_count = 0_i64;
+    let mut matched_rows: Vec<serde_json::Value> = Vec::new();
+
+    for vr in veh_rows {
+        let vid: String = vr.get("id");
+        let paired_driver_id: Option<String> = vr.get("paired_driver_id");
+        let focus_ci = paired_driver_id
+            .as_ref()
+            .and_then(|did| {
+                ci_by_drv
+                    .get(&(did.clone(), start_str.clone()))
+                    .or_else(|| ci_by_drv.get(&(did.clone(), today_iso.clone())))
+            })
+            .or_else(|| {
+                ci_by_veh
+                    .get(&(vid.clone(), start_str.clone()))
+                    .or_else(|| ci_by_veh.get(&(vid.clone(), today_iso.clone())))
+            })
+            .cloned();
+        let is_checked_in = focus_ci.is_some();
+
+        match checkin_filter.as_str() {
+            "checked_in" if !is_checked_in => continue,
+            "not_checked_in" if is_checked_in => continue,
+            _ => {}
+        }
+
+        let drv_on_leave_focus = paired_driver_id
+            .as_ref()
+            .and_then(|did| leaves_by_drv.get(did))
+            .map(|lvs| {
+                lvs.iter()
+                    .any(|(f, t)| start_str.as_str() >= f.as_str() && start_str.as_str() <= t.as_str())
+            })
+            .unwrap_or(false);
+
+        let veh_bks = bks_by_veh.get(&vid);
+        let veh_maints = maints_by_veh.get(&vid);
+        let has_fixed_ct = fixed_veh_set.contains(&vid);
+
+        let mut free_days_count = 0_i64;
+        let mut partial_free_days_count = 0_i64;
+        let mut maint_days_count = 0_i64;
+        let mut busy_days_count = 0_i64;
+        let mut is_free_on_start_date = false;
+        let mut focus_state = "FREE";
+        let mut focus_has_mo = false;
+
+        let mut cells = Vec::with_capacity(day_list.len());
+        for day in &day_list {
+            let maint_hit = veh_maints.and_then(|ms| {
+                ms.iter().find(|m| {
+                    let f: String = m.get("from_date");
+                    let t: String = m.get("to_date");
+                    day.as_str() >= f.as_str() && day.as_str() <= t.as_str()
+                })
+            });
+
+            let is_moff = veh_moff_set.contains(&(vid.clone(), day.clone()));
+            let mut day_trips = Vec::new();
+            let mut busy_slots = Vec::new();
+            let mut has_slot_conflict = false;
+
+            if let Some(bks) = veh_bks {
+                for bk in bks {
+                    let bs: String = bk.get("start_date");
+                    let be: String = bk.get("end_date");
+                    if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
+                        continue;
+                    }
+                    let rtype: String = bk.get("rental_type");
+                    if rtype == "FIXED" && is_moff {
+                        continue;
+                    }
+                    let st_s: String = bk.get("start_time");
+                    let et_s: String = bk.get("end_time");
+                    busy_slots.push(format!("{}-{}", st_s, et_s));
+
+                    if let (Some(req_s), Some(req_e)) = (req_st_mins, req_et_mins) {
+                        let bk_s = parse_hhmm(&st_s).unwrap_or(0);
+                        let bk_e = parse_hhmm(&et_s).unwrap_or(1440);
+                        if req_s < bk_e + 30 && req_e + 30 > bk_s {
+                            has_slot_conflict = true;
+                        }
+                    } else if rtype == "FIXED" {
+                        has_slot_conflict = true;
+                    }
+
+                    day_trips.push(serde_json::json!({
+                        "id": bk.get::<String, _>("id"),
+                        "booking_no": bk.get::<String, _>("booking_no"),
+                        "passenger": bk.get::<String, _>("passenger_name"),
+                        "start": st_s,
+                        "end": et_s,
+                        "rental_type": rtype,
+                        "driver_name": bk.get::<String, _>("driver_name"),
+                        "route_vi": bk.get::<String, _>("route_vi"),
+                    }));
+                }
+            }
+
+            // Dedicated FIXED contract vehicle without explicit booking row on a future day is busy unless Monthly Off is reported
+            let fixed_implicit_busy = has_fixed_ct && day_trips.is_empty() && !is_moff;
+
+            let (state_str, is_free_day) = if maint_hit.is_some() {
+                maint_days_count += 1;
+                ("MAINT", false)
+            } else if day_trips.is_empty() && !fixed_implicit_busy {
+                free_days_count += 1;
+                if is_moff {
+                    ("MONTHLY_OFF_FREE", true)
+                } else {
+                    ("FREE", true)
+                }
+            } else if !day_trips.is_empty() && !has_slot_conflict {
+                partial_free_days_count += 1;
+                ("FREE_SLOT", true)
+            } else {
+                busy_days_count += 1;
+                ("BUSY", false)
+            };
+
+            if day == &start_str {
+                focus_state = state_str;
+                focus_has_mo = is_moff;
+                if is_free_day {
+                    is_free_on_start_date = true;
+                }
+            }
+
+            let maint_json = maint_hit.map(|m| {
+                serde_json::json!({
+                    "type": m.get::<String, _>("maint_type"),
+                    "from": m.get::<String, _>("from_date"),
+                    "to": m.get::<String, _>("to_date"),
+                    "note": m.get::<String, _>("note"),
+                })
+            });
+
+            cells.push(serde_json::json!({
+                "date": day,
+                "state": state_str,
+                "is_free": is_free_day,
+                "has_mo_pool": is_moff,
+                "trip_count": day_trips.len(),
+                "busy_slots": busy_slots,
+                "trips": day_trips,
+                "maint": maint_json,
+            }));
+        }
+
+        let total_avail_days = free_days_count + partial_free_days_count;
+        if only_free {
+            if view_scale == "day" {
+                if !is_free_on_start_date {
+                    continue;
+                }
+            } else if total_avail_days == 0 {
+                continue;
+            }
+        }
+
+        if is_free_on_start_date {
+            free_on_focus_count += 1;
+        }
+        if is_checked_in {
+            checked_in_focus_count += 1;
+        } else {
+            not_checked_in_focus_count += 1;
+        }
+
+        let langs: Vec<String> = vr
+            .get::<String, _>("paired_driver_langs")
+            .split(',')
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let gps_lat: f64 = focus_ci
+            .as_ref()
+            .map(|c| c.vehicle_lat)
+            .unwrap_or_else(|| vr.get("gps_lat"));
+        let gps_lng: f64 = focus_ci
+            .as_ref()
+            .map(|c| c.vehicle_lng)
+            .unwrap_or_else(|| vr.get("gps_lng"));
+        let raw_addr: String = vr.get("gps_address");
+        let gps_address = focus_ci
+            .as_ref()
+            .map(|c| c.vehicle_address.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if raw_addr.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw_addr)
+                }
+            })
+            .unwrap_or_else(|| describe_vietnam_gps(gps_lat, gps_lng));
+
+        let insp_exp: String = vr.get("inspection_expiry_date");
+        let insp_status = if insp_exp.is_empty() {
+            "OK"
+        } else if insp_exp <= today_iso {
+            "DUE"
+        } else if insp_exp <= soon_limit {
+            "EXPIRING_SOON"
+        } else {
+            "OK"
+        };
+
+        let paired_name: String = vr.get("paired_driver_name");
+        let paired_phone: String = vr.get("paired_driver_phone");
+
+        matched_rows.push(serde_json::json!({
+            "id": vid,
+            "vehicle_id": vid,
+            "plate_no": vr.get::<String, _>("plate_no"),
+            "model_name": vr.get::<String, _>("model_name"),
+            "seats": vr.get::<i64, _>("seats"),
+            "min_license": vr.get::<String, _>("min_license"),
+            "branch": vr.get::<String, _>("branch_code"),
+            "branch_name_vi": vr.get::<String, _>("branch_name_vi"),
+            "gps_lat": gps_lat,
+            "gps_lng": gps_lng,
+            "gps_address": gps_address,
+            "inspection_expiry_date": insp_exp,
+            "inspection_status": insp_status,
+            "paired_driver_id": paired_driver_id,
+            "paired_driver_name": if paired_name.is_empty() { None } else { Some(paired_name) },
+            "paired_driver_phone": paired_phone,
+            "paired_driver_license": vr.get::<Option<String>, _>("paired_driver_license"),
+            "paired_driver_langs": langs,
+            "drv_on_leave": drv_on_leave_focus,
+            "has_mo_pool": focus_has_mo,
+            "focus_state": focus_state,
+            "checked_in": is_checked_in,
+            "checkin_time": focus_ci.as_ref().map(|c| c.checkin_time.clone()),
+            "is_free_on_start_date": is_free_on_start_date,
+            "free_days_count": free_days_count,
+            "partial_free_days_count": partial_free_days_count,
+            "total_available_days": total_avail_days,
+            "maint_days_count": maint_days_count,
+            "busy_days_count": busy_days_count,
+            "cells": cells,
+        }));
+    }
+
+    let total = matched_rows.len() as i64;
+    let start_idx = ((page - 1) * per_page) as usize;
+    let paged_items: Vec<serde_json::Value> = matched_rows
+        .into_iter()
+        .skip(start_idx)
+        .take(per_page as usize)
+        .collect();
+
+    Ok(api_ok(serde_json::json!({
+        "from_date": start_str,
+        "to_date": end_str,
+        "dates": day_list,
+        "summary": {
+            "total_available_vehicles": total,
             "free_on_start_date_count": free_on_focus_count,
             "checked_in_count": checked_in_focus_count,
             "not_checked_in_count": not_checked_in_focus_count,
