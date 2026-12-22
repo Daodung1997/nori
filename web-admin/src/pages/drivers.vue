@@ -431,7 +431,7 @@ function openLeaveModal(id: string): void {
 }
 
 async function deleteDrv(id: string): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/drivers/${encodeURIComponent(id)}`, {

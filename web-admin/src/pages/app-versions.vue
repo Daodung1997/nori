@@ -514,7 +514,7 @@ async function toggleForceUpdate(v: AppVersionRow): Promise<void> {
 }
 
 async function deleteVer(v: AppVersionRow): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
   try {
     markLocalSyncActivity()
     const { status, envelope } = await apiRequest(`/app-versions/${encodeURIComponent(v.id)}`, {
@@ -530,7 +530,7 @@ async function deleteVer(v: AppVersionRow): Promise<void> {
 }
 
 async function copyIosOtaLink(v: AppVersionRow): Promise<void> {
-  if (!import.meta.client || !v.ota_manifest_url) return
+  if (typeof window === 'undefined' || !v.ota_manifest_url) return
   const manifestFull = resolveDownloadHref(v.ota_manifest_url)
   const otaUri = `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestFull)}`
   try {

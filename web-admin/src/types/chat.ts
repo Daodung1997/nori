@@ -208,7 +208,7 @@ export function extractGpsInfo(text: string): { url: string, coords: string } | 
 
 export function resolveBrowserGps(): Promise<{ lat: number, lng: number }> {
   return new Promise((resolve) => {
-    if (!import.meta.client || typeof navigator === 'undefined' || !navigator.geolocation) {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve({ lat: 21.0285, lng: 105.8542 })
       return
     }

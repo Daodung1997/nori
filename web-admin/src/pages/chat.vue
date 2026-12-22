@@ -513,7 +513,9 @@ watch(lang, () => {
 })
 
 onMounted(() => {
-  document.addEventListener('keydown', handleLightboxKeydown)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', handleLightboxKeydown)
+  }
   void loadRooms(true)
   chatPollTimer = setInterval(() => {
     if (
@@ -530,7 +532,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', handleLightboxKeydown)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('keydown', handleLightboxKeydown)
+  }
   if (searchTimer) clearTimeout(searchTimer)
   if (chatPollTimer) clearInterval(chatPollTimer)
 })

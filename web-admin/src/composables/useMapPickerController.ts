@@ -253,7 +253,7 @@ export function useMapPickerController(
   function syncCanvasSize(): void {
     const wrap = pinWrapRef.value
     const canvas = mapCanvasRef.value
-    if (!wrap || !canvas || !import.meta.client) return
+    if (!wrap || !canvas || typeof window === 'undefined') return
     const rect = wrap.getBoundingClientRect()
     const w = Math.max(280, Math.round(rect.width || 760))
     const h = Math.max(240, Math.round(rect.height || 330))
@@ -293,7 +293,7 @@ export function useMapPickerController(
   }
 
   function requestCanvasDraw(): void {
-    if (!import.meta.client || !props.open) return
+    if (typeof window === 'undefined' || !props.open) return
     if (rafId !== null) return
     rafId = window.requestAnimationFrame(() => {
       rafId = null
@@ -305,7 +305,7 @@ export function useMapPickerController(
     if (pinWrapRef.value === el) return
     resizeObs?.disconnect()
     pinWrapRef.value = el
-    if (el && import.meta.client && typeof ResizeObserver !== 'undefined') {
+    if (el && typeof window !== 'undefined' && typeof ResizeObserver !== 'undefined') {
       resizeObs = new ResizeObserver(() => {
         syncCanvasSize()
         requestCanvasDraw()
@@ -756,7 +756,7 @@ export function useMapPickerController(
     if (activeSearchAbort) activeSearchAbort.abort()
     if (activeReverseAbort) activeReverseAbort.abort()
     if (activeRouteAbort) activeRouteAbort.abort()
-    if (rafId !== null && import.meta.client) {
+    if (rafId !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(rafId)
     }
     resizeObs?.disconnect()

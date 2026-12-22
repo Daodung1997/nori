@@ -386,9 +386,14 @@ const rangeSel = reactive({
   isPinned: false
 })
 
-watch(() => [props.viewScale, props.availFrom, props.availStart, props.availEnd], () => {
-  clearRangeSelection()
-})
+watch(
+  () => [props.viewScale, props.availFrom, props.availStart, props.availEnd, props.rows],
+  () => {
+    if (!rangeSel.isDragging || !props.rows.some(r => r.id === rangeSel.rowId)) {
+      clearRangeSelection()
+    }
+  }
+)
 
 function switchScale(mode: 'day' | 'month'): void {
   if (props.viewScale === mode) return
@@ -606,14 +611,14 @@ function onGlobalKeyDown(e: KeyboardEvent): void {
 }
 
 onMounted(() => {
-  if (import.meta.client) {
+  if (typeof window !== 'undefined') {
     window.addEventListener('mouseup', onGlobalMouseUp)
     window.addEventListener('keydown', onGlobalKeyDown)
   }
 })
 
 onBeforeUnmount(() => {
-  if (import.meta.client) {
+  if (typeof window !== 'undefined') {
     window.removeEventListener('mouseup', onGlobalMouseUp)
     window.removeEventListener('keydown', onGlobalKeyDown)
   }

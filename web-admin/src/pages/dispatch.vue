@@ -786,7 +786,7 @@ async function sendMailM(id: string): Promise<void> {
 }
 
 async function deleteDraft(id: string): Promise<void> {
-  if (import.meta.client && !window.confirm(msgText('MSG-COM-C01'))) return
+  if (typeof window !== 'undefined' && !window.confirm(msgText('MSG-COM-C01'))) return
   savingDispatch.value = true
   try {
     markLocalSyncActivity()

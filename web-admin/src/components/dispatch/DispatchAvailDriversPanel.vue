@@ -511,9 +511,14 @@ const rangeSel = reactive({
   isPinned: false
 })
 
-watch(() => [props.viewScale, props.availFrom, props.availStart, props.availEnd], () => {
-  clearRangeSelection()
-})
+watch(
+  () => [props.viewScale, props.availFrom, props.availStart, props.availEnd, props.rows],
+  () => {
+    if (!rangeSel.isDragging || !props.rows.some(r => r.id === rangeSel.rowId)) {
+      clearRangeSelection()
+    }
+  }
+)
 
 function switchScale(mode: 'day' | 'month'): void {
   if (props.viewScale === mode) return
@@ -531,7 +536,7 @@ function openInspect(drv: AvailDriverRowDto, cell: AvailDriverCellDto | null): v
 }
 
 async function copyPhone(phone: string): Promise<void> {
-  if (!import.meta.client || !navigator.clipboard) return
+  if (typeof window === 'undefined' || !navigator.clipboard) return
   try {
     await navigator.clipboard.writeText(phone)
     toast(
@@ -755,14 +760,14 @@ function onGlobalKeyDown(e: KeyboardEvent): void {
 }
 
 onMounted(() => {
-  if (import.meta.client) {
+  if (typeof window !== 'undefined') {
     window.addEventListener('mouseup', onGlobalMouseUp)
     window.addEventListener('keydown', onGlobalKeyDown)
   }
 })
 
 onBeforeUnmount(() => {
-  if (import.meta.client) {
+  if (typeof window !== 'undefined') {
     window.removeEventListener('mouseup', onGlobalMouseUp)
     window.removeEventListener('keydown', onGlobalKeyDown)
   }

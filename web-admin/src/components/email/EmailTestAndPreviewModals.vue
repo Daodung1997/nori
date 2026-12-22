@@ -352,7 +352,7 @@ watch(
 )
 
 async function copyOtp(code: string): Promise<void> {
-  if (!code || !import.meta.client || !navigator.clipboard) return
+  if (!code || typeof window === 'undefined' || !navigator.clipboard) return
   try {
     await navigator.clipboard.writeText(code)
     toast(

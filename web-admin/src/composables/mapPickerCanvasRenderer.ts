@@ -200,7 +200,7 @@ export function createSlippyCanvasPainter(onTileReady: () => void) {
   const failedTileKeys = new Set<string>()
 
   function getOrLoadTile(style: 'pin' | 'sat', z: number, x: number, y: number, tier = 0): HTMLImageElement | null {
-    if (!import.meta.client || typeof Image === 'undefined') return null
+    if (typeof window === 'undefined' || typeof Image === 'undefined') return null
     const urls = tileUrlsFor(style, z, x, y)
     if (tier >= urls.length) return null
     const key = `${style}:${z}/${x}/${y}@${tier}`
@@ -232,7 +232,7 @@ export function createSlippyCanvasPainter(onTileReady: () => void) {
     const ctx = params.canvas.getContext('2d')
     if (!ctx) return
 
-    const dpr = Math.min((import.meta.client && window.devicePixelRatio) || 1, 2)
+    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2)
     const vw = params.logicalWidth
     const vh = params.logicalHeight
     const { camera } = params

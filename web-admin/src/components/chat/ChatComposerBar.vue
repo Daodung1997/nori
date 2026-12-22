@@ -187,12 +187,16 @@ function handlePromptEsc(e: KeyboardEvent): void {
 }
 
 onMounted(() => {
-  document.addEventListener('click', handleOutsidePromptClick)
-  document.addEventListener('keydown', handlePromptEsc)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', handleOutsidePromptClick)
+    document.addEventListener('keydown', handlePromptEsc)
+  }
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('click', handleOutsidePromptClick)
-  document.removeEventListener('keydown', handlePromptEsc)
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleOutsidePromptClick)
+    document.removeEventListener('keydown', handlePromptEsc)
+  }
 })
 </script>
