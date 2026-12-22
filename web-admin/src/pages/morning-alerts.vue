@@ -14,6 +14,32 @@
         </p>
       </div>
       <div class="spacer" />
+      <button
+        v-if="summary.unread_count > 0"
+        type="button"
+        class="btn !bg-white !border-emerald-300 !text-emerald-800"
+        data-testid="btn_morning_mark_all_read"
+        :disabled="markingAllRead"
+        @click="markAllAlertsRead"
+      >
+        <CheckCheck class="w-4 h-4 shrink-0" />
+        <span>{{ bi(`Đánh dấu Đã đọc tất cả (${summary.unread_count})`, `すべて既読 (${summary.unread_count})`, `Mark All Read (${summary.unread_count})`) }}</span>
+      </button>
+      <button
+        type="button"
+        class="btn"
+        :class="isSnoozed ? '!bg-amber-100 !border-amber-300 !text-amber-900' : ''"
+        data-testid="btn_morning_toggle_snooze"
+        @click="togglePopupSnooze"
+      >
+        <BellOff v-if="!isSnoozed" class="w-4 h-4 shrink-0" />
+        <BellRing v-else class="w-4 h-4 shrink-0" />
+        <span>
+          {{ isSnoozed
+            ? bi('Đang tạm ẩn popup (Bật lại)', 'ポップアップ停止中（再開）', 'Popups Snoozed (Resume)')
+            : bi('Tạm ẩn popup 30p', 'ポップアップ30分停止', 'Snooze Popups 30m') }}
+        </span>
+      </button>
       <NuxtLink to="/dispatch" class="btn">
         <CalendarClock class="w-4 h-4 shrink-0" />
         <span>{{ bi('Lịch điều phối', '配車表へ', 'Dispatch Board') }}</span>
@@ -306,9 +332,13 @@
         <div
           v-for="al in alerts"
           :key="al.id"
+          :id="`morning-alert-${al.id}`"
           :data-testid="`card_morning_alert_${al.id}`"
           class="rounded-xl border p-4 transition-all shadow-xs space-y-3"
-          :class="alertCardClass(al)"
+          :class="[
+            alertCardClass(al),
+            focusedAlertId === al.id ? 'ring-2 ring-blue-600 !border-blue-500' : ''
+          ]"
         >
           <!-- Card Header Strip -->
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
@@ -615,12 +645,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
+  BellOff,
   BellRing,
   Calendar,
   CalendarClock,
+  CheckCheck,
   CheckCircle2,
   ChevronLeft,
   Clock,
@@ -631,98 +663,28 @@ import {
   Radar,
   RefreshCw
 } from 'lucide-vue-next'
+import {
+  buildDirectionsUrl,
+  cleanPhone,
+  formatShortTs,
+  isMorningPopupSnoozedComputed,
+  snoozeMorningAlertPopups,
+  unsnoozeMorningAlertPopups,
+  type MorningAlertDto,
+  type MorningBaselineDto,
+  type MorningSummaryDto
+} from '~/composables/useMorningAlertTriage'
 import { addDaysIso, getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 
-interface MorningAlertDto {
-  id: string
-  alert_date: string
-  first_triggered_slot: string
-  last_check_slot: string
-  check_count: number
-  booking_id: string
-  booking_no: string
-  branch: string
-  driver_id?: string | null
-  driver_name: string
-  driver_phone: string
-  driver_checked_in: boolean
-  driver_checkin_time?: string | null
-  vehicle_id: string
-  plate_no: string
-  passenger_name: string
-  customer_name: string
-  pickup_time: string
-  pickup_address: string
-  pickup_lat: number
-  pickup_lng: number
-  baseline_vehicle_lat: number
-  baseline_vehicle_lng: number
-  baseline_vehicle_address: string
-  current_vehicle_lat: number
-  current_vehicle_lng: number
-  current_vehicle_address: string
-  baseline_distance_km: number
-  current_distance_km: number
-  baseline_eta_minutes: number
-  current_eta_minutes: number
-  severity: 'WARNING' | 'CRITICAL' | string
-  is_read: boolean
-  read_at?: string | null
-  read_by_name: string
-  call_status: 'PENDING' | 'CALLED_CONFIRMED' | 'NO_ANSWER_NEED_SUB' | string
-  called_at?: string | null
-  called_by_name: string
-  operator_note: string
-}
-
-interface MorningBaselineDto {
-  id: string
-  alert_date: string
-  booking_id: string
-  booking_no: string
-  branch: string
-  driver_id?: string | null
-  driver_name: string
-  driver_phone: string
-  vehicle_id: string
-  plate_no: string
-  passenger_name: string
-  pickup_time: string
-  pickup_address: string
-  pickup_lat: number
-  pickup_lng: number
-  baseline_vehicle_lat: number
-  baseline_vehicle_lng: number
-  baseline_vehicle_address: string
-  baseline_distance_km: number
-  baseline_eta_minutes: number
-  latest_vehicle_lat: number
-  latest_vehicle_lng: number
-  latest_vehicle_address: string
-  latest_distance_km: number
-  latest_eta_minutes: number
-  has_moved: boolean
-  scanned_at_00h: string
-  last_checked_at: string
-}
-
-interface MorningSummaryDto {
-  baseline_total: number
-  moved_on_time_count: number
-  alert_total: number
-  unread_count: number
-  pending_call_count: number
-  called_confirmed_count: number
-  need_sub_count: number
-}
-
 const route = useRoute()
 const { TODAY, bi, toast } = useNori()
 const yesterdayIso = computed(() => addDaysIso(TODAY, -1))
+const isSnoozed = isMorningPopupSnoozedComputed
+const focusedAlertId = ref('')
 
 const activeTab = ref<'alerts' | 'baselines'>('alerts')
 const filterDate = ref(TODAY)
@@ -732,6 +694,7 @@ const searchKw = ref('')
 
 const loading = ref(false)
 const runningScan = ref(false)
+const markingAllRead = ref(false)
 const actingId = ref<string | null>(null)
 
 const summary = reactive<MorningSummaryDto>({
@@ -749,19 +712,6 @@ const noteInputs = reactive<Record<string, string>>({})
 
 const branchLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
 let searchTimer: ReturnType<typeof setTimeout> | null = null
-
-function cleanPhone(raw: string): string {
-  return String(raw || '').replace(/[^\d+]/g, '')
-}
-
-function formatShortTs(ts?: string | null): string {
-  if (!ts) return '—'
-  return ts.length >= 16 ? ts.slice(11, 19) : ts
-}
-
-function buildDirectionsUrl(al: MorningAlertDto): string {
-  return `https://www.google.com/maps/dir/?api=1&origin=${al.current_vehicle_lat},${al.current_vehicle_lng}&destination=${al.pickup_lat},${al.pickup_lng}&travelmode=driving`
-}
 
 function alertCardClass(al: MorningAlertDto): string {
   if (al.call_status === 'CALLED_CONFIRMED') {
@@ -910,7 +860,7 @@ async function submitCallOutcome(
 }
 
 async function copyPhone(phone: string): Promise<void> {
-  if (!import.meta.client || !navigator.clipboard) return
+  if (typeof window === 'undefined' || !navigator.clipboard) return
   try {
     await navigator.clipboard.writeText(phone)
     toast(
@@ -922,10 +872,73 @@ async function copyPhone(phone: string): Promise<void> {
   }
 }
 
-onMounted(() => {
+function togglePopupSnooze(): void {
+  if (isSnoozed.value) {
+    unsnoozeMorningAlertPopups()
+    toast(
+      bi('🔔 Đã bật lại thông báo popup cảnh báo sáng.', '🔔 朝アラートのポップアップ通知を再開しました。', '🔔 Morning alert popups resumed.'),
+      'Info'
+    )
+  } else {
+    snoozeMorningAlertPopups(30)
+    toast(
+      bi('🔕 Đã tạm ẩn popup cảnh báo sáng trong 30 phút.', '🔕 朝アラートのポップアップを30分間一時停止しました。', '🔕 Morning alert popups snoozed for 30 minutes.'),
+      'Success'
+    )
+  }
+}
+
+async function markAllAlertsRead(): Promise<void> {
+  if (markingAllRead.value) return
+  markingAllRead.value = true
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest<{ marked_count: number }>('/morning-alerts/read-all', {
+      method: 'POST',
+      body: {
+        date: filterDate.value || TODAY,
+        branch: filterBranch.value || undefined
+      }
+    })
+    if (status === 200 && envelope.ok) {
+      await loadData(true)
+      toast(
+        bi(
+          `✅ Đã đánh dấu Đã đọc toàn bộ thông báo cảnh báo sáng ngày ${filterDate.value}.`,
+          `✅ ${filterDate.value} の未読アラートをすべて既読にしました。`,
+          `✅ Marked all morning alerts on ${filterDate.value} as read.`
+        ),
+        'Success'
+      )
+    }
+  } finally {
+    markingAllRead.value = false
+  }
+}
+
+async function scrollFocusedCardIntoView(): Promise<void> {
+  if (!focusedAlertId.value || typeof document === 'undefined') return
+  await nextTick()
+  const el = document.getElementById(`morning-alert-${focusedAlertId.value}`)
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
+
+watch(
+  () => route.query.focus,
+  (qFocus) => {
+    focusedAlertId.value = String(qFocus || '').trim()
+    void scrollFocusedCardIntoView()
+  }
+)
+
+onMounted(async () => {
   const qd = String(route.query.date || '')
   filterDate.value = /^\d{4}-\d{2}-\d{2}$/.test(qd) ? qd : getRealTodayIso()
-  void loadData()
+  focusedAlertId.value = String(route.query.focus || '').trim()
+  await loadData()
+  await scrollFocusedCardIntoView()
 })
 
 onBeforeUnmount(() => {

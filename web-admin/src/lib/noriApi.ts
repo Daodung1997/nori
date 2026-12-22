@@ -53,6 +53,7 @@ export interface NoriWsEvent {
   message?: Record<string, unknown>
   notif_type?: string
   title_vi?: string
+  target_route?: string
   vehicle_id?: string
   alert_id?: string
   alert_date?: string

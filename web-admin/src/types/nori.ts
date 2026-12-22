@@ -317,10 +317,38 @@ export interface SpecScreen {
   elements: string[]
 }
 
+export interface ToastSubItem {
+  id: string
+  label: string
+  meta?: string
+}
+
+export interface ToastOptions {
+  groupKey?: string
+  title?: string
+  subItem?: ToastSubItem
+  actionLabel?: string
+  onAction?: () => void
+  secondaryActionLabel?: string
+  onSecondaryAction?: () => void
+  durationMs?: number
+}
+
 export interface ToastItem {
   id: number
   text: string
   type: ToastType
+  groupKey?: string
+  title?: string
+  count?: number
+  totalUnique?: number
+  seenSubIds?: string[]
+  subItems?: ToastSubItem[]
+  actionLabel?: string
+  onAction?: () => void
+  secondaryActionLabel?: string
+  onSecondaryAction?: () => void
+  remainingMs?: number
 }
 
 export interface WebNotification {

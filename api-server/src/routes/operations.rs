@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/morning-alerts", get(list_morning_alerts))
         .route("/morning-alerts/run-scan", post(trigger_morning_scan))
+        .route("/morning-alerts/read-all", post(mark_all_morning_alerts_read))
         .route("/morning-alerts/{id}/read", patch(mark_morning_alert_read))
         .route(
             "/morning-alerts/{id}/call-action",
@@ -2146,7 +2147,7 @@ pub async fn run_morning_15m_movement_check(
         let base_veh_addr: String = r.get("baseline_vehicle_address");
 
         let existing = crate::db::query(
-            "SELECT id, is_read, call_status, check_count
+            "SELECT id, is_read, call_status, check_count, severity
              FROM morning_noshow_alerts
              WHERE alert_date = ? AND booking_id = ?",
         )
@@ -2157,7 +2158,9 @@ pub async fn run_morning_15m_movement_check(
 
         let alert_id = if let Some(ex) = existing {
             let aid: String = ex.get("id");
+            let prev_is_read: i64 = ex.get("is_read");
             let call_st: String = ex.get("call_status");
+            let prev_severity: String = ex.get("severity");
             let next_cnt: i64 = ex.get::<i64, _>("check_count") + 1;
             crate::db::query(
                 "UPDATE morning_noshow_alerts
@@ -2187,21 +2190,27 @@ pub async fn run_morning_15m_movement_check(
 
             if call_st == "PENDING" {
                 triggered_alerts += 1;
-                if let Some(tx) = ws_tx {
-                    let _ = tx.send(WsEvent::MorningAlertCreated {
-                        alert_id: aid.clone(),
-                        alert_date: target_date.to_string(),
-                        check_slot: slot_hhmm.to_string(),
-                        booking_no: bk_no.clone(),
-                        driver_name: driver_name.clone(),
-                        driver_phone: driver_phone.clone(),
-                        plate_no: plate_no.clone(),
-                        pickup_time: pickup_time.clone(),
-                        pickup_address: pickup_address.clone(),
-                        distance_km: cur_dist_km,
-                        eta_minutes: cur_eta_mins,
-                        severity: severity.to_string(),
-                    });
+                // Avoid re-popping toasts every 15 minutes for the exact same unmoved booking:
+                // only re-broadcast popup event when severity escalates to CRITICAL or once per hour while still unread.
+                let escalated_to_critical = prev_severity != "CRITICAL" && severity == "CRITICAL";
+                let hourly_unread_reminder = prev_is_read == 0 && next_cnt % 4 == 1;
+                if escalated_to_critical || hourly_unread_reminder {
+                    if let Some(tx) = ws_tx {
+                        let _ = tx.send(WsEvent::MorningAlertCreated {
+                            alert_id: aid.clone(),
+                            alert_date: target_date.to_string(),
+                            check_slot: slot_hhmm.to_string(),
+                            booking_no: bk_no.clone(),
+                            driver_name: driver_name.clone(),
+                            driver_phone: driver_phone.clone(),
+                            plate_no: plate_no.clone(),
+                            pickup_time: pickup_time.clone(),
+                            pickup_address: pickup_address.clone(),
+                            distance_km: cur_dist_km,
+                            eta_minutes: cur_eta_mins,
+                            severity: severity.to_string(),
+                        });
+                    }
                 }
             }
             aid
@@ -2929,6 +2938,93 @@ async fn mark_morning_alert_read(
         serde_json::json!({
             "id": id.trim(),
             "is_read": true,
+            "read_at": now_vn,
+            "read_by_name": op_name,
+        }),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+pub struct MarkAllMorningAlertsReadReq {
+    pub date: Option<String>,
+    pub branch: Option<String>,
+}
+
+/// POST /api/v1/morning-alerts/read-all — Batch mark all unread morning alerts on target date as read (large fleet UX)
+async fn mark_all_morning_alerts_read(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    body: Option<Json<MarkAllMorningAlertsReadReq>>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let today_iso = state.active_today_iso().await;
+    let target_date = req
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&today_iso)
+        .to_string();
+    let branch_filter = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+
+    let op_name: String = crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
+        .bind(&auth.0.sub)
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or_else(|| "Operator NORI".to_string());
+    let now_vn = live_vietnam_timestamp_str();
+
+    let affected = if let Some(br) = branch_filter {
+        crate::db::query(
+            "UPDATE morning_noshow_alerts
+             SET is_read = 1,
+                 read_at = COALESCE(read_at, ?),
+                 read_by_name = CASE WHEN read_by_name = '' THEN ? ELSE read_by_name END,
+                 updated_at = ?
+             WHERE alert_date = ? AND is_read = 0
+               AND (UPPER(branch_id) = UPPER(?) OR branch_id IN (SELECT id FROM branches WHERE UPPER(code) = UPPER(?)))",
+        )
+        .bind(&now_vn)
+        .bind(&op_name)
+        .bind(&now_vn)
+        .bind(&target_date)
+        .bind(br)
+        .bind(br)
+        .execute(&state.db)
+        .await?
+        .rows_affected()
+    } else {
+        crate::db::query(
+            "UPDATE morning_noshow_alerts
+             SET is_read = 1,
+                 read_at = COALESCE(read_at, ?),
+                 read_by_name = CASE WHEN read_by_name = '' THEN ? ELSE read_by_name END,
+                 updated_at = ?
+             WHERE alert_date = ? AND is_read = 0",
+        )
+        .bind(&now_vn)
+        .bind(&op_name)
+        .bind(&now_vn)
+        .bind(&target_date)
+        .execute(&state.db)
+        .await?
+        .rows_affected()
+    };
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "morning_alerts".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "date": target_date,
+            "marked_count": affected,
             "read_at": now_vn,
             "read_by_name": op_name,
         }),

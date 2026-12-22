@@ -227,7 +227,16 @@
                 <span v-if="!item.is_read" class="nr-notif-dot" />
               </NuxtLink>
             </div>
-            <div class="nr-notif-foot">
+            <div class="nr-notif-foot flex flex-col gap-1.5">
+              <button
+                v-if="morningAlertBadgeCount > 0"
+                type="button"
+                data-testid="btn_notif_open_morning_drawer"
+                class="w-full px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-[12px] font-extrabold cursor-pointer text-left transition-colors"
+                @click="closeAll(); openMorningAlertDrawer()"
+              >
+                🚨 {{ bi(`Xử lý nhanh Cảnh báo sáng (${morningAlertBadgeCount}) ➔`, `朝アラート迅速対応 (${morningAlertBadgeCount}件) ➔`, `Quick Triage Morning Alerts (${morningAlertBadgeCount}) ➔`) }}
+              </button>
               <NuxtLink to="/drivers?tab=leave" @click="closeAll">
                 📅 {{ bi('Xem toàn bộ Lịch nghỉ trong tháng ➔', '月間休暇スケジュール一覧を見る ➔', 'View Full Monthly Leave Schedule ➔') }}
               </NuxtLink>
@@ -404,6 +413,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
+import {
+  isMorningPopupSnoozed,
+  morningDrawerOpenRef,
+  openMorningAlertDrawer,
+  snoozeMorningAlertPopups
+} from '~/composables/useMorningAlertTriage'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import {
@@ -793,12 +808,24 @@ onNoriRealtime(
   ['notifications', 'notifReadIds', 'bookings', 'drivers', 'vehicles', 'monthlyOffPool', 'subReminders', 'mileageLogs'],
   (evt) => {
     if (evt.event === 'NotificationCreated') {
-      lastRealtimeChimeAt = Date.now()
-      playSystemAlertChime()
-      if (evt.title_vi) {
-        const ntype = (evt.notif_type || '').toUpperCase()
-        const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'INSPECTION_EXPIRY', 'MORNING_ALERT', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
-        toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info')
+      const ntype = (evt.notif_type || 'SYSTEM').toUpperCase()
+      // Morning alerts already have their own dedicated coalesced digest handler below
+      if (ntype !== 'MORNING_ALERT') {
+        if (Date.now() - lastRealtimeChimeAt > 10000) {
+          lastRealtimeChimeAt = Date.now()
+          playSystemAlertChime()
+        }
+        if (evt.title_vi) {
+          const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'INSPECTION_EXPIRY', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
+          const targetRoute = evt.target_route || '/dispatch'
+          toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info', undefined, {
+            groupKey: `notif:${ntype}`,
+            actionLabel: bi('🔍 Xem chi tiết', '🔍 詳細へ', '🔍 View Details'),
+            onAction: () => {
+              void router.push(targetRoute)
+            }
+          })
+        }
       }
     }
     void loadNotifications(true)
@@ -809,22 +836,55 @@ onNoriRealtime(
 onNoriRealtime(['morning_alerts'], (evt) => {
   void loadMorningAlertBadgeCount(true)
   if (evt.event === 'MorningAlertCreated') {
-    lastRealtimeChimeAt = Date.now()
-    playSystemAlertChime()
-    if (!route.path.startsWith('/morning-alerts')) {
-      const slot = evt.check_slot || '05:00'
-      const plate = evt.plate_no || '—'
-      const drv = evt.driver_name || 'Tài xế'
-      const ptime = evt.pickup_time || ''
-      toast(
-        bi(
-          `🚨 Cảnh báo sáng (${slot}): Xe ${plate} · TX ${drv} chưa thay đổi thời gian tới điểm hẹn ${ptime}! Vui lòng đọc & gọi kiểm tra.`,
-          `🚨 朝未出発アラート (${slot}): 車両 ${plate}・運転手 ${drv} の初回迎車 (${ptime}) 到着予想時間が変化していません！電話確認してください。`,
-          `🚨 Morning Alert (${slot}): Vehicle ${plate} · Driver ${drv} ETA to ${ptime} pickup unchanged! Please read & call driver.`
-        ),
-        'Warning'
-      )
+    if (
+      route.path.startsWith('/morning-alerts')
+      || morningDrawerOpenRef.value
+      || isMorningPopupSnoozed()
+    ) {
+      return
     }
+    if (Date.now() - lastRealtimeChimeAt > 15000) {
+      lastRealtimeChimeAt = Date.now()
+      playSystemAlertChime()
+    }
+    const slot = evt.check_slot || '05:00'
+    const plate = evt.plate_no || '—'
+    const drv = evt.driver_name || bi('Tài xế', '運転手', 'Driver')
+    const ptime = evt.pickup_time || ''
+    const alertId = evt.alert_id || `${plate}-${ptime}`
+    const alertDate = evt.alert_date || undefined
+
+    toast(
+      bi(
+        'Tài xế chưa thay đổi thời gian tới điểm hẹn — bấm Chi tiết để gọi & xử lý nhanh.',
+        '初回迎車地点への到着予想時間が未変化です。詳細から架電・対応してください。',
+        'Driver ETA to pickup unchanged — click Details to call & resolve.'
+      ),
+      'Warning',
+      undefined,
+      {
+        groupKey: 'morning_alerts_digest',
+        title: bi(
+          `🚨 Cảnh báo sáng (${slot})`,
+          `🚨 朝未出発アラート (${slot})`,
+          `🚨 Morning Alert (${slot})`
+        ),
+        subItem: {
+          id: alertId,
+          label: `🚘 ${plate} · ${drv}`,
+          meta: ptime ? bi(`Hẹn ${ptime}`, `迎車 ${ptime}`, `Pickup ${ptime}`) : undefined
+        },
+        actionLabel: bi('🔍 Chi tiết & Xử lý', '🔍 詳細・対応', '🔍 Details & Resolve'),
+        onAction: () => {
+          openMorningAlertDrawer({ alertId: evt.alert_id, date: alertDate })
+        },
+        secondaryActionLabel: bi('🔕 Tạm ẩn 30p', '🔕 30分停止', '🔕 Snooze 30m'),
+        onSecondaryAction: () => {
+          snoozeMorningAlertPopups(30)
+        },
+        durationMs: 9000
+      }
+    )
   }
 })
 
@@ -840,7 +900,17 @@ onNoriRealtime(['chat'], (evt) => {
       const sender = evt.sender_name || (evt.sender_role === 'DRV' ? 'Tài xế' : 'Khách hàng')
       const preview = evt.translations?.[lang.value] || evt.orig_text || ''
       const shortPreview = preview.length > 72 ? `${preview.slice(0, 72)}...` : preview
-      toast(`💬 ${sender}: ${shortPreview}`, 'Info')
+      const targetRoomId = evt.room_id || ''
+      toast(`💬 ${sender}: ${shortPreview}`, 'Info', undefined, {
+        groupKey: `chat:${targetRoomId || 'inbox'}`,
+        actionLabel: bi('💬 Mở chat', '💬 開く', '💬 Open Chat'),
+        onAction: () => {
+          void router.push({
+            path: '/chat',
+            query: targetRoomId ? { room_id: targetRoomId } : {}
+          })
+        }
+      })
     }
   }
 })

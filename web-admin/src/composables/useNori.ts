@@ -5,6 +5,7 @@ import type {
   LicenseClass,
   NoriLang,
   ToastItem,
+  ToastOptions,
   ToastType,
   UserRole
 } from '~/types/nori'
@@ -76,11 +77,40 @@ export function addDaysIso(iso: string, days: number): string {
   return dt.toISOString().slice(0, 10)
 }
 
+const MAX_VISIBLE_TOASTS = 3
 let initialized = false
 const langRef = ref<NoriLang>('vi')
 const seniorModeRef = ref<boolean>(false)
 const toastsRef = ref<ToastItem[]>([])
+const toastTimers = new Map<number, { timer: ReturnType<typeof setTimeout> | null, startedAt: number, durationMs: number }>()
+let toastsPaused = false
 let toastSeq = 1
+
+function defaultToastDurationMs(type: ToastType): number {
+  if (type === 'Warning') return 8500
+  if (type === 'Error') return 9500
+  return 4200
+}
+
+function clearToastTimer(id: number): void {
+  const entry = toastTimers.get(id)
+  if (entry?.timer) clearTimeout(entry.timer)
+  toastTimers.delete(id)
+}
+
+function scheduleToastDismiss(id: number, durationMs: number, onExpire: (toastId: number) => void): void {
+  clearToastTimer(id)
+  if (durationMs <= 0) return
+  if (toastsPaused) {
+    toastTimers.set(id, { timer: null, startedAt: Date.now(), durationMs })
+    return
+  }
+  const timer = setTimeout(() => {
+    toastTimers.delete(id)
+    onExpire(id)
+  }, durationMs)
+  toastTimers.set(id, { timer, startedAt: Date.now(), durationMs })
+}
 
 function applyDomSeniorMode(enabled: boolean): void {
   if (typeof document === 'undefined') return
@@ -179,18 +209,116 @@ export function useNori() {
   }
 
   const removeToast = (id: number) => {
+    clearToastTimer(id)
     toastsRef.value = toastsRef.value.filter(t => t.id !== id)
   }
 
-  const toast = (msgIdOrText: string, forceType?: ToastType, fieldArg?: string | [string, string, string]) => {
+  const clearAllToasts = () => {
+    for (const id of Array.from(toastTimers.keys())) {
+      clearToastTimer(id)
+    }
+    toastsRef.value = []
+  }
+
+  const pauseToasts = () => {
+    if (toastsPaused) return
+    toastsPaused = true
+    const now = Date.now()
+    for (const [id, entry] of toastTimers.entries()) {
+      if (entry.timer) clearTimeout(entry.timer)
+      const elapsed = Math.max(0, now - entry.startedAt)
+      const left = Math.max(1800, entry.durationMs - elapsed)
+      toastTimers.set(id, { timer: null, startedAt: now, durationMs: left })
+    }
+  }
+
+  const resumeToasts = () => {
+    if (!toastsPaused) return
+    toastsPaused = false
+    for (const [id, entry] of Array.from(toastTimers.entries())) {
+      scheduleToastDismiss(id, entry.durationMs, removeToast)
+    }
+  }
+
+  const toast = (
+    msgIdOrText: string,
+    forceType?: ToastType,
+    fieldArg?: string | [string, string, string],
+    options?: ToastOptions
+  ) => {
     const specMsg = SPEC_MESSAGES[msgIdOrText]
     const text = specMsg ? msgText(msgIdOrText, fieldArg) : msgIdOrText
     const type: ToastType = forceType || (specMsg ? specMsg.type : 'Info')
-    const id = toastSeq++
-    toastsRef.value.push({ id, text, type })
-    if (type === 'Success' || type === 'Info') {
-      setTimeout(() => removeToast(id), 3800)
+    const durationMs = options?.durationMs ?? defaultToastDurationMs(type)
+    const groupKey = options?.groupKey || ''
+
+    // Coalesce into existing toast if same groupKey or exact duplicate message text
+    const existingIdx = toastsRef.value.findIndex(t =>
+      groupKey ? t.groupKey === groupKey : (t.type === type && t.text === text && !t.groupKey)
+    )
+
+    if (existingIdx >= 0) {
+      const prev = toastsRef.value[existingIdx]!
+      const nextCount = (prev.count || 1) + 1
+      const seenSubIds = [...(prev.seenSubIds || [])]
+      let subItems = [...(prev.subItems || [])]
+      if (options?.subItem) {
+        const sid = options.subItem.id || options.subItem.label
+        if (!seenSubIds.includes(sid)) seenSubIds.push(sid)
+        subItems = [
+          options.subItem,
+          ...subItems.filter(s => (s.id || s.label) !== sid)
+        ].slice(0, 3)
+      }
+      const updated: ToastItem = {
+        ...prev,
+        type,
+        text,
+        title: options?.title ?? prev.title,
+        count: nextCount,
+        seenSubIds,
+        totalUnique: seenSubIds.length > 0 ? seenSubIds.length : nextCount,
+        subItems,
+        actionLabel: options?.actionLabel ?? prev.actionLabel,
+        onAction: options?.onAction ?? prev.onAction,
+        secondaryActionLabel: options?.secondaryActionLabel ?? prev.secondaryActionLabel,
+        onSecondaryAction: options?.onSecondaryAction ?? prev.onSecondaryAction
+      }
+      const copy = [...toastsRef.value]
+      copy.splice(existingIdx, 1)
+      copy.push(updated)
+      toastsRef.value = copy
+      scheduleToastDismiss(updated.id, durationMs, removeToast)
+      return
     }
+
+    const id = toastSeq++
+    const initSub = options?.subItem
+    const initSeen = initSub ? [initSub.id || initSub.label] : []
+    const nextItem: ToastItem = {
+      id,
+      text,
+      type,
+      groupKey: groupKey || undefined,
+      title: options?.title,
+      count: 1,
+      seenSubIds: initSeen,
+      totalUnique: initSeen.length || 1,
+      subItems: initSub ? [initSub] : undefined,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+      secondaryActionLabel: options?.secondaryActionLabel,
+      onSecondaryAction: options?.onSecondaryAction
+    }
+
+    while (toastsRef.value.length >= MAX_VISIBLE_TOASTS) {
+      const oldest = toastsRef.value[0]
+      if (!oldest) break
+      removeToast(oldest.id)
+    }
+
+    toastsRef.value.push(nextItem)
+    scheduleToastDismiss(id, durationMs, removeToast)
   }
 
   const setLang = (nextLang: NoriLang, silent = false) => {
@@ -545,6 +673,9 @@ export function useNori() {
     msgText,
     toast,
     removeToast,
+    clearAllToasts,
+    pauseToasts,
+    resumeToasts,
     setLang,
     setSeniorMode,
     loginWebApi,
