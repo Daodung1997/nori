@@ -89,7 +89,19 @@ async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response
         "permissions-policy",
         HeaderValue::from_static("camera=(), microphone=(), payment=()"),
     );
-    if path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/emails/") {
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        "x-permitted-cross-domain-policies",
+        HeaderValue::from_static("none"),
+    );
+    headers.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    if path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/emails/") || path.starts_with("/api/v1/smtp-settings") {
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store, no-cache, must-revalidate"),
@@ -103,7 +115,9 @@ pub fn build_app(state: AppState) -> Router {
         .route("/health", get(health_check))
         .merge(routes::app_versions::releases_router())
         .nest("/api/v1", routes::api_v1_router())
-        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
+        // Security: 2 MB default payload cap prevents OOM DoS on JSON endpoints;
+        // large upload routes (/chat/rooms/{id}/attachments & /app-versions/upload) declare explicit higher caps.
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(build_cors_layer())
         .layer(TraceLayer::new_for_http())
@@ -221,6 +235,7 @@ pub async fn init_state_with_schema(
         });
     }
 
+    let is_test_schema = isolated_schema.is_some();
     let app_state = AppState {
         db: pool,
         jwt_secret,
@@ -228,6 +243,7 @@ pub async fn init_state_with_schema(
         jwt_access_expires_minutes,
         jwt_refresh_expires_days,
         demo_today,
+        is_test_schema,
         last_live_seeded_date: Arc::new(std::sync::Mutex::new(initial_seeded_date)),
         ws_tx,
         translator,

@@ -48,8 +48,9 @@ pub fn api_v1_router() -> Router<AppState> {
 
 async fn list_configs(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<Vec<serde_json::Value>>>, ApiError> {
+    auth.require_admin()?;
     let rows = crate::db::query("SELECT config_key, config_value, description FROM system_configs ORDER BY config_key ASC")
         .fetch_all(&state.db)
         .await?

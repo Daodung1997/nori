@@ -865,6 +865,104 @@ pub struct UpdateSmtpSettingsReq {
     pub mailpit_web_url: Option<String>,
 }
 
+/// Blocks SSRF / internal network probing via Admin SMTP host configuration (e.g. AWS/GCP/Render
+/// cloud metadata `169.254.169.254`, link-local/ULA IPv6, arbitrary URL/control characters, or
+/// private RFC1918 subnets unless `MAILPIT` local dev or `NORI_ALLOW_PRIVATE_SMTP=true`).
+pub fn validate_safe_smtp_host(host: &str, preset: &str) -> Result<(), ApiError> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E04",
+            "Invalid SMTP host length",
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+    {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E04",
+            "Invalid characters in SMTP host",
+        ));
+    }
+
+    let lower = trimmed
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+
+    // Always block cloud instance metadata & wildcard/unspecified addresses
+    let blocked_exact = [
+        "0.0.0.0",
+        "::",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fd00:ec2::254",
+    ];
+    if blocked_exact.contains(&lower.as_str())
+        || lower.starts_with("169.254.")
+        || lower.starts_with("fe80:")
+        || lower.starts_with("fc00:")
+        || lower.starts_with("fd00:")
+        || lower.ends_with(".internal")
+    {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E04",
+            "SMTP host targets a restricted internal or cloud metadata address",
+        ));
+    }
+
+    let allow_private = std::env::var("NORI_ALLOW_PRIVATE_SMTP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let is_loopback = lower == "localhost"
+        || lower == "::1"
+        || lower.starts_with("127.")
+        || lower.ends_with(".localhost");
+
+    if is_loopback {
+        if preset != "MAILPIT" && !allow_private {
+            return Err(ApiError::bad_request_detail(
+                "MSG-COM-E04",
+                "Loopback SMTP host is only permitted for local MAILPIT preset",
+            ));
+        }
+        return Ok(());
+    }
+
+    if !allow_private {
+        if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+            let is_restricted_ip = match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_private()
+                        || v4.is_loopback()
+                        || v4.is_link_local()
+                        || v4.is_broadcast()
+                        || v4.is_unspecified()
+                        || v4.octets()[0] == 0
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || (v6.segments()[0] & 0xfe00) == 0xfc00
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            };
+            if is_restricted_ip {
+                return Err(ApiError::bad_request_detail(
+                    "MSG-COM-E04",
+                    "Private or reserved IP address is not allowed for SMTP host",
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 async fn update_smtp_settings(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -874,11 +972,15 @@ async fn update_smtp_settings(
 
     let clean_from_email = normalize_email(&req.from_email)?;
     let clean_host = req.smtp_host.trim().to_string();
+    let preset = req.provider_preset.trim().to_uppercase();
     if req.enabled && clean_host.is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
     if req.smtp_port == 0 {
         return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+    if !clean_host.is_empty() {
+        validate_safe_smtp_host(&clean_host, &preset)?;
     }
 
     let current = load_smtp_settings(&state.db).await?;
@@ -892,7 +994,6 @@ async fn update_smtp_settings(
         String::new()
     };
 
-    let preset = req.provider_preset.trim().to_uppercase();
     let tls_mode = normalize_tls_mode(&req.tls_mode);
     let clean_username = req.smtp_username.unwrap_or_default().trim().to_string();
     let clean_from_name = if req.from_name.trim().is_empty() {
@@ -901,6 +1002,15 @@ async fn update_smtp_settings(
         req.from_name.trim().to_string()
     };
     let clean_mailpit_url = req.mailpit_web_url.unwrap_or_default().trim().to_string();
+    if !clean_mailpit_url.is_empty()
+        && !clean_mailpit_url.starts_with("http://")
+        && !clean_mailpit_url.starts_with("https://")
+    {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E04",
+            "Mailpit Web URL must start with http:// or https://",
+        ));
+    }
 
     crate::db::query(
         "INSERT INTO smtp_settings (

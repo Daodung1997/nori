@@ -1395,3 +1395,292 @@ async fn test_strict_anti_overlap_across_driver_vehicle_customer_pool_and_seed_d
 
     harness.cleanup().await;
 }
+
+#[tokio::test]
+async fn test_security_hardening_otp_jwt_rbac_ssrf_and_storage() {
+    let _ = dotenvy::dotenv();
+    let db_url = std::env::var("TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL_UNPOOLED"))
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .expect("DATABASE_URL must be set for PostgreSQL integration tests");
+    let test_schema = format!("test_{}", uuid::Uuid::new_v4().simple());
+    let mut state = init_state_with_schema(
+        &db_url,
+        Some(test_schema.clone()),
+        "test-jwt-secret".to_string(),
+        "2026-12-07".to_string(),
+    )
+    .await
+    .expect("init isolated postgres schema state");
+
+    // Simulate production AppState (is_test_schema = false) to verify OTP is NEVER leaked when SMTP is disabled
+    state.is_test_schema = false;
+    let prod_app = build_app(state.clone());
+
+    // Ensure NORI_EXPOSE_DEV_OTP is not set during this assertion
+    let prev_expose = std::env::var("NORI_EXPOSE_DEV_OTP").ok();
+    std::env::remove_var("NORI_EXPOSE_DEV_OTP");
+
+    // 1. Register a fresh Customer R05 and verify production OTP request does NOT leak dev_otp_preview / otp_preview
+    let (st_reg, _) = send_json(
+        &prod_app,
+        Method::POST,
+        "/api/v1/auth/customer/register",
+        None,
+        Some(json!({
+            "register_type": "INDIVIDUAL",
+            "full_name": "Security Audit Customer",
+            "phone": "0988776655",
+            "email": "sec.audit@nori-test.vn",
+            "password": "SecUser2026",
+            "confirm_password": "SecUser2026"
+        })),
+    )
+    .await;
+    assert_eq!(st_reg, StatusCode::OK);
+
+    let (st_otp_prod, otp_prod_res) = send_json(
+        &prod_app,
+        Method::POST,
+        "/api/v1/auth/otp/request",
+        None,
+        Some(json!({ "email": "admin@nori-car.vn", "purpose": "RESET_PW" })),
+    )
+    .await;
+    assert_eq!(st_otp_prod, StatusCode::OK);
+    assert!(
+        otp_prod_res["data"]["dev_otp_preview"].is_null(),
+        "Production mode MUST NOT leak dev_otp_preview when SMTP is disabled"
+    );
+    assert!(
+        otp_prod_res["data"]["otp_preview"].is_null(),
+        "Production mode MUST NOT leak otp_preview when SMTP is disabled"
+    );
+
+    if let Some(val) = prev_expose {
+        std::env::set_var("NORI_EXPOSE_DEV_OTP", val);
+    }
+
+    // Re-enable test_schema flag for the remainder of the test so we can test OTP password reset revocation
+    state.is_test_schema = true;
+    let app = build_app(state);
+
+    // 2. Login as Customer R05 & enroll FaceID -> obtain short-lived access_token & 30-day biometric_token
+    let (st_cus, cus_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({ "identifier": "0988776655", "password": "SecUser2026" })),
+    )
+    .await;
+    assert_eq!(st_cus, StatusCode::OK);
+    let cus_access_tok = cus_login["data"]["token"].as_str().unwrap().to_string();
+
+    let (st_enroll, enroll_res) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/auth/settings",
+        Some(&cus_access_tok),
+        Some(json!({ "face_id_enabled": true })),
+    )
+    .await;
+    assert_eq!(st_enroll, StatusCode::OK);
+    let bio_tok = enroll_res["data"]["biometric_token"]
+        .as_str()
+        .expect("biometric token issued")
+        .to_string();
+
+    // 2a. Biometric token MUST be rejected as an API Authorization Bearer token (401)
+    let (st_bio_as_api, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&bio_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_bio_as_api, StatusCode::UNAUTHORIZED);
+
+    // 2b. Access token MUST be rejected when submitted as a FaceID biometric_token (401)
+    let (st_access_as_bio, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({
+            "identifier": "0988776655",
+            "use_face_id": true,
+            "biometric_token": cus_access_tok
+        })),
+    )
+    .await;
+    assert_eq!(st_access_as_bio, StatusCode::UNAUTHORIZED);
+
+    // 2c. Genuine biometric_token succeeds for FaceID login
+    let (st_bio_ok, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({
+            "identifier": "0988776655",
+            "use_face_id": true,
+            "biometric_token": bio_tok
+        })),
+    )
+    .await;
+    assert_eq!(st_bio_ok, StatusCode::OK);
+
+    // 3. Cross-role RBAC & Storage Metadata Redaction for non-admin Customer
+    for restricted_uri in [
+        "/api/v1/drivers",
+        "/api/v1/drivers/D01",
+        "/api/v1/vehicles",
+        "/api/v1/vehicles/V01",
+        "/api/v1/configs",
+    ] {
+        let (st_forbid, _) = send_json(&app, Method::GET, restricted_uri, Some(&cus_access_tok), None).await;
+        assert_eq!(
+            st_forbid,
+            StatusCode::FORBIDDEN,
+            "Customer token must be forbidden from {}",
+            restricted_uri
+        );
+    }
+
+    let (st_stor_cus, stor_cus) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/chat/storage-status",
+        Some(&cus_access_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_stor_cus, StatusCode::OK);
+    assert!(stor_cus["data"]["s3_bucket"].is_null());
+    assert!(stor_cus["data"]["s3_region"].is_null());
+
+    // 4. Reset Customer password -> BOTH pre-reset access_token AND pre-reset biometric_token are immediately revoked!
+    let (st_otp, otp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/otp/request",
+        None,
+        Some(json!({ "email": "sec.audit@nori-test.vn", "purpose": "RESET_PW" })),
+    )
+    .await;
+    assert_eq!(st_otp, StatusCode::OK);
+    let otp_code = otp_res["data"]["dev_otp_preview"].as_str().unwrap();
+
+    let (st_rst, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/password/reset",
+        None,
+        Some(json!({
+            "email": "sec.audit@nori-test.vn",
+            "otp_code": otp_code,
+            "new_password": "NewSecUser2027",
+            "confirm_password": "NewSecUser2027"
+        })),
+    )
+    .await;
+    assert_eq!(st_rst, StatusCode::OK);
+
+    let (st_old_access, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&cus_access_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_old_access,
+        StatusCode::UNAUTHORIZED,
+        "Pre-reset access JWT must be immediately invalidated via pwd_fp mismatch"
+    );
+
+    let (st_old_bio, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/customer/login",
+        None,
+        Some(json!({
+            "identifier": "0988776655",
+            "use_face_id": true,
+            "biometric_token": bio_tok
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_old_bio,
+        StatusCode::UNAUTHORIZED,
+        "Pre-reset biometric JWT must be immediately invalidated via pwd_fp mismatch"
+    );
+
+    // 5. Admin SMTP SSRF & XSS URL validation
+    let (_, admin_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/web/login",
+        None,
+        Some(json!({ "login_id": "ADMIN-01", "password": "Nori@2026" })),
+    )
+    .await;
+    let admin_jwt = admin_login["data"]["token"].as_str().unwrap();
+
+    for ssrf_host in [
+        "169.254.169.254",
+        "metadata.google.internal",
+        "10.0.0.15",
+        "192.168.1.1",
+        "0.0.0.0",
+    ] {
+        let (st_ssrf, _) = send_json(
+            &app,
+            Method::PUT,
+            "/api/v1/emails/smtp-settings",
+            Some(admin_jwt),
+            Some(json!({
+                "enabled": true,
+                "provider_preset": "CUSTOM",
+                "smtp_host": ssrf_host,
+                "smtp_port": 587,
+                "tls_mode": "STARTTLS",
+                "from_name": "NORI",
+                "from_email": "no-reply@nori-car.vn"
+            })),
+        )
+        .await;
+        assert_eq!(
+            st_ssrf,
+            StatusCode::BAD_REQUEST,
+            "SSRF SMTP host {} must be rejected",
+            ssrf_host
+        );
+    }
+
+    // XSS scheme in mailpit_web_url must be rejected
+    let (st_xss_url, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/emails/smtp-settings",
+        Some(admin_jwt),
+        Some(json!({
+            "enabled": false,
+            "provider_preset": "MAILPIT",
+            "smtp_host": "127.0.0.1",
+            "smtp_port": 1025,
+            "tls_mode": "NONE",
+            "from_name": "NORI",
+            "from_email": "no-reply@nori-car.vn",
+            "mailpit_web_url": "javascript:alert(document.domain)"
+        })),
+    )
+    .await;
+    assert_eq!(st_xss_url, StatusCode::BAD_REQUEST);
+
+    let _ = drop_isolated_schema(&db_url, &test_schema).await;
+}

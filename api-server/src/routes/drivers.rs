@@ -267,14 +267,16 @@ async fn list_drivers(
     auth: AuthUser,
     Query(q): Query<DriverQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let scoped_driver_id = if auth.0.role == "R02" {
+    let scoped_driver_id = if auth.0.role == "R01" {
+        String::new()
+    } else if auth.0.role == "R02" {
         auth.0
             .driver_id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "__NONE__".to_string())
     } else {
-        String::new()
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
     };
     let br_filter = q
         .branch
@@ -403,7 +405,11 @@ async fn get_driver(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<DriverItemDto>>, ApiError> {
-    if auth.0.role == "R02" && auth.0.driver_id.as_deref() != Some(id.as_str()) {
+    if auth.0.role == "R02" {
+        if auth.0.driver_id.as_deref() != Some(id.as_str()) {
+            return Err(ApiError::forbidden("MSG-AUTH-E99"));
+        }
+    } else if auth.0.role != "R01" {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
     let r = crate::db::query(

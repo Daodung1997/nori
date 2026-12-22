@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Path, Query, State},
+    http::HeaderMap,
     routing::{delete, get, post, put},
     Json, Router,
 };
@@ -11,7 +12,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
-    auth_guard::AuthUser,
+    auth_guard::{extract_client_ip, AuthUser},
     domain::validation::{hash_password, normalize_email, normalize_phone},
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     seed::reset_and_reseed,
@@ -2433,8 +2434,21 @@ pub struct ValidateUniqueReq {
 /// POST /api/v1/validate/unique — Real-time live SQL uniqueness & foreign-code validator for forms
 async fn post_validate_unique(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<ValidateUniqueReq>,
 ) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    let client_ip = extract_client_ip(&headers);
+    let rate_key = format!("val_uniq:{}", client_ip);
+    if !state
+        .rate_limiter
+        .check_and_increment(&rate_key, 120, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-COM-E01",
+            "Too many validation requests. Please wait 60 seconds.",
+        ));
+    }
+
     let mut errors: HashMap<&'static str, &'static str> = HashMap::new();
 
     // Resolve exclude_account_id if exclude_driver_id was passed

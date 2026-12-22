@@ -1,7 +1,14 @@
-import { defineEventHandler, getQuery, setResponseHeaders, send } from 'h3'
+import { defineEventHandler, getQuery, send } from 'h3'
+import {
+  applyProxySecurityHeaders,
+  checkProxyRateLimit,
+  extractProxyClientIp,
+  setBoundedCache
+} from '../utils/proxySecurity'
 
 type TtsLang = 'vi' | 'ja' | 'en'
 
+const MAX_AUDIO_CACHE_ENTRIES = 300
 const audioCache = new Map<string, Uint8Array>()
 
 function normalizeTtsLang(raw: string): TtsLang {
@@ -12,15 +19,20 @@ function normalizeTtsLang(raw: string): TtsLang {
 }
 
 export default defineEventHandler(async (event) => {
-  setResponseHeaders(event, {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Cache-Control': 'public, max-age=86400'
-  })
+  const originAllowed = applyProxySecurityHeaders(event, 86400)
+  if (!originAllowed) {
+    event.node.res.statusCode = 403
+    return { ok: false, error: 'Forbidden origin' }
+  }
 
   if (event.method === 'OPTIONS') {
     return ''
+  }
+
+  const clientIp = extractProxyClientIp(event)
+  if (!checkProxyRateLimit(clientIp, 'tts', 90)) {
+    event.node.res.statusCode = 429
+    return { ok: false, error: 'Too many TTS requests. Please retry shortly.' }
   }
 
   const query = getQuery(event)
@@ -52,8 +64,7 @@ export default defineEventHandler(async (event) => {
     if (resp.ok) {
       const buf = new Uint8Array(await resp.arrayBuffer())
       if (buf.byteLength > 128) {
-        if (audioCache.size > 300) audioCache.clear()
-        audioCache.set(cacheKey, buf)
+        setBoundedCache(audioCache, cacheKey, buf, MAX_AUDIO_CACHE_ENTRIES)
         return send(event, Buffer.from(buf), 'audio/mpeg')
       }
     }

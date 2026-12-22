@@ -1,7 +1,15 @@
-import { defineEventHandler, getQuery, setResponseHeaders } from 'h3'
+import { defineEventHandler, getQuery } from 'h3'
+import {
+  applyProxySecurityHeaders,
+  checkProxyRateLimit,
+  extractProxyClientIp,
+  setBoundedCache
+} from '../utils/proxySecurity'
 
 type ChatLang = 'vi' | 'ja' | 'en'
 
+export const MAX_TRANSLATE_CHARS = 1500
+const MAX_CACHE_ENTRIES = 2000
 const memoryCache = new Map<string, string>()
 
 function detectLang(text: string, fallback: ChatLang = 'vi'): ChatLang {
@@ -60,8 +68,7 @@ async function translateOne(text: string, from: ChatLang, to: ChatLang): Promise
         }
         const out = parts.join('').trim()
         if (out) {
-          if (memoryCache.size > 2000) memoryCache.clear()
-          memoryCache.set(key, out)
+          setBoundedCache(memoryCache, key, out, MAX_CACHE_ENTRIES)
           return out
         }
       }
@@ -78,8 +85,7 @@ async function translateOne(text: string, from: ChatLang, to: ChatLang): Promise
       const json = (await resp.json()) as { responseData?: { translatedText?: string } }
       const out = (json?.responseData?.translatedText || '').trim()
       if (out && !out.startsWith('MYMEMORY WARNING')) {
-        if (memoryCache.size > 2000) memoryCache.clear()
-        memoryCache.set(key, out)
+        setBoundedCache(memoryCache, key, out, MAX_CACHE_ENTRIES)
         return out
       }
     }
@@ -91,19 +97,28 @@ async function translateOne(text: string, from: ChatLang, to: ChatLang): Promise
 }
 
 export default defineEventHandler(async (event) => {
-  setResponseHeaders(event, {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Cache-Control': 'public, max-age=3600'
-  })
+  const originAllowed = applyProxySecurityHeaders(event, 3600)
+  if (!originAllowed) {
+    event.node.res.statusCode = 403
+    return { ok: false, error: 'Forbidden origin' }
+  }
 
   if (event.method === 'OPTIONS') {
     return { ok: true }
   }
 
+  const clientIp = extractProxyClientIp(event)
+  if (!checkProxyRateLimit(clientIp, 'translate', 120)) {
+    event.node.res.statusCode = 429
+    return { ok: false, error: 'Too many translation requests. Please retry shortly.' }
+  }
+
   const query = getQuery(event)
   const rawText = String(query.text || '').trim()
+  if (rawText.length > MAX_TRANSLATE_CHARS) {
+    event.node.res.statusCode = 413
+    return { ok: false, error: `Text exceeds maximum allowed length (${MAX_TRANSLATE_CHARS} chars)` }
+  }
   const rawFrom = String(query.from || 'vi').toLowerCase()
   const fallback: ChatLang = rawFrom === 'ja' ? 'ja' : rawFrom === 'en' ? 'en' : 'vi'
   const origLang = detectLang(rawText, fallback)

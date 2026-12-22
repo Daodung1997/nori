@@ -91,12 +91,22 @@ async fn list_settlements(
     let kw_like = format!("%{}%", kw);
 
     let role_drv = if auth.0.role == "R02" {
-        auth.0.driver_id.clone().unwrap_or_default()
+        auth.0
+            .driver_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "__NONE__".to_string())
     } else {
         String::new()
     };
     let role_cprof = if matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") {
-        auth.0.customer_profile_id.clone().unwrap_or_default()
+        auth.0
+            .customer_profile_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "__NONE__".to_string())
+    } else if !matches!(auth.0.role.as_str(), "R01" | "R02") {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
     } else {
         String::new()
     };

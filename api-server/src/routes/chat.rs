@@ -2,10 +2,13 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Multipart, Path, Query, State,
+        DefaultBodyLimit, Multipart, Path, Query, State,
     },
     http::{
-        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE},
+        header::{
+            AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY,
+            CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+        },
         HeaderMap, StatusCode,
     },
     response::{IntoResponse, Response},
@@ -44,7 +47,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/chat/rooms/{id}/attachments",
-            post(upload_room_attachment),
+            post(upload_room_attachment).layer(DefaultBodyLimit::max(38 * 1024 * 1024)),
         )
         .route("/chat/rooms/{id}/read", post(mark_chat_room_read))
         .route(
@@ -1775,6 +1778,11 @@ async fn download_chat_attachment(
         .header(CONTENT_TYPE, content_type)
         .header(CONTENT_DISPOSITION, disp)
         .header(CACHE_CONTROL, "private, max-age=3600")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            CONTENT_SECURITY_POLICY,
+            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+        )
         .body(Body::from(bytes))
         .map_err(ApiError::internal)
 }
@@ -1820,6 +1828,11 @@ async fn preview_chat_attachment(
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, out_ct)
         .header(CACHE_CONTROL, "private, max-age=86400")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            CONTENT_SECURITY_POLICY,
+            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+        )
         .body(Body::from(bytes))
         .map_err(ApiError::internal)
 }
@@ -1847,13 +1860,13 @@ async fn trigger_cleanup_expired_attachments(
 async fn get_chat_storage_status(
     auth: AuthUser,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let _ = auth;
     let cfg = ChatS3Config::from_env();
+    let is_admin = auth.0.role == "R01";
     Ok(api_ok(serde_json::json!({
         "storage_backend": cfg.storage_backend_name(),
         "remote_s3_configured": cfg.is_remote_s3_configured(),
-        "s3_bucket": cfg.bucket,
-        "s3_region": cfg.region,
+        "s3_bucket": if is_admin { Some(cfg.bucket) } else { None },
+        "s3_region": if is_admin { Some(cfg.region) } else { None },
         "retention_days": cfg.retention_days,
         "allowed_formats": ["xlsx", "xls", "csv", "docx", "doc", "pdf", "jpg", "jpeg", "png", "webp", "gif", "heic", "heif"],
         "max_size_mb": 25
@@ -1886,6 +1899,55 @@ async fn ws_chat_handler(
     Ok(ws.on_upgrade(move |socket| handle_ws_socket(socket, state, claims)))
 }
 
+/// Scopes realtime `GpsUpdated` WebSocket frames so non-admin roles only receive telemetry
+/// for vehicles tied to their own driver profile or active customer bookings/contracts.
+async fn authorize_ws_gps_event(pool: &PgPool, claims: &Claims, vehicle_id: &str) -> bool {
+    match claims.role.as_str() {
+        "R01" => true,
+        "R02" => {
+            let Some(ref did) = claims.driver_id else {
+                return false;
+            };
+            let cnt: i64 = crate::db::query_scalar(
+                "SELECT COUNT(*) FROM vehicles v
+                 WHERE v.id = ?
+                   AND (
+                       EXISTS (SELECT 1 FROM driver_profiles dp WHERE dp.id = ? AND (dp.default_vehicle_id = v.id OR dp.today_vehicle_id = v.id))
+                       OR EXISTS (SELECT 1 FROM bookings bk WHERE bk.driver_id = ? AND bk.vehicle_id = v.id)
+                   )",
+            )
+            .bind(vehicle_id)
+            .bind(did)
+            .bind(did)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            cnt > 0
+        }
+        "R03" | "R04" | "R05" => {
+            let cprof = claims.customer_profile_id.as_deref().unwrap_or("");
+            let cnt: i64 = crate::db::query_scalar(
+                "SELECT COUNT(*) FROM bookings bk
+                 WHERE bk.vehicle_id = ?
+                   AND bk.status NOT IN ('CANCELLED', 'REJECTED')
+                   AND (
+                       bk.requester_account_id = ?
+                       OR (? != '' AND bk.customer_profile_id = ?)
+                   )",
+            )
+            .bind(vehicle_id)
+            .bind(&claims.sub)
+            .bind(cprof)
+            .bind(cprof)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            cnt > 0
+        }
+        _ => false,
+    }
+}
+
 async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims) {
     let mut rx = state.ws_tx.subscribe();
     let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(25));
@@ -1903,7 +1965,12 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims
                                     .await
                                     .is_ok()
                             }
-                            WsEvent::NotificationCreated { .. } => claims.role == "R01",
+                            WsEvent::NotificationCreated { .. } | WsEvent::MorningAlertCreated { .. } => {
+                                claims.role == "R01"
+                            }
+                            WsEvent::GpsUpdated { vehicle_id, .. } => {
+                                authorize_ws_gps_event(&state.db, &claims, vehicle_id).await
+                            }
                             WsEvent::AppNotification {
                                 target_role,
                                 target_account_id,
@@ -1933,7 +2000,7 @@ async fn handle_ws_socket(mut socket: WebSocket, state: AppState, claims: Claims
                                 }
                                 _ => false,
                             },
-                            _ => true,
+                            WsEvent::StateSynced { .. } | WsEvent::DatabaseReset { .. } => true,
                         };
                         if !allowed {
                             continue;

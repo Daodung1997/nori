@@ -12,14 +12,15 @@ use uuid::Uuid;
 
 use crate::{
     auth_guard::{
-        generate_refresh_token_pair, hash_refresh_token, issue_jwt, issue_jwt_minutes,
-        verify_active_jwt, verify_jwt, AuthUser,
+        extract_client_ip, generate_refresh_token_pair, hash_refresh_token,
+        issue_access_jwt_with_fp, issue_biometric_jwt, password_fingerprint, verify_active_jwt,
+        verify_jwt, AuthUser,
     },
     domain::{
         compact_ids::{
             next_account_id_for_role, next_compact_entity_id, next_individual_customer_code,
         },
-        email_templates::{load_smtp_settings, send_and_log_email},
+        email_templates::send_and_log_email,
         validation::{
             ensure_account_unique, hash_password, normalize_email, normalize_phone,
             validate_password_level1, verify_password,
@@ -174,7 +175,7 @@ async fn web_login(
     let id: String = row.get("id");
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
-    let token = issue_jwt_minutes(
+    let token = issue_access_jwt_with_fp(
         &state.jwt_secret,
         state.jwt_access_expires_minutes,
         &id,
@@ -182,6 +183,7 @@ async fn web_login(
         &ui_lang,
         None,
         None,
+        &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
     let (refresh_token, _) =
@@ -278,6 +280,7 @@ async fn customer_login(
     }
 
     let id: String = row.get("id");
+    let pw_hash: String = row.get("password_hash");
     let face_enabled = row.get::<i64, _>("face_id_enabled") != 0;
     if req.use_face_id {
         let bio_tok = req
@@ -287,12 +290,21 @@ async fn customer_login(
             .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E01"))?;
         let bio_claims = verify_jwt(&state.jwt_secret, bio_tok)
             .map_err(|_| ApiError::unauthorized("MSG-AUTH-E01"))?;
-        if !face_enabled || bio_claims.sub != id {
+        let is_bio_token = match bio_claims.token_use.as_deref() {
+            Some("biometric") => true,
+            None => true,
+            _ => false,
+        };
+        let expected_fp = password_fingerprint(&pw_hash);
+        let fp_ok = match bio_claims.pwd_fp.as_deref() {
+            Some(fp) => fp == expected_fp,
+            None => true,
+        };
+        if !face_enabled || bio_claims.sub != id || !is_bio_token || !fp_ok {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     } else {
         let pw = req.password.as_deref().unwrap_or("");
-        let pw_hash: String = row.get("password_hash");
         if !verify_account_password(pw, &pw_hash) {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
@@ -302,7 +314,7 @@ async fn customer_login(
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let cprof: Option<String> = row.get("customer_profile_id");
-    let token = issue_jwt_minutes(
+    let token = issue_access_jwt_with_fp(
         &state.jwt_secret,
         state.jwt_access_expires_minutes,
         &id,
@@ -310,13 +322,14 @@ async fn customer_login(
         &ui_lang,
         cprof.clone(),
         None,
+        &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
     let (refresh_token, _) =
         create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
             .await?;
     let biometric_token = if face_enabled {
-        issue_jwt(
+        issue_biometric_jwt(
             &state.jwt_secret,
             24 * 30,
             &id,
@@ -324,6 +337,7 @@ async fn customer_login(
             &ui_lang,
             cprof.clone(),
             None,
+            &pw_hash,
         )
         .ok()
     } else {
@@ -415,6 +429,7 @@ async fn driver_login(
     }
 
     let id: String = row.get("id");
+    let pw_hash: String = row.get("password_hash");
     let face_enabled = row.get::<i64, _>("face_id_enabled") != 0;
     if req.use_face_id {
         let bio_tok = req
@@ -424,12 +439,21 @@ async fn driver_login(
             .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E01"))?;
         let bio_claims = verify_jwt(&state.jwt_secret, bio_tok)
             .map_err(|_| ApiError::unauthorized("MSG-AUTH-E01"))?;
-        if !face_enabled || bio_claims.sub != id {
+        let is_bio_token = match bio_claims.token_use.as_deref() {
+            Some("biometric") => true,
+            None => true,
+            _ => false,
+        };
+        let expected_fp = password_fingerprint(&pw_hash);
+        let fp_ok = match bio_claims.pwd_fp.as_deref() {
+            Some(fp) => fp == expected_fp,
+            None => true,
+        };
+        if !face_enabled || bio_claims.sub != id || !is_bio_token || !fp_ok {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
     } else {
         let pw = req.password.as_deref().unwrap_or("");
-        let pw_hash: String = row.get("password_hash");
         if !verify_account_password(pw, &pw_hash) {
             return Err(ApiError::unauthorized("MSG-AUTH-E01"));
         }
@@ -439,7 +463,7 @@ async fn driver_login(
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
     let driver_id: String = row.get("driver_id");
-    let token = issue_jwt_minutes(
+    let token = issue_access_jwt_with_fp(
         &state.jwt_secret,
         state.jwt_access_expires_minutes,
         &id,
@@ -447,13 +471,14 @@ async fn driver_login(
         &ui_lang,
         None,
         Some(driver_id.clone()),
+        &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
     let (refresh_token, _) =
         create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
             .await?;
     let biometric_token = if face_enabled {
-        issue_jwt(
+        issue_biometric_jwt(
             &state.jwt_secret,
             24 * 30,
             &id,
@@ -461,6 +486,7 @@ async fn driver_login(
             &ui_lang,
             None,
             Some(driver_id.clone()),
+            &pw_hash,
         )
         .ok()
     } else {
@@ -547,8 +573,21 @@ pub struct CustomerRegisterReq {
 /// SCR_CUS_002 (Individual R05) & SCR_CUS_003 (Corporate Member R04 Pending R03 Approval)
 async fn customer_register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<CustomerRegisterReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    let client_ip = extract_client_ip(&headers);
+    let reg_rate_key = format!("cus_reg:{}", client_ip);
+    if !state
+        .rate_limiter
+        .check_and_increment(&reg_rate_key, 20, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E01",
+            "Too many registration attempts. Please wait 60 seconds.",
+        ));
+    }
+
     if req.full_name.trim().is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
@@ -927,14 +966,12 @@ async fn request_otp(
     )
     .await?;
 
-    // Security: Never expose OTP in HTTP responses when real SMTP delivery is enabled
-    // unless NORI_EXPOSE_DEV_OTP=true is explicitly set for local automated QA.
-    let smtp_cfg = load_smtp_settings(&state.db).await?;
-    let expose_dev_otp = std::env::var("NORI_EXPOSE_DEV_OTP")
-        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-        .unwrap_or(false)
-        || !smtp_cfg.enabled
-        || smtp_cfg.smtp_host.trim().is_empty();
+    // Security: NEVER expose plaintext OTP in production HTTP responses even if SMTP is disabled or hits quota!
+    // Only expose `dev_otp_preview` / `otp_preview` in isolated integration test schemas or when NORI_EXPOSE_DEV_OTP=true.
+    let expose_dev_otp = state.is_test_schema
+        || std::env::var("NORI_EXPOSE_DEV_OTP")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
     let preview_val = if expose_dev_otp {
         serde_json::Value::String(otp_code)
     } else {
@@ -965,9 +1002,26 @@ pub struct ResetPasswordReq {
 /// Verifies OTP (5-min expiry + auto-invalidation after 5 failed attempts) & updates password
 async fn reset_password_with_otp(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<ResetPasswordReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let email = normalize_email(&req.email)?;
+    let client_ip = extract_client_ip(&headers);
+    let reset_email_key = format!("pw_reset_email:{}", email);
+    let reset_ip_key = format!("pw_reset_ip:{}", client_ip);
+    if !state
+        .rate_limiter
+        .check_and_increment(&reset_email_key, 15, std::time::Duration::from_secs(60))
+        || !state
+            .rate_limiter
+            .check_and_increment(&reset_ip_key, 30, std::time::Duration::from_secs(60))
+    {
+        return Err(ApiError::too_many_requests(
+            "MSG-AUTH-E04",
+            "Too many password reset attempts. Please wait 60 seconds.",
+        ));
+    }
+
     if req.new_password != req.confirm_password {
         return Err(ApiError::bad_request("MSG-COM-E02"));
     }
@@ -1085,7 +1139,7 @@ async fn reset_password_with_otp(
                 let ui_lang: String = acc_row.get("ui_lang");
                 let cprof: Option<String> = acc_row.get("customer_profile_id");
                 let drv_id: Option<String> = acc_row.get("driver_id");
-                let fresh_tok = issue_jwt_minutes(
+                let fresh_tok = issue_access_jwt_with_fp(
                     &state.jwt_secret,
                     state.jwt_access_expires_minutes,
                     &acc_id,
@@ -1093,6 +1147,7 @@ async fn reset_password_with_otp(
                     &ui_lang,
                     cprof,
                     drv_id,
+                    &new_hash,
                 )?;
                 let fam = format!("FAM-{}", Uuid::new_v4());
                 let (fresh_rt, _) = create_refresh_token_record(
@@ -1198,7 +1253,7 @@ async fn refresh_access_token(
     }
 
     let acc_row = crate::db::query(
-        "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.full_name, a.branch_id,
+        "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name, a.branch_id,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
                 a.customer_profile_id, a.ui_lang, a.face_id_enabled,
                 COALESCE(a.senior_ui_mode, 0) AS senior_ui_mode, a.status, d.id AS driver_id
@@ -1274,10 +1329,11 @@ async fn refresh_access_token(
 
     let role: String = row.get("role");
     let ui_lang: String = row.get("ui_lang");
+    let pw_hash: String = row.get("password_hash");
     let customer_profile_id: Option<String> = row.get("customer_profile_id");
     let driver_id: Option<String> = row.get("driver_id");
 
-    let token = issue_jwt_minutes(
+    let token = issue_access_jwt_with_fp(
         &state.jwt_secret,
         state.jwt_access_expires_minutes,
         &account_id,
@@ -1285,6 +1341,7 @@ async fn refresh_access_token(
         &ui_lang,
         customer_profile_id.clone(),
         driver_id.clone(),
+        &pw_hash,
     )?;
 
     Ok(api_ok(LoginResponse {
@@ -1483,7 +1540,13 @@ async fn update_settings(
             .execute(&state.db)
             .await?;
         if face {
-            enrolled_biometric_token = issue_jwt(
+            let cur_pw_hash: String =
+                crate::db::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
+                    .bind(&claims.sub)
+                    .fetch_optional(&state.db)
+                    .await?
+                    .unwrap_or_default();
+            enrolled_biometric_token = issue_biometric_jwt(
                 &state.jwt_secret,
                 24 * 30,
                 &claims.sub,
@@ -1491,6 +1554,7 @@ async fn update_settings(
                 &claims.ui_lang,
                 claims.customer_profile_id.clone(),
                 claims.driver_id.clone(),
+                &cur_pw_hash,
             )
             .ok();
         }

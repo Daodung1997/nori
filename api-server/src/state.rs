@@ -126,6 +126,7 @@ pub struct AppState {
     pub jwt_access_expires_minutes: i64,
     pub jwt_refresh_expires_days: i64,
     pub demo_today: String,
+    pub is_test_schema: bool,
     pub last_live_seeded_date: Arc<Mutex<String>>,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,

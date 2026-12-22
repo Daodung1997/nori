@@ -243,14 +243,16 @@ async fn list_vehicles(
     auth: AuthUser,
     Query(query): Query<VehicleQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
-    let scoped_driver_id = if auth.0.role == "R02" {
+    let scoped_driver_id = if auth.0.role == "R01" {
+        String::new()
+    } else if auth.0.role == "R02" {
         auth.0
             .driver_id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "__NONE__".to_string())
     } else {
-        String::new()
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
     };
     let idle_threshold: i64 = crate::db::query_scalar::<_, String>(
         "SELECT config_value FROM system_configs WHERE config_key = 'vehicle_idle_threshold_days'",
@@ -559,6 +561,8 @@ async fn get_vehicle(
         if owns == 0 {
             return Err(ApiError::forbidden("MSG-AUTH-E99"));
         }
+    } else if auth.0.role != "R01" {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
     let row = crate::db::query(
         "SELECT v.*, b.code AS branch_code,
