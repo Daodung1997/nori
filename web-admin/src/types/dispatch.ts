@@ -1,13 +1,14 @@
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 
+export type MatrixEntityKind = 'mat_veh' | 'mat_drv' | 'mat_cus'
+export type MatrixScopeOption = 'all' | MatrixEntityKind
+export type AvailTargetOption = 'all' | 'veh' | 'drv'
+
 export type BoardView =
   | 'day'
   | 'draft'
-  | 'mat_veh'
-  | 'mat_drv'
-  | 'mat_cus'
+  | 'matrix'
   | 'avail'
-  | 'avail_drv'
   | 'checkins'
   | 'cus_calendar'
 
@@ -113,6 +114,7 @@ export interface MatrixCell {
 
 export interface MatrixRowDto {
   id: string
+  rowKind?: MatrixEntityKind
   branch: string
   plate?: string
   model?: string
@@ -125,6 +127,12 @@ export interface MatrixRowDto {
   profileType?: 'corp' | 'individual' | string
   rentalModel?: 'fixed' | 'shared' | 'spot' | string
   phone?: string
+  pairedVehicleId?: string | null
+  pairedDriverId?: string | null
+  paired_driver_id?: string | null
+  paired_driver_name?: string | null
+  defaultVehicleId?: string | null
+  default_vehicle_id?: string | null
   pairedPlate?: string
   pairedDriver?: string
   monthTripCount?: number

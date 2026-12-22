@@ -1122,7 +1122,7 @@ async fn get_dispatch_matrix(
             Vec::new()
         } else {
             sqlx::query(
-                "SELECT ct.id, ct.customer_profile_id, ct.rental_model, ct.paired_vehicle_id,
+                "SELECT ct.id, ct.customer_profile_id, ct.rental_model, ct.paired_vehicle_id, ct.paired_driver_id,
                         v.plate_no AS paired_plate, da.full_name AS paired_driver
                  FROM contracts ct
                  LEFT JOIN vehicles v ON v.id = ct.paired_vehicle_id
@@ -1231,6 +1231,12 @@ async fn get_dispatch_matrix(
             let rental_model = primary_ct
                 .map(|r| map_ui_rental_type(&r.get::<String, _>("rental_model")))
                 .unwrap_or_else(|| "spot".to_string());
+            let paired_vehicle_id = primary_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_vehicle_id"))
+                .unwrap_or_default();
+            let paired_driver_id = primary_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_driver_id"))
+                .unwrap_or_default();
             let paired_plate = primary_ct
                 .and_then(|r| r.get::<Option<String>, _>("paired_plate"))
                 .unwrap_or_default();
@@ -1342,6 +1348,8 @@ async fn get_dispatch_matrix(
                 "rentalModel": rental_model,
                 "branch": branch_code,
                 "phone": phone,
+                "pairedVehicleId": paired_vehicle_id,
+                "pairedDriverId": paired_driver_id,
                 "pairedPlate": paired_plate,
                 "pairedDriver": paired_driver,
                 "monthTripCount": cus_bks.len(),
@@ -1395,7 +1403,7 @@ async fn get_dispatch_matrix(
 
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT d.id, d.license_class, d.spoken_langs_csv, d.gps_lat, d.gps_lng, d.gps_address,
-                    a.full_name, a.phone, br.code AS branch_code, v.plate_no
+                    d.default_vehicle_id, a.full_name, a.phone, br.code AS branch_code, v.plate_no
              FROM driver_profiles d
              JOIN accounts a ON a.id = d.account_id
              LEFT JOIN branches br ON br.id = d.branch_id
@@ -1598,6 +1606,8 @@ async fn get_dispatch_matrix(
                 "license_class": drv.get::<String, _>("license_class"),
                 "langs": langs,
                 "branch": drv.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                "defaultVehicleId": drv.get::<Option<String>, _>("default_vehicle_id"),
+                "default_vehicle_id": drv.get::<Option<String>, _>("default_vehicle_id"),
                 "default_plate": drv.get::<Option<String>, _>("plate_no"),
                 "gps_lat": drv.get::<f64, _>("gps_lat"),
                 "gps_lng": drv.get::<f64, _>("gps_lng"),
@@ -1655,7 +1665,7 @@ async fn get_dispatch_matrix(
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT sub.* FROM (
                 SELECT DISTINCT ON (v.id) v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days, v.created_at,
-                       br.code AS branch_code, a.full_name AS paired_driver_name
+                       br.code AS branch_code, d.id AS paired_driver_id, a.full_name AS paired_driver_name
                 FROM vehicles v
                 LEFT JOIN branches br ON br.id = v.branch_id
                 LEFT JOIN driver_profiles d ON d.default_vehicle_id = v.id
@@ -1814,6 +1824,8 @@ async fn get_dispatch_matrix(
                 "min_license": veh.get::<String, _>("min_license"),
                 "idleDays": veh.get::<i64, _>("idle_days"),
                 "branch": veh.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                "pairedDriverId": veh.get::<Option<String>, _>("paired_driver_id"),
+                "paired_driver_id": veh.get::<Option<String>, _>("paired_driver_id"),
                 "paired_driver_name": veh.get::<Option<String>, _>("paired_driver_name"),
                 "cells": cells
             }));

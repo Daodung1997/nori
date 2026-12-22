@@ -150,8 +150,51 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
         })
       }
       if (url.includes('/dispatch/matrix')) {
+        const mode = url.includes('mode=customer') ? 'customer' : url.includes('mode=driver') ? 'driver' : 'vehicle'
+        const cells = [
+          { date: '2026-12-22', state: 'GREEN', monthlyOff: false, trips: [] },
+          { date: '2026-12-23', state: 'EMPTY', monthlyOff: false, trips: [] },
+          { date: '2026-12-24', state: 'EMPTY', monthlyOff: false, trips: [] }
+        ]
+        const rowByMode = mode === 'customer'
+          ? {
+              id: 'CUS-01',
+              branch: 'HN',
+              name: 'Sakura Electronics VN',
+              customer_name: 'Sakura Electronics VN',
+              code: 'SAKURA',
+              profileType: 'corp',
+              rentalModel: 'fixed',
+              pairedVehicleId: 'V01',
+              pairedDriverId: 'DRV-01',
+              pairedPlate: '30K-123.45',
+              pairedDriver: 'Phùng Văn Đạt',
+              cells
+            }
+          : mode === 'driver'
+            ? {
+                id: 'DRV-01',
+                branch: 'HN',
+                name: 'Phùng Văn Đạt',
+                license: 'D',
+                defaultVehicleId: 'V01',
+                defaultPlate: '30K-123.45',
+                checked_in_today: true,
+                checkin_time_today: '07:15',
+                cells
+              }
+            : {
+                id: 'V01',
+                branch: 'HN',
+                plate: '30K-123.45',
+                model: 'Toyota Sedona',
+                minLicense: 'B2',
+                pairedDriverId: 'DRV-01',
+                pairedDriver: 'Phùng Văn Đạt',
+                cells
+              }
         return jsonOk({
-          mode: url.includes('mode=customer') ? 'customer' : url.includes('mode=driver') ? 'driver' : 'vehicle',
+          mode,
           kpi: {
             active_trips: 3,
             confirmed_count: 2,
@@ -162,26 +205,9 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
             over_km_today: 0,
             overdue_count: 0
           },
-          dates: ['2026-12-22', '2026-12-23'],
+          dates: ['2026-12-22', '2026-12-23', '2026-12-24'],
           total: 1,
-          rows: [
-            {
-              id: 'ROW-1',
-              branch: 'HN',
-              plate: '30K-123.45',
-              model: 'Toyota Innova',
-              minLicense: 'B2',
-              name: 'Phùng Văn Đạt',
-              customer_name: 'Sakura Electronics VN',
-              license: 'B2',
-              checked_in_today: true,
-              checkin_time_today: '07:15',
-              cells: [
-                { date: '2026-12-22', state: 'GREEN', monthlyOff: false, trips: [] },
-                { date: '2026-12-23', state: 'EMPTY', monthlyOff: false, trips: [] }
-              ]
-            }
-          ]
+          rows: [rowByMode]
         })
       }
       if (url.includes('/dispatch/available-vehicles-matrix')) {
@@ -356,6 +382,10 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
         })
       }
       if (url.includes('/dispatch/select-options')) {
+        if (url.includes('kind=customer')) {
+          const item = { id: 'CUS-01', code: 'SAKURA', name: 'Sakura Electronics VN', type: 'corp', primaryUserId: 'U-AP01' }
+          return jsonOk({ items: [item], total: 1, pinned: url.includes('PROF%3ACUS-01') ? item : null })
+        }
         return jsonOk({ items: [], total: 0, pinned: null })
       }
       return jsonOk({})
@@ -379,15 +409,50 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(postedUrls.some(u => u.includes('/dispatch/reconcile-overdue'))).toBe(true)
 
-    // 2. Customer 30-Day Matrix tab
-    await wrapper.find('[data-testid="tab_matrix_customer"]').trigger('click')
+    // 2. Unified 30-Day Matrix tab (select: All / Vehicle / Driver / Customer + multi-cell drag & 2-click range selection)
+    await wrapper.find('[data-testid="tab_matrix_30d"]').trigger('click')
     await flushPromises()
+    expect((wrapper.find('[data-testid="sel_matrix_scope"]').element as HTMLSelectElement).value).toBe('all')
+    expect(wrapper.text()).toContain('30K-123.45')
+    expect(wrapper.text()).toContain('Phùng Văn Đạt')
     expect(wrapper.text()).toContain('Sakura Electronics VN')
 
-    // 3. Available Vehicles tab: Day Hourly 2-click range selection + stale selection guard + Month 30-Day drag selection
+    // Drag across 3 days on the Customer row directly inside Unified All 30-Day Matrix -> opens prefilled booking form!
+    const cusD1 = wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-22"]')
+    const cusD3 = wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-24"]')
+    expect(cusD1.exists()).toBe(true)
+    expect(cusD3.exists()).toBe(true)
+    await cusD1.trigger('mousedown', { button: 0 })
+    await cusD3.trigger('mouseenter')
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="inp_disp_passenger"]').element as HTMLInputElement).value).toBe('Sakura Electronics VN')
+    await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
+    await flushPromises()
+
+    // Switch 30-day select to 'mat_veh' and test 2-click range selection bar
+    await wrapper.find('[data-testid="sel_matrix_scope"]').setValue('mat_veh')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-22"]').exists()).toBe(false)
+    const vehMatD1 = wrapper.find('[data-testid="cell_mat_mat_veh_V01_2026-12-22"]')
+    await vehMatD1.trigger('mousedown', { button: 0 })
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bar_matrix_range_selection"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_confirm_matrix_range"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
+    await flushPromises()
+
+    // 3. Unified Available Vehicles & Drivers tab (select: All / Vehicles / Drivers + Day Hourly & Month 30-Day range selection)
     await wrapper.find('[data-testid="tab_avail_vehicles"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="filter_unified_availability"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="sel_avail_target"]').element as HTMLSelectElement).value).toBe('all')
+    expect(wrapper.find('[data-testid="section_avail_vehicles"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(true)
 
     // Pin cell 09h (single click: mousedown + window mouseup)
     const hr9 = wrapper.find('[data-testid="cell_avail_veh_hr_V01_9"]')
@@ -422,10 +487,11 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(false)
 
-    // 4. Available Drivers tab -> Employee Phone & GPS Inspect modal -> Dispatch
-    await wrapper.find('[data-testid="tab_avail_drivers_30d"]').trigger('click')
+    // 4. Filter unified availability select to 'drv' (Drivers only) -> Employee Phone & GPS Inspect modal -> Dispatch
+    await wrapper.find('[data-testid="sel_avail_target"]').setValue('drv')
     await flushPromises()
-    // Currently in 'month' scale because scale is shared between avail & avail_drv
+    expect(wrapper.find('[data-testid="section_avail_vehicles"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(true)
     await wrapper.find('[data-testid="cell_avail_drv_info_DRV-01"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_avail_driver_phone"]').exists()).toBe(true)

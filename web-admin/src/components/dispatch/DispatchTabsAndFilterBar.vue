@@ -1,6 +1,6 @@
 <template>
   <div>
-    <!-- 9 Synchronized View Tabs -->
+    <!-- 6 Consolidated & Streamlined View Tabs -->
     <div class="tabs bg-[#F8FAFC] px-3" data-testid="tab_board_view">
       <button type="button" :class="{ active: curView === 'day' }" @click="switchView('day')">
         {{ bi('📋 Lịch trong ngày', '📋 日次スケジュール', '📋 Daily Schedule') }}
@@ -8,19 +8,13 @@
       <button type="button" :class="{ active: curView === 'draft' }" @click="switchView('draft')">
         📝 {{ bi('Đơn nháp', '下書き', 'Drafts') }} ({{ draftCount }})
       </button>
-      <button type="button" :class="{ active: curView === 'mat_veh' }" @click="switchView('mat_veh')">
-        {{ bi('🚘 Lưới 30 ngày · Theo Xe', '🚘 30日表 · 車両別', '🚘 30-Day · By Vehicle') }}
-      </button>
-      <button type="button" :class="{ active: curView === 'mat_drv' }" @click="switchView('mat_drv')">
-        {{ bi('👤 Lưới 30 ngày · Theo Tài xế', '👤 30日表 · 運転手別', '👤 30-Day · By Driver') }}
-      </button>
       <button
         type="button"
-        data-testid="tab_matrix_customer"
-        :class="{ active: curView === 'mat_cus' }"
-        @click="switchView('mat_cus')"
+        data-testid="tab_matrix_30d"
+        :class="{ active: curView === 'matrix' }"
+        @click="switchView('matrix')"
       >
-        {{ bi('🏢 Lưới 30 ngày · Theo Khách hàng', '🏢 30日表 · 顧客別', '🏢 30-Day · By Customer') }}
+        {{ bi('🗓️ Lưới lịch 30 ngày', '🗓️ 30日スケジュール表', '🗓️ 30-Day Schedule Grid') }}
       </button>
       <button
         type="button"
@@ -28,15 +22,7 @@
         :class="{ active: curView === 'avail' }"
         @click="switchView('avail')"
       >
-        {{ bi('🟢 Xe trống (Giờ / 30 ngày)', '🟢 空き車両（時間・30日表）', '🟢 Available Vehicles (Day / 30d)') }}
-      </button>
-      <button
-        type="button"
-        data-testid="tab_avail_drivers_30d"
-        :class="{ active: curView === 'avail_drv' }"
-        @click="switchView('avail_drv')"
-      >
-        {{ bi('🧑‍✈️ Lái xe trống (Giờ / 30 ngày)', '🧑‍✈️ 空き運転手（時間・30日表）', '🧑‍✈️ Free Drivers (Day / 30d)') }}
+        {{ bi('🟢 Xe & Lái xe trống', '🟢 空き車両・運転手', '🟢 Free Vehicles & Drivers') }}
       </button>
       <button
         type="button"
@@ -64,7 +50,23 @@
 
     <!-- Filter Bar -->
     <div class="filter-bar border-b border-[var(--nr-border)]">
-      <div v-if="curView !== 'avail' && curView !== 'avail_drv'" class="field w-[258px]">
+      <!-- 30-Day Matrix Entity Scope Select (All / By Vehicle / By Driver / By Customer) -->
+      <div v-if="curView === 'matrix'" class="field w-[248px]">
+        <label class="req">{{ bi('Đối tượng xem Lưới 30 ngày', '30日表の表示対象', '30-Day Grid Scope') }}</label>
+        <select
+          :value="matrixScope"
+          class="input font-bold text-slate-900"
+          data-testid="sel_matrix_scope"
+          @change="emit('update:matrixScope', ($event.target as HTMLSelectElement).value as MatrixScopeOption); emit('filterChange')"
+        >
+          <option value="all">🌐 {{ bi('Tất cả (Xe · Tài xế · Khách hàng)', 'すべて（車両・運転手・顧客）', 'All (Vehicles · Drivers · Customers)') }}</option>
+          <option value="mat_veh">🚘 {{ bi('Theo Xe', '車両別', 'By Vehicle') }}</option>
+          <option value="mat_drv">👤 {{ bi('Theo Tài xế', '運転手別', 'By Driver') }}</option>
+          <option value="mat_cus">🏢 {{ bi('Theo Khách hàng', '顧客別', 'By Customer') }}</option>
+        </select>
+      </div>
+
+      <div v-if="curView !== 'avail'" class="field w-[252px]">
         <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
         <div class="flex items-center gap-1.5">
           <div class="flex-1 min-w-0">
@@ -88,7 +90,7 @@
         </div>
       </div>
 
-      <div class="field w-[240px]">
+      <div class="field w-[230px]">
         <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
         <NoriMasterSelect
           ref="dispBranchFilterRef"
@@ -146,28 +148,42 @@
         </select>
       </div>
 
-      <div v-if="curView !== 'avail' && curView !== 'avail_drv'" class="field w-[340px]">
+      <div v-if="curView !== 'avail'" class="field w-[320px]">
         <label>{{ bi('Tìm kiếm', '検索', 'Search') }}</label>
         <input
           :value="searchKw"
           type="search"
           class="input"
           data-testid="inp_search_disp"
-          :placeholder="curView === 'mat_cus'
-            ? bi('Mã KH, tên công ty/khách, mã booking, biển số...', '顧客コード・社名・予約番号・車両番号...', 'Customer code/name, booking ID, plate...')
+          :placeholder="curView === 'matrix'
+            ? bi('Biển số, tài xế, mã/tên khách hàng, mã booking...', '車番・運転手・顧客名・予約番号...', 'Plate, driver, customer, booking ID...')
             : bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
           maxlength="100"
           @input="emit('update:searchKw', ($event.target as HTMLInputElement).value); emit('searchInput')"
         >
       </div>
 
-      <!-- Unified Availability Filter Bar (Shared 1:1 between Available Vehicles & Available Drivers) -->
+      <!-- Unified Availability Filter Bar (Consolidated Free Vehicles + Free Drivers + All) -->
       <div
-        v-if="curView === 'avail' || curView === 'avail_drv'"
+        v-if="curView === 'avail'"
         data-testid="filter_unified_availability"
         class="flex gap-2.5 flex-wrap items-end"
       >
-        <div class="field w-[244px]">
+        <div class="field w-[214px]">
+          <label class="req">{{ bi('Đối tượng trống', '空き表示対象', 'Availability Scope') }}</label>
+          <select
+            :value="availTarget"
+            class="input font-bold text-slate-900"
+            data-testid="sel_avail_target"
+            @change="emit('update:availTarget', ($event.target as HTMLSelectElement).value as AvailTargetOption); emit('filterChange')"
+          >
+            <option value="all">🌐 {{ bi('Tất cả (Xe & Lái xe)', 'すべて（空き車両・運転手）', 'All (Vehicles & Drivers)') }}</option>
+            <option value="veh">🚘 {{ bi('Chỉ xem Xe trống', '空き車両のみ', 'Free Vehicles Only') }}</option>
+            <option value="drv">🧑‍✈️ {{ bi('Chỉ xem Lái xe trống', '空き運転手のみ', 'Free Drivers Only') }}</option>
+          </select>
+        </div>
+
+        <div class="field w-[238px]">
           <label class="req">
             {{ availViewScale === 'day'
               ? bi('Ngày xem khung giờ', '対象日（時間割）', 'Selected Day (Hourly)')
@@ -196,7 +212,7 @@
           </div>
         </div>
 
-        <div class="field w-[124px]">
+        <div class="field w-[120px]">
           <label class="req">{{ bi('Khung giờ từ', '開始時刻', 'From Time') }}</label>
           <NoriTimePicker
             :model-value="availStart"
@@ -206,7 +222,7 @@
           />
         </div>
 
-        <div class="field w-[124px]">
+        <div class="field w-[120px]">
           <label class="req">{{ bi('Đến giờ', '終了時刻', 'To Time') }}</label>
           <NoriTimePicker
             :model-value="availEnd"
@@ -216,7 +232,7 @@
           />
         </div>
 
-        <div class="field w-[156px]">
+        <div class="field w-[150px]">
           <label>{{ bi('Số chỗ tối thiểu', '最低定員', 'Min Seats') }}</label>
           <select
             :value="availMinSeats"
@@ -231,7 +247,7 @@
           </select>
         </div>
 
-        <div class="field w-[132px]">
+        <div class="field w-[126px]">
           <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
           <select
             :value="availDrvLicense"
@@ -248,7 +264,7 @@
           </select>
         </div>
 
-        <div class="field w-[172px]">
+        <div class="field w-[165px]">
           <label>{{ bi('Trạng thái Check-in', '出勤チェックイン', 'Check-In Status') }}</label>
           <select
             :value="availDrvCheckinFilter"
@@ -262,7 +278,7 @@
           </select>
         </div>
 
-        <div class="field w-[235px]">
+        <div class="field w-[225px]">
           <label>{{ bi('Tìm biển số / dòng xe / tài xế / SĐT', '車両番号・車種・運転手・電話', 'Search plate / model / driver / phone') }}</label>
           <input
             :value="searchKw"
@@ -276,7 +292,7 @@
       </div>
 
       <!-- Status Legend (Daily / Draft / Matrix views) -->
-      <div v-if="curView !== 'avail' && curView !== 'avail_drv' && curView !== 'checkins'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
+      <div v-if="curView !== 'avail' && curView !== 'checkins'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
         <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
         <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
         <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>
@@ -295,10 +311,12 @@ import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { useNori } from '~/composables/useNori'
-import type { BoardView } from '~/types/dispatch'
+import type { AvailTargetOption, BoardView, MatrixScopeOption } from '~/types/dispatch'
 
 defineProps<{
   curView: BoardView
+  matrixScope: MatrixScopeOption
+  availTarget: AvailTargetOption
   draftCount: number
   overdueCount: number
   unCheckedInTripCount: number
@@ -321,6 +339,8 @@ const emit = defineEmits<{
   'switchView': [view: BoardView]
   'filterChange': []
   'searchInput': []
+  'update:matrixScope': [val: MatrixScopeOption]
+  'update:availTarget': [val: AvailTargetOption]
   'update:filterDate': [val: string]
   'update:filterBranch': [val: string]
   'update:filterType': [val: string]

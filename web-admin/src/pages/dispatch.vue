@@ -50,6 +50,8 @@
     <div class="card">
       <DispatchTabsAndFilterBar
         ref="tabsFilterRef"
+        v-model:matrix-scope="matrixScope"
+        v-model:avail-target="availTarget"
         v-model:filter-date="filterDate"
         v-model:filter-branch="filterBranch"
         v-model:filter-type="filterType"
@@ -87,49 +89,56 @@
         @quick-resolve="quickResolveBooking"
       />
 
-      <!-- Views 3, 4 & 5: 30-Day Matrix (Vehicle / Driver / Customer) -->
+      <!-- View 3: Unified 30-Day Matrix (All / By Vehicle / By Driver / By Customer) with Drag & Click Range Dispatch -->
       <DispatchMatrix30dTable
-        v-else-if="curView === 'mat_veh' || curView === 'mat_drv' || curView === 'mat_cus'"
-        :mode="curView"
+        v-else-if="curView === 'matrix'"
+        :scope="matrixScope"
         :matrix-days="matrixDays"
         :matrix-rows="matrixRows"
         :filter-date="filterDate"
         @edit="openModal"
-      />
-
-      <!-- View 6: Unified Available Vehicles (Day Hourly vs Month 30-Day Grid) -->
-      <DispatchAvailVehiclesPanel
-        v-else-if="curView === 'avail'"
-        :view-scale="availViewScale"
-        :avail-from="availFrom"
-        :avail-start="availStart"
-        :avail-end="availEnd"
-        :time-invalid="availTimeInvalid"
-        :summary="availVehSummary"
-        :rows="availVehMatrixRows"
-        :days="availVehDays"
-        @update:view-scale="setAvailViewScale"
-        @edit-booking="openModal"
         @dispatch-range="onDispatchRange"
       />
 
-      <!-- View 7: Unified Available Drivers (Day Hourly vs Month 30-Day Grid) -->
-      <DispatchAvailDriversPanel
-        v-else-if="curView === 'avail_drv'"
-        :view-scale="availViewScale"
-        :avail-from="availFrom"
-        :avail-start="availStart"
-        :avail-end="availEnd"
-        :time-invalid="availTimeInvalid"
-        :summary="availDrvSummary"
-        :rows="availDrvRows"
-        :days="availDrvDays"
-        @update:view-scale="setAvailViewScale"
-        @edit-booking="openModal"
-        @dispatch-range="onDispatchRange"
-      />
+      <!-- View 4: Unified Free Vehicles & Free Drivers (All / Vehicles / Drivers, Day Hourly vs Month 30-Day Grid) -->
+      <div v-else-if="curView === 'avail'">
+        <DispatchAvailVehiclesPanel
+          v-if="availTarget === 'all' || availTarget === 'veh'"
+          :view-scale="availViewScale"
+          :avail-from="availFrom"
+          :avail-start="availStart"
+          :avail-end="availEnd"
+          :time-invalid="availTimeInvalid"
+          :summary="availVehSummary"
+          :rows="availVehMatrixRows"
+          :days="availVehDays"
+          @update:view-scale="setAvailViewScale"
+          @edit-booking="openModal"
+          @dispatch-range="onDispatchRange"
+        />
 
-      <!-- Views 8 & 9: Driver Check-In Roster/History & Customer Pre-Planned Calendars -->
+        <div
+          v-if="availTarget === 'all'"
+          class="h-2.5 bg-slate-100 border-y border-slate-200"
+        />
+
+        <DispatchAvailDriversPanel
+          v-if="availTarget === 'all' || availTarget === 'drv'"
+          :view-scale="availViewScale"
+          :avail-from="availFrom"
+          :avail-start="availStart"
+          :avail-end="availEnd"
+          :time-invalid="availTimeInvalid"
+          :summary="availDrvSummary"
+          :rows="availDrvRows"
+          :days="availDrvDays"
+          @update:view-scale="setAvailViewScale"
+          @edit-booking="openModal"
+          @dispatch-range="onDispatchRange"
+        />
+      </div>
+
+      <!-- Views 5 & 6: Driver Check-In Roster/History & Customer Pre-Planned Calendars -->
       <DispatchCheckinsAndPlansPanel
         v-else-if="curView === 'checkins' || curView === 'cus_calendar'"
         :mode="curView"
@@ -195,6 +204,7 @@ import {
   parseClockMinutes,
   type AvailDriverRowDto,
   type AvailDrvSummaryDto,
+  type AvailTargetOption,
   type AvailVehSummaryDto,
   type AvailVehicleMatrixRowDto,
   type BoardView,
@@ -207,7 +217,9 @@ import {
   type DispatchPrefillPayload,
   type DriverCheckInHistoryDto,
   type DriverCheckInRosterDto,
+  type MatrixEntityKind,
   type MatrixRowDto,
+  type MatrixScopeOption,
   type MileageDaySummaryDto,
   type QuickResolvePayload
 } from '~/types/dispatch'
@@ -217,6 +229,8 @@ const { TODAY, bi, msgText, toast } = useNori()
 
 const kpiCollapsed = ref(false)
 const curView = ref<BoardView>('day')
+const matrixScope = ref<MatrixScopeOption>('all')
+const availTarget = ref<AvailTargetOption>('all')
 const filterDate = ref(TODAY)
 const filterBranch = ref('')
 const filterType = ref('')
@@ -370,6 +384,142 @@ async function loadKpiInsights(): Promise<void> {
   }
 }
 
+async function fetchSingleMatrixScope(
+  kind: MatrixEntityKind,
+  reqPage: number,
+  reqPerPage: number
+): Promise<{ dates: string[], rows: MatrixRowDto[], total: number, kpi?: DispatchKpi }> {
+  const ym = (filterDate.value || TODAY).slice(0, 7)
+  const apiMode = kind === 'mat_veh' ? 'vehicle' : kind === 'mat_drv' ? 'driver' : 'customer'
+  const qs = buildQuery({
+    mode: apiMode,
+    from_date: `${ym}-01`,
+    date: filterDate.value || TODAY,
+    days: 30,
+    branch: filterBranch.value,
+    q: searchKw.value.trim(),
+    page: reqPage,
+    per_page: reqPerPage
+  })
+  const { status, envelope } = await apiRequest<{
+    mode?: string
+    kpi: DispatchKpi
+    dates: string[]
+    rows: MatrixRowDto[]
+    total: number
+  }>(`/dispatch/matrix${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    if (kind === 'mat_cus' && envelope.data.mode && envelope.data.mode !== 'customer') {
+      const fb = await synthesizeCustomerMatrixFallback({
+        fromDate: `${ym}-01`,
+        days: 30,
+        branchFilter: filterBranch.value,
+        searchKw: searchKw.value,
+        page: reqPage,
+        pageSize: reqPerPage
+      })
+      return {
+        dates: fb.dates,
+        rows: fb.rows.map(r => ({ ...r, rowKind: 'mat_cus' })),
+        total: fb.total,
+        kpi: envelope.data.kpi
+      }
+    }
+    return {
+      dates: envelope.data.dates || [],
+      rows: (envelope.data.rows || []).map(r => ({ ...r, rowKind: kind })),
+      total: envelope.data.total,
+      kpi: envelope.data.kpi
+    }
+  }
+  return { dates: [], rows: [], total: 0 }
+}
+
+async function fetchAvailableVehiclesPart(): Promise<number> {
+  if (availTimeInvalid.value) {
+    availVehMatrixRows.value = []
+    return 0
+  }
+  const qs = buildQuery({
+    from_date: availFrom.value || TODAY,
+    days: availViewScale.value === 'day' ? 1 : 30,
+    view_scale: availViewScale.value,
+    start_time: availStart.value || '08:00',
+    end_time: availEnd.value || '17:00',
+    branch: filterBranch.value,
+    min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
+    license_class: availDrvLicense.value || undefined,
+    checkin_filter: availDrvCheckinFilter.value,
+    only_free: true,
+    q: searchKw.value.trim() || undefined,
+    page: page.value,
+    per_page: pageSize.value
+  })
+  const { status, envelope } = await apiRequest<{
+    dates: string[]
+    summary: AvailVehSummaryDto
+    items: AvailVehicleMatrixRowDto[]
+    total: number
+  }>(`/dispatch/available-vehicles-matrix${qs}`, { silent: true })
+  if (status === 200 && envelope.ok && envelope.data) {
+    availVehDates.value = envelope.data.dates || []
+    Object.assign(availVehSummary, envelope.data.summary)
+    availVehMatrixRows.value = envelope.data.items || []
+    return envelope.data.total
+  }
+  if (status === 404) {
+    const fb = await synthesizeAvailVehiclesMatrixFallback({
+      startIso: availFrom.value || TODAY,
+      viewScale: availViewScale.value,
+      availStart: availStart.value,
+      availEnd: availEnd.value,
+      branchFilter: filterBranch.value,
+      minSeats: availMinSeats.value,
+      licenseFilter: availDrvLicense.value,
+      checkinFilter: availDrvCheckinFilter.value,
+      searchKw: searchKw.value,
+      page: page.value,
+      pageSize: pageSize.value
+    })
+    availVehDates.value = fb.dates
+    Object.assign(availVehSummary, fb.summary)
+    availVehMatrixRows.value = fb.items
+    return fb.total
+  }
+  return 0
+}
+
+async function fetchAvailableDriversPart(): Promise<number> {
+  const qs = buildQuery({
+    from_date: availFrom.value || TODAY,
+    days: availViewScale.value === 'day' ? 1 : 30,
+    view_scale: availViewScale.value,
+    start_time: availStart.value || '08:00',
+    end_time: availEnd.value || '17:00',
+    branch: filterBranch.value,
+    min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
+    license_class: availDrvLicense.value || undefined,
+    checkin_filter: availDrvCheckinFilter.value,
+    only_free: true,
+    q: searchKw.value.trim(),
+    page: page.value,
+    per_page: pageSize.value
+  })
+  const { status, envelope } = await apiRequest<{
+    dates: string[]
+    summary: AvailDrvSummaryDto
+    items: AvailDriverRowDto[]
+    total: number
+  }>(`/dispatch/available-drivers-matrix${qs}`)
+  if (status === 200 && envelope.ok && envelope.data) {
+    availDrvDates.value = envelope.data.dates || []
+    Object.assign(availDrvSummary, envelope.data.summary)
+    availDrvRows.value = envelope.data.items || []
+    return envelope.data.total
+  }
+  return 0
+}
+
 async function loadActiveView(): Promise<void> {
   void loadKpiInsights()
   try {
@@ -397,76 +547,40 @@ async function loadActiveView(): Promise<void> {
       return
     }
 
-    if (curView.value === 'mat_veh' || curView.value === 'mat_drv' || curView.value === 'mat_cus') {
-      const ym = (filterDate.value || TODAY).slice(0, 7)
-      const matrixMode = curView.value === 'mat_veh' ? 'vehicle' : curView.value === 'mat_drv' ? 'driver' : 'customer'
-      const qs = buildQuery({
-        mode: matrixMode,
-        from_date: `${ym}-01`,
-        date: filterDate.value || TODAY,
-        days: 30,
-        branch: filterBranch.value,
-        q: searchKw.value.trim(),
-        page: page.value,
-        per_page: pageSize.value
-      })
-      const { status, envelope } = await apiRequest<{
-        mode?: string
-        kpi: DispatchKpi
-        dates: string[]
-        rows: MatrixRowDto[]
-        total: number
-      }>(`/dispatch/matrix${qs}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        kpi.value = envelope.data.kpi
-        if (curView.value === 'mat_cus' && envelope.data.mode && envelope.data.mode !== 'customer') {
-          const fb = await synthesizeCustomerMatrixFallback({
-            fromDate: `${ym}-01`,
-            days: 30,
-            branchFilter: filterBranch.value,
-            searchKw: searchKw.value,
-            page: page.value,
-            pageSize: pageSize.value
-          })
-          matrixDates.value = fb.dates
-          matrixRows.value = fb.rows
-          totalCount.value = fb.total
-        } else {
-          matrixDates.value = envelope.data.dates || []
-          matrixRows.value = envelope.data.rows
-          totalCount.value = envelope.data.total
-        }
+    if (curView.value === 'matrix') {
+      if (matrixScope.value !== 'all') {
+        const res = await fetchSingleMatrixScope(matrixScope.value, page.value, pageSize.value)
+        if (res.kpi) kpi.value = res.kpi
+        matrixDates.value = res.dates
+        matrixRows.value = res.rows
+        totalCount.value = res.total
+      } else {
+        const [vehRes, drvRes, cusRes] = await Promise.all([
+          fetchSingleMatrixScope('mat_veh', 1, 100),
+          fetchSingleMatrixScope('mat_drv', 1, 100),
+          fetchSingleMatrixScope('mat_cus', 1, 100)
+        ])
+        if (vehRes.kpi) kpi.value = vehRes.kpi
+        matrixDates.value = vehRes.dates.length ? vehRes.dates : (drvRes.dates.length ? drvRes.dates : cusRes.dates)
+        const combined = [...vehRes.rows, ...drvRes.rows, ...cusRes.rows]
+        const startIdx = (page.value - 1) * pageSize.value
+        matrixRows.value = combined.slice(startIdx, startIdx + pageSize.value)
+        totalCount.value = combined.length
       }
       return
     }
 
-    if (curView.value === 'avail_drv') {
-      const qs = buildQuery({
-        from_date: availFrom.value || TODAY,
-        days: availViewScale.value === 'day' ? 1 : 30,
-        view_scale: availViewScale.value,
-        start_time: availStart.value || '08:00',
-        end_time: availEnd.value || '17:00',
-        branch: filterBranch.value,
-        min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
-        license_class: availDrvLicense.value || undefined,
-        checkin_filter: availDrvCheckinFilter.value,
-        only_free: true,
-        q: searchKw.value.trim(),
-        page: page.value,
-        per_page: pageSize.value
-      })
-      const { status, envelope } = await apiRequest<{
-        dates: string[]
-        summary: AvailDrvSummaryDto
-        items: AvailDriverRowDto[]
-        total: number
-      }>(`/dispatch/available-drivers-matrix${qs}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        availDrvDates.value = envelope.data.dates || []
-        Object.assign(availDrvSummary, envelope.data.summary)
-        availDrvRows.value = envelope.data.items || []
-        totalCount.value = envelope.data.total
+    if (curView.value === 'avail') {
+      if (availTarget.value === 'veh') {
+        totalCount.value = await fetchAvailableVehiclesPart()
+      } else if (availTarget.value === 'drv') {
+        totalCount.value = await fetchAvailableDriversPart()
+      } else {
+        const [vehTot, drvTot] = await Promise.all([
+          fetchAvailableVehiclesPart(),
+          fetchAvailableDriversPart()
+        ])
+        totalCount.value = Math.max(vehTot, drvTot)
       }
       return
     }
@@ -494,76 +608,22 @@ async function loadActiveView(): Promise<void> {
       return
     }
 
-    if (curView.value === 'cus_calendar') {
-      const startIso = filterDate.value || TODAY
-      const windowDates = buildIsoDates(startIso, 14)
-      const endIso = windowDates[windowDates.length - 1] || startIso
-      const qs = buildQuery({
-        from_date: startIso,
-        to_date: endIso,
-        q: searchKw.value.trim() || undefined
-      })
-      const { status, envelope } = await apiRequest<{
-        items: CustomerCalendarPlanDto[]
-        total: number
-      }>(`/calendar-schedules${qs}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        customerCalendarRows.value = envelope.data.items || []
-        totalCount.value = envelope.data.total ?? customerCalendarRows.value.length
-      }
-      return
-    }
-
-    // curView === 'avail'
-    if (availTimeInvalid.value) {
-      availVehMatrixRows.value = []
-      totalCount.value = 0
-      return
-    }
+    // curView === 'cus_calendar'
+    const startIso = filterDate.value || TODAY
+    const windowDates = buildIsoDates(startIso, 14)
+    const endIso = windowDates[windowDates.length - 1] || startIso
     const qs = buildQuery({
-      from_date: availFrom.value || TODAY,
-      days: availViewScale.value === 'day' ? 1 : 30,
-      view_scale: availViewScale.value,
-      start_time: availStart.value || '08:00',
-      end_time: availEnd.value || '17:00',
-      branch: filterBranch.value,
-      min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
-      license_class: availDrvLicense.value || undefined,
-      checkin_filter: availDrvCheckinFilter.value,
-      only_free: true,
-      q: searchKw.value.trim() || undefined,
-      page: page.value,
-      per_page: pageSize.value
+      from_date: startIso,
+      to_date: endIso,
+      q: searchKw.value.trim() || undefined
     })
     const { status, envelope } = await apiRequest<{
-      dates: string[]
-      summary: AvailVehSummaryDto
-      items: AvailVehicleMatrixRowDto[]
+      items: CustomerCalendarPlanDto[]
       total: number
-    }>(`/dispatch/available-vehicles-matrix${qs}`, { silent: true })
+    }>(`/calendar-schedules${qs}`)
     if (status === 200 && envelope.ok && envelope.data) {
-      availVehDates.value = envelope.data.dates || []
-      Object.assign(availVehSummary, envelope.data.summary)
-      availVehMatrixRows.value = envelope.data.items || []
-      totalCount.value = envelope.data.total
-    } else if (status === 404) {
-      const fb = await synthesizeAvailVehiclesMatrixFallback({
-        startIso: availFrom.value || TODAY,
-        viewScale: availViewScale.value,
-        availStart: availStart.value,
-        availEnd: availEnd.value,
-        branchFilter: filterBranch.value,
-        minSeats: availMinSeats.value,
-        licenseFilter: availDrvLicense.value,
-        checkinFilter: availDrvCheckinFilter.value,
-        searchKw: searchKw.value,
-        page: page.value,
-        pageSize: pageSize.value
-      })
-      availVehDates.value = fb.dates
-      Object.assign(availVehSummary, fb.summary)
-      availVehMatrixRows.value = fb.items
-      totalCount.value = fb.total
+      customerCalendarRows.value = envelope.data.items || []
+      totalCount.value = envelope.data.total ?? customerCalendarRows.value.length
     }
   } catch {
     // handled by apiRequest
@@ -808,9 +868,21 @@ watch([page, pageSize], () => {
 
 onMounted(() => {
   const v = String(route.query.view || '')
-  if (['day', 'draft', 'mat_veh', 'mat_drv', 'mat_cus', 'avail', 'avail_drv', 'checkins', 'cus_calendar'].includes(v)) {
+  if (v === 'mat_veh' || v === 'mat_drv' || v === 'mat_cus') {
+    curView.value = 'matrix'
+    matrixScope.value = v
+  } else if (v === 'matrix') {
+    curView.value = 'matrix'
+  } else if (v === 'avail') {
+    curView.value = 'avail'
+    availTarget.value = 'veh'
+  } else if (v === 'avail_drv') {
+    curView.value = 'avail'
+    availTarget.value = 'drv'
+  } else if (['day', 'draft', 'checkins', 'cus_calendar'].includes(v)) {
     curView.value = v as BoardView
   }
+
   const qd = String(route.query.date || '').trim()
   if (/^\d{4}-\d{2}-\d{2}$/.test(qd)) {
     filterDate.value = qd

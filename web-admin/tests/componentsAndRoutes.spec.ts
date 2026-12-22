@@ -619,16 +619,21 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       { id: 'BK-491', action: 'COMPLETE', km: 74.5 }
     ])
 
-    // Verify dispatch feature removes tab_fleet_map and wires tab_matrix_customer right after mat_drv
+    // Verify dispatch feature removes tab_fleet_map and consolidates 30-day matrix & availability tabs with select options + range selection
     const dispatchSrc = readDispatchFeatureSources()
     expect(dispatchSrc).not.toContain('data-testid="tab_fleet_map"')
-    expect(dispatchSrc).toContain('data-testid="tab_matrix_customer"')
-    const drvIdx = dispatchSrc.indexOf("switchView('mat_drv')")
-    const cusIdx = dispatchSrc.indexOf("switchView('mat_cus')")
+    expect(dispatchSrc).not.toContain('data-testid="tab_matrix_customer"')
+    expect(dispatchSrc).not.toContain('data-testid="tab_avail_drivers_30d"')
+    expect(dispatchSrc).toContain('data-testid="tab_matrix_30d"')
+    expect(dispatchSrc).toContain('data-testid="sel_matrix_scope"')
+    expect(dispatchSrc).toContain('data-testid="sel_avail_target"')
+    expect(dispatchSrc).toContain('data-testid="bar_matrix_range_selection"')
+    const draftIdx = dispatchSrc.indexOf("switchView('draft')")
+    const matrixIdx = dispatchSrc.indexOf("switchView('matrix')")
     const availIdx = dispatchSrc.indexOf("switchView('avail')")
-    expect(drvIdx).toBeGreaterThan(-1)
-    expect(cusIdx).toBeGreaterThan(drvIdx)
-    expect(availIdx).toBeGreaterThan(cusIdx)
+    expect(draftIdx).toBeGreaterThan(-1)
+    expect(matrixIdx).toBeGreaterThan(draftIdx)
+    expect(availIdx).toBeGreaterThan(matrixIdx)
     expect(dispatchSrc).toContain('data-testid="dlg_overdue_reconcile"')
     expect(dispatchSrc).toContain('data-testid="banner_overdue_eod"')
     wrapper.unmount()
