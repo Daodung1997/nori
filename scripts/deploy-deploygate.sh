@@ -95,6 +95,44 @@ fi
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'local')"
 BUILD_TIME="$(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M ICT')"
 
+prune_old_deploygate_revisions() {
+  local pkg_id="$1"
+  local keep_count="${2:-2}"
+  local json_file
+  json_file="$(mktemp)"
+  curl -sS -H "Authorization: Bearer ${API_KEY}" \
+    "https://deploygate.com/api/users/${OWNER}/platforms/android/apps/${pkg_id}/binaries" > "$json_file" || true
+
+  local revs
+  revs="$(python3 - "$json_file" "$keep_count" <<'PY'
+import json, sys
+path, keep = sys.argv[1], int(sys.argv[2])
+try:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    entries = (data.get("results") or {}).get("entries") or []
+    unprotected = sorted(
+        [int(e["revision"]) for e in entries if not e.get("protected") and e.get("revision")],
+        reverse=True,
+    )
+    for r in unprotected[keep:]:
+        print(r)
+except Exception:
+    pass
+PY
+)"
+  rm -f "$json_file"
+
+  for rev in $revs; do
+    curl -sS -X DELETE -H "Authorization: Bearer ${API_KEY}" \
+      "https://deploygate.com/api/users/${OWNER}/platforms/android/apps/${pkg_id}/binaries/${rev}" >/dev/null || true
+    echo "🧹 Đã dọn bản build cũ trên DeployGate: ${pkg_id} (rev #${rev})"
+  done
+}
+
+prune_old_deploygate_revisions "com.vndriverz.nori.nori_customer" 2
+prune_old_deploygate_revisions "com.vndriverz.nori.nori_driver" 2
+
 upload_to_deploygate() {
   local label="$1"
   local file_path="$2"
