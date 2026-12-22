@@ -1196,9 +1196,46 @@
 
           <div class="text-[11.5px] font-bold text-blue-700">
             👆 {{ availViewScale === 'day'
-              ? bi('Click vào bất kỳ ô giờ trống 🟢 nào để mở form điều xe ngay tại giờ đó', '空き時間セル 🟢 をクリックするとその時間で即座に配車できます', 'Click any green free hour slot 🟢 to dispatch immediately at that hour')
-              : bi('Click vào bất kỳ ô ngày trống nào trên lưới 30 ngày để điều xe ngay', '30日表の空きセルをクリックすると即座に配車できます', 'Click any free day cell on the 30-day grid to dispatch immediately')
+              ? bi('Kéo chuột qua một dải ô giờ trống (hoặc click ô đầu → click ô cuối) để điều xe theo dải giờ', '空き時間セルをドラッグ（または開始→終了セルをクリック）して時間帯配車', 'Drag across free hour slots (or click start → click end) to dispatch a time range')
+              : bi('Kéo chuột qua một dải ngày trống (hoặc click ngày đầu → click ngày cuối) để điều xe nhiều ngày', '30日表の空きセルをドラッグ（または開始日→終了日をクリック）して複数日配車', 'Drag across free days (or click start → click end day) to dispatch a multi-day range')
             }}
+          </div>
+        </div>
+
+        <!-- Live Range Selection Floating Action Strip (Vehicles) -->
+        <div
+          v-if="availRangeSel.active && availRangeSel.kind === 'veh'"
+          data-testid="bar_avail_range_selection"
+          class="px-4 py-2 bg-blue-600 text-white border-b border-blue-700 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-white/20 font-extrabold text-[11px]">
+              {{ availRangeSummary.countLabel }}
+            </span>
+            <span class="font-extrabold">
+              {{ availRangeSel.rowLabel }} · {{ availRangeSummary.windowLabel }}
+            </span>
+            <span v-if="availRangeSel.isPinned" class="text-blue-100 text-[11.5px]">
+              ({{ bi('Di chuột & click ô kết thúc trên cùng hàng để chọn cả dải, hoặc mở form ngay', '同じ行の終了セルをクリックして範囲確定、または今すぐ配車フォームを開く', 'Move & click end cell on same row to complete range, or open form now') }})
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="btn_confirm_avail_range"
+              class="h-7 px-3 rounded-lg border-0 bg-white text-blue-700 hover:bg-blue-50 font-extrabold text-[11.5px] cursor-pointer transition-colors"
+              @click="commitAvailRangeSelection"
+            >
+              ＋ {{ bi('Mở form điều xe dải này', 'この範囲で配車フォームを開く', 'Dispatch Selected Range') }}
+            </button>
+            <button
+              type="button"
+              data-testid="btn_cancel_avail_range"
+              class="h-7 px-2.5 rounded-lg border border-white/35 bg-blue-700/60 hover:bg-blue-800 text-white font-bold text-[11.5px] cursor-pointer transition-colors"
+              @click="clearAvailRangeSelection"
+            >
+              ✕ {{ bi('Bỏ chọn', '解除', 'Cancel') }}
+            </button>
           </div>
         </div>
 
@@ -1281,12 +1318,21 @@
                 <td
                   v-for="hr in AVAIL_HOURS"
                   :key="hr.hour"
-                  class="text-[10.5px] align-middle !p-1 text-center cursor-pointer transition-colors"
-                  :class="availHourCellClass(evalVehicleHourSlot(veh, hr.hour), hr.hour)"
+                  class="text-[10.5px] align-middle !p-1 text-center cursor-pointer transition-colors select-none"
+                  :class="isCellInAvailRange('veh', 'day', veh.id, hr.hour)
+                    ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300'
+                    : availHourCellClass(evalVehicleHourSlot(veh, hr.hour), hr.hour)"
+                  :data-testid="`cell_avail_veh_hr_${veh.id}_${hr.hour}`"
                   :title="availHourTooltip(veh.plate_no, hr.label, evalVehicleHourSlot(veh, hr.hour))"
-                  @click="onClickVehicleHourSlot(veh, hr.hour)"
+                  @mousedown.prevent="onAvailVehCellMouseDown($event, veh, hr.hour)"
+                  @mouseenter="onAvailVehCellMouseEnter(veh, hr.hour)"
                 >
-                  <template v-if="evalVehicleHourSlot(veh, hr.hour).status === 'MAINT'">
+                  <template v-if="isCellInAvailRange('veh', 'day', veh.id, hr.hour)">
+                    <div class="font-extrabold text-[10px] text-white leading-tight">
+                      ✓ {{ hr.label }}
+                    </div>
+                  </template>
+                  <template v-else-if="evalVehicleHourSlot(veh, hr.hour).status === 'MAINT'">
                     <div class="font-extrabold text-[9.5px] text-rose-800">🔴 {{ bi('Bảo dưỡng', '整備', 'Maint') }}</div>
                   </template>
                   <template v-else-if="evalVehicleHourSlot(veh, hr.hour).status === 'BUSY'">
@@ -1395,14 +1441,28 @@
                 </td>
 
                 <td
-                  v-for="cell in veh.cells"
+                  v-for="(cell, dayIdx) in veh.cells"
                   :key="cell.date"
-                  class="text-[11px] align-top !p-1.5 transition-opacity"
-                  :class="[availVehicleCellClass(cell), cell.is_free ? 'cursor-pointer hover:opacity-90' : '']"
+                  class="text-[11px] align-top !p-1.5 transition-colors select-none"
+                  :class="[
+                    isCellInAvailRange('veh', 'month', veh.id, dayIdx)
+                      ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300 cursor-pointer'
+                      : availVehicleCellClass(cell),
+                    cell.is_free ? 'cursor-pointer hover:opacity-90' : ''
+                  ]"
                   :data-testid="`cell_avail_veh_${veh.id}_${cell.date}`"
-                  @click="cell.is_free ? dispatchFromAvailAt(veh.vehicle_id, veh.paired_driver_id && !veh.drv_on_leave ? veh.paired_driver_id : '', cell.date, availStart, availEnd) : undefined"
+                  @mousedown.prevent="onAvailVehCellMouseDown($event, veh, dayIdx)"
+                  @mouseenter="onAvailVehCellMouseEnter(veh, dayIdx)"
                 >
-                  <template v-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
+                  <template v-if="isCellInAvailRange('veh', 'month', veh.id, dayIdx)">
+                    <div class="font-extrabold text-[10.5px] text-white">
+                      ✓ {{ shortDate(cell.date) }}
+                    </div>
+                    <div class="text-[9.5px] text-blue-100">
+                      {{ bi('Đã chọn', '選択中', 'Selected') }}
+                    </div>
+                  </template>
+                  <template v-else-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
                     <div class="font-extrabold text-[10.5px] text-emerald-900">
                       🟢 {{ cell.state === 'MONTHLY_OFF_FREE' ? bi('Trống (MO)', '運休空き', 'Free (MO)') : bi('Trống cả ngày', '終日空き', 'Free All Day') }}
                     </div>
@@ -1473,10 +1533,47 @@
           </div>
           <div class="text-[11.5px] font-bold text-blue-700">
             👆 {{ bi(
-              'Click vào tên lái xe hoặc bất kỳ ô giờ/ngày trống nào để xem SĐT nhân viên, vị trí GPS & điều xe ngay',
-              '運転手または空きセルをクリックすると電話番号・GPS位置の表示と即時配車ができます',
-              'Click any driver or free hour/day cell to view employee phone, GPS location & dispatch'
+              'Click tên lái xe để xem SĐT/GPS · Kéo chuột qua dải ô giờ/ngày trống (hoặc click ô đầu → ô cuối) để điều xe theo dải',
+              '運転手クリックで電話・GPS表示 · 空きセルをドラッグ（または開始→終了クリック）で範囲配車',
+              'Click driver name for phone/GPS · Drag across free hour/day cells (or click start → end) to dispatch range'
             ) }}
+          </div>
+        </div>
+
+        <!-- Live Range Selection Floating Action Strip (Drivers) -->
+        <div
+          v-if="availRangeSel.active && availRangeSel.kind === 'drv'"
+          data-testid="bar_avail_drv_range_selection"
+          class="px-4 py-2 bg-blue-600 text-white border-b border-blue-700 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-white/20 font-extrabold text-[11px]">
+              {{ availRangeSummary.countLabel }}
+            </span>
+            <span class="font-extrabold">
+              {{ availRangeSel.rowLabel }} · {{ availRangeSummary.windowLabel }}
+            </span>
+            <span v-if="availRangeSel.isPinned" class="text-blue-100 text-[11.5px]">
+              ({{ bi('Di chuột & click ô kết thúc trên cùng hàng để chọn cả dải, hoặc mở form ngay', '同じ行の終了セルをクリックして範囲確定、または今すぐ配車フォームを開く', 'Move & click end cell on same row to complete range, or open form now') }})
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="btn_confirm_avail_drv_range"
+              class="h-7 px-3 rounded-lg border-0 bg-white text-blue-700 hover:bg-blue-50 font-extrabold text-[11.5px] cursor-pointer transition-colors"
+              @click="commitAvailRangeSelection"
+            >
+              ＋ {{ bi('Mở form điều xe dải này', 'この範囲で配車フォームを開く', 'Dispatch Selected Range') }}
+            </button>
+            <button
+              type="button"
+              data-testid="btn_cancel_avail_drv_range"
+              class="h-7 px-2.5 rounded-lg border border-white/35 bg-blue-700/60 hover:bg-blue-800 text-white font-bold text-[11.5px] cursor-pointer transition-colors"
+              @click="clearAvailRangeSelection"
+            >
+              ✕ {{ bi('Bỏ chọn', '解除', 'Cancel') }}
+            </button>
           </div>
         </div>
 
@@ -1544,11 +1641,20 @@
                 <td
                   v-for="hr in AVAIL_HOURS"
                   :key="hr.hour"
-                  class="text-[10.5px] align-middle !p-1 text-center cursor-pointer transition-colors"
-                  :class="availHourCellClass(evalDriverHourSlot(drv, hr.hour), hr.hour)"
-                  @click="onClickDriverHourSlot(drv, hr.hour)"
+                  class="text-[10.5px] align-middle !p-1 text-center cursor-pointer transition-colors select-none"
+                  :class="isCellInAvailRange('drv', 'day', drv.id, hr.hour)
+                    ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300'
+                    : availHourCellClass(evalDriverHourSlot(drv, hr.hour), hr.hour)"
+                  :data-testid="`cell_avail_drv_hr_${drv.id}_${hr.hour}`"
+                  @mousedown.prevent="onAvailDrvCellMouseDown($event, drv, hr.hour)"
+                  @mouseenter="onAvailDrvCellMouseEnter(drv, hr.hour)"
                 >
-                  <template v-if="evalDriverHourSlot(drv, hr.hour).status === 'LEAVE'">
+                  <template v-if="isCellInAvailRange('drv', 'day', drv.id, hr.hour)">
+                    <div class="font-extrabold text-[10px] text-white leading-tight">
+                      ✓ {{ hr.label }}
+                    </div>
+                  </template>
+                  <template v-else-if="evalDriverHourSlot(drv, hr.hour).status === 'LEAVE'">
                     <div class="font-extrabold text-[9.5px] text-orange-900">🟠 {{ bi('Nghỉ', '休暇', 'Leave') }}</div>
                   </template>
                   <template v-else-if="evalDriverHourSlot(drv, hr.hour).status === 'BUSY'">
@@ -1668,14 +1774,25 @@
                 </td>
 
                 <td
-                  v-for="cell in drv.cells"
+                  v-for="(cell, dayIdx) in drv.cells"
                   :key="cell.date"
-                  class="text-[11px] align-top !p-1.5 cursor-pointer transition-opacity hover:opacity-90"
-                  :class="availDriverCellClass(cell)"
+                  class="text-[11px] align-top !p-1.5 cursor-pointer transition-colors select-none"
+                  :class="isCellInAvailRange('drv', 'month', drv.id, dayIdx)
+                    ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300'
+                    : availDriverCellClass(cell)"
                   :data-testid="`cell_avail_drv_${drv.id}_${cell.date}`"
-                  @click="openAvailDriverInspect(drv, cell)"
+                  @mousedown.prevent="onAvailDrvCellMouseDown($event, drv, dayIdx)"
+                  @mouseenter="onAvailDrvCellMouseEnter(drv, dayIdx)"
                 >
-                  <template v-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
+                  <template v-if="isCellInAvailRange('drv', 'month', drv.id, dayIdx)">
+                    <div class="font-extrabold text-[10.5px] text-white">
+                      ✓ {{ shortDate(cell.date) }}
+                    </div>
+                    <div class="text-[9.5px] text-blue-100">
+                      {{ bi('Đã chọn', '選択中', 'Selected') }}
+                    </div>
+                  </template>
+                  <template v-else-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
                     <div class="font-extrabold text-[10.5px] text-emerald-900">
                       🟢 {{ cell.state === 'MONTHLY_OFF_FREE' ? bi('Trống (MO)', '運休空き', 'Free (MO)') : bi('Trống cả ngày', '終日空き', 'Free All Day') }}
                     </div>
@@ -1702,7 +1819,10 @@
                     </div>
                   </template>
 
-                  <div v-if="cell.checked_in" class="mt-0.5 text-[9.5px] font-bold text-emerald-800">
+                  <div
+                    v-if="cell.checked_in && !isCellInAvailRange('drv', 'month', drv.id, dayIdx)"
+                    class="mt-0.5 text-[9.5px] font-bold text-emerald-800"
+                  >
                     ✅ CI {{ (cell.checkin_time || '').slice(0, 5) }}
                   </div>
                   <div v-else-if="cell.date === TODAY" class="mt-0.5 text-[9.5px] font-extrabold text-rose-700">
@@ -3320,15 +3440,275 @@ function availVehicleCellClass(cell: AvailVehicleCellDto): string {
 
 function setAvailViewScale(mode: 'day' | 'month'): void {
   if (availViewScale.value === mode) return
+  clearAvailRangeSelection()
   availViewScale.value = mode
   page.value = 1
   void loadActiveView()
 }
 
 function onAvailDateChange(): void {
+  clearAvailRangeSelection()
   availTo.value = availFrom.value
   availDrvFrom.value = availFrom.value
   onFilterChange()
+}
+
+const availRangeSel = reactive({
+  active: false,
+  kind: 'veh' as 'veh' | 'drv',
+  scale: 'day' as 'day' | 'month',
+  rowId: '',
+  rowLabel: '',
+  vehicleId: '',
+  driverId: '',
+  anchorIdx: 0,
+  endIdx: 0,
+  isDragging: false,
+  isPinned: false
+})
+
+function clearAvailRangeSelection(): void {
+  availRangeSel.active = false
+  availRangeSel.isDragging = false
+  availRangeSel.isPinned = false
+  availRangeSel.rowId = ''
+}
+
+function isCellInAvailRange(
+  kind: 'veh' | 'drv',
+  scale: 'day' | 'month',
+  rowId: string,
+  idx: number
+): boolean {
+  if (!availRangeSel.active) return false
+  if (availRangeSel.kind !== kind || availRangeSel.scale !== scale || availRangeSel.rowId !== rowId) {
+    return false
+  }
+  const lo = Math.min(availRangeSel.anchorIdx, availRangeSel.endIdx)
+  const hi = Math.max(availRangeSel.anchorIdx, availRangeSel.endIdx)
+  return idx >= lo && idx <= hi
+}
+
+function isVehIdxFree(veh: AvailVehicleMatrixRowDto, scale: 'day' | 'month', idx: number): boolean {
+  if (scale === 'day') {
+    const s = evalVehicleHourSlot(veh, idx)
+    return s.status === 'FREE' || s.status === 'MO_FREE'
+  }
+  return Boolean(veh.cells[idx]?.is_free)
+}
+
+function isDrvIdxFree(drv: AvailDriverRowDto, scale: 'day' | 'month', idx: number): boolean {
+  if (scale === 'day') {
+    const s = evalDriverHourSlot(drv, idx)
+    return s.status === 'FREE' || s.status === 'MO_FREE'
+  }
+  return Boolean(drv.cells[idx]?.is_free)
+}
+
+function clampVehFreeRangeIdx(
+  veh: AvailVehicleMatrixRowDto,
+  scale: 'day' | 'month',
+  anchor: number,
+  target: number
+): number {
+  if (target === anchor) return anchor
+  const step = target > anchor ? 1 : -1
+  let lastFree = anchor
+  for (let cur = anchor + step; step > 0 ? cur <= target : cur >= target; cur += step) {
+    if (!isVehIdxFree(veh, scale, cur)) break
+    lastFree = cur
+  }
+  return lastFree
+}
+
+function clampDrvFreeRangeIdx(
+  drv: AvailDriverRowDto,
+  scale: 'day' | 'month',
+  anchor: number,
+  target: number
+): number {
+  if (target === anchor) return anchor
+  const step = target > anchor ? 1 : -1
+  let lastFree = anchor
+  for (let cur = anchor + step; step > 0 ? cur <= target : cur >= target; cur += step) {
+    if (!isDrvIdxFree(drv, scale, cur)) break
+    lastFree = cur
+  }
+  return lastFree
+}
+
+function computeAvailRangeDispatchParams(): {
+  startDate: string
+  endDate: string
+  startTime: string
+  endTime: string
+  count: number
+} {
+  const lo = Math.min(availRangeSel.anchorIdx, availRangeSel.endIdx)
+  const hi = Math.max(availRangeSel.anchorIdx, availRangeSel.endIdx)
+  const count = hi - lo + 1
+  if (availRangeSel.scale === 'day') {
+    const d = availFrom.value || TODAY
+    const st = `${String(lo).padStart(2, '0')}:00`
+    const et = hi >= 23 ? '23:55' : `${String(hi + 1).padStart(2, '0')}:00`
+    return {
+      startDate: d,
+      endDate: d,
+      startTime: st,
+      endTime: et,
+      count
+    }
+  }
+  const dayItems = availRangeSel.kind === 'veh' ? availVehDays.value : availDrvDays.value
+  const sd = dayItems[lo]?.iso || availFrom.value || TODAY
+  const ed = dayItems[hi]?.iso || sd
+  return {
+    startDate: sd,
+    endDate: ed,
+    startTime: availStart.value || '08:00',
+    endTime: availEnd.value || '17:00',
+    count
+  }
+}
+
+const availRangeSummary = computed(() => {
+  if (!availRangeSel.active) {
+    return { countLabel: '', windowLabel: '' }
+  }
+  const p = computeAvailRangeDispatchParams()
+  if (availRangeSel.scale === 'day') {
+    return {
+      countLabel: bi(`${p.count} giờ`, `${p.count}時間`, `${p.count}h`),
+      windowLabel: `${p.startDate} · ${p.startTime} – ${p.endTime}`
+    }
+  }
+  return {
+    countLabel: bi(`${p.count} ngày`, `${p.count}日間`, `${p.count}d`),
+    windowLabel: p.startDate === p.endDate
+      ? `${p.startDate} (${p.startTime}–${p.endTime})`
+      : `${p.startDate} → ${p.endDate} (${p.startTime}–${p.endTime})`
+  }
+})
+
+function onAvailVehCellMouseDown(e: MouseEvent, veh: AvailVehicleMatrixRowDto, idx: number): void {
+  if (e.button !== 0) return
+  const scale = availViewScale.value
+  if (!isVehIdxFree(veh, scale, idx)) {
+    clearAvailRangeSelection()
+    if (scale === 'day') {
+      const slot = evalVehicleHourSlot(veh, idx)
+      if (slot.status === 'BUSY' && slot.trip?.id) {
+        void openModal(slot.trip.id)
+      }
+    }
+    return
+  }
+
+  if (
+    availRangeSel.active
+    && availRangeSel.isPinned
+    && availRangeSel.kind === 'veh'
+    && availRangeSel.scale === scale
+    && availRangeSel.rowId === veh.id
+  ) {
+    availRangeSel.endIdx = clampVehFreeRangeIdx(veh, scale, availRangeSel.anchorIdx, idx)
+    void commitAvailRangeSelection()
+    return
+  }
+
+  availRangeSel.active = true
+  availRangeSel.kind = 'veh'
+  availRangeSel.scale = scale
+  availRangeSel.rowId = veh.id
+  availRangeSel.rowLabel = `🚘 ${veh.plate_no}`
+  availRangeSel.vehicleId = veh.vehicle_id
+  availRangeSel.driverId = veh.paired_driver_id && !veh.drv_on_leave ? veh.paired_driver_id : ''
+  availRangeSel.anchorIdx = idx
+  availRangeSel.endIdx = idx
+  availRangeSel.isDragging = true
+  availRangeSel.isPinned = false
+}
+
+function onAvailVehCellMouseEnter(veh: AvailVehicleMatrixRowDto, idx: number): void {
+  if (!availRangeSel.active || (!availRangeSel.isDragging && !availRangeSel.isPinned)) return
+  if (availRangeSel.kind !== 'veh' || availRangeSel.scale !== availViewScale.value || availRangeSel.rowId !== veh.id) {
+    return
+  }
+  availRangeSel.endIdx = clampVehFreeRangeIdx(veh, availViewScale.value, availRangeSel.anchorIdx, idx)
+}
+
+function onAvailDrvCellMouseDown(e: MouseEvent, drv: AvailDriverRowDto, idx: number): void {
+  if (e.button !== 0) return
+  const scale = availViewScale.value
+  if (!isDrvIdxFree(drv, scale, idx)) {
+    clearAvailRangeSelection()
+    if (scale === 'day') {
+      const slot = evalDriverHourSlot(drv, idx)
+      if (slot.status === 'BUSY' && slot.trip?.id) {
+        void openModal(slot.trip.id)
+      }
+    } else {
+      openAvailDriverInspect(drv, drv.cells[idx] || null)
+    }
+    return
+  }
+
+  if (
+    availRangeSel.active
+    && availRangeSel.isPinned
+    && availRangeSel.kind === 'drv'
+    && availRangeSel.scale === scale
+    && availRangeSel.rowId === drv.id
+  ) {
+    availRangeSel.endIdx = clampDrvFreeRangeIdx(drv, scale, availRangeSel.anchorIdx, idx)
+    void commitAvailRangeSelection()
+    return
+  }
+
+  availRangeSel.active = true
+  availRangeSel.kind = 'drv'
+  availRangeSel.scale = scale
+  availRangeSel.rowId = drv.id
+  availRangeSel.rowLabel = `🧑‍✈️ ${drv.name}`
+  availRangeSel.vehicleId = drv.default_vehicle_id || ''
+  availRangeSel.driverId = drv.driver_id
+  availRangeSel.anchorIdx = idx
+  availRangeSel.endIdx = idx
+  availRangeSel.isDragging = true
+  availRangeSel.isPinned = false
+}
+
+function onAvailDrvCellMouseEnter(drv: AvailDriverRowDto, idx: number): void {
+  if (!availRangeSel.active || (!availRangeSel.isDragging && !availRangeSel.isPinned)) return
+  if (availRangeSel.kind !== 'drv' || availRangeSel.scale !== availViewScale.value || availRangeSel.rowId !== drv.id) {
+    return
+  }
+  availRangeSel.endIdx = clampDrvFreeRangeIdx(drv, availViewScale.value, availRangeSel.anchorIdx, idx)
+}
+
+function onGlobalAvailMouseUp(): void {
+  if (!availRangeSel.active || !availRangeSel.isDragging) return
+  availRangeSel.isDragging = false
+  if (availRangeSel.anchorIdx !== availRangeSel.endIdx) {
+    void commitAvailRangeSelection()
+  } else {
+    availRangeSel.isPinned = true
+  }
+}
+
+function onGlobalAvailKeyDown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && availRangeSel.active) {
+    clearAvailRangeSelection()
+  }
+}
+
+async function commitAvailRangeSelection(): Promise<void> {
+  if (!availRangeSel.active) return
+  const vehId = availRangeSel.vehicleId
+  const drvId = availRangeSel.driverId
+  const p = computeAvailRangeDispatchParams()
+  clearAvailRangeSelection()
+  await dispatchFromAvailRange(vehId, drvId, p.startDate, p.endDate, p.startTime, p.endTime)
 }
 
 const unCheckedInTripCount = computed(() => {
@@ -3877,12 +4257,14 @@ async function synthesizeAvailVehiclesMatrixFallback(): Promise<{
 }
 
 function switchView(v: BoardView): void {
+  clearAvailRangeSelection()
   curView.value = v
   page.value = 1
   void loadActiveView()
 }
 
 function onFilterChange(): void {
+  clearAvailRangeSelection()
   page.value = 1
   void loadActiveView()
 }
@@ -3923,6 +4305,10 @@ onMounted(() => {
   }
   void loadBranches()
   void loadActiveView()
+  if (import.meta.client) {
+    window.addEventListener('mouseup', onGlobalAvailMouseUp)
+    window.addEventListener('keydown', onGlobalAvailKeyDown)
+  }
   // Fallback polling runs ONLY when WebSocket is temporarily disconnected
   liveBoardPollTimer = setInterval(() => {
     if (
@@ -3939,6 +4325,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (import.meta.client) {
+    window.removeEventListener('mouseup', onGlobalAvailMouseUp)
+    window.removeEventListener('keydown', onGlobalAvailKeyDown)
+  }
   if (liveBoardPollTimer) {
     clearInterval(liveBoardPollTimer)
     liveBoardPollTimer = null
@@ -5077,16 +5467,17 @@ async function openModal(id: string | null): Promise<void> {
   }
 }
 
-async function dispatchFromAvailAt(
+async function dispatchFromAvailRange(
   vehId: string,
   drvId: string,
-  targetDate: string,
+  startDate: string,
+  endDate: string,
   startHhMm: string,
   endHhMm: string
 ): Promise<void> {
   await openModal(null)
-  form.date = targetDate || availFrom.value || TODAY
-  form.endDate = form.date
+  form.date = startDate || availFrom.value || TODAY
+  form.endDate = endDate || form.date
   form.start = startHhMm || availStart.value || '08:00'
   form.end = endHhMm || availEnd.value || '17:00'
   form.driverId = drvId
@@ -5094,43 +5485,14 @@ async function dispatchFromAvailAt(
   await loadFormOptions()
 }
 
-function resolveHourDispatchWindow(hour: number): { start: string, end: string } {
-  if (isHourInSelectedRange(hour)) {
-    return {
-      start: availStart.value || '08:00',
-      end: availEnd.value || '17:00'
-    }
-  }
-  const st = `${String(hour).padStart(2, '0')}:00`
-  const endHour = Math.min(23, hour + 2)
-  const et = hour >= 23 ? '23:30' : `${String(endHour).padStart(2, '0')}:00`
-  return { start: st, end: et }
-}
-
-async function onClickVehicleHourSlot(veh: AvailVehicleMatrixRowDto, hour: number): Promise<void> {
-  const slot = evalVehicleHourSlot(veh, hour)
-  if (slot.status === 'MAINT') return
-  if (slot.status === 'BUSY') {
-    if (slot.trip?.id) {
-      await openModal(slot.trip.id)
-    }
-    return
-  }
-  const win = resolveHourDispatchWindow(hour)
-  const drvId = veh.paired_driver_id && !veh.drv_on_leave ? veh.paired_driver_id : ''
-  await dispatchFromAvailAt(veh.vehicle_id, drvId, availFrom.value || TODAY, win.start, win.end)
-}
-
-async function onClickDriverHourSlot(drv: AvailDriverRowDto, hour: number): Promise<void> {
-  const slot = evalDriverHourSlot(drv, hour)
-  if (slot.status === 'LEAVE') return
-  if (slot.status === 'BUSY') {
-    if (slot.trip?.id) {
-      await openModal(slot.trip.id)
-    }
-    return
-  }
-  openAvailDriverInspect(drv, drv.cells[0] || null)
+async function dispatchFromAvailAt(
+  vehId: string,
+  drvId: string,
+  targetDate: string,
+  startHhMm: string,
+  endHhMm: string
+): Promise<void> {
+  await dispatchFromAvailRange(vehId, drvId, targetDate, targetDate, startHhMm, endHhMm)
 }
 
 function cleanTel(raw: string): string {

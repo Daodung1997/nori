@@ -151,6 +151,8 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(dispatchSrc).toContain('data-testid="btn_avail_scale_day"')
     expect(dispatchSrc).toContain('data-testid="btn_avail_scale_month"')
     expect(dispatchSrc).toContain('data-testid="tbl_avail_vehicles_30d"')
+    expect(dispatchSrc).toContain('data-testid="bar_avail_range_selection"')
+    expect(dispatchSrc).toContain('data-testid="btn_confirm_avail_range"')
 
     // Verify globals.css defines sticky-right action rules, matrix day borders, and overflow prevention
     const css = readFileSync(resolve(__dirname, '../src/assets/css/globals.css'), 'utf8')
