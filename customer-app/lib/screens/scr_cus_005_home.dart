@@ -58,12 +58,59 @@ class ScrCus005Home extends StatelessWidget {
     return '$code · ${b.passenger} (${b.start}–${b.end})';
   }
 
+  static ({String label, NoriBadgeTone tone}) _homeTripStatusBadge(
+    AppLang lang,
+    String statusCode,
+  ) {
+    switch (statusCode.toUpperCase()) {
+      case 'COMPLETED':
+        return (
+          label: bi(lang, '✅ Đã hoàn thành', '✅ 運行完了', '✅ Completed'),
+          tone: NoriBadgeTone.ok,
+        );
+      case 'IN_PROGRESS':
+        return (
+          label: bi(lang, '🚘 Đang phục vụ', '🚘 運行中', '🚘 In Progress'),
+          tone: NoriBadgeTone.info,
+        );
+      case 'NEED_SUB':
+        return (
+          label: bi(lang, '⚠️ Chờ đổi xe', '⚠️ 代車手配中', '⚠️ Arranging Sub'),
+          tone: NoriBadgeTone.warn,
+        );
+      case 'SUB_ASSIGNED':
+        return (
+          label: bi(lang, '🔄 Đã gán xe thay thế', '🔄 代車確定', '🔄 Sub Assigned'),
+          tone: NoriBadgeTone.teal,
+        );
+      case 'AWAITING_DISPATCH':
+        return (
+          label: bi(lang, '⏳ Chờ xếp xe', '⏳ 配車手配待ち', '⏳ Awaiting Dispatch'),
+          tone: NoriBadgeTone.warn,
+        );
+      case 'DRIVER_SYNCED':
+        return (
+          label: bi(lang, '📲 Đã đồng bộ TX', '📲 運転手連携済', '📲 Synced to Driver'),
+          tone: NoriBadgeTone.teal,
+        );
+      case 'DISPATCHED':
+      default:
+        return (
+          label: bi(lang, '✅ Đã điều phối', '✅ 配車確定', '✅ Dispatched'),
+          tone: NoriBadgeTone.ok,
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
     final hasTripToday = store.hasTodayTrip;
+    final todayTrips = store.todayAllTrips;
     final booking = store.activeHomeBooking;
+    final otherTodayTrips =
+        todayTrips.where((t) => t.id != booking.id).toList();
     final scenarioBookings = store.homeScenarioBookings;
     final contract = store.contractById(booking.cusId);
     final driver = store.driverById(booking.driverId);
@@ -373,9 +420,9 @@ class ScrCus005Home extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Active Trip Scenario Switcher (shown when >= 2 trips today or in test mode)
-                if (scenarioBookings.length >= 2 ||
-                    NoriCustomerApiClient.isTestEnv)
+                // Test-only scenario switcher (kept hidden in live app so Driver & Map sit right at the top)
+                if (NoriCustomerApiClient.isTestEnv &&
+                    scenarioBookings.length >= 2)
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -737,6 +784,7 @@ class ScrCus005Home extends StatelessWidget {
                 const SizedBox(height: 10),
                 Center(
                   child: TextButton(
+                    key: const Key('lnk_cus_view_trip_history'),
                     onPressed: () =>
                         store.navigate(CustomerScreenId.scrCus007),
                     child: Text(
@@ -755,6 +803,152 @@ class ScrCus005Home extends StatelessWidget {
                     ),
                   ),
                 ),
+
+                // Subsequent / Other Trips Today (displayed BELOW the Trip History link, keeping Driver & Map at the top)
+                if (otherTodayTrips.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  NoriCard(
+                    key: const Key('crd_cus_today_schedules'),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bi(
+                                  lang,
+                                  '📅 Các chuyến tiếp theo trong ngày (${otherTodayTrips.length} chuyến)',
+                                  '📅 本日のその他の移動予定（${otherTodayTrips.length}件）',
+                                  '📅 Next & Other Trips Today (${otherTodayTrips.length})',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: FontWeight.w800,
+                                  color: NoriTheme.text,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              key: const Key('btn_today_add_more_cal'),
+                              onTap: () =>
+                                  store.navigate(CustomerScreenId.scrCus006),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  bi(
+                                    lang,
+                                    '＋ Thêm lịch',
+                                    '＋ 予定追加',
+                                    '＋ Add Trip',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriTheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          bi(
+                            lang,
+                            'Chạm vào chuyến bất kỳ để chuyển xem thông tin tài xế & lộ trình trên bản đồ phía trên',
+                            'タップすると上部の運転手情報・ルートマップが切り替わります',
+                            'Tap any trip below to preview its driver & route on the map above',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: NoriTheme.textSub,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (var idx = 0;
+                            idx < otherTodayTrips.length;
+                            idx++) ...[
+                          if (idx > 0) const SizedBox(height: 6),
+                          Builder(
+                            builder: (_) {
+                              final item = otherTodayTrips[idx];
+                              final stCode =
+                                  store.resolveHomeTripStatusCode(item);
+                              final badgeMeta =
+                                  _homeTripStatusBadge(lang, stCode);
+                              final itemVeh = store.vehicleById(item.vehicleId);
+                              final titlePart = item.flightInfo.trim().isNotEmpty
+                                  ? '${item.flightInfo.trim()} · '
+                                  : '';
+                              final isAfterCurrent =
+                                  item.start.compareTo(booking.start) >= 0;
+                              return InkWell(
+                                key: Key('item_today_trip_${item.id}'),
+                                onTap: () => store.setHomeScenario(item.id),
+                                borderRadius: BorderRadius.circular(9),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(color: NoriTheme.border),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        alignment: WrapAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            '${isAfterCurrent ? '⏭️ ' : '🕒 '}${item.start}–${item.end}${itemVeh != null ? ' · 🚘 ${itemVeh.plate}' : ''}',
+                                            style: const TextStyle(
+                                              fontSize: 12.2,
+                                              fontWeight: FontWeight.w800,
+                                              color: NoriTheme.text,
+                                            ),
+                                          ),
+                                          NoriBadge(
+                                            label: badgeMeta.label,
+                                            tone: badgeMeta.tone,
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        '📍 $titlePart${item.routeFor(lang)}',
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: NoriTheme.textBody,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -787,8 +981,11 @@ class _TodayDriverCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isStandby =
-        booking.id == 'BK-STANDBY' || (driver == null && vehicle == null);
+    final isStandby = booking.id == 'BK-STANDBY';
+    final isAwaitingDispatch =
+        !isStandby && (driver == null && vehicle == null || booking.status == 'unassigned');
+    final isCalendarSyncedTrip =
+        !isStandby && !isAwaitingDispatch && booking.id.startsWith('CAL-HOME-');
     Widget statusBadge;
     if (isStandby) {
       statusBadge = NoriBadge(
@@ -799,6 +996,16 @@ class _TodayDriverCard extends StatelessWidget {
           'No Assigned Trip Today',
         ),
         tone: NoriBadgeTone.neutral,
+      );
+    } else if (isAwaitingDispatch) {
+      statusBadge = NoriBadge(
+        label: bi(
+          lang,
+          '⏳ Đã lên lịch · Chờ xếp xe',
+          '⏳ 登録済・配車手配待ち',
+          '⏳ Saved · Awaiting Dispatch',
+        ),
+        tone: NoriBadgeTone.warn,
       );
     } else if (needSub) {
       final lbl = activeLeave != null
@@ -812,6 +1019,16 @@ class _TodayDriverCard extends StatelessWidget {
           'Tài xế thay thế hôm nay',
           '本日の代替運転手',
           'Substitute Driver Today',
+        ),
+        tone: NoriBadgeTone.teal,
+      );
+    } else if (isCalendarSyncedTrip) {
+      statusBadge = NoriBadge(
+        label: bi(
+          lang,
+          '📲 Lịch hôm nay · Đã đồng bộ TX',
+          '📲 本日予定・運転手連携済',
+          '📲 Today Schedule · Synced to Driver',
         ),
         tone: NoriBadgeTone.teal,
       );
@@ -836,12 +1053,19 @@ class _TodayDriverCard extends StatelessWidget {
         );
     final vehicleLine = vehicle != null
         ? '${vehicle!.plate} · ${vehicle!.model} (${vehicle!.colorFor(lang)})'
-        : bi(
-            lang,
-            'Xe & tài xế sẽ hiển thị sau khi đặt lịch chuyến',
-            '配車予約後に担当車両・運転手が表示されます',
-            'Vehicle & driver appear once a trip is booked',
-          );
+        : (isAwaitingDispatch
+            ? bi(
+                lang,
+                'Bộ phận Điều phối đã nhận lịch hôm nay và đang sắp xếp xe & tài xế',
+                '本日の予定を受付済です。配車デスクが車両と運転手を手配しています',
+                'Today\'s schedule is saved; Dispatch is assigning your vehicle & driver',
+              )
+            : bi(
+                lang,
+                'Xe & tài xế sẽ hiển thị sau khi đặt lịch chuyến',
+                '配車予約後に担当車両・運転手が表示されます',
+                'Vehicle & driver appear once a trip is booked',
+              ));
     final phoneText = driver?.phone ?? '1900-6868';
 
     return NoriCard(

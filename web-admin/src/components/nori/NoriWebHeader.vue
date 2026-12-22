@@ -555,6 +555,8 @@ function notifIcon(type: string): string {
       return '🔴'
     case 'MONTHLY_OFF':
       return '🏖️'
+    case 'CUSTOMER_CALENDAR':
+      return '📅'
     default:
       return '🔔'
   }
@@ -601,6 +603,8 @@ function notifBadgeLabel(type: string): string {
       return bi('Bảo dưỡng xe', '車両整備', 'Maintenance')
     case 'MONTHLY_OFF':
       return bi('Xe tháng nghỉ', '月極運休', 'Monthly Off')
+    case 'CUSTOMER_CALENDAR':
+      return bi('Lịch KH', '顧客予定', 'Customer Plan')
     default:
       return bi('Hệ thống', 'システム', 'System')
   }
@@ -817,7 +821,8 @@ onNoriRealtime(
         }
         if (evt.title_vi) {
           const isWarn = ['SUB_REMINDER', 'VEHICLE_MAINT', 'INSPECTION_EXPIRY', 'DRIVER_LEAVE', 'OVER_KM', 'CORP_PENDING'].includes(ntype)
-          const targetRoute = evt.target_route || '/dispatch'
+          const fallbackRoute = ntype === 'CUSTOMER_CALENDAR' ? '/dispatch?view=cus_calendar' : '/dispatch'
+          const targetRoute = evt.target_route || fallbackRoute
           toast(`${notifIcon(ntype)} ${evt.title_vi}`, isWarn ? 'Warning' : 'Info', undefined, {
             groupKey: `notif:${ntype}`,
             actionLabel: bi('🔍 Xem chi tiết', '🔍 詳細へ', '🔍 View Details'),

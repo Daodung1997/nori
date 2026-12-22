@@ -643,4 +643,142 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'Customer Calendar schedules save directly without approval, render live Status badges, and sync newly created / multi-trip Today items into SCR_CUS_005 Today tab',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // 1. Individual customer Takahashi Mio (0988123456) starts with 0 trips today
+      expect(store.loginWithCredentials('0988123456', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(store.hasTodayTrip, isFalse);
+      expect(find.byKey(const Key('crd_cus_no_trip_today')), findsOneWidget);
+
+      // Create a schedule for TODAY -> jumps straight into Calendar without approval, status = AWAITING_DISPATCH
+      final saveMio = await store.saveCalendarSchedules(
+        dates: <String>[store.today],
+        startTime: '09:00',
+        endTime: '11:30',
+        title: 'Gặp đối tác Melia',
+        routeText: 'Khách sạn Melia -> KCN Thăng Long',
+      );
+      expect(saveMio.ok, isTrue);
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      final mioCal = store.schedulesForDate(store.today).single;
+      expect(
+        find.byKey(Key('badge_cal_status_${mioCal.id}')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Chờ xếp xe'), findsWidgets);
+
+      // Jump to Today tab -> newly created single today schedule becomes the active trip in top Driver & Map box!
+      await tester.tap(find.byKey(Key('btn_cal_open_today_${mioCal.id}')));
+      await tester.pumpAndSettle();
+      expect(store.currentScreen, equals(CustomerScreenId.scrCus005));
+      expect(store.hasTodayTrip, isTrue);
+      expect(find.byKey(const Key('crd_cus_no_trip_today')), findsNothing);
+      expect(find.textContaining('Khách sạn Melia -> KCN Thăng Long'), findsWidgets);
+      expect(find.textContaining('Chờ xếp xe'), findsWidgets);
+
+      // 2. Corporate customer Tanaka Kenji (0901234567) already has BK-101 + BK-105 today -> adds 2 more trips today (4 personal trips total)
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+
+      final saveNoon = await store.saveCalendarSchedules(
+        dates: <String>[store.today],
+        startTime: '11:45',
+        endTime: '13:15',
+        title: 'Ăn trưa đối tác Lotte',
+        routeText: 'KCN Thăng Long -> Lotte Center Hà Nội',
+      );
+      final saveEve = await store.saveCalendarSchedules(
+        dates: <String>[store.today],
+        startTime: '18:00',
+        endTime: '20:00',
+        title: 'Tiễn chuyên gia sân bay',
+        routeText: 'Lotte Center Hà Nội -> Sân bay Nội Bài',
+      );
+      expect(saveNoon.ok, isTrue);
+      expect(saveEve.ok, isTrue);
+
+      // Calendar screen shows both "✅ Đã điều phối xe" (linked to BK-101) and "📲 Đã lên lịch · Đã đồng bộ TX"
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Đã điều phối xe'), findsWidgets);
+      expect(find.textContaining('Đã đồng bộ TX'), findsWidgets);
+
+      // Switch to Day Hourly Timeline View (`btn_cal_mode_day`) and verify multi-hour event spans continuously across all covered hours!
+      await tester.tap(find.byKey(const Key('btn_cal_mode_day')));
+      await tester.pumpAndSettle();
+      final monSpan = find.byKey(const Key('cal_day_span_CAL-UC01-MON-AM'));
+      expect(monSpan, findsOneWidget);
+      final monRect = tester.getRect(monSpan);
+      final h7Rect = tester.getRect(find.byKey(const Key('day_grid_hour_7')));
+      final h11Rect = tester.getRect(find.byKey(const Key('day_grid_hour_11')));
+      // 07:30-11:30 (4 hours * 56px = ~222px) starts below 07:00 and reaches down to 11:30 (below 11:00 label)!
+      expect(monRect.height, greaterThan(210));
+      expect(monRect.top, greaterThan(h7Rect.top));
+      expect(monRect.bottom, greaterThan(h11Rect.top));
+
+      // Today tab keeps BK-101 at the top Driver & Map box, and renders the 3 subsequent trips BELOW `lnk_cus_view_trip_history`!
+      store.navigate(CustomerScreenId.scrCus005);
+      await tester.pumpAndSettle();
+      expect(store.todayAllTrips.length, equals(4));
+      expect(store.activeHomeBooking.id, equals('BK-101'));
+      expect(
+        store.todayAllTrips.any((b) => b.passenger.contains('Hoàng Nam')),
+        isFalse,
+      );
+      final histLinkFinder = find.byKey(const Key('lnk_cus_view_trip_history'));
+      final nextTripsCardFinder =
+          find.byKey(const Key('crd_cus_today_schedules'));
+      await tester.ensureVisible(nextTripsCardFinder);
+      await tester.pumpAndSettle();
+      expect(nextTripsCardFinder, findsOneWidget);
+      expect(find.textContaining('3 chuyến'), findsOneWidget);
+      // Verify `crd_cus_today_schedules` sits strictly BELOW `lnk_cus_view_trip_history`!
+      expect(
+        tester.getTopLeft(nextTripsCardFinder).dy,
+        greaterThan(tester.getBottomLeft(histLinkFinder).dy),
+      );
+
+      // Tap newly added noon schedule -> switches active home booking up into Driver & Map box, and BK-101 moves into the bottom list!
+      final noonTrip = store.todayAllTrips.firstWhere(
+        (b) => b.start == '11:45',
+      );
+      final noonItemFinder = find.byKey(Key('item_today_trip_${noonTrip.id}'));
+      await tester.ensureVisible(noonItemFinder);
+      await tester.tap(noonItemFinder);
+      await tester.pumpAndSettle();
+      expect(store.activeHomeBooking.id, equals(noonTrip.id));
+      expect(
+        store.activeHomeBooking.routeVi,
+        equals('KCN Thăng Long -> Lotte Center Hà Nội'),
+      );
+
+      final bk101ItemFinder = find.byKey(const Key('item_today_trip_BK-101'));
+      await tester.ensureVisible(bk101ItemFinder);
+      await tester.tap(bk101ItemFinder);
+      await tester.pumpAndSettle();
+      expect(store.activeHomeBooking.id, equals('BK-101'));
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -56,6 +56,9 @@ class CalendarScheduleItem {
     this.colorTag = 'BLUE',
     this.repeatGroupId = '',
     this.status = 'PLANNED',
+    this.linkedBookingId = '',
+    this.linkedBookingNo = '',
+    this.linkedTripStep = '',
   });
 
   final String id;
@@ -80,6 +83,9 @@ class CalendarScheduleItem {
   final String colorTag; // BLUE | EMERALD | AMBER | VIOLET | ROSE
   final String repeatGroupId;
   final String status;
+  final String linkedBookingId;
+  final String linkedBookingNo;
+  final String linkedTripStep;
 
   int get startHour {
     final p = startTime.split(':');
@@ -93,8 +99,11 @@ class CalendarScheduleItem {
       companyName: (json['company_name'] ?? '').toString(),
       contractId: (json['contract_id'] ?? '').toString(),
       assignedDriverId: (json['assigned_driver_id'] ?? '').toString(),
-      driverName: (json['driver_name'] ?? '').toString(),
-      driverPhone: (json['driver_phone'] ?? '').toString(),
+      driverName:
+          (json['driver_name'] ?? json['assigned_driver_name'] ?? '').toString(),
+      driverPhone:
+          (json['driver_phone'] ?? json['assigned_driver_phone'] ?? '')
+              .toString(),
       assignedVehicleId: (json['assigned_vehicle_id'] ?? '').toString(),
       plateNo: (json['plate_no'] ?? '').toString(),
       passengerName: (json['passenger_name'] ?? '').toString(),
@@ -110,6 +119,9 @@ class CalendarScheduleItem {
       colorTag: (json['color_tag'] ?? 'BLUE').toString().toUpperCase(),
       repeatGroupId: (json['repeat_group_id'] ?? '').toString(),
       status: (json['status'] ?? 'PLANNED').toString(),
+      linkedBookingId: (json['linked_booking_id'] ?? '').toString(),
+      linkedBookingNo: (json['linked_booking_no'] ?? '').toString(),
+      linkedTripStep: (json['linked_trip_step'] ?? '').toString(),
     );
   }
 }

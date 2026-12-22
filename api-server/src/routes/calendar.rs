@@ -48,6 +48,8 @@ pub struct CalendarScheduleDto {
     pub assigned_driver_id: Option<String>,
     pub driver_name: String,
     pub driver_phone: String,
+    pub assigned_driver_name: String,
+    pub assigned_driver_phone: String,
     pub assigned_vehicle_id: Option<String>,
     pub plate_no: String,
     pub passenger_name: String,
@@ -63,6 +65,9 @@ pub struct CalendarScheduleDto {
     pub color_tag: String,
     pub repeat_group_id: String,
     pub status: String,
+    pub linked_booking_id: Option<String>,
+    pub linked_booking_no: Option<String>,
+    pub linked_trip_step: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -71,7 +76,10 @@ pub struct CalendarScheduleDto {
 pub struct CalendarQuery {
     pub from: Option<String>,
     pub to: Option<String>,
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
     pub driver_id: Option<String>,
+    pub q: Option<String>,
 }
 
 fn parse_valid_hhmm(raw: &str) -> Result<String, ApiError> {
@@ -375,34 +383,70 @@ async fn query_schedules_for_claims(
     from_opt: Option<&str>,
     to_opt: Option<&str>,
     driver_filter: Option<&str>,
+    keyword_opt: Option<&str>,
 ) -> Result<Vec<CalendarScheduleDto>, ApiError> {
     let from_iso = from_opt.map(str::trim).unwrap_or("");
     let to_iso = to_opt.map(str::trim).unwrap_or("");
+    let kw = keyword_opt.map(str::trim).unwrap_or("").to_lowercase();
 
-    let rows = match claims.role.as_str() {
-        "R01" => {
-            let drv_f = driver_filter.map(str::trim).unwrap_or("");
-            crate::db::query(
-                "SELECT s.*,
+    let select_cols = "SELECT s.*,
                         COALESCE(cp.name, '') AS company_name,
-                        COALESCE(da.full_name, '') AS driver_name,
-                        COALESCE(da.phone, '') AS driver_phone,
-                        COALESCE(v.plate_no, '') AS plate_no
+                        COALESCE(NULLIF(bda.full_name, ''), da.full_name, '') AS eff_driver_name,
+                        COALESCE(NULLIF(bda.phone, ''), da.phone, '') AS eff_driver_phone,
+                        COALESCE(NULLIF(bv.plate_no, ''), v.plate_no, '') AS eff_plate_no,
+                        bk.id AS linked_booking_id,
+                        bk.booking_no AS linked_booking_no,
+                        bk.status AS linked_booking_status,
+                        bk.trip_step AS linked_trip_step,
+                        bk.driver_id AS linked_driver_id
                  FROM customer_calendar_schedules s
                  LEFT JOIN customer_profiles cp ON cp.id = s.customer_profile_id
                  LEFT JOIN driver_profiles dp ON dp.id = s.assigned_driver_id
                  LEFT JOIN accounts da ON da.id = dp.account_id
                  LEFT JOIN vehicles v ON v.id = COALESCE(s.assigned_vehicle_id, dp.today_vehicle_id, dp.default_vehicle_id)
-                 WHERE s.status != 'CANCELLED'
+                 LEFT JOIN LATERAL (
+                     SELECT b.id, b.booking_no, b.status, b.trip_step, b.driver_id, b.vehicle_id
+                     FROM bookings b
+                     WHERE b.status NOT IN ('CANCELLED', 'REJECTED')
+                       AND s.schedule_date BETWEEN b.start_date AND COALESCE(NULLIF(b.end_date, ''), b.start_date)
+                       AND b.start_time < s.end_time
+                       AND b.end_time > s.start_time
+                       AND (
+                           b.start_time = s.start_time
+                           OR LOWER(REPLACE(TRIM(b.route_vi), '→', '->')) = LOWER(REPLACE(TRIM(s.route_text), '→', '->'))
+                       )
+                       AND (
+                           b.requester_account_id = s.owner_account_id
+                           OR (
+                               s.customer_profile_id IS NOT NULL
+                               AND b.customer_profile_id = s.customer_profile_id
+                               AND LOWER(b.passenger_name) = LOWER(s.passenger_name)
+                           )
+                       )
+                     ORDER BY CASE WHEN b.requester_account_id = s.owner_account_id THEN 0 ELSE 1 END ASC,
+                              b.created_at DESC
+                     LIMIT 1
+                 ) bk ON TRUE
+                 LEFT JOIN driver_profiles bdp ON bdp.id = bk.driver_id
+                 LEFT JOIN accounts bda ON bda.id = bdp.account_id
+                 LEFT JOIN vehicles bv ON bv.id = bk.vehicle_id";
+
+    let rows = match claims.role.as_str() {
+        "R01" => {
+            let drv_f = driver_filter.map(str::trim).unwrap_or("");
+            crate::db::query(&format!(
+                "{} WHERE s.status != 'CANCELLED'
                    AND (? = '' OR s.schedule_date >= ?)
                    AND (? = '' OR s.schedule_date <= ?)
-                   AND (? = '' OR s.assigned_driver_id = ?)
+                   AND (? = '' OR s.assigned_driver_id = ? OR bk.driver_id = ?)
                  ORDER BY s.schedule_date ASC, s.start_time ASC, s.id ASC",
-            )
+                select_cols
+            ))
             .bind(from_iso)
             .bind(from_iso)
             .bind(to_iso)
             .bind(to_iso)
+            .bind(drv_f)
             .bind(drv_f)
             .bind(drv_f)
             .fetch_all(pool)
@@ -410,23 +454,15 @@ async fn query_schedules_for_claims(
         }
         "R02" => {
             let did = claims.driver_id.as_deref().unwrap_or("__NONE__");
-            crate::db::query(
-                "SELECT s.*,
-                        COALESCE(cp.name, '') AS company_name,
-                        COALESCE(da.full_name, '') AS driver_name,
-                        COALESCE(da.phone, '') AS driver_phone,
-                        COALESCE(v.plate_no, '') AS plate_no
-                 FROM customer_calendar_schedules s
-                 LEFT JOIN customer_profiles cp ON cp.id = s.customer_profile_id
-                 LEFT JOIN driver_profiles dp ON dp.id = s.assigned_driver_id
-                 LEFT JOIN accounts da ON da.id = dp.account_id
-                 LEFT JOIN vehicles v ON v.id = COALESCE(s.assigned_vehicle_id, dp.today_vehicle_id, dp.default_vehicle_id)
-                 WHERE s.status != 'CANCELLED'
-                   AND s.assigned_driver_id = ?
+            crate::db::query(&format!(
+                "{} WHERE s.status != 'CANCELLED'
+                   AND (s.assigned_driver_id = ? OR bk.driver_id = ?)
                    AND (? = '' OR s.schedule_date >= ?)
                    AND (? = '' OR s.schedule_date <= ?)
                  ORDER BY s.schedule_date ASC, s.start_time ASC, s.id ASC",
-            )
+                select_cols
+            ))
+            .bind(did)
             .bind(did)
             .bind(from_iso)
             .bind(from_iso)
@@ -437,23 +473,14 @@ async fn query_schedules_for_claims(
         }
         // R03, R04, R05: STRICT PER-USER ISOLATION — even users in the same company ONLY see their own schedule!
         _ => {
-            crate::db::query(
-                "SELECT s.*,
-                        COALESCE(cp.name, '') AS company_name,
-                        COALESCE(da.full_name, '') AS driver_name,
-                        COALESCE(da.phone, '') AS driver_phone,
-                        COALESCE(v.plate_no, '') AS plate_no
-                 FROM customer_calendar_schedules s
-                 LEFT JOIN customer_profiles cp ON cp.id = s.customer_profile_id
-                 LEFT JOIN driver_profiles dp ON dp.id = s.assigned_driver_id
-                 LEFT JOIN accounts da ON da.id = dp.account_id
-                 LEFT JOIN vehicles v ON v.id = COALESCE(s.assigned_vehicle_id, dp.today_vehicle_id, dp.default_vehicle_id)
-                 WHERE s.status != 'CANCELLED'
+            crate::db::query(&format!(
+                "{} WHERE s.status != 'CANCELLED'
                    AND s.owner_account_id = ?
                    AND (? = '' OR s.schedule_date >= ?)
                    AND (? = '' OR s.schedule_date <= ?)
                  ORDER BY s.schedule_date ASC, s.start_time ASC, s.id ASC",
-            )
+                select_cols
+            ))
             .bind(&claims.sub)
             .bind(from_iso)
             .bind(from_iso)
@@ -464,36 +491,115 @@ async fn query_schedules_for_claims(
         }
     };
 
-    Ok(rows
-        .into_iter()
-        .map(|r| CalendarScheduleDto {
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let raw_status: String = r.get("status");
+        let assigned_driver_id: Option<String> = r.get("assigned_driver_id");
+        let linked_booking_id: Option<String> = r.get("linked_booking_id");
+        let linked_booking_no: Option<String> = r.get("linked_booking_no");
+        let linked_booking_status: Option<String> = r.get("linked_booking_status");
+        let linked_trip_step: Option<String> = r.get("linked_trip_step");
+        let linked_driver_id: Option<String> = r.get("linked_driver_id");
+
+        let effective_status = if raw_status.eq_ignore_ascii_case("CANCELLED") {
+            "CANCELLED".to_string()
+        } else if let Some(ref b_st) = linked_booking_status {
+            let st_up = b_st.trim().to_uppercase();
+            let step_low = linked_trip_step
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if step_low == "done" || st_up == "COMPLETED" {
+                "COMPLETED".to_string()
+            } else if matches!(step_low.as_str(), "picking" | "arrived" | "onboard") {
+                "IN_PROGRESS".to_string()
+            } else if st_up == "NEED_SUB" {
+                "NEED_SUB".to_string()
+            } else if matches!(st_up.as_str(), "DRAFT" | "UNASSIGNED" | "PENDING_CORP")
+                || linked_driver_id
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                "AWAITING_DISPATCH".to_string()
+            } else {
+                "DISPATCHED".to_string()
+            }
+        } else if assigned_driver_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+        {
+            "DRIVER_SYNCED".to_string()
+        } else {
+            "AWAITING_DISPATCH".to_string()
+        };
+
+        let driver_name: String = r.get("eff_driver_name");
+        let driver_phone: String = r.get("eff_driver_phone");
+        let plate_no: String = r.get("eff_plate_no");
+        let title: String = r.get("title");
+        let route_text: String = r.get("route_text");
+        let passenger_name: String = r.get("passenger_name");
+        let company_name: String = r.get("company_name");
+
+        if !kw.is_empty() {
+            let hay = format!(
+                "{} {} {} {} {} {}",
+                title.to_lowercase(),
+                route_text.to_lowercase(),
+                passenger_name.to_lowercase(),
+                company_name.to_lowercase(),
+                driver_name.to_lowercase(),
+                plate_no.to_lowercase()
+            );
+            if !hay.contains(&kw) {
+                continue;
+            }
+        }
+
+        let eff_assigned_drv = linked_driver_id
+            .filter(|s| !s.trim().is_empty())
+            .or(assigned_driver_id);
+
+        out.push(CalendarScheduleDto {
             id: r.get("id"),
             owner_account_id: r.get("owner_account_id"),
             customer_profile_id: r.get("customer_profile_id"),
-            company_name: r.get("company_name"),
+            company_name,
             contract_id: r.get("contract_id"),
-            assigned_driver_id: r.get("assigned_driver_id"),
-            driver_name: r.get("driver_name"),
-            driver_phone: r.get("driver_phone"),
+            assigned_driver_id: eff_assigned_drv,
+            assigned_driver_name: driver_name.clone(),
+            assigned_driver_phone: driver_phone.clone(),
+            driver_name,
+            driver_phone,
             assigned_vehicle_id: r.get("assigned_vehicle_id"),
-            plate_no: r.get("plate_no"),
-            passenger_name: r.get("passenger_name"),
+            plate_no,
+            passenger_name,
             passenger_phone: r.get("passenger_phone"),
             dept_name: r.get("dept_name"),
             schedule_date: r.get("schedule_date"),
             start_time: r.get("start_time"),
             end_time: r.get("end_time"),
-            title: r.get("title"),
-            route_text: r.get("route_text"),
+            title,
+            route_text,
             maps_url: r.get("maps_url"),
             note: r.get("note"),
             color_tag: r.get("color_tag"),
             repeat_group_id: r.get("repeat_group_id"),
-            status: r.get("status"),
+            status: effective_status,
+            linked_booking_id,
+            linked_booking_no,
+            linked_trip_step,
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
-        })
-        .collect())
+        });
+    }
+
+    Ok(out)
 }
 
 async fn list_calendar_schedules(
@@ -504,12 +610,16 @@ async fn list_calendar_schedules(
     let today_iso = state.today_iso();
     ensure_initial_weekly_calendar_seed(&state.db, &today_iso).await?;
 
+    let eff_from = q.from.as_deref().or(q.from_date.as_deref());
+    let eff_to = q.to.as_deref().or(q.to_date.as_deref());
+
     let items = query_schedules_for_claims(
         &state.db,
         &auth.0,
-        q.from.as_deref(),
-        q.to.as_deref(),
+        eff_from,
+        eff_to,
         q.driver_id.as_deref(),
+        q.q.as_deref(),
     )
     .await?;
 
@@ -749,6 +859,80 @@ async fn create_calendar_schedules(
         .await;
     }
 
+    // Notify Web Admin / Operators (R01) immediately via web_notifications + realtime WebSocket toast
+    if auth.0.role != "R01" {
+        let first_date = target_dates.first().cloned().unwrap_or_default();
+        let date_summary = if target_dates.len() == 1 {
+            first_date.clone()
+        } else {
+            format!(
+                "{} → {} ({} ngày)",
+                first_date,
+                target_dates.last().cloned().unwrap_or_default(),
+                target_dates.len()
+            )
+        };
+        let has_drv = assigned.driver_id.is_some();
+        let title_vi = if has_drv {
+            format!("📅 Khách {} vừa lên lịch đi mới ({})", pax_name, date_summary)
+        } else {
+            format!("⏳ Khách {} lên lịch mới chờ xếp xe ({})", pax_name, date_summary)
+        };
+        let title_ja = if has_drv {
+            format!("📅 {}様が移動予定を登録しました（{}）", pax_name, date_summary)
+        } else {
+            format!("⏳ {}様が新規予定を登録・配車待ち（{}）", pax_name, date_summary)
+        };
+        let title_en = if has_drv {
+            format!("📅 {} added a new trip schedule ({})", pax_name, date_summary)
+        } else {
+            format!("⏳ {} added a schedule awaiting dispatch ({})", pax_name, date_summary)
+        };
+        let drv_note_vi = if has_drv {
+            format!("Đã đồng bộ TX {}", assigned.driver_name)
+        } else {
+            "Chưa có TX cố định — bấm để tạo lệnh điều phối".to_string()
+        };
+        let drv_note_ja = if has_drv {
+            format!("担当運転手 {} へ連携済", assigned.driver_name)
+        } else {
+            "担当未定 — 配車登録を行ってください".to_string()
+        };
+        let drv_note_en = if has_drv {
+            format!("Synced to driver {}", assigned.driver_name)
+        } else {
+            "Unassigned — click to convert to dispatch".to_string()
+        };
+        let desc_vi = format!("{}–{} · {} ({})", start_time, end_time, route_clean, drv_note_vi);
+        let desc_ja = format!("{}–{} · {} ({})", start_time, end_time, route_clean, drv_note_ja);
+        let desc_en = format!("{}–{} · {} ({})", start_time, end_time, route_clean, drv_note_en);
+        let target_route = format!("/dispatch?view=cus_calendar&date={}", first_date);
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let ref_key = ntf_id.clone();
+
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'CUSTOMER_CALENDAR', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(&title_ja)
+        .bind(&title_en)
+        .bind(&desc_vi)
+        .bind(&desc_ja)
+        .bind(&desc_en)
+        .bind(&target_route)
+        .bind(&ref_key)
+        .execute(&state.db)
+        .await;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "CUSTOMER_CALENDAR".to_string(),
+            title_vi,
+        });
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "calendar_schedules".to_string(),
     });
@@ -872,6 +1056,8 @@ async fn update_calendar_schedule(
         existing.get("assigned_vehicle_id")
     };
 
+    let pax_name: String = existing.get("passenger_name");
+
     crate::db::query(
         "UPDATE customer_calendar_schedules
          SET schedule_date = ?, start_time = ?, end_time = ?, title = ?, route_text = ?,
@@ -893,6 +1079,60 @@ async fn update_calendar_schedule(
     .execute(&state.db)
     .await?;
 
+    if auth.0.role != "R01" {
+        if let Some(ref did) = next_drv {
+            if !did.trim().is_empty() {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(did),
+                        notif_kind: "TRIP_UPDATED",
+                        severity: "INFO",
+                        booking_id: None,
+                        booking_no: "",
+                        title_vi: format!("✏️ Khách {} vừa cập nhật lịch đi", pax_name),
+                        title_ja: format!("✏️ {}様が移動予定を更新しました", pax_name),
+                        title_en: format!("✏️ {} updated a trip schedule", pax_name),
+                        body_vi: format!("{} · {}–{} · {} ({})", dt, start_time, end_time, title_clean, route_clean),
+                        body_ja: format!("{} · {}–{} · {} ({})", dt, start_time, end_time, title_clean, route_clean),
+                        body_en: format!("{} · {}–{} · {} ({})", dt, start_time, end_time, title_clean, route_clean),
+                    },
+                )
+                .await;
+            }
+        }
+
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!("✏️ Khách {} cập nhật lịch đi ({})", pax_name, dt);
+        let desc = format!("{}–{} · {} ({})", start_time, end_time, title_clean, route_clean);
+        let target_route = format!("/dispatch?view=cus_calendar&date={}", dt);
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'CUSTOMER_CALENDAR', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("✏️ {}様が移動予定を更新（{}）", pax_name, dt))
+        .bind(format!("✏️ {} updated trip schedule ({})", pax_name, dt))
+        .bind(&desc)
+        .bind(&desc)
+        .bind(&desc)
+        .bind(&target_route)
+        .bind(&ntf_id)
+        .execute(&state.db)
+        .await;
+
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "CUSTOMER_CALENDAR".to_string(),
+            title_vi,
+        });
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "calendar_schedules".to_string(),
     });
@@ -912,7 +1152,8 @@ async fn delete_calendar_schedule(
     Query(q): Query<DeleteCalendarQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let existing = crate::db::query(
-        "SELECT owner_account_id, COALESCE(repeat_group_id, '') AS repeat_group_id
+        "SELECT owner_account_id, COALESCE(repeat_group_id, '') AS repeat_group_id,
+                passenger_name, assigned_driver_id, schedule_date, start_time, end_time, title
          FROM customer_calendar_schedules WHERE id = ? LIMIT 1",
     )
     .bind(&id)
@@ -922,6 +1163,12 @@ async fn delete_calendar_schedule(
 
     let owner_id: String = existing.get("owner_account_id");
     let repeat_group_id: String = existing.get("repeat_group_id");
+    let pax_name: String = existing.get("passenger_name");
+    let assigned_drv: Option<String> = existing.get("assigned_driver_id");
+    let sdate: String = existing.get("schedule_date");
+    let stime: String = existing.get("start_time");
+    let etime: String = existing.get("end_time");
+    let stitle: String = existing.get("title");
     if auth.0.role != "R01" && owner_id != auth.0.sub {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
@@ -947,6 +1194,58 @@ async fn delete_calendar_schedule(
             .execute(&state.db)
             .await?
     };
+
+    if auth.0.role != "R01" && res.rows_affected() > 0 {
+        if let Some(ref did) = assigned_drv {
+            if !did.trim().is_empty() {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(did),
+                        notif_kind: "TRIP_CANCELLED",
+                        severity: "WARNING",
+                        booking_id: None,
+                        booking_no: "",
+                        title_vi: format!("🗑️ Khách {} đã hủy lịch đi ({})", pax_name, sdate),
+                        title_ja: format!("🗑️ {}様が移動予定をキャンセル（{}）", pax_name, sdate),
+                        title_en: format!("🗑️ {} cancelled trip schedule ({})", pax_name, sdate),
+                        body_vi: format!("{}–{} · {}", stime, etime, stitle),
+                        body_ja: format!("{}–{} · {}", stime, etime, stitle),
+                        body_en: format!("{}–{} · {}", stime, etime, stitle),
+                    },
+                )
+                .await;
+            }
+        }
+        let ntf_id = format!("NTF-{}", Uuid::new_v4());
+        let title_vi = format!("🗑️ Khách {} đã hủy lịch đi ({})", pax_name, sdate);
+        let desc = format!("{}–{} · {}", stime, etime, stitle);
+        let target_route = format!("/dispatch?view=cus_calendar&date={}", sdate);
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+             VALUES (?, 'CUSTOMER_CALENDAR', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ntf_id)
+        .bind(&title_vi)
+        .bind(format!("🗑️ {}様が移動予定を削除（{}）", pax_name, sdate))
+        .bind(format!("🗑️ {} deleted trip schedule ({})", pax_name, sdate))
+        .bind(&desc)
+        .bind(&desc)
+        .bind(&desc)
+        .bind(&target_route)
+        .bind(&ntf_id)
+        .execute(&state.db)
+        .await;
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "CUSTOMER_CALENDAR".to_string(),
+            title_vi,
+        });
+    }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "calendar_schedules".to_string(),
@@ -1061,6 +1360,67 @@ async fn copy_week_schedules(
     }
 
     if copied > 0 {
+        if auth.0.role != "R01" {
+            let pax_name: String = crate::db::query_scalar("SELECT full_name FROM accounts WHERE id = ?")
+                .bind(&auth.0.sub)
+                .fetch_optional(&state.db)
+                .await?
+                .unwrap_or_else(|| "Khách hàng".to_string());
+            let assigned = resolve_assigned_driver_for_account(
+                &state.db,
+                &auth.0.sub,
+                auth.0.customer_profile_id.as_deref(),
+            )
+            .await?;
+            let tgt_str = tgt_start.format("%Y-%m-%d").to_string();
+            if let Some(ref did) = assigned.driver_id {
+                crate::routes::notifications::push_app_notification(
+                    &state,
+                    crate::routes::notifications::NewAppNotifParams {
+                        custom_id: None,
+                        target_role: "DRIVER",
+                        target_account_id: None,
+                        target_customer_profile_id: None,
+                        target_driver_id: Some(did),
+                        notif_kind: "ASSIGNED",
+                        severity: "INFO",
+                        booking_id: None,
+                        booking_no: "",
+                        title_vi: format!("📋 Khách {} vừa lên {} lịch tuần mới", pax_name, copied),
+                        title_ja: format!("📋 {}様が週間予定 {} 件を登録しました", pax_name, copied),
+                        title_en: format!("📋 {} scheduled {} weekly trips", pax_name, copied),
+                        body_vi: format!("Tuần bắt đầu từ {}", tgt_str),
+                        body_ja: format!("{} 週の予定", tgt_str),
+                        body_en: format!("Week starting {}", tgt_str),
+                    },
+                )
+                .await;
+            }
+            let ntf_id = format!("NTF-{}", Uuid::new_v4());
+            let title_vi = format!("📋 Khách {} vừa sao chép {} lịch tuần ({})", pax_name, copied, tgt_str);
+            let desc = format!("Tuần từ {} ({} lịch di chuyển)", tgt_str, copied);
+            let target_route = format!("/dispatch?view=cus_calendar&date={}", tgt_str);
+            let _ = crate::db::query(
+                "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+                 VALUES (?, 'CUSTOMER_CALENDAR', ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&ntf_id)
+            .bind(&title_vi)
+            .bind(format!("📋 {}様が週間予定 {} 件を登録（{}）", pax_name, copied, tgt_str))
+            .bind(format!("📋 {} copied {} weekly schedules ({})", pax_name, copied, tgt_str))
+            .bind(&desc)
+            .bind(&desc)
+            .bind(&desc)
+            .bind(&target_route)
+            .bind(&grp_id)
+            .execute(&state.db)
+            .await;
+            let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+                notif_type: "CUSTOMER_CALENDAR".to_string(),
+                title_vi,
+            });
+        }
         let _ = state.ws_tx.send(WsEvent::StateSynced {
             collection: "calendar_schedules".to_string(),
         });

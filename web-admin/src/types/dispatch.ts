@@ -375,6 +375,9 @@ export interface CustomerCalendarPlanDto {
   color_tag: string
   repeat_group_id: string
   status: string
+  linked_booking_id?: string | null
+  linked_booking_no?: string | null
+  linked_trip_step?: string | null
 }
 
 export interface PassengerConflictDto {

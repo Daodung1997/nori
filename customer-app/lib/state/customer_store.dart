@@ -887,6 +887,7 @@ class CustomerStore extends ChangeNotifier {
     }
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
+      unawaited(loadCalendarSchedules());
     }
   }
 
@@ -1031,19 +1032,25 @@ class CustomerStore extends ChangeNotifier {
           _gpsPosStep = 0;
           _pendingFocusBookingId = null;
         } else if (_activeHomeBookingId == 'BK-STANDBY' ||
-            !_bookings.any((b) =>
-                b.id == _activeHomeBookingId &&
-                !b.monthlyOff &&
-                b.status != 'cancelled' &&
-                b.status != 'rejected' &&
-                b.status != 'draft' &&
-                b.status != 'pending_corp')) {
+            (!todayAllTrips.any((b) => b.id == _activeHomeBookingId) &&
+                !_bookings.any((b) =>
+                    b.id == _activeHomeBookingId &&
+                    !b.monthlyOff &&
+                    b.status != 'cancelled' &&
+                    b.status != 'rejected' &&
+                    b.status != 'draft' &&
+                    b.status != 'pending_corp'))) {
           final bestId = _pickBestBookingIdForCurrentUser();
           if (bestId != _activeHomeBookingId) {
             _activeHomeBookingId = bestId;
             _gpsPosStep = 0;
           }
         }
+      }
+
+      if (targetScreen == CustomerScreenId.scrCus005 ||
+          targetScreen == CustomerScreenId.scrCus006) {
+        unawaited(loadCalendarSchedules());
       }
 
       if (!hadBaseline) {
@@ -1112,18 +1119,23 @@ class CustomerStore extends ChangeNotifier {
         _gpsPosStep = 0;
         _pendingFocusBookingId = null;
       } else if (_activeHomeBookingId == 'BK-STANDBY' ||
-          !_bookings.any((b) =>
-              b.id == _activeHomeBookingId &&
-              !b.monthlyOff &&
-              b.status != 'cancelled' &&
-              b.status != 'rejected' &&
-              b.status != 'draft' &&
-              b.status != 'pending_corp')) {
+          (!todayAllTrips.any((b) => b.id == _activeHomeBookingId) &&
+              !_bookings.any((b) =>
+                  b.id == _activeHomeBookingId &&
+                  !b.monthlyOff &&
+                  b.status != 'cancelled' &&
+                  b.status != 'rejected' &&
+                  b.status != 'draft' &&
+                  b.status != 'pending_corp'))) {
         final bestId = _pickBestBookingIdForCurrentUser();
         if (bestId != _activeHomeBookingId) {
           _activeHomeBookingId = bestId;
           _gpsPosStep = 0;
         }
+      }
+
+      if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
+        unawaited(loadCalendarSchedules());
       }
 
       if (!hadBaseline) {
@@ -3089,6 +3101,43 @@ class CustomerStore extends ChangeNotifier {
     }
   }
 
+  bool _isPersonalBookingOfCurrentUser(Booking b) {
+    if (b.userId.isNotEmpty) {
+      return b.userId == _currentUser.id;
+    }
+    if (_currentUser.name.isNotEmpty &&
+        b.passenger
+            .trim()
+            .toLowerCase()
+            .contains(_currentUser.name.trim().toLowerCase())) {
+      return true;
+    }
+    final myPhone = normPhone(_currentUser.phone);
+    final bkPhone = normPhone(b.guestPhone);
+    if (myPhone.isNotEmpty && bkPhone.isNotEmpty && myPhone == bkPhone) {
+      return true;
+    }
+    // Check if passenger matches another colleague account in the same company
+    final paxLow = b.passenger.trim().toLowerCase();
+    if (paxLow.isNotEmpty) {
+      final matchesOtherUser = _users.any(
+        (u) =>
+            u.id != _currentUser.id &&
+            u.name.trim().isNotEmpty &&
+            paxLow.contains(u.name.trim().toLowerCase()),
+      );
+      if (matchesOtherUser) return false;
+    }
+    if (bkPhone.isNotEmpty && myPhone.isNotEmpty && bkPhone != myPhone) {
+      return false;
+    }
+    if (_currentUser.role == 'R05' ||
+        _currentUser.companyCode.trim().toUpperCase().startsWith('IND')) {
+      return _isCustomerBookingScope(b);
+    }
+    return false;
+  }
+
   /// Active dispatched/assigned trips strictly on TODAY (`_today`) for the logged-in customer.
   List<Booking> get todayAssignedBookings {
     final list = _bookings
@@ -3104,7 +3153,7 @@ class CustomerStore extends ChangeNotifier {
               'unassigned',
             }.contains(b.status) &&
             _isBookingActiveOnDate(b, _today) &&
-            _isCustomerBookingScope(b))
+            _isPersonalBookingOfCurrentUser(b))
         .toList()
       ..sort((a, b) {
         final aDirect = (a.userId.isNotEmpty && a.userId == _currentUser.id) ||
@@ -3137,7 +3186,246 @@ class CustomerStore extends ChangeNotifier {
     return list;
   }
 
-  bool get hasTodayTrip => todayAssignedBookings.isNotEmpty;
+  static String _normRouteCompareKey(String raw) {
+    final base = raw.split('(').first.trim().toLowerCase();
+    return base
+        .replaceAll('→', '->')
+        .replaceAll(RegExp(r'\s*->\s*'), '->')
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// Resolves the live lifecycle status code of a `CalendarScheduleItem`:
+  /// - `COMPLETED`: linked trip finished (`tripStep == 'done'`)
+  /// - `IN_PROGRESS`: driver actively picking up / passenger onboard
+  /// - `NEED_SUB`: driver/vehicle off, awaiting replacement car
+  /// - `DISPATCHED`: converted/matched to a confirmed dispatched `Booking`
+  /// - `DRIVER_SYNCED`: saved directly to schedule & synced to assigned driver (no approval required)
+  /// - `AWAITING_DISPATCH`: saved directly to schedule, awaiting dispatcher vehicle assignment
+  ({String code, Booking? linkedBooking}) resolveCalendarScheduleStatus(
+    CalendarScheduleItem ev,
+  ) {
+    if (ev.status.toUpperCase() == 'CANCELLED') {
+      return (code: 'CANCELLED', linkedBooking: null);
+    }
+
+    Booking? matched;
+    if (ev.linkedBookingId.isNotEmpty) {
+      for (final b in _bookings) {
+        if (b.id == ev.linkedBookingId &&
+            b.status != 'cancelled' &&
+            b.status != 'rejected') {
+          matched = b;
+          break;
+        }
+      }
+    }
+
+    if (matched == null) {
+      final calRouteKey = _normRouteCompareKey(ev.routeText);
+      for (final b in _bookings) {
+        if (b.id == 'BK-STANDBY' ||
+            b.monthlyOff ||
+            b.status == 'cancelled' ||
+            b.status == 'rejected') {
+          continue;
+        }
+        if (!_isBookingActiveOnDate(b, ev.scheduleDate)) continue;
+        final sameOwner = (b.userId.isNotEmpty &&
+                b.userId == ev.ownerAccountId) ||
+            (_isCustomerBookingScope(b) &&
+                ev.passengerName.isNotEmpty &&
+                b.passenger.toLowerCase() == ev.passengerName.toLowerCase());
+        if (!sameOwner) continue;
+        final overlapsTime =
+            b.start.compareTo(ev.endTime) < 0 &&
+            b.end.compareTo(ev.startTime) > 0;
+        if (!overlapsTime) continue;
+
+        final sameStart = b.start == ev.startTime;
+        final sameRoute = calRouteKey.isNotEmpty &&
+            _normRouteCompareKey(b.routeVi) == calRouteKey;
+        if (sameStart || sameRoute) {
+          matched = b;
+          break;
+        }
+      }
+    }
+
+    if (matched != null) {
+      final step = matched.tripStep.trim().toLowerCase();
+      final st = matched.status.trim().toLowerCase();
+      if (step == 'done' || st == 'completed') {
+        return (code: 'COMPLETED', linkedBooking: matched);
+      }
+      if (const {'picking', 'arrived', 'onboard'}.contains(step)) {
+        return (code: 'IN_PROGRESS', linkedBooking: matched);
+      }
+      if (st == 'need_sub') {
+        return (code: 'NEED_SUB', linkedBooking: matched);
+      }
+      if (const {'draft', 'unassigned', 'pending_corp'}.contains(st) ||
+          matched.driverId.trim().isEmpty) {
+        return (code: 'AWAITING_DISPATCH', linkedBooking: matched);
+      }
+      return (code: 'DISPATCHED', linkedBooking: matched);
+    }
+
+    final srv = ev.status.trim().toUpperCase();
+    if (const {
+      'COMPLETED',
+      'IN_PROGRESS',
+      'NEED_SUB',
+      'DISPATCHED',
+      'DRIVER_SYNCED',
+      'AWAITING_DISPATCH',
+    }.contains(srv)) {
+      return (code: srv, linkedBooking: null);
+    }
+
+    final hasDrv = ev.assignedDriverId.trim().isNotEmpty ||
+        (ev.ownerAccountId == _currentUser.id &&
+            assignedCalendarDriver.hasAssignedDriver);
+    return (
+      code: hasDrv ? 'DRIVER_SYNCED' : 'AWAITING_DISPATCH',
+      linkedBooking: null,
+    );
+  }
+
+  /// Resolves the unified status code for any trip/schedule displayed on Tab `📍 Hôm nay`.
+  String resolveHomeTripStatusCode(Booking b) {
+    if (b.id.startsWith('CAL-HOME-')) {
+      final calId = b.id.substring('CAL-HOME-'.length);
+      for (final s in myCalendarSchedules) {
+        if (s.id == calId) {
+          return resolveCalendarScheduleStatus(s).code;
+        }
+      }
+      return b.driverId.trim().isNotEmpty
+          ? 'DRIVER_SYNCED'
+          : 'AWAITING_DISPATCH';
+    }
+    final step = b.tripStep.trim().toLowerCase();
+    final st = b.status.trim().toLowerCase();
+    if (step == 'done' || st == 'completed') return 'COMPLETED';
+    if (const {'picking', 'arrived', 'onboard'}.contains(step)) {
+      return 'IN_PROGRESS';
+    }
+    if (st == 'need_sub') return 'NEED_SUB';
+    if (st == 'sub_assigned') return 'SUB_ASSIGNED';
+    if (const {'draft', 'unassigned', 'pending_corp'}.contains(st) ||
+        b.driverId.trim().isEmpty) {
+      return 'AWAITING_DISPATCH';
+    }
+    return 'DISPATCHED';
+  }
+
+  Booking _calendarItemToHomeBooking(
+    CalendarScheduleItem ev,
+    String statusCode,
+  ) {
+    final fallbackDrv = assignedCalendarDriver;
+    final effDrvId = ev.assignedDriverId.trim().isNotEmpty
+        ? ev.assignedDriverId.trim()
+        : fallbackDrv.driverId;
+    final effVehId = ev.assignedVehicleId.trim().isNotEmpty
+        ? ev.assignedVehicleId.trim()
+        : fallbackDrv.vehicleId;
+    final effCusId = ev.contractId.trim().isNotEmpty
+        ? ev.contractId.trim()
+        : fallbackDrv.contractId;
+    final branch =
+        _currentUser.branch.isNotEmpty ? _currentUser.branch : 'HN';
+    final cleanNo = ev.linkedBookingNo.isNotEmpty
+        ? ev.linkedBookingNo
+        : 'CAL-${ev.startTime.replaceAll(':', '')}';
+    return Booking(
+      id: 'CAL-HOME-${ev.id}',
+      bookingNo: cleanNo,
+      date: ev.scheduleDate,
+      endDate: ev.scheduleDate,
+      start: ev.startTime,
+      end: ev.endTime,
+      cusId: effCusId,
+      passenger: ev.passengerName.isNotEmpty
+          ? ev.passengerName
+          : _currentUser.name,
+      deptVi: ev.deptName.isNotEmpty ? ev.deptName : _currentUser.deptVi,
+      deptJa: _currentUser.deptJa,
+      deptEn: _currentUser.deptEn,
+      branch: branch,
+      type: effCusId.isNotEmpty ? 'fixed' : 'spot',
+      vehicleId: effVehId,
+      driverId: effDrvId,
+      routeVi: ev.routeText,
+      routeJa: ev.routeText,
+      routeEn: ev.routeText,
+      mapsUrl: ev.mapsUrl,
+      flightInfo: ev.title,
+      status: statusCode == 'AWAITING_DISPATCH' ? 'unassigned' : 'confirmed',
+      tripStep: 'waiting',
+      fromCustomerRequest: true,
+      userId: ev.ownerAccountId,
+      guestPhone: ev.passengerPhone.isNotEmpty
+          ? ev.passengerPhone
+          : _currentUser.phone,
+    );
+  }
+
+  /// Unified chronological list of ALL today's trips & schedules for the logged-in customer:
+  /// combines dispatched/pending `Booking` items on `_today` AND today's personal `CalendarScheduleItem`s
+  /// (deduplicating schedules that already match an active today `Booking`).
+  List<Booking> get todayAllTrips {
+    final dispatched = todayAssignedBookings;
+    final pendingBookings = _bookings
+        .where((b) =>
+            b.id != 'BK-STANDBY' &&
+            !b.monthlyOff &&
+            !b.id.startsWith('OPT-BK-') &&
+            (b.status == 'unassigned' || b.status == 'pending_corp') &&
+            _isBookingActiveOnDate(b, _today) &&
+            _isPersonalBookingOfCurrentUser(b) &&
+            !dispatched.any((d) => d.id == b.id))
+        .toList();
+
+    final combined = <Booking>[...dispatched, ...pendingBookings];
+    final todaySchedules = schedulesForDate(_today);
+    for (final cal in todaySchedules) {
+      final resolved = resolveCalendarScheduleStatus(cal);
+      if (resolved.code == 'CANCELLED') continue;
+      if (resolved.linkedBooking != null &&
+          combined.any((b) => b.id == resolved.linkedBooking!.id)) {
+        continue;
+      }
+      combined.add(_calendarItemToHomeBooking(cal, resolved.code));
+    }
+
+    combined.sort((a, b) {
+      final t = a.start.compareTo(b.start);
+      if (t != 0) return t;
+      final aIsBk = !a.id.startsWith('CAL-HOME-');
+      final bIsBk = !b.id.startsWith('CAL-HOME-');
+      if (aIsBk != bIsBk) return aIsBk ? -1 : 1;
+      return a.id.compareTo(b.id);
+    });
+    return combined;
+  }
+
+  void openCalendarScheduleOnHome(CalendarScheduleItem ev) {
+    final resolved = resolveCalendarScheduleStatus(ev);
+    if (resolved.linkedBooking != null) {
+      _activeHomeBookingId = resolved.linkedBooking!.id;
+    } else {
+      _activeHomeBookingId = 'CAL-HOME-${ev.id}';
+    }
+    _explicitScenarioSet = true;
+    _gpsPosStep = 0;
+    if (!_currentScreen.isAuth) {
+      _currentScreen = CustomerScreenId.scrCus005;
+    }
+    notifyListeners();
+  }
+
+  bool get hasTodayTrip => todayAllTrips.isNotEmpty;
 
   int get pendingTodayRequestCount => _bookings
       .where((b) =>
@@ -3160,7 +3448,7 @@ class CustomerStore extends ChangeNotifier {
       .length;
 
   Booking get activeHomeBooking {
-    final todayList = todayAssignedBookings;
+    final todayList = todayAllTrips;
     if (todayList.isNotEmpty) {
       for (final b in todayList) {
         if (b.id == _activeHomeBookingId) return b;
@@ -3213,7 +3501,7 @@ class CustomerStore extends ChangeNotifier {
     if (!hasTodayTrip) {
       return const <Booking>[];
     }
-    final todayList = todayAssignedBookings;
+    final todayList = todayAllTrips;
     if (!NoriCustomerApiClient.isTestEnv) {
       return todayList;
     }
@@ -4569,6 +4857,7 @@ class CustomerStore extends ChangeNotifier {
             branch: _currentUser.branch,
           );
 
+    final hadTodayTripBeforeSave = hasTodayTrip;
     if (!NoriCustomerApiClient.isTestEnv && _api.hasSessionCredentials) {
       if (editingId != null && editingId.isNotEmpty) {
         final res = await _api.updateCalendarScheduleRemote(
@@ -4617,6 +4906,18 @@ class CustomerStore extends ChangeNotifier {
         }
       }
       await loadCalendarSchedules();
+      if (!hadTodayTripBeforeSave && uniqueDates.contains(_today)) {
+        final todayItems = schedulesForDate(_today);
+        if (todayItems.isNotEmpty) {
+          final firstToday = todayItems.first;
+          final resolved = resolveCalendarScheduleStatus(firstToday);
+          _activeHomeBookingId = resolved.linkedBooking?.id ??
+              'CAL-HOME-${firstToday.id}';
+          _explicitScenarioSet = true;
+          _gpsPosStep = 0;
+          notifyListeners();
+        }
+      }
       emitToast(
         uniqueDates.length > 1
             ? tr(
@@ -4691,6 +4992,17 @@ class CustomerStore extends ChangeNotifier {
             repeatGroupId: uniqueDates.length > 1 ? 'GRP-WEEK' : '',
           ),
         );
+      }
+    }
+    if (!hadTodayTripBeforeSave && uniqueDates.contains(_today)) {
+      final todayItems = schedulesForDate(_today);
+      if (todayItems.isNotEmpty) {
+        final firstToday = todayItems.first;
+        final resolved = resolveCalendarScheduleStatus(firstToday);
+        _activeHomeBookingId = resolved.linkedBooking?.id ??
+            'CAL-HOME-${firstToday.id}';
+        _explicitScenarioSet = true;
+        _gpsPosStep = 0;
       }
     }
     notifyListeners();

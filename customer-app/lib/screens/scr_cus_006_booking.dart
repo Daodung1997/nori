@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
@@ -677,9 +678,9 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       Text(
                         bi(
                           lang,
-                          '🔒 Lịch riêng cá nhân: Người cùng công ty chỉ nhìn thấy lịch của chính mình. Tài xế đảm nhận sẽ thấy lịch để đón đúng giờ.',
-                          '🔒 個人別カレンダー: 同じ会社内でも各自の予定のみ表示され、担当運転手へリアルタイム連携されます。',
-                          '🔒 Private per account: Colleagues in the same company only see their own calendar; your assigned driver sees it live.',
+                          '⚡ Lưu trực tiếp không cần chờ phê duyệt: Lịch vừa tạo sẽ nhảy thẳng vào Lịch trình (và sang Tab Hôm nay nếu là lịch hôm nay), đồng thời tự báo cho Tài xế đảm nhận. Người cùng công ty chỉ thấy lịch riêng của mình.',
+                          '⚡ 承認待ち不要で即時反映: 保存した予定はそのまま予定表（本日分は「本日」タブにも）へ反映され、担当運転手へ自動共有されます。同一企業内でも他社員には非公開です。',
+                          '⚡ Instant save (no approval required): Saved schedules appear immediately in your Calendar (and Today tab for today\'s trips) and sync live to your assigned driver.',
                         ),
                         style: const TextStyle(
                           fontSize: 11,
@@ -1578,6 +1579,19 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     );
   }
 
+  String _formatSpanDuration(AppLang lang, int startMin, int endMin) {
+    final diff = math.max(0, endMin - startMin);
+    final hrs = diff ~/ 60;
+    final mins = diff % 60;
+    if (hrs > 0 && mins > 0) {
+      return bi(lang, '${hrs}h ${mins}p', '$hrs時間$mins分', '${hrs}h ${mins}m');
+    }
+    if (hrs > 0) {
+      return bi(lang, '$hrs giờ', '$hrs時間', '${hrs}h');
+    }
+    return bi(lang, '$mins phút', '$mins分', '${mins}m');
+  }
+
   Widget _buildDayHourlyTimeline(
     CustomerStore store,
     AppLang lang,
@@ -1585,6 +1599,39 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
   ) {
     final items = store.schedulesForDate(dateIso);
     final dt = _parseIso(dateIso);
+    final todayIso = store.today.isNotEmpty
+        ? store.today
+        : CustomerStore.resolveLiveTodayIso();
+
+    var gridStartHour = 6;
+    var gridEndHour = 21; // 21:00 closing line so 20:00 has a full 1h row
+    for (final ev in items) {
+      final sMin = _hhmmToMinutes(ev.startTime);
+      final eMin = _hhmmToMinutes(ev.endTime);
+      gridStartHour = math.min(gridStartHour, (sMin ~/ 60).clamp(0, 23));
+      gridEndHour = math.max(gridEndHour, ((eMin + 59) ~/ 60).clamp(1, 24));
+    }
+
+    const hourHeight = 56.0;
+    const timeAxisWidth = 48.0;
+    const gridTopPad = 8.0;
+    const gridBottomPad = 14.0;
+    final totalHours = math.max(1, gridEndHour - gridStartHour);
+    final stackHeight = gridTopPad + totalHours * hourHeight + gridBottomPad;
+
+    // Optional current-time red line when viewing today
+    double? nowLineTop;
+    if (dateIso == todayIso && !store.apiClient.isOnline) {
+      nowLineTop = null;
+    } else if (dateIso == todayIso) {
+      final vnNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+      final nowMin = vnNow.hour * 60 + vnNow.minute;
+      if (nowMin >= gridStartHour * 60 && nowMin <= gridEndHour * 60) {
+        nowLineTop =
+            gridTopPad + ((nowMin - gridStartHour * 60) / 60.0) * hourHeight;
+      }
+    }
+
     return Column(
       key: const Key('cal_day_hourly_timeline'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1592,7 +1639,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
-            '🕒 ${_weekdayFull(lang, dt)} — ${bi(lang, 'Chạm vào khung giờ trống để thêm lịch nhanh', '空き時間をタップして予定を追加', 'Tap any hour slot to add a trip')}',
+            '🕒 ${_weekdayFull(lang, dt)} — ${bi(lang, 'Chạm vào khung giờ trống để thêm lịch nhanh', '空き時間をタップして予定を追加', 'Tap any empty hour slot to add a trip')}',
             style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
@@ -1600,31 +1647,91 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
             ),
           ),
         ),
-        for (var hour = 6; hour <= 20; hour++)
-          Builder(
-            builder: (_) {
-              final hourItems =
-                  items.where((e) => e.startHour == hour).toList();
-              final hourLbl = '${hour.toString().padLeft(2, '0')}:00';
-              return InkWell(
-                onTap: hourItems.isEmpty
-                    ? () => _prefillHourSlot(dateIso, hour)
-                    : null,
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 42),
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  decoration: const BoxDecoration(
-                    border: Border(
-                      top: BorderSide(color: Color(0xFFF1F5F9)),
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 46,
+        SizedBox(
+          height: stackHeight,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              // 1. Background proportional hour rows + free-slot tap targets
+              for (var hour = gridStartHour; hour < gridEndHour; hour++)
+                Builder(
+                  builder: (_) {
+                    final slotTop =
+                        gridTopPad + (hour - gridStartHour) * hourHeight;
+                    final slotStartMin = hour * 60;
+                    final slotEndMin = (hour + 1) * 60;
+                    final isOccupied = items.any(
+                      (ev) =>
+                          _hhmmToMinutes(ev.startTime) < slotEndMin &&
+                          _hhmmToMinutes(ev.endTime) > slotStartMin,
+                    );
+                    final hourLbl = '${hour.toString().padLeft(2, '0')}:00';
+                    return Positioned(
+                      top: slotTop,
+                      left: 0,
+                      right: 0,
+                      height: hourHeight,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: timeAxisWidth,
+                            child: Transform.translate(
+                              offset: const Offset(0, -6),
+                              child: Text(
+                                hourLbl,
+                                key: Key('day_grid_hour_$hour'),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: NoriTheme.textSub,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: InkWell(
+                              key: Key('day_slot_tap_$hour'),
+                              onTap: isOccupied
+                                  ? null
+                                  : () => _prefillHourSlot(dateIso, hour),
+                              child: Container(
+                                decoration: const BoxDecoration(
+                                  border: Border(
+                                    top: BorderSide(color: Color(0xFFE2E8F0)),
+                                  ),
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    height: 1,
+                                    color: const Color(0xFFF8FAFC),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
+              // Closing bottom hour tick (e.g. 21:00)
+              Positioned(
+                top: gridTopPad + totalHours * hourHeight,
+                left: 0,
+                right: 0,
+                height: 16,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: timeAxisWidth,
+                      child: Transform.translate(
+                        offset: const Offset(0, -6),
                         child: Text(
-                          hourLbl,
+                          '${gridEndHour.toString().padLeft(2, '0')}:00',
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
@@ -1632,27 +1739,421 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                           ),
                         ),
                       ),
-                      Expanded(
-                        child: hourItems.isEmpty
-                            ? const SizedBox(height: 24)
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  for (final ev in hourItems) ...[
-                                    _buildCalendarEventBlock(store, lang, ev),
-                                    const SizedBox(height: 4),
-                                  ],
-                                ],
+                    ),
+                    Expanded(
+                      child: Container(
+                        height: 1,
+                        color: const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // 2. Current-time red indicator line (when viewing Today)
+              if (nowLineTop != null)
+                Positioned(
+                  top: nowLineTop,
+                  left: timeAxisWidth - 4,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFEF4444),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        Expanded(
+                          child: Container(
+                            height: 1.5,
+                            color: const Color(0xFFEF4444),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+              // 3. Foreground Google Calendar Proportional Spanned Event Blocks
+              for (final ev in items)
+                Builder(
+                  builder: (_) {
+                    final sMin = _hhmmToMinutes(ev.startTime);
+                    final eMin = math.max(
+                      sMin + 30,
+                      _hhmmToMinutes(ev.endTime),
+                    );
+                    final topOffset = gridTopPad +
+                        ((sMin - gridStartHour * 60) / 60.0) * hourHeight +
+                        1.0;
+                    final rawSpanHeight =
+                        ((eMin - sMin) / 60.0) * hourHeight - 2.0;
+                    final blockHeight = math.max(46.0, rawSpanHeight);
+                    return Positioned(
+                      key: Key('cal_day_span_${ev.id}'),
+                      top: topOffset,
+                      left: timeAxisWidth + 2,
+                      right: 2,
+                      height: blockHeight,
+                      child: _buildDaySpannedEventCard(
+                        store,
+                        lang,
+                        ev,
+                        blockHeight: blockHeight,
+                        startMin: sMin,
+                        endMin: eMin,
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDaySpannedEventCard(
+    CustomerStore store,
+    AppLang lang,
+    CalendarScheduleItem ev, {
+    required double blockHeight,
+    required int startMin,
+    required int endMin,
+  }) {
+    final pal = _paletteFor(ev.colorTag);
+    final resolved = store.resolveCalendarScheduleStatus(ev);
+    final linkedNo = resolved.linkedBooking?.bookingNo.isNotEmpty == true
+        ? resolved.linkedBooking!.bookingNo
+        : ev.linkedBookingNo;
+    final stMeta = _calendarStatusMeta(lang, resolved.code, linkedNo);
+    final todayIso = store.today.isNotEmpty
+        ? store.today
+        : CustomerStore.resolveLiveTodayIso();
+    final isEventToday = ev.scheduleDate == todayIso;
+    final isCompact = blockHeight < 78.0;
+    final showSpanFooter = blockHeight >= 165.0;
+
+    return Container(
+      key: Key('cal_event_${ev.id}'),
+      decoration: BoxDecoration(
+        color: pal.bg.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: pal.border, width: 1.2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0D0F172A),
+            blurRadius: 4,
+            offset: Offset(0, 1),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(
+            10,
+            isCompact ? 4 : 8,
+            8,
+            isCompact ? 4 : 8,
+          ),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(color: pal.accent, width: 4.5),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${ev.startTime}–${ev.endTime} · ${ev.title}',
+                              maxLines: isCompact ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: isCompact ? 11.8 : 12.8,
+                                fontWeight: FontWeight.w800,
+                                color: pal.text,
                               ),
+                            ),
+                          ),
+                          if (ev.mapsUrl.isNotEmpty)
+                            InkWell(
+                              onTap: () => openExternalUrl(ev.mapsUrl),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(
+                                  Icons.map_outlined,
+                                  size: 15.5,
+                                  color: pal.accent,
+                                ),
+                              ),
+                            ),
+                          InkWell(
+                            key: Key('btn_edit_cal_${ev.id}'),
+                            onTap: () => _startEditItem(ev),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(
+                                Icons.edit_outlined,
+                                size: 15.5,
+                                color: pal.text,
+                              ),
+                            ),
+                          ),
+                          InkWell(
+                            key: Key('btn_del_cal_${ev.id}'),
+                            onTap: () =>
+                                unawaited(_handleDeleteCalendarEvent(store, ev)),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 3),
+                              child: Icon(
+                                Icons.delete_outline,
+                                size: 15.5,
+                                color: NoriTheme.danger,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (!isCompact) ...[
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Container(
+                              key: Key('badge_cal_status_${ev.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: stMeta.bg,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: stMeta.border),
+                              ),
+                              child: Text(
+                                stMeta.label,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: stMeta.fg,
+                                ),
+                              ),
+                            ),
+                            if (isEventToday)
+                              InkWell(
+                                key: Key('btn_cal_open_today_${ev.id}'),
+                                onTap: () => store.openCalendarScheduleOnHome(ev),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: NoriTheme.primaryBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bi(
+                                      lang,
+                                      '📍 Xem ở Tab Hôm nay ➔',
+                                      '📍 本日タブで表示 ➔',
+                                      '📍 View in Today Tab ➔',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: NoriTheme.primary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          '📍 ${ev.routeText}',
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w600,
+                            color: pal.text,
+                          ),
+                        ),
+                        if (ev.note.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '📝 ${ev.note}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: NoriTheme.textSub,
+                            ),
+                          ),
+                        ],
+                        if (ev.driverName.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            '🧑‍✈️ ${ev.driverName}${ev.plateNo.isNotEmpty ? ' · 🚘 ${ev.plateNo}' : ''}',
+                            style: TextStyle(
+                              fontSize: 10.8,
+                              fontWeight: FontWeight.w700,
+                              color: pal.accent,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (showSpanFooter)
+                Container(
+                  padding: const EdgeInsets.only(top: 5),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(
+                        color: pal.border.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 13,
+                        color: pal.accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          bi(
+                            lang,
+                            'Phủ khung giờ ${ev.startTime} → ${ev.endTime} (${_formatSpanDuration(lang, startMin, endMin)})',
+                            '時間帯 ${ev.startTime} → ${ev.endTime}（${_formatSpanDuration(lang, startMin, endMin)}）',
+                            'Spans ${ev.startTime} → ${ev.endTime} (${_formatSpanDuration(lang, startMin, endMin)})',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.6,
+                            fontWeight: FontWeight.w800,
+                            color: pal.accent,
+                          ),
+                        ),
                       ),
                     ],
                   ),
                 ),
-              );
-            },
+            ],
           ),
-      ],
+        ),
+      ),
     );
+  }
+
+  ({String label, Color bg, Color border, Color fg}) _calendarStatusMeta(
+    AppLang lang,
+    String statusCode,
+    String linkedBookingNo,
+  ) {
+    final bkSuffix =
+        linkedBookingNo.isNotEmpty ? ' · #$linkedBookingNo' : '';
+    switch (statusCode.toUpperCase()) {
+      case 'COMPLETED':
+        return (
+          label: bi(
+            lang,
+            '✅ Đã hoàn thành$bkSuffix',
+            '✅ 運行完了$bkSuffix',
+            '✅ Completed$bkSuffix',
+          ),
+          bg: const Color(0xFFECFDF5),
+          border: const Color(0xFF6EE7B7),
+          fg: const Color(0xFF047857),
+        );
+      case 'IN_PROGRESS':
+        return (
+          label: bi(
+            lang,
+            '🚘 Đang phục vụ$bkSuffix',
+            '🚘 運行中$bkSuffix',
+            '🚘 In Progress$bkSuffix',
+          ),
+          bg: const Color(0xFFEFF6FF),
+          border: const Color(0xFF93C5FD),
+          fg: const Color(0xFF1D4ED8),
+        );
+      case 'NEED_SUB':
+        return (
+          label: bi(
+            lang,
+            '⚠️ Đang đổi xe thay thế$bkSuffix',
+            '⚠️ 代車手配中$bkSuffix',
+            '⚠️ Arranging Sub$bkSuffix',
+          ),
+          bg: const Color(0xFFFFFBEB),
+          border: const Color(0xFFFCD34D),
+          fg: const Color(0xFFB45309),
+        );
+      case 'DISPATCHED':
+        return (
+          label: bi(
+            lang,
+            '✅ Đã điều phối xe$bkSuffix',
+            '✅ 配車確定$bkSuffix',
+            '✅ Dispatched$bkSuffix',
+          ),
+          bg: const Color(0xFFECFDF5),
+          border: const Color(0xFF6EE7B7),
+          fg: const Color(0xFF047857),
+        );
+      case 'AWAITING_DISPATCH':
+        return (
+          label: bi(
+            lang,
+            '⏳ Đã lên lịch · Chờ xếp xe',
+            '⏳ 登録済・配車手配待ち',
+            '⏳ Saved · Awaiting Dispatch',
+          ),
+          bg: const Color(0xFFFFFBEB),
+          border: const Color(0xFFFCD34D),
+          fg: const Color(0xFFB45309),
+        );
+      case 'DRIVER_SYNCED':
+      default:
+        return (
+          label: bi(
+            lang,
+            '📲 Đã lên lịch · Đã đồng bộ TX',
+            '📲 登録済・運転手連携済',
+            '📲 Saved · Synced to Driver',
+          ),
+          bg: const Color(0xFFF0FDFA),
+          border: const Color(0xFF5EEAD4),
+          fg: const Color(0xFF0F766E),
+        );
+    }
   }
 
   Widget _buildCalendarEventBlock(
@@ -1661,6 +2162,16 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     CalendarScheduleItem ev,
   ) {
     final pal = _paletteFor(ev.colorTag);
+    final resolved = store.resolveCalendarScheduleStatus(ev);
+    final linkedNo = resolved.linkedBooking?.bookingNo.isNotEmpty == true
+        ? resolved.linkedBooking!.bookingNo
+        : ev.linkedBookingNo;
+    final stMeta = _calendarStatusMeta(lang, resolved.code, linkedNo);
+    final todayIso = store.today.isNotEmpty
+        ? store.today
+        : CustomerStore.resolveLiveTodayIso();
+    final isEventToday = ev.scheduleDate == todayIso;
+
     return Container(
       key: Key('cal_event_${ev.id}'),
       decoration: BoxDecoration(
@@ -1680,91 +2191,149 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${ev.startTime}–${ev.endTime} · ${ev.title}',
-                  style: TextStyle(
-                    fontSize: 12.8,
-                    fontWeight: FontWeight.w800,
-                    color: pal.text,
-                  ),
-                ),
-              ),
-              if (ev.mapsUrl.isNotEmpty)
-                InkWell(
-                  onTap: () => openExternalUrl(ev.mapsUrl),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    child: Icon(
-                      Icons.map_outlined,
-                      size: 16,
-                      color: pal.accent,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${ev.startTime}–${ev.endTime} · ${ev.title}',
+                      style: TextStyle(
+                        fontSize: 12.8,
+                        fontWeight: FontWeight.w800,
+                        color: pal.text,
+                      ),
                     ),
                   ),
-                ),
-              InkWell(
-                key: Key('btn_edit_cal_${ev.id}'),
-                onTap: () => _startEditItem(ev),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  child: Icon(
-                    Icons.edit_outlined,
-                    size: 16,
-                    color: pal.text,
+                  if (ev.mapsUrl.isNotEmpty)
+                    InkWell(
+                      onTap: () => openExternalUrl(ev.mapsUrl),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Icon(
+                          Icons.map_outlined,
+                          size: 16,
+                          color: pal.accent,
+                        ),
+                      ),
+                    ),
+                  InkWell(
+                    key: Key('btn_edit_cal_${ev.id}'),
+                    onTap: () => _startEditItem(ev),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      child: Icon(
+                        Icons.edit_outlined,
+                        size: 16,
+                        color: pal.text,
+                      ),
+                    ),
                   ),
+                  InkWell(
+                    key: Key('btn_del_cal_${ev.id}'),
+                    onTap: () => unawaited(_handleDeleteCalendarEvent(store, ev)),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4),
+                      child: Icon(
+                        Icons.delete_outline,
+                        size: 16,
+                        color: NoriTheme.danger,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    key: Key('badge_cal_status_${ev.id}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: stMeta.bg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: stMeta.border),
+                    ),
+                    child: Text(
+                      stMeta.label,
+                      style: TextStyle(
+                        fontSize: 10.6,
+                        fontWeight: FontWeight.w800,
+                        color: stMeta.fg,
+                      ),
+                    ),
+                  ),
+                  if (isEventToday)
+                    InkWell(
+                      key: Key('btn_cal_open_today_${ev.id}'),
+                      onTap: () => store.openCalendarScheduleOnHome(ev),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: NoriTheme.primaryBorder),
+                        ),
+                        child: Text(
+                          bi(
+                            lang,
+                            '📍 Xem ở Tab Hôm nay ➔',
+                            '📍 本日タブで表示 ➔',
+                            '📍 View in Today Tab ➔',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            color: NoriTheme.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '📍 ${ev.routeText}',
+                style: TextStyle(
+                  fontSize: 11.8,
+                  fontWeight: FontWeight.w600,
+                  color: pal.text,
                 ),
               ),
-              InkWell(
-                key: Key('btn_del_cal_${ev.id}'),
-                onTap: () => unawaited(_handleDeleteCalendarEvent(store, ev)),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4),
-                  child: Icon(
-                    Icons.delete_outline,
-                    size: 16,
-                    color: NoriTheme.danger,
+              if (ev.note.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '📝 ${ev.note}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: NoriTheme.textSub,
                   ),
                 ),
-              ),
+              ],
+              if (ev.driverName.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '🧑‍✈️ ${ev.driverName}${ev.plateNo.isNotEmpty ? ' · 🚘 ${ev.plateNo}' : ''}',
+                  style: TextStyle(
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w700,
+                    color: pal.accent,
+                  ),
+                ),
+              ],
             ],
           ),
-          const SizedBox(height: 3),
-          Text(
-            '📍 ${ev.routeText}',
-            style: TextStyle(
-              fontSize: 11.8,
-              fontWeight: FontWeight.w600,
-              color: pal.text,
-            ),
-          ),
-          if (ev.note.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(
-              '📝 ${ev.note}',
-              style: const TextStyle(
-                fontSize: 11,
-                color: NoriTheme.textSub,
-              ),
-            ),
-          ],
-          if (ev.driverName.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              '🧑‍✈️ ${ev.driverName}${ev.plateNo.isNotEmpty ? ' · 🚘 ${ev.plateNo}' : ''}',
-              style: TextStyle(
-                fontSize: 10.8,
-                fontWeight: FontWeight.w700,
-                color: pal.accent,
-              ),
-            ),
-          ],
-          ],
         ),
       ),
-    ),
-  );
+    );
   }
 }
 

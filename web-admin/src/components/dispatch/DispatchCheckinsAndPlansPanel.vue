@@ -277,12 +277,13 @@
             <th>{{ bi('Khách hàng / Công ty', '顧客・企業', 'Customer / Company') }}</th>
             <th>{{ bi('Lộ trình đi những đâu', '移動ルート', 'Planned Route') }}</th>
             <th>{{ bi('Tài xế & Xe đảm nhận', '担当運転手・車両', 'Assigned Driver & Vehicle') }}</th>
+            <th>{{ bi('Trạng thái Lịch', 'ステータス', 'Status') }}</th>
             <th>{{ bi('Thao tác Điều phối', '配車操作', 'Dispatch Action') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="!customerCalendarRows.length">
-            <td colspan="6" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+            <td colspan="7" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
           </tr>
           <tr v-for="cal in customerCalendarRows" :key="cal.id">
             <td class="whitespace-nowrap">
@@ -328,15 +329,27 @@
               </template>
               <span v-else class="badge warn">{{ bi('Chưa gán TX cố định', '担当未定', 'Unassigned') }}</span>
             </td>
+            <td class="whitespace-nowrap text-[12px]">
+              <span class="badge" :class="calendarStatusBadgeClass(cal.status)">
+                {{ calendarStatusLabel(cal.status) }}
+              </span>
+              <div v-if="cal.linked_booking_no" class="text-[11px] font-bold text-slate-700 mt-0.5">
+                #{{ cal.linked_booking_no }}
+              </div>
+            </td>
             <td class="whitespace-nowrap">
               <button
                 type="button"
-                class="btn btn-sm btn-primary"
+                class="btn btn-sm"
+                :class="cal.linked_booking_id ? 'btn-ghost' : 'btn-primary'"
                 :data-testid="`btn_convert_cal_${cal.id}`"
                 @click="emit('convertCalendar', cal)"
               >
                 <CalendarPlus class="w-3.5 h-3.5 shrink-0" />
-                <span>{{ bi('＋ Tạo lệnh điều phối', '＋ 配車登録へ反映', '＋ Convert to Dispatch') }}</span>
+                <span>{{ cal.linked_booking_id
+                  ? bi('＋ Tạo thêm chuyến', '＋ 追加配車作成', '＋ Add Another Trip')
+                  : bi('＋ Tạo lệnh điều phối', '＋ 配車登録へ反映', '＋ Convert to Dispatch')
+                }}</span>
               </button>
             </td>
           </tr>
@@ -401,6 +414,40 @@ function calendarColorDotClass(tag?: string): string {
       return 'bg-rose-500'
     default:
       return 'bg-blue-600'
+  }
+}
+
+function calendarStatusBadgeClass(st?: string): string {
+  switch ((st || '').toUpperCase()) {
+    case 'COMPLETED':
+    case 'DISPATCHED':
+      return 'ok'
+    case 'IN_PROGRESS':
+    case 'DRIVER_SYNCED':
+      return 'info'
+    case 'NEED_SUB':
+    case 'AWAITING_DISPATCH':
+      return 'warn'
+    default:
+      return 'info'
+  }
+}
+
+function calendarStatusLabel(st?: string): string {
+  switch ((st || '').toUpperCase()) {
+    case 'COMPLETED':
+      return bi('✅ Đã hoàn thành', '✅ 運行完了', '✅ Completed')
+    case 'IN_PROGRESS':
+      return bi('🚘 Đang phục vụ', '🚘 運行中', '🚘 In Progress')
+    case 'NEED_SUB':
+      return bi('⚠️ Chờ đổi xe', '⚠️ 代車手配中', '⚠️ Need Sub')
+    case 'DISPATCHED':
+      return bi('✅ Đã điều phối xe', '✅ 配車確定', '✅ Dispatched')
+    case 'AWAITING_DISPATCH':
+      return bi('⏳ Chờ điều phối xe', '⏳ 配車手配待ち', '⏳ Awaiting Dispatch')
+    case 'DRIVER_SYNCED':
+    default:
+      return bi('📲 Đã đồng bộ TX', '📲 運転手連携済', '📲 Synced to Driver')
   }
 }
 </script>

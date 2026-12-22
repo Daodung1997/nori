@@ -348,7 +348,7 @@ CREATE TABLE IF NOT EXISTS otp_verifications (
 -- 21. Header Web Notification Bell & Single-Language Email Outbox Audit Logs
 CREATE TABLE IF NOT EXISTS web_notifications (
   id TEXT PRIMARY KEY,
-  notif_type TEXT NOT NULL CHECK (notif_type IN ('SUB_REMINDER', 'NEW_BOOKING', 'DRIVER_LEAVE', 'VEHICLE_MAINT', 'MONTHLY_OFF')),
+  notif_type TEXT NOT NULL CHECK (notif_type IN ('SUB_REMINDER', 'NEW_BOOKING', 'DRIVER_LEAVE', 'VEHICLE_MAINT', 'MONTHLY_OFF', 'CUSTOMER_CALENDAR', 'INSPECTION_EXPIRY', 'MORNING_ALERT', 'TRIP_STATUS', 'OVER_KM', 'CORP_PENDING')),
   title_vi TEXT NOT NULL,
   title_ja TEXT NOT NULL,
   title_en TEXT NOT NULL,
@@ -697,3 +697,6 @@ CREATE TABLE IF NOT EXISTS chat_attachments (
 CREATE INDEX IF NOT EXISTS idx_chat_attachments_message ON chat_attachments(message_id);
 CREATE INDEX IF NOT EXISTS idx_chat_attachments_room ON chat_attachments(room_id);
 CREATE INDEX IF NOT EXISTS idx_chat_attachments_expiry ON chat_attachments(is_expired_deleted, expires_at);
+
+-- 36. Allow extended web_notifications types (CUSTOMER_CALENDAR, INSPECTION_EXPIRY, MORNING_ALERT, etc.) on existing schemas
+ALTER TABLE web_notifications DROP CONSTRAINT IF EXISTS web_notifications_notif_type_check;
