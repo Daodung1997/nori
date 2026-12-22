@@ -1781,6 +1781,90 @@ async fn test_customer_calendar_auto_syncs_to_driver_today_trips_and_blocks_driv
         "Newly created today customer schedule must appear in Driver's Today trips!"
     );
 
+    // 2b. GET /api/v1/calendar-schedules returns driver_busy_slots (including BK-105 13:30-16:30)
+    //     and blocks customer_request_booking from overlapping Tanaka's 18:00-21:30 schedule!
+    let (st_cal_get, cal_get_res) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/calendar-schedules?from=2026-12-07&to=2026-12-07",
+        Some(&tanaka_jwt),
+        None,
+    )
+    .await;
+    assert_eq!(st_cal_get, StatusCode::OK);
+    let busy_slots = cal_get_res["data"]["driver_busy_slots"].as_array().unwrap();
+    assert!(
+        busy_slots
+            .iter()
+            .any(|s| s["date"] == "2026-12-07" && s["start_time"] == "13:30" && s["end_time"] == "16:30"),
+        "driver_busy_slots must report D01's 13:30-16:30 busy slot for instant client-side validation!"
+    );
+    let linked_bk_id = cal_get_res["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["id"] == created_cal_id)
+        .and_then(|it| it["linked_booking_id"].as_str())
+        .expect("calendar schedule must expose linked_booking_id")
+        .to_string();
+
+    let (st_req_ov, req_ov_res) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/bookings/customer-request",
+        Some(&tanaka_jwt),
+        Some(json!({
+            "start_date": "2026-12-07",
+            "start_time": "19:00",
+            "end_time": "20:30",
+            "requested_seats": 5,
+            "route_vi": "Lotte Center -> Đào Tấn"
+        })),
+    )
+    .await;
+    assert_eq!(st_req_ov, StatusCode::CONFLICT);
+    assert_eq!(req_ov_res["code"], "MSG-WEB-E01");
+
+    // 2c. Reverse sync: Admin editing the linked booking's time updates customer_calendar_schedules in lockstep!
+    let (st_adm_upd, _) = send_json(
+        app,
+        Method::PUT,
+        &format!("/api/v1/bookings/{}", linked_bk_id),
+        Some(&admin_jwt),
+        Some(json!({
+            "customer_profile_id": "CP-01",
+            "requester_account_id": "U-C01",
+            "passenger_name": "Tanaka Kenji",
+            "start_date": "2026-12-07",
+            "end_date": "2026-12-07",
+            "start_time": "18:15",
+            "end_time": "21:45",
+            "driver_id": "D01",
+            "vehicle_id": "V01",
+            "save_as_draft": false,
+            "route_vi": "KCN Thăng Long -> Lotte Center Hà Nội"
+        })),
+    )
+    .await;
+    assert_eq!(st_adm_upd, StatusCode::OK);
+
+    let (_, cal_after_adm_upd) = send_json(
+        app,
+        Method::GET,
+        "/api/v1/calendar-schedules?from=2026-12-07&to=2026-12-07",
+        Some(&tanaka_jwt),
+        None,
+    )
+    .await;
+    assert!(
+        cal_after_adm_upd["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["id"] == created_cal_id && it["start_time"] == "18:15" && it["end_time"] == "21:45"),
+        "Admin booking update must reverse-sync customer_calendar_schedules time!"
+    );
+
     // 3. Updating the calendar schedule time to 18:30-22:00 updates Driver's Today operational booking in lockstep
     let (st_upd_cal, _) = send_json(
         app,

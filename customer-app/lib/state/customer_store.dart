@@ -4579,6 +4579,7 @@ class CustomerStore extends ChangeNotifier {
   // ===========================================================================
 
   final List<CalendarScheduleItem> _calendarSchedules = <CalendarScheduleItem>[];
+  final List<DriverBusySlot> _driverBusySlots = <DriverBusySlot>[];
   AssignedCalendarDriver? _remoteAssignedDriver;
   bool _calendarSeededForTests = false;
   bool _uploadingChatFile = false;
@@ -4761,8 +4762,233 @@ class CustomerStore extends ChangeNotifier {
     _calendarSchedules
       ..clear()
       ..addAll(res.items);
+    _driverBusySlots
+      ..clear()
+      ..addAll(res.driverBusySlots);
     _remoteAssignedDriver = res.assignedDriver;
     notifyListeners();
+  }
+
+  static int _clockToMin(String hhmm) {
+    final p = hhmm.trim().split(':');
+    final h = int.tryParse(p.first) ?? 0;
+    final m = p.length > 1 ? (int.tryParse(p[1]) ?? 0) : 0;
+    return h * 60 + m;
+  }
+
+  /// Returns busy slots on the assigned driver/vehicle for [dateIso] that are NOT already
+  /// represented as one of the user's own `schedulesForDate(dateIso)` blocks.
+  List<DriverBusySlot> externalDriverBusySlotsForDate(String dateIso) {
+    final ownScheds = schedulesForDate(dateIso);
+    final ownLinkedIds = <String>{
+      for (final s in ownScheds) ...[
+        if (s.linkedBookingId.isNotEmpty) s.linkedBookingId,
+        if (resolveCalendarScheduleStatus(s).linkedBooking != null)
+          resolveCalendarScheduleStatus(s).linkedBooking!.id,
+      ],
+    };
+
+    final out = <DriverBusySlot>[];
+    final seenKeys = <String>{};
+    for (final sl in _driverBusySlots) {
+      if (sl.date != dateIso) continue;
+      if (sl.bookingId.isNotEmpty && ownLinkedIds.contains(sl.bookingId)) {
+        continue;
+      }
+      final overlapsOwnCal = sl.slotKind == 'OWN_TRIP' &&
+          ownScheds.any((s) =>
+              s.startTime.compareTo(sl.endTime) < 0 &&
+              s.endTime.compareTo(sl.startTime) > 0);
+      if (overlapsOwnCal) continue;
+      final key = '${sl.slotKind}:${sl.startTime}:${sl.endTime}:${sl.bookingId}';
+      if (seenKeys.add(key)) {
+        out.add(sl);
+      }
+    }
+
+    // Fallback from in-memory _bookings (covers offline / widget tests & local optimistic trips)
+    final drv = assignedCalendarDriver;
+    if (drv.hasAssignedDriver) {
+      for (final b in _bookings) {
+        if (b.id == 'BK-STANDBY' ||
+            b.monthlyOff ||
+            ownLinkedIds.contains(b.id) ||
+            const {
+              'cancelled',
+              'rejected',
+              'draft',
+              'pending_corp',
+              'unassigned',
+            }.contains(b.status)) {
+          continue;
+        }
+        if (!_isBookingActiveOnDate(b, dateIso)) continue;
+        final onAssigned = b.driverId == drv.driverId ||
+            (drv.vehicleId.isNotEmpty && b.vehicleId == drv.vehicleId);
+        if (!onAssigned) continue;
+        final isOwn = _isPersonalBookingOfCurrentUser(b);
+        if (isOwn &&
+            ownScheds.any((s) =>
+                s.startTime.compareTo(b.end) < 0 &&
+                s.endTime.compareTo(b.start) > 0)) {
+          continue;
+        }
+        final kind = isOwn ? 'OWN_TRIP' : 'OTHER_TRIP';
+        final key = '$kind:${b.start}:${b.end}:${b.id}';
+        if (seenKeys.add(key)) {
+          out.add(
+            DriverBusySlot(
+              date: dateIso,
+              startTime: b.start,
+              endTime: b.end,
+              slotKind: kind,
+              bookingId: b.id,
+              bookingNo: b.bookingNo,
+            ),
+          );
+        }
+      }
+    }
+
+    out.sort((a, b) => a.startTime.compareTo(b.startTime));
+    return out;
+  }
+
+  /// Real-time pre-submit & submit validator across:
+  /// 1) Minimum 15-minute duration & valid clock order
+  /// 2) User's own saved calendar schedules
+  /// 3) User's own active/pending bookings
+  /// 4) Assigned driver / vehicle busy trips, leave shifts, and maintenance locks
+  String? previewCalendarConflict({
+    required List<String> dates,
+    required String startTime,
+    required String endTime,
+    String? editingId,
+  }) {
+    _ensureTestCalendarSeeded();
+    final sMin = _clockToMin(startTime);
+    final eMin = _clockToMin(endTime);
+    if (eMin <= sMin) {
+      return tr(
+        'Giờ kết thúc phải sau giờ xuất phát.',
+        '終了時刻は出発時刻より後に設定してください。',
+        'End time must be after start time.',
+      );
+    }
+    if (eMin - sMin < 15) {
+      return tr(
+        'Thời lượng lịch trình tối thiểu từ 15 phút trở lên.',
+        '予定時間は最低15分以上に設定してください。',
+        'Schedule duration must be at least 15 minutes.',
+      );
+    }
+
+    CalendarScheduleItem? editingItem;
+    if (editingId != null && editingId.isNotEmpty) {
+      for (final s in myCalendarSchedules) {
+        if (s.id == editingId) {
+          editingItem = s;
+          break;
+        }
+      }
+    }
+    final excludeBkId = editingItem != null
+        ? (editingItem.linkedBookingId.isNotEmpty
+            ? editingItem.linkedBookingId
+            : (resolveCalendarScheduleStatus(editingItem).linkedBooking?.id ??
+                ''))
+        : '';
+    final drvInfo = assignedCalendarDriver;
+    final uniqueDates = dates.toSet().toList()..sort();
+
+    for (final dt in uniqueDates) {
+      final ov = findCalendarOverlap(
+        dateIso: dt,
+        startTime: startTime,
+        endTime: endTime,
+        excludeId: editingId,
+      );
+      if (ov != null) {
+        return tr(
+          'Ngày $dt trùng giờ với lịch "${ov.title}" (${ov.startTime}–${ov.endTime}).',
+          '$dt は既存の予定「${ov.title}」（${ov.startTime}–${ov.endTime}）と重複しています。',
+          'Date $dt overlaps "${ov.title}" (${ov.startTime}–${ov.endTime}).',
+        );
+      }
+
+      for (final b in _bookings) {
+        if (b.id == 'BK-STANDBY' ||
+            b.monthlyOff ||
+            b.id == excludeBkId ||
+            b.status == 'cancelled' ||
+            b.status == 'rejected') {
+          continue;
+        }
+        if (!_isBookingActiveOnDate(b, dt)) continue;
+        final overlapsTime =
+            b.start.compareTo(endTime) < 0 && b.end.compareTo(startTime) > 0;
+        if (!overlapsTime) continue;
+
+        final bno = b.bookingNo.isNotEmpty ? b.bookingNo : b.id;
+        if (_isPersonalBookingOfCurrentUser(b)) {
+          return tr(
+            'Ngày $dt trùng khung giờ với chuyến đi đã xếp #$bno (${b.start}–${b.end}).',
+            '$dt は手配済みの便 #$bno（${b.start}–${b.end}）と重複しています。',
+            'Date $dt overlaps scheduled trip #$bno (${b.start}–${b.end}).',
+          );
+        }
+
+        final activeDriverTrip =
+            !const {'draft', 'pending_corp', 'unassigned'}.contains(b.status) &&
+            drvInfo.hasAssignedDriver &&
+            (b.driverId == drvInfo.driverId ||
+                (drvInfo.vehicleId.isNotEmpty &&
+                    b.vehicleId == drvInfo.vehicleId));
+        if (activeDriverTrip) {
+          final dName = drvInfo.driverName.isNotEmpty
+              ? drvInfo.driverName
+              : drvInfo.driverId;
+          return tr(
+            'Ngày $dt tài xế $dName đã kín lịch chuyến #$bno (${b.start}–${b.end}). Vui lòng chọn giờ khác.',
+            '$dt は担当運転手 $dName が他便 #$bno（${b.start}–${b.end}）を運行予定です。別の時間帯を選択してください。',
+            'On $dt driver $dName is busy on #$bno (${b.start}–${b.end}). Please choose another time.',
+          );
+        }
+      }
+
+      for (final sl in _driverBusySlots) {
+        if (sl.date != dt) continue;
+        if (sl.bookingId.isNotEmpty && sl.bookingId == excludeBkId) continue;
+        final overlapsSlot = sl.startTime.compareTo(endTime) < 0 &&
+            sl.endTime.compareTo(startTime) > 0;
+        if (!overlapsSlot) continue;
+
+        final dName = drvInfo.driverName.isNotEmpty
+            ? drvInfo.driverName
+            : tr('đảm nhận', '担当', 'assigned');
+        if (sl.slotKind == 'VEHICLE_MAINT') {
+          return tr(
+            'Ngày $dt xe ${drvInfo.plateNo.isNotEmpty ? drvInfo.plateNo : ''} đang khóa bảo dưỡng (${sl.bookingNo}).',
+            '$dt は担当車両 ${drvInfo.plateNo} が整備期間中（${sl.bookingNo}）です。',
+            'On $dt vehicle ${drvInfo.plateNo} is under maintenance (${sl.bookingNo}).',
+          );
+        }
+        if (sl.slotKind == 'DRIVER_LEAVE') {
+          return tr(
+            'Ngày $dt tài xế $dName đang nghỉ phép (${sl.startTime}–${sl.endTime}).',
+            '$dt は担当運転手 $dName が休暇中（${sl.startTime}–${sl.endTime}）です。',
+            'On $dt driver $dName is on leave (${sl.startTime}–${sl.endTime}).',
+          );
+        }
+        final bTag = sl.bookingNo.isNotEmpty ? ' (#${sl.bookingNo})' : '';
+        return tr(
+          'Ngày $dt tài xế $dName đã kín lịch khung ${sl.startTime}–${sl.endTime}$bTag. Vui lòng chọn giờ khác.',
+          '$dt は担当運転手 $dName の予定が ${sl.startTime}–${sl.endTime}$bTag に埋まっています。別の時間帯を選択してください。',
+          'On $dt driver $dName is already booked ${sl.startTime}–${sl.endTime}$bTag. Please choose another time.',
+        );
+      }
+    }
+    return null;
   }
 
   CalendarScheduleItem? findCalendarOverlap({
@@ -4826,86 +5052,14 @@ class CustomerStore extends ChangeNotifier {
       );
     }
 
-    CalendarScheduleItem? editingItem;
-    if (editingId != null && editingId.isNotEmpty) {
-      for (final s in myCalendarSchedules) {
-        if (s.id == editingId) {
-          editingItem = s;
-          break;
-        }
-      }
-    }
-    final excludeBkId = editingItem != null
-        ? (editingItem.linkedBookingId.isNotEmpty
-            ? editingItem.linkedBookingId
-            : (resolveCalendarScheduleStatus(editingItem).linkedBooking?.id ??
-                ''))
-        : '';
-    final drvInfo = assignedCalendarDriver;
-
-    for (final dt in uniqueDates) {
-      final ov = findCalendarOverlap(
-        dateIso: dt,
-        startTime: startTime,
-        endTime: endTime,
-        excludeId: editingId,
-      );
-      if (ov != null) {
-        return (
-          ok: false,
-          error: tr(
-            'Ngày $dt trùng giờ với lịch "${ov.title}" (${ov.startTime}–${ov.endTime}).',
-            '$dt は既存の予定「${ov.title}」（${ov.startTime}–${ov.endTime}）と重複しています。',
-            'Date $dt overlaps "${ov.title}" (${ov.startTime}–${ov.endTime}).',
-          ),
-        );
-      }
-
-      for (final b in _bookings) {
-        if (b.id == 'BK-STANDBY' ||
-            b.monthlyOff ||
-            b.id == excludeBkId ||
-            b.status == 'cancelled' ||
-            b.status == 'rejected') {
-          continue;
-        }
-        if (!_isBookingActiveOnDate(b, dt)) continue;
-        final overlapsTime =
-            b.start.compareTo(endTime) < 0 && b.end.compareTo(startTime) > 0;
-        if (!overlapsTime) continue;
-
-        final bno = b.bookingNo.isNotEmpty ? b.bookingNo : b.id;
-        if (_isPersonalBookingOfCurrentUser(b)) {
-          return (
-            ok: false,
-            error: tr(
-              'Ngày $dt bị trùng khung giờ với chuyến đi đã xếp #$bno (${b.start}–${b.end}).',
-              '$dt は手配済みの便 #$bno（${b.start}–${b.end}）と重複しています。',
-              'Date $dt overlaps scheduled trip #$bno (${b.start}–${b.end}).',
-            ),
-          );
-        }
-
-        final activeDriverTrip =
-            !const {'draft', 'pending_corp', 'unassigned'}.contains(b.status) &&
-            drvInfo.hasAssignedDriver &&
-            (b.driverId == drvInfo.driverId ||
-                (drvInfo.vehicleId.isNotEmpty &&
-                    b.vehicleId == drvInfo.vehicleId));
-        if (activeDriverTrip) {
-          final dName = drvInfo.driverName.isNotEmpty
-              ? drvInfo.driverName
-              : drvInfo.driverId;
-          return (
-            ok: false,
-            error: tr(
-              'Ngày $dt tài xế $dName đã bận chuyến #$bno (${b.start}–${b.end}). Vui lòng chọn giờ khác.',
-              '$dt は担当運転手 $dName が他便 #$bno（${b.start}–${b.end}）を運行予定です。別の時間帯を選択してください。',
-              'On $dt driver $dName is already assigned to #$bno (${b.start}–${b.end}). Please choose another time.',
-            ),
-          );
-        }
-      }
+    final conflictMsg = previewCalendarConflict(
+      dates: uniqueDates,
+      startTime: startTime,
+      endTime: endTime,
+      editingId: editingId,
+    );
+    if (conflictMsg != null) {
+      return (ok: false, error: conflictMsg);
     }
 
     final cleanTitle = title.trim().isNotEmpty

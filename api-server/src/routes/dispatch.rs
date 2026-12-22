@@ -14,8 +14,9 @@ use crate::{
     domain::{
         email_templates::send_and_log_email,
         validation::{
-            check_booking_conflicts, check_dispatch_conflicts, dates_between,
-            detect_passenger_conflict, next_booking_no, parse_date, parse_hhmm, resolve_branch_id,
+            check_booking_conflicts, check_dispatch_conflicts,
+            check_dispatch_conflicts_for_customer, dates_between, detect_passenger_conflict,
+            ensure_driver_license, next_booking_no, parse_date, parse_hhmm, resolve_branch_id,
             validate_date_range, validate_within_contract, BookingConflictParams,
         },
     },
@@ -2199,10 +2200,21 @@ async fn get_dispatch_form_options(
             continue;
         }
         let conflict_detail = if valid_window {
-            check_dispatch_conflicts(&state.db, None, Some(&did), sd, ed, st, et, excl)
-                .await
-                .err()
-                .and_then(|e| e.detail)
+            check_dispatch_conflicts_for_customer(
+                &state.db,
+                None,
+                Some(&did),
+                q.customer_profile_id.as_deref(),
+                None,
+                sd,
+                ed,
+                st,
+                et,
+                excl,
+            )
+            .await
+            .err()
+            .and_then(|e| e.detail)
         } else {
             None
         };
@@ -2241,10 +2253,21 @@ async fn get_dispatch_form_options(
         let vid: String = vr.get("id");
         let is_included = inc_veh == Some(vid.as_str());
         let conflict_detail = if valid_window {
-            check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, excl)
-                .await
-                .err()
-                .and_then(|e| e.detail)
+            check_dispatch_conflicts_for_customer(
+                &state.db,
+                Some(&vid),
+                None,
+                q.customer_profile_id.as_deref(),
+                None,
+                sd,
+                ed,
+                st,
+                et,
+                excl,
+            )
+            .await
+            .err()
+            .and_then(|e| e.detail)
         } else {
             None
         };
@@ -2586,6 +2609,11 @@ async fn get_dispatch_select_options(
             })))
         }
         "driver" => {
+            let opt_cprof = q
+                .customer_profile_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let inc_drv = q
                 .include_driver_id
                 .as_deref()
@@ -2646,10 +2674,21 @@ async fn get_dispatch_select_options(
             for dr in rows {
                 let did: String = dr.get("id");
                 let conflict_detail = if valid_window {
-                    check_dispatch_conflicts(&state.db, None, Some(&did), sd, ed, st, et, excl)
-                        .await
-                        .err()
-                        .and_then(|e| e.detail)
+                    check_dispatch_conflicts_for_customer(
+                        &state.db,
+                        None,
+                        Some(&did),
+                        opt_cprof,
+                        None,
+                        sd,
+                        ed,
+                        st,
+                        et,
+                        excl,
+                    )
+                    .await
+                    .err()
+                    .and_then(|e| e.detail)
                 } else {
                     None
                 };
@@ -2694,10 +2733,12 @@ async fn get_dispatch_select_options(
                     {
                         let did: String = dr.get("id");
                         let conflict_detail = if valid_window {
-                            check_dispatch_conflicts(
+                            check_dispatch_conflicts_for_customer(
                                 &state.db,
                                 None,
                                 Some(&did),
+                                opt_cprof,
+                                None,
                                 sd,
                                 ed,
                                 st,
@@ -2741,6 +2782,11 @@ async fn get_dispatch_select_options(
             })))
         }
         "vehicle" => {
+            let opt_cprof = q
+                .customer_profile_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let inc_veh = q
                 .include_vehicle_id
                 .as_deref()
@@ -2797,10 +2843,21 @@ async fn get_dispatch_select_options(
                 let (insp_days_left, insp_status) =
                     crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
                 let conflict_detail = if valid_window {
-                    check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, excl)
-                        .await
-                        .err()
-                        .and_then(|e| e.detail)
+                    check_dispatch_conflicts_for_customer(
+                        &state.db,
+                        Some(&vid),
+                        None,
+                        opt_cprof,
+                        None,
+                        sd,
+                        ed,
+                        st,
+                        et,
+                        excl,
+                    )
+                    .await
+                    .err()
+                    .and_then(|e| e.detail)
                 } else {
                     None
                 };
@@ -2855,9 +2912,11 @@ async fn get_dispatch_select_options(
                         let (insp_days_left, insp_status) =
                             crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
                         let conflict_detail = if valid_window {
-                            check_dispatch_conflicts(
+                            check_dispatch_conflicts_for_customer(
                                 &state.db,
                                 Some(&vid),
+                                None,
+                                opt_cprof,
                                 None,
                                 sd,
                                 ed,
@@ -3154,6 +3213,8 @@ async fn create_booking(
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
+
     let payment_type = match req.payment_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
         Some("CASH") => "CASH",
         _ => "INVOICE",
@@ -3447,6 +3508,7 @@ async fn update_booking(
     Json(req): Json<UpsertBookingReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
     let existing = crate::db::query(
         "SELECT booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
                 rental_type, status, is_substitute_bu, route_vi, route_ja, route_en, guest_lang,
@@ -3732,6 +3794,34 @@ async fn update_booking(
     .execute(&state.db)
     .await?;
 
+    // Reverse-sync any linked customer_calendar_schedules entry so Customer Calendar & Dispatch Board never drift!
+    let cal_synced = crate::db::query(
+        "UPDATE customer_calendar_schedules
+         SET schedule_date = ?, start_time = ?, end_time = ?,
+             assigned_driver_id = ?, assigned_vehicle_id = ?,
+             route_text = CASE WHEN ? != '' THEN ? ELSE route_text END,
+             maps_url = CASE WHEN ? != '' THEN ? ELSE maps_url END,
+             updated_at = TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+         WHERE linked_booking_id = ? AND status != 'CANCELLED'",
+    )
+    .bind(sd)
+    .bind(req.start_time.trim())
+    .bind(req.end_time.trim())
+    .bind(did)
+    .bind(vid)
+    .bind(route_vi)
+    .bind(route_vi)
+    .bind(&effective_maps_url)
+    .bind(&effective_maps_url)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+    if cal_synced.rows_affected() > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "calendar_schedules".to_string(),
+        });
+    }
+
     if matches!(status, "CONFIRMED" | "SUB_ASSIGNED") {
         ensure_trip_chat_room(
             &state,
@@ -3796,6 +3886,21 @@ async fn exec_cancel_booking_by_id(state: &AppState, id: &str) -> Result<u64, Ap
         return Ok(0);
     }
     notify_booking_lifecycle_event(state, id, "TRIP_CANCELLED", None, false).await;
+    // Reverse-sync linked customer calendar schedule to CANCELLED before deleting/cancelling booking
+    let cal_cancelled = crate::db::query(
+        "UPDATE customer_calendar_schedules
+         SET status = 'CANCELLED',
+             updated_at = TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+         WHERE linked_booking_id = ? AND status != 'CANCELLED'",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+    if cal_cancelled.rows_affected() > 0 {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "calendar_schedules".to_string(),
+        });
+    }
     let res = if cur_status.as_deref() == Some("DRAFT") {
         crate::db::query("DELETE FROM bookings WHERE id = ?")
             .bind(id)
@@ -3816,6 +3921,7 @@ async fn cancel_booking(
     Path(id): Path<String>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
     exec_cancel_booking_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
@@ -3846,6 +3952,7 @@ async fn batch_cancel_bookings(
         ));
     }
     let mut deleted_ids = Vec::with_capacity(ids.len());
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
     for id in &ids {
         if exec_cancel_booking_by_id(&state, id).await? > 0 {
             deleted_ids.push(id.clone());
@@ -3898,6 +4005,8 @@ async fn customer_request_booking(
     let sd = req.start_date.trim();
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
+
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
 
     let acc = crate::db::query(
         "SELECT full_name, phone, email, ui_lang, customer_profile_id FROM accounts WHERE id = ?",
@@ -5381,6 +5490,7 @@ async fn driver_swap_today_vehicle(
     Json(req): Json<DriverVehicleSwapReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let driver_id = auth.require_driver()?.to_string();
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
     let target_vid = req
         .today_vehicle_id
         .as_deref()
@@ -5388,11 +5498,76 @@ async fn driver_swap_today_vehicle(
         .filter(|s| !s.is_empty());
 
     if let Some(vid) = target_vid {
-        let _exists: String = crate::db::query_scalar("SELECT id FROM vehicles WHERE id = ?")
+        let today_iso = state.active_today_iso().await;
+        let veh_row = crate::db::query(
+            "SELECT id, plate_no, min_license, COALESCE(inspection_expiry_date, '') AS inspection_expiry_date
+             FROM vehicles WHERE id = ? LIMIT 1",
+        )
+        .bind(vid)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+
+        let drv_row = crate::db::query(
+            "SELECT license_class, default_vehicle_id FROM driver_profiles WHERE id = ? LIMIT 1",
+        )
+        .bind(&driver_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Driver not found"))?;
+
+        let d_lic: String = drv_row.get("license_class");
+        let d_def_veh: Option<String> = drv_row.get("default_vehicle_id");
+        let v_min: String = veh_row.get("min_license");
+        let plate: String = veh_row.get("plate_no");
+        let insp_exp: String = veh_row.get("inspection_expiry_date");
+        ensure_driver_license(&d_lic, &v_min)?;
+
+        if !insp_exp.is_empty() && insp_exp.as_str() < today_iso.as_str() {
+            return Err(ApiError::conflict(
+                "MSG-WEB-E01",
+                format!("Xe {} đã hết hạn đăng kiểm ({}).", plate, insp_exp),
+            ));
+        }
+
+        let on_maint: Option<String> = crate::db::query_scalar(
+            "SELECT maint_type FROM vehicle_maintenance_periods
+             WHERE vehicle_id = ? AND ? BETWEEN from_date AND to_date LIMIT 1",
+        )
+        .bind(vid)
+        .bind(&today_iso)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some(mt) = on_maint {
+            return Err(ApiError::conflict(
+                "MSG-WEB-E01",
+                format!("Xe {} đang trong kỳ bảo dưỡng ({}).", plate, mt),
+            ));
+        }
+
+        // Reject swapping into a vehicle actively serving another driver's confirmed trip today
+        if d_def_veh.as_deref() != Some(vid) {
+            let other_trip: Option<String> = crate::db::query_scalar(
+                "SELECT booking_no FROM bookings
+                 WHERE vehicle_id = ?
+                   AND COALESCE(driver_id, '') != ?
+                   AND status IN ('CONFIRMED', 'SUB_ASSIGNED')
+                   AND trip_step != 'DONE'
+                   AND ? BETWEEN start_date AND COALESCE(NULLIF(end_date, ''), start_date)
+                 LIMIT 1",
+            )
             .bind(vid)
+            .bind(&driver_id)
+            .bind(&today_iso)
             .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+            .await?;
+            if let Some(bno) = other_trip {
+                return Err(ApiError::conflict(
+                    "MSG-WEB-E01",
+                    format!("Xe {} đang được phân công chạy chuyến #{} của tài xế khác hôm nay.", plate, bno),
+                ));
+            }
+        }
     }
 
     crate::db::query("UPDATE driver_profiles SET today_vehicle_id = ? WHERE id = ?")

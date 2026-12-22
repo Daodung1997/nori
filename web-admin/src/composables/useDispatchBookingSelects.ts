@@ -181,6 +181,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       page: p,
       per_page: perPage,
       q,
+      customer_profile_id: ctx.activeDispatchCusProfileId.value || undefined,
       start_date: win.startDate || TODAY,
       end_date: win.endDate || win.startDate || TODAY,
       start_time: win.startTime || '08:00',
@@ -229,6 +230,8 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       badge = `🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}`
       badgeTone = 'teal'
     }
+    const win = ctx.getWindowParams()
+    const isBlockedVeh = Boolean(v.hasConflict || v.inspectionStatus === 'DUE')
     const inspNote = v.inspectionExpiryDate && (v.inspectionStatus === 'DUE' || v.inspectionStatus === 'EXPIRING_SOON')
       ? bi(`Hạn ĐK: ${v.inspectionExpiryDate}`, `車検: ${v.inspectionExpiryDate}`, `Insp: ${v.inspectionExpiryDate}`)
       : ''
@@ -238,6 +241,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       sublabel: [v.id, v.branch, inspNote, v.hasConflict && v.conflictReason ? v.conflictReason : ''].filter(Boolean).join(' · '),
       badge,
       badgeTone,
+      disabled: isBlockedVeh && win.vehicleId !== v.id,
       meta: {
         id: v.id,
         plate: v.plate,
@@ -266,6 +270,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       page: p,
       per_page: perPage,
       q,
+      customer_profile_id: ctx.activeDispatchCusProfileId.value || undefined,
       start_date: win.startDate || TODAY,
       end_date: win.endDate || win.startDate || TODAY,
       start_time: win.startTime || '08:00',

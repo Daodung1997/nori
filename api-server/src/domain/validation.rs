@@ -530,6 +530,68 @@ pub async fn detect_passenger_conflict(
         }
     }
 
+    // Also check customer_calendar_schedules so draft/customer-request/admin form checks
+    // immediately detect pre-planned itineraries of the same account or named corporate passenger!
+    let cal_cands = crate::db::query(
+        "SELECT id, owner_account_id, customer_profile_id, linked_booking_id,
+                passenger_name, passenger_phone, schedule_date, start_time, end_time, status
+         FROM customer_calendar_schedules
+         WHERE status != 'CANCELLED'
+           AND schedule_date >= ?
+           AND schedule_date <= ?
+           AND (linked_booking_id IS NULL OR linked_booking_id != ?)",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .bind(excl)
+    .fetch_all(pool)
+    .await?;
+
+    for cal in &cal_cands {
+        let cal_dt: String = cal.get("schedule_date");
+        let c_st: String = cal.get("start_time");
+        let c_et: String = cal.get("end_time");
+        let c_smin = parse_hhmm(&c_st).unwrap_or(0);
+        let c_emin = parse_hhmm(&c_et).unwrap_or(24 * 60);
+        if !(req_start_min < c_emin && req_end_min > c_smin) {
+            continue;
+        }
+
+        let c_owner: String = cal.get("owner_account_id");
+        let c_cprof = cal
+            .get::<Option<String>, _>("customer_profile_id")
+            .and_then(|s| {
+                let t = s.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            });
+        let c_pname_raw: String = cal.get("passenger_name");
+        let c_pname_key = normalize_passenger_key(&c_pname_raw);
+        let c_phone_raw: String = cal.get("passenger_phone");
+        let c_phone_key = digits_only_phone(&c_phone_raw);
+
+        let same_account = req_acc == Some(c_owner.as_str());
+        let same_individual_profile = cprof_type.as_deref() == Some("INDIVIDUAL")
+            && cprof.is_some()
+            && cprof == c_cprof.as_deref();
+        let same_named_corp_passenger = cprof.is_some()
+            && cprof == c_cprof.as_deref()
+            && pname_key.is_some()
+            && pname_key == c_pname_key;
+        let same_phone_walkin = is_walk_in && gphone_key.is_some() && gphone_key == c_phone_key;
+
+        if same_account || same_individual_profile || same_named_corp_passenger || same_phone_walkin {
+            let cal_id: String = cal.get("id");
+            return Ok(Some(PassengerConflictInfo {
+                booking_no: cal_id,
+                date: cal_dt,
+                start_time: c_st,
+                end_time: c_et,
+                passenger_name: c_pname_raw,
+                status: cal.get("status"),
+            }));
+        }
+    }
+
     Ok(None)
 }
 
@@ -1111,12 +1173,12 @@ pub async fn check_fixed_contract_pair_conflicts(
     let excl = exclude_contract_id.map(str::trim).unwrap_or("");
 
     let existing_fixed = crate::db::query(
-        "SELECT ct.id, ct.name, ct.start_date, ct.end_date, ct.operating_weekdays_csv,
+        "SELECT ct.id, ct.name, ct.rental_model, ct.start_date, ct.end_date, ct.operating_weekdays_csv,
                 ct.fixed_start_time, ct.fixed_end_time, ct.paired_driver_id,
                 COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id
          FROM contracts ct
          LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
-         WHERE ct.rental_model = 'FIXED'
+         WHERE ct.rental_model IN ('FIXED', 'SHARED')
            AND ct.id != ?
            AND NOT (ct.end_date < ? OR ct.start_date > ?)",
     )
@@ -1206,11 +1268,41 @@ pub async fn check_dispatch_conflicts(
     end_time: &str,
     exclude_booking_id: Option<&str>,
 ) -> Result<(), ApiError> {
+    check_dispatch_conflicts_for_customer(
+        pool,
+        vehicle_id,
+        driver_id,
+        None,
+        None,
+        start_date,
+        end_date,
+        start_time,
+        end_time,
+        exclude_booking_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn check_dispatch_conflicts_for_customer(
+    pool: &PgPool,
+    vehicle_id: Option<&str>,
+    driver_id: Option<&str>,
+    customer_profile_id: Option<&str>,
+    contract_id: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+    start_time: &str,
+    end_time: &str,
+    exclude_booking_id: Option<&str>,
+) -> Result<(), ApiError> {
     check_booking_conflicts(
         pool,
         &BookingConflictParams {
             vehicle_id,
             driver_id,
+            customer_profile_id,
+            contract_id,
             start_date,
             end_date,
             start_time,

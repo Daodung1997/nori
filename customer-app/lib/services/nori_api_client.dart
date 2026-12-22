@@ -824,6 +824,7 @@ class NoriCustomerApiClient {
       ({
         List<CalendarScheduleItem> items,
         AssignedCalendarDriver? assignedDriver,
+        List<DriverBusySlot> driverBusySlots,
       })?> fetchCalendarSchedulesRemote({
     String? from,
     String? to,
@@ -848,7 +849,18 @@ class NoriCustomerApiClient {
             Map<String, dynamic>.from(map['assigned_driver'] as Map),
           )
         : null;
-    return (items: items, assignedDriver: assignedDriver);
+    final rawBusy = map['driver_busy_slots'] is List
+        ? map['driver_busy_slots'] as List
+        : const [];
+    final driverBusySlots = rawBusy
+        .whereType<Map>()
+        .map((e) => DriverBusySlot.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return (
+      items: items,
+      assignedDriver: assignedDriver,
+      driverBusySlots: driverBusySlots,
+    );
   }
 
   Future<NoriApiResult<Map<String, dynamic>>> createCalendarSchedulesRemote({

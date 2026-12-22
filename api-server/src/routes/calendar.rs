@@ -39,6 +39,19 @@ pub struct AssignedDriverInfoDto {
     pub contract_id: Option<String>,
 }
 
+/// Sanitized (privacy-preserving) busy time interval on the customer's assigned driver / vehicle
+/// so Customer App can perform instant client-side anti-overlap validation and render busy blocks
+/// without leaking other passengers' names or itineraries.
+#[derive(Debug, Clone, Serialize)]
+pub struct DriverBusySlotDto {
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub slot_kind: String, // OWN_TRIP | OTHER_TRIP | DRIVER_LEAVE | VEHICLE_MAINT
+    pub booking_id: Option<String>,
+    pub booking_no: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CalendarScheduleDto {
     pub id: String,
@@ -420,19 +433,25 @@ async fn query_schedules_for_claims(
                                    OR LOWER(REPLACE(TRIM(b.route_vi), '→', '->')) = LOWER(REPLACE(TRIM(s.route_text), '→', '->'))
                                )
                                AND (
+                                   s.assigned_driver_id IS NULL
+                                   OR b.driver_id IS NULL
+                                   OR b.driver_id = s.assigned_driver_id
+                               )
+                               AND LOWER(b.passenger_name) = LOWER(s.passenger_name)
+                               AND (
                                    b.requester_account_id = s.owner_account_id
                                    OR (
                                        s.customer_profile_id IS NOT NULL
                                        AND b.customer_profile_id = s.customer_profile_id
-                                       AND LOWER(b.passenger_name) = LOWER(s.passenger_name)
                                    )
                                )
                            )
                        )
                      ORDER BY CASE
                                   WHEN s.linked_booking_id IS NOT NULL AND b.id = s.linked_booking_id THEN 0
-                                  WHEN b.requester_account_id = s.owner_account_id THEN 1
-                                  ELSE 2
+                                  WHEN b.start_time = s.start_time THEN 1
+                                  WHEN b.requester_account_id = s.owner_account_id THEN 2
+                                  ELSE 3
                               END ASC,
                               b.created_at DESC
                      LIMIT 1
@@ -683,6 +702,21 @@ async fn validate_calendar_slot_conflicts(
     let excl_bk = exclude_booking_id.unwrap_or("");
     let req_smin = parse_hhmm(start_time)?;
     let req_emin = parse_hhmm(end_time)?;
+    if req_emin - req_smin < 15 {
+        return Err(ApiError::bad_request_detail(
+            "MSG-WEB-E05",
+            "Thời lượng lịch trình tối thiểu phải từ 15 phút trở lên.",
+        ));
+    }
+
+    let buffer_min: i32 = crate::db::query_scalar::<_, String>(
+        "SELECT config_value FROM system_configs WHERE config_key = 'turnaround_buffer_minutes'",
+    )
+    .fetch_optional(pool)
+    .await?
+    .and_then(|v| v.parse::<i32>().ok())
+    .unwrap_or(0)
+    .max(0);
 
     // 1. Self overlap in customer_calendar_schedules
     let self_cal = crate::db::query(
@@ -777,8 +811,6 @@ async fn validate_calendar_slot_conflicts(
              WHERE id != ?
                AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB')
                AND ? BETWEEN start_date AND COALESCE(NULLIF(end_date, ''), start_date)
-               AND start_time < ?
-               AND end_time > ?
                AND (
                  (? IS NOT NULL AND driver_id = ?)
                  OR (? IS NOT NULL AND vehicle_id = ?)
@@ -786,8 +818,6 @@ async fn validate_calendar_slot_conflicts(
         )
         .bind(excl_bk)
         .bind(dt)
-        .bind(end_time)
-        .bind(start_time)
         .bind(did)
         .bind(did)
         .bind(vid)
@@ -812,55 +842,57 @@ async fn validate_calendar_slot_conflicts(
             {
                 continue;
             }
-            let bno: String = dbk.get("booking_no");
             let bst: String = dbk.get("start_time");
             let bet: String = dbk.get("end_time");
-            let bpax: String = dbk.get("passenger_name");
+            let b_smin = parse_hhmm(&bst).unwrap_or(0);
+            let b_emin = parse_hhmm(&bet).unwrap_or(24 * 60);
+            if !(req_smin < (b_emin + buffer_min) && (req_emin + buffer_min) > b_smin) {
+                continue;
+            }
+            let bno: String = dbk.get("booking_no");
             return Err(ApiError::conflict(
                 "MSG-CUS-E01",
                 format!(
-                    "Ngày {} tài xế/xe đảm nhận đã bận chuyến #{} ({}–{} · {}). Vui lòng chọn khung giờ khác hoặc liên hệ Điều phối.",
-                    dt, bno, bst, bet, bpax
+                    "Ngày {} tài xế/xe đảm nhận đã kín lịch chuyến #{} ({}–{}). Vui lòng chọn khung giờ khác hoặc liên hệ Điều phối.",
+                    dt, bno, bst, bet
                 ),
             ));
         }
 
-        let other_cal = crate::db::query(
-            "SELECT passenger_name, start_time, end_time
+        let other_cals = crate::db::query(
+            "SELECT start_time, end_time
              FROM customer_calendar_schedules
              WHERE id != ?
                AND status != 'CANCELLED'
                AND schedule_date = ?
-               AND start_time < ?
-               AND end_time > ?
                AND (
                  (? IS NOT NULL AND assigned_driver_id = ?)
                  OR (? IS NOT NULL AND assigned_vehicle_id = ?)
-               )
-             LIMIT 1",
+               )",
         )
         .bind(excl_cal)
         .bind(dt)
-        .bind(end_time)
-        .bind(start_time)
         .bind(did)
         .bind(did)
         .bind(vid)
         .bind(vid)
-        .fetch_optional(pool)
+        .fetch_all(pool)
         .await?;
 
-        if let Some(oc) = other_cal {
-            return Err(ApiError::conflict(
-                "MSG-CUS-E01",
-                format!(
-                    "Ngày {} tài xế/xe đảm nhận đã có lịch phục vụ khách {} ({}–{}).",
-                    dt,
-                    oc.get::<String, _>("passenger_name"),
-                    oc.get::<String, _>("start_time"),
-                    oc.get::<String, _>("end_time")
-                ),
-            ));
+        for oc in other_cals {
+            let ost: String = oc.get("start_time");
+            let oet: String = oc.get("end_time");
+            let o_smin = parse_hhmm(&ost).unwrap_or(0);
+            let o_emin = parse_hhmm(&oet).unwrap_or(24 * 60);
+            if req_smin < (o_emin + buffer_min) && (req_emin + buffer_min) > o_smin {
+                return Err(ApiError::conflict(
+                    "MSG-CUS-E01",
+                    format!(
+                        "Ngày {} tài xế/xe đảm nhận đã có lịch phục vụ trong khung giờ {}–{}.",
+                        dt, ost, oet
+                    ),
+                ));
+            }
         }
 
         if let Ok(day_date) = parse_date(dt) {
@@ -1270,7 +1302,22 @@ pub async fn heal_unlinked_calendar_schedules(
 ) -> Result<bool, ApiError> {
     let mut changed = false;
 
-    // 1. Link any unlinked schedule that already matches an active booking of the same owner
+    // 0. Clear any mismatched CAL-SEED-* link where passenger_name or assigned_driver_id differed
+    let _ = crate::db::query(
+        "UPDATE customer_calendar_schedules s
+         SET linked_booking_id = NULL
+         FROM bookings b
+         WHERE s.linked_booking_id = b.id
+           AND s.id LIKE 'CAL-SEED-%'
+           AND (
+               LOWER(b.passenger_name) != LOWER(s.passenger_name)
+               OR (s.assigned_driver_id IS NOT NULL AND b.driver_id IS NOT NULL AND b.driver_id != s.assigned_driver_id)
+           )",
+    )
+    .execute(pool)
+    .await;
+
+    // 1. Link any unlinked schedule that already matches an active booking of the same passenger & driver
     let linked_res = crate::db::query(
         "UPDATE customer_calendar_schedules s
          SET linked_booking_id = sub.bk_id
@@ -1283,15 +1330,21 @@ pub async fn heal_unlinked_calendar_schedules(
                           AND s2.schedule_date BETWEEN b.start_date AND COALESCE(NULLIF(b.end_date, ''), b.start_date)
                           AND b.start_time < s2.end_time
                           AND b.end_time > s2.start_time
+                          AND LOWER(b.passenger_name) = LOWER(s2.passenger_name)
+                          AND (
+                              s2.assigned_driver_id IS NULL
+                              OR b.driver_id IS NULL
+                              OR b.driver_id = s2.assigned_driver_id
+                          )
                           AND (
                               b.requester_account_id = s2.owner_account_id
                               OR (
                                   s2.customer_profile_id IS NOT NULL
                                   AND b.customer_profile_id = s2.customer_profile_id
-                                  AND LOWER(b.passenger_name) = LOWER(s2.passenger_name)
                               )
                           )
-                        ORDER BY CASE WHEN b.requester_account_id = s2.owner_account_id THEN 0 ELSE 1 END ASC,
+                        ORDER BY CASE WHEN b.start_time = s2.start_time THEN 0 ELSE 1 END ASC,
+                                 CASE WHEN b.requester_account_id = s2.owner_account_id THEN 0 ELSE 1 END ASC,
                                  b.created_at DESC
                         LIMIT 1
                     ) AS bk_id
@@ -1390,6 +1443,217 @@ pub async fn heal_unlinked_calendar_schedules(
     Ok(changed)
 }
 
+async fn query_driver_busy_slots_for_customer(
+    pool: &PgPool,
+    owner_account_id: &str,
+    assigned: &AssignedDriverInfoDto,
+    today_iso: &str,
+    from_opt: Option<&str>,
+    to_opt: Option<&str>,
+) -> Result<Vec<DriverBusySlotDto>, ApiError> {
+    let did = assigned.driver_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let vid = assigned.vehicle_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if did.is_none() && vid.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let base_d = parse_date(today_iso).unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
+    let default_from = (base_d - Duration::days(7)).format("%Y-%m-%d").to_string();
+    let default_to = (base_d + Duration::days(35)).format("%Y-%m-%d").to_string();
+    let win_from = from_opt.filter(|s| !s.trim().is_empty()).unwrap_or(&default_from);
+    let win_to = to_opt.filter(|s| !s.trim().is_empty()).unwrap_or(&default_to);
+
+    let Ok(sd) = parse_date(win_from) else {
+        return Ok(Vec::new());
+    };
+    let Ok(ed) = parse_date(win_to) else {
+        return Ok(Vec::new());
+    };
+
+    let mut slots = Vec::new();
+
+    // 1. Active bookings on assigned driver / vehicle
+    let bk_rows = crate::db::query(
+        "SELECT id, booking_no, requester_account_id, rental_type, is_substitute_bu,
+                vehicle_id, driver_id, start_date, end_date, start_time, end_time
+         FROM bookings
+         WHERE status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB')
+           AND NOT (COALESCE(NULLIF(end_date, ''), start_date) < ? OR start_date > ?)
+           AND (
+             (? IS NOT NULL AND driver_id = ?)
+             OR (? IS NOT NULL AND vehicle_id = ?)
+           )
+         ORDER BY start_date ASC, start_time ASC",
+    )
+    .bind(win_from)
+    .bind(win_to)
+    .bind(did)
+    .bind(did)
+    .bind(vid)
+    .bind(vid)
+    .fetch_all(pool)
+    .await?;
+
+    for r in bk_rows {
+        let bid: String = r.get("id");
+        let bno: String = r.get("booking_no");
+        let req_acc: Option<String> = r.get("requester_account_id");
+        let rtype: String = r.get("rental_type");
+        let is_bu: i64 = r.get("is_substitute_bu");
+        let b_vid: Option<String> = r.get("vehicle_id");
+        let b_did: Option<String> = r.get("driver_id");
+        let b_sd_str: String = r.get("start_date");
+        let b_ed_raw: String = r.get("end_date");
+        let b_ed_str = if b_ed_raw.trim().is_empty() {
+            b_sd_str.as_str()
+        } else {
+            b_ed_raw.as_str()
+        };
+        let Ok(b_sd) = parse_date(&b_sd_str) else { continue };
+        let Ok(b_ed) = parse_date(b_ed_str) else { continue };
+        let st: String = r.get("start_time");
+        let et: String = r.get("end_time");
+        let is_own = req_acc.as_deref() == Some(owner_account_id);
+
+        let mut cur = b_sd.max(sd);
+        let lim = b_ed.min(ed);
+        while cur <= lim {
+            let d_iso = cur.format("%Y-%m-%d").to_string();
+            if !is_fixed_booking_suspended_on_day(
+                pool,
+                &rtype,
+                is_bu,
+                b_vid.as_deref(),
+                b_did.as_deref(),
+                &d_iso,
+            )
+            .await?
+            {
+                slots.push(DriverBusySlotDto {
+                    date: d_iso,
+                    start_time: st.clone(),
+                    end_time: et.clone(),
+                    slot_kind: if is_own { "OWN_TRIP" } else { "OTHER_TRIP" }.to_string(),
+                    booking_id: Some(bid.clone()),
+                    booking_no: bno.clone(),
+                });
+            }
+            let Some(nx) = cur.succ_opt() else { break };
+            cur = nx;
+        }
+    }
+
+    // 2. Unlinked calendar schedules of other users on the same driver / vehicle
+    let other_cals = crate::db::query(
+        "SELECT schedule_date, start_time, end_time
+         FROM customer_calendar_schedules
+         WHERE status != 'CANCELLED'
+           AND owner_account_id != ?
+           AND linked_booking_id IS NULL
+           AND schedule_date >= ?
+           AND schedule_date <= ?
+           AND (
+             (? IS NOT NULL AND assigned_driver_id = ?)
+             OR (? IS NOT NULL AND assigned_vehicle_id = ?)
+           )",
+    )
+    .bind(owner_account_id)
+    .bind(win_from)
+    .bind(win_to)
+    .bind(did)
+    .bind(did)
+    .bind(vid)
+    .bind(vid)
+    .fetch_all(pool)
+    .await?;
+
+    for oc in other_cals {
+        slots.push(DriverBusySlotDto {
+            date: oc.get("schedule_date"),
+            start_time: oc.get("start_time"),
+            end_time: oc.get("end_time"),
+            slot_kind: "OTHER_TRIP".to_string(),
+            booking_id: None,
+            booking_no: String::new(),
+        });
+    }
+
+    // 3. Driver leave periods
+    if let Some(d) = did {
+        let leaves = crate::db::query(
+            "SELECT session, from_date, to_date
+             FROM driver_leave_periods
+             WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
+        )
+        .bind(d)
+        .bind(win_from)
+        .bind(win_to)
+        .fetch_all(pool)
+        .await?;
+
+        for lv in leaves {
+            let sess: String = lv.get("session");
+            let (st, et) = match sess.as_str() {
+                "AM" => ("00:00", "12:00"),
+                "PM" => ("12:00", "23:59"),
+                _ => ("00:00", "23:59"),
+            };
+            let Ok(lsd) = parse_date(&lv.get::<String, _>("from_date")) else { continue };
+            let Ok(led) = parse_date(&lv.get::<String, _>("to_date")) else { continue };
+            let mut cur = lsd.max(sd);
+            let lim = led.min(ed);
+            while cur <= lim {
+                slots.push(DriverBusySlotDto {
+                    date: cur.format("%Y-%m-%d").to_string(),
+                    start_time: st.to_string(),
+                    end_time: et.to_string(),
+                    slot_kind: "DRIVER_LEAVE".to_string(),
+                    booking_id: None,
+                    booking_no: sess.clone(),
+                });
+                let Some(nx) = cur.succ_opt() else { break };
+                cur = nx;
+            }
+        }
+    }
+
+    // 4. Vehicle maintenance periods
+    if let Some(v) = vid {
+        let maints = crate::db::query(
+            "SELECT maint_type, from_date, to_date
+             FROM vehicle_maintenance_periods
+             WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?)",
+        )
+        .bind(v)
+        .bind(win_from)
+        .bind(win_to)
+        .fetch_all(pool)
+        .await?;
+
+        for mt in maints {
+            let mtype: String = mt.get("maint_type");
+            let Ok(msd) = parse_date(&mt.get::<String, _>("from_date")) else { continue };
+            let Ok(med) = parse_date(&mt.get::<String, _>("to_date")) else { continue };
+            let mut cur = msd.max(sd);
+            let lim = med.min(ed);
+            while cur <= lim {
+                slots.push(DriverBusySlotDto {
+                    date: cur.format("%Y-%m-%d").to_string(),
+                    start_time: "00:00".to_string(),
+                    end_time: "23:59".to_string(),
+                    slot_kind: "VEHICLE_MAINT".to_string(),
+                    booking_id: None,
+                    booking_no: mtype.clone(),
+                });
+                let Some(nx) = cur.succ_opt() else { break };
+                cur = nx;
+            }
+        }
+    }
+
+    Ok(slots)
+}
+
 async fn list_calendar_schedules(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1412,23 +1676,32 @@ async fn list_calendar_schedules(
     )
     .await?;
 
-    let assigned_driver = if matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") {
-        Some(
-            resolve_assigned_driver_for_account(
-                &state.db,
-                &auth.0.sub,
-                auth.0.customer_profile_id.as_deref(),
-            )
-            .await?,
+    let (assigned_driver, driver_busy_slots) = if matches!(auth.0.role.as_str(), "R03" | "R04" | "R05") {
+        let drv = resolve_assigned_driver_for_account(
+            &state.db,
+            &auth.0.sub,
+            auth.0.customer_profile_id.as_deref(),
         )
+        .await?;
+        let busy = query_driver_busy_slots_for_customer(
+            &state.db,
+            &auth.0.sub,
+            &drv,
+            &today_iso,
+            eff_from,
+            eff_to,
+        )
+        .await?;
+        (Some(drv), busy)
     } else {
-        None
+        (None, Vec::new())
     };
 
     Ok(api_ok(serde_json::json!({
         "items": items,
         "total": items.len(),
         "assigned_driver": assigned_driver,
+        "driver_busy_slots": driver_busy_slots,
     })))
 }
 
@@ -1492,6 +1765,9 @@ async fn create_calendar_schedules(
             "Vui lòng chọn từ 1 đến 31 ngày cần lên lịch.",
         ));
     }
+
+    // Serialize schedule & booking mutations atomically so double-submit or concurrent clients can never create overlapping rows
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
 
     let acc_row = crate::db::query(
         "SELECT full_name, phone, dept_vi, customer_profile_id FROM accounts WHERE id = ? LIMIT 1",
@@ -1800,6 +2076,8 @@ async fn update_calendar_schedule(
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
 
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
+
     let existing_linked_bk: Option<String> = existing.get("linked_booking_id");
     if let Some(ref lbid) = existing_linked_bk {
         if let Some(b_step) = crate::db::query_scalar::<_, String>(
@@ -2008,6 +2286,8 @@ async fn delete_calendar_schedule(
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
 
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
+
     let delete_series = q
         .scope
         .as_deref()
@@ -2069,9 +2349,9 @@ async fn delete_calendar_schedule(
     };
 
     for lbid in &linked_bk_ids {
-        // Cancel unstarted/picking operational bookings that were created for this calendar item
-        // (avoid deleting static demo BK-LIVE-* / BK-1* IDs; mark CANCELLED only for non-static or WAITING calendar bookings)
-        if !lbid.starts_with("BK-LIVE-") && !lbid.starts_with("BK-1") && !lbid.starts_with("BK-2") {
+        // Cancel unstarted/picking operational bookings created for this calendar item
+        // (preserve short static demo seed IDs like BK-101..BK-499 and BK-LIVE-*)
+        if !lbid.starts_with("BK-LIVE-") && lbid.len() > 8 {
             let _ = crate::db::query(
                 "UPDATE bookings SET status = 'CANCELLED'
                  WHERE id = ? AND trip_step NOT IN ('ONBOARD', 'DONE')",
@@ -2168,6 +2448,8 @@ async fn copy_week_schedules(
     let src_start = parse_valid_iso_date(&req.source_week_start)?;
     let tgt_start = parse_valid_iso_date(&req.target_week_start)?;
     let src_end = src_start + Duration::days(6);
+
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
 
     let src_rows = crate::db::query(
         "SELECT * FROM customer_calendar_schedules

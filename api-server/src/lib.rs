@@ -246,6 +246,7 @@ pub async fn init_state_with_schema(
         demo_today,
         is_test_schema,
         last_live_seeded_date: Arc::new(std::sync::Mutex::new(initial_seeded_date)),
+        schedule_mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
         ws_tx,
         translator,
         rate_limiter: AuthRateLimiter::default(),

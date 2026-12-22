@@ -570,7 +570,7 @@ async fn create_contract(
             "fixed_end_time must be after fixed_start_time",
         ));
     }
-    if model == "FIXED" {
+    if matches!(model, "FIXED" | "SHARED") {
         check_fixed_contract_pair_conflicts(
             &state.db,
             req.paired_driver_id.as_deref(),
@@ -703,7 +703,7 @@ async fn update_contract(
             "fixed_end_time must be after fixed_start_time",
         ));
     }
-    if model == "FIXED" {
+    if matches!(model, "FIXED" | "SHARED") {
         check_fixed_contract_pair_conflicts(
             &state.db,
             req.paired_driver_id.as_deref(),
@@ -815,7 +815,7 @@ async fn clone_contract(
     let src_days_csv: String = src.get("operating_weekdays_csv");
     let src_fst: String = src.get("fixed_start_time");
     let src_fet: String = src.get("fixed_end_time");
-    if src_model.eq_ignore_ascii_case("FIXED") {
+    if matches!(src_model.trim().to_uppercase().as_str(), "FIXED" | "SHARED") {
         check_fixed_contract_pair_conflicts(
             &state.db,
             req.paired_driver_id.as_deref(),
@@ -1070,12 +1070,12 @@ async fn generate_monthly_bookings_internal(
                 &BookingConflictParams {
                     vehicle_id: vid.as_deref(),
                     driver_id: did.as_deref(),
-                    customer_profile_id: None,
+                    customer_profile_id: Some(&cprof_id),
                     requester_account_id: None,
                     passenger_name: None,
                     is_walk_in: false,
                     guest_phone: None,
-                    contract_id: None,
+                    contract_id: Some(contract_id),
                     rental_type: Some(&rmodel),
                     start_date: &day_str,
                     end_date: &day_str,

@@ -128,6 +128,7 @@ pub struct AppState {
     pub demo_today: String,
     pub is_test_schema: bool,
     pub last_live_seeded_date: Arc<Mutex<String>>,
+    pub schedule_mutation_lock: Arc<tokio::sync::Mutex<()>>,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,
     pub rate_limiter: AuthRateLimiter,

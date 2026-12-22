@@ -582,6 +582,18 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     final todayIso = store.today.isNotEmpty
         ? store.today
         : CustomerStore.resolveLiveTodayIso();
+    final previewDates = _editingId != null
+        ? <String>[_selectedDateIso]
+        : (_selectedBatchDates.isNotEmpty
+            ? (_selectedBatchDates.toList()..sort())
+            : <String>[_selectedDateIso]);
+    final liveConflictError = store.previewCalendarConflict(
+      dates: previewDates,
+      startTime: _startTime,
+      endTime: _endTime,
+      editingId: _editingId,
+    );
+    final effectiveConflictError = _validationError ?? liveConflictError;
 
     final monthHeader = bi(
       lang,
@@ -997,6 +1009,14 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                   final iso = _fmtIso(dt);
                                   final checked =
                                       _selectedBatchDates.contains(iso);
+                                  final dayHasConflict = _isTimeOrderValid &&
+                                      store.previewCalendarConflict(
+                                            dates: <String>[iso],
+                                            startTime: _startTime,
+                                            endTime: _endTime,
+                                            editingId: _editingId,
+                                          ) !=
+                                          null;
                                   return InkWell(
                                     key: Key('chk_batch_day_$iso'),
                                     onTap: () {
@@ -1019,23 +1039,33 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                       ),
                                       decoration: BoxDecoration(
                                         color: checked
-                                            ? NoriTheme.primary
-                                            : const Color(0xFFF8FAFC),
+                                            ? (dayHasConflict
+                                                ? NoriTheme.danger
+                                                : NoriTheme.primary)
+                                            : (dayHasConflict
+                                                ? const Color(0xFFFFF1F2)
+                                                : const Color(0xFFF8FAFC)),
                                         borderRadius: BorderRadius.circular(8),
                                         border: Border.all(
                                           color: checked
-                                              ? NoriTheme.primary
-                                              : NoriTheme.border,
+                                              ? (dayHasConflict
+                                                  ? NoriTheme.danger
+                                                  : NoriTheme.primary)
+                                              : (dayHasConflict
+                                                  ? const Color(0xFFFDA4AF)
+                                                  : NoriTheme.border),
                                         ),
                                       ),
                                       child: Text(
-                                        '${checked ? '✓ ' : ''}${_weekdayShort(lang, dt.weekday)} ${dt.day}/${dt.month}',
+                                        '${dayHasConflict ? '⛔ ' : (checked ? '✓ ' : '')}${_weekdayShort(lang, dt.weekday)} ${dt.day}/${dt.month}',
                                         style: TextStyle(
                                           fontSize: 11.2,
                                           fontWeight: FontWeight.w700,
                                           color: checked
                                               ? Colors.white
-                                              : NoriTheme.textBody,
+                                              : (dayHasConflict
+                                                  ? NoriTheme.danger
+                                                  : NoriTheme.textBody),
                                         ),
                                       ),
                                     ),
@@ -1161,31 +1191,59 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                             ('13:30', '17:30', '13:30–17:30'),
                             ('08:00', '17:00', '08:00–17:00'),
                           ])
-                            InkWell(
-                              onTap: () => setState(() {
-                                _startTime = slot.$1;
-                                _endTime = slot.$2;
-                                _validationError = null;
-                              }),
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 3.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: NoriTheme.pillBg,
+                            Builder(
+                              builder: (_) {
+                                final slotBusy = store.previewCalendarConflict(
+                                      dates: previewDates,
+                                      startTime: slot.$1,
+                                      endTime: slot.$2,
+                                      editingId: _editingId,
+                                    ) !=
+                                    null;
+                                final isSelectedSlot = _startTime == slot.$1 &&
+                                    _endTime == slot.$2;
+                                return InkWell(
+                                  onTap: () => setState(() {
+                                    _startTime = slot.$1;
+                                    _endTime = slot.$2;
+                                    _validationError = null;
+                                  }),
                                   borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(color: NoriTheme.border),
-                                ),
-                                child: Text(
-                                  '🕒 ${slot.$3}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: slotBusy
+                                          ? const Color(0xFFFFF1F2)
+                                          : (isSelectedSlot
+                                              ? const Color(0xFFEFF6FF)
+                                              : NoriTheme.pillBg),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: slotBusy
+                                            ? const Color(0xFFFDA4AF)
+                                            : (isSelectedSlot
+                                                ? NoriTheme.primary
+                                                : NoriTheme.border),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${slotBusy ? '⛔' : '🕒'} ${slot.$3}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: slotBusy
+                                            ? NoriTheme.danger
+                                            : (isSelectedSlot
+                                                ? NoriTheme.primary
+                                                : NoriTheme.textBody),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
+                                );
+                              },
                             ),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -1437,12 +1495,12 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                         ),
                       ),
 
-                      if (_validationError != null) ...[
+                      if (effectiveConflictError != null) ...[
                         const SizedBox(height: 10),
                         NoriAlert(
                           key: const Key('lbl_conflict_alert'),
                           tone: NoriAlertTone.error,
-                          text: _validationError!,
+                          text: effectiveConflictError,
                         ),
                       ],
 
@@ -1451,7 +1509,9 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                         height: 44,
                         child: ElevatedButton(
                           key: const Key('btn_submit_booking'),
-                          onPressed: _saving
+                          onPressed: (_saving ||
+                                  !_isTimeOrderValid ||
+                                  liveConflictError != null)
                               ? null
                               : () => _handleSaveSchedule(store),
                           style: ElevatedButton.styleFrom(
@@ -1598,6 +1658,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     String dateIso,
   ) {
     final items = store.schedulesForDate(dateIso);
+    final busyBlocks = store.externalDriverBusySlotsForDate(dateIso);
     final dt = _parseIso(dateIso);
     final todayIso = store.today.isNotEmpty
         ? store.today
@@ -1608,6 +1669,16 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     for (final ev in items) {
       final sMin = _hhmmToMinutes(ev.startTime);
       final eMin = _hhmmToMinutes(ev.endTime);
+      gridStartHour = math.min(gridStartHour, (sMin ~/ 60).clamp(0, 23));
+      gridEndHour = math.max(gridEndHour, ((eMin + 59) ~/ 60).clamp(1, 24));
+    }
+    for (final sl in busyBlocks) {
+      if (sl.slotKind == 'VEHICLE_MAINT' ||
+          (sl.startTime == '00:00' && sl.endTime == '23:59')) {
+        continue;
+      }
+      final sMin = _hhmmToMinutes(sl.startTime);
+      final eMin = _hhmmToMinutes(sl.endTime);
       gridStartHour = math.min(gridStartHour, (sMin ~/ 60).clamp(0, 23));
       gridEndHour = math.max(gridEndHour, ((eMin + 59) ~/ 60).clamp(1, 24));
     }
@@ -1661,10 +1732,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                     final slotStartMin = hour * 60;
                     final slotEndMin = (hour + 1) * 60;
                     final isOccupied = items.any(
-                      (ev) =>
-                          _hhmmToMinutes(ev.startTime) < slotEndMin &&
-                          _hhmmToMinutes(ev.endTime) > slotStartMin,
-                    );
+                          (ev) =>
+                              _hhmmToMinutes(ev.startTime) < slotEndMin &&
+                              _hhmmToMinutes(ev.endTime) > slotStartMin,
+                        ) ||
+                        busyBlocks.any(
+                          (sl) =>
+                              _hhmmToMinutes(sl.startTime) < slotEndMin &&
+                              _hhmmToMinutes(sl.endTime) > slotStartMin,
+                        );
                     final hourLbl = '${hour.toString().padLeft(2, '0')}:00';
                     return Positioned(
                       top: slotTop,
@@ -1776,6 +1852,79 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       ],
                     ),
                   ),
+                ),
+
+              // 2b. Assigned Driver / Vehicle Busy Blocks (other trips, leave, maintenance)
+              for (var i = 0; i < busyBlocks.length; i++)
+                Builder(
+                  builder: (_) {
+                    final sl = busyBlocks[i];
+                    final rawS = math.max(
+                      gridStartHour * 60,
+                      _hhmmToMinutes(sl.startTime),
+                    );
+                    final rawE = math.min(
+                      gridEndHour * 60,
+                      math.max(rawS + 30, _hhmmToMinutes(sl.endTime)),
+                    );
+                    if (rawE <= rawS) return const SizedBox.shrink();
+                    final topOffset = gridTopPad +
+                        ((rawS - gridStartHour * 60) / 60.0) * hourHeight +
+                        1.0;
+                    final blockHeight = math.max(
+                      32.0,
+                      ((rawE - rawS) / 60.0) * hourHeight - 2.0,
+                    );
+                    final busyLabel = sl.slotKind == 'VEHICLE_MAINT'
+                        ? bi(
+                            lang,
+                            '🔧 Xe bảo dưỡng (${sl.startTime}–${sl.endTime})',
+                            '🔧 車両整備中 (${sl.startTime}–${sl.endTime})',
+                            '🔧 Vehicle Maintenance (${sl.startTime}–${sl.endTime})',
+                          )
+                        : sl.slotKind == 'DRIVER_LEAVE'
+                            ? bi(
+                                lang,
+                                '🏖️ Tài xế nghỉ phép (${sl.startTime}–${sl.endTime})',
+                                '🏖️ 運転手休暇中 (${sl.startTime}–${sl.endTime})',
+                                '🏖️ Driver on Leave (${sl.startTime}–${sl.endTime})',
+                              )
+                            : bi(
+                                lang,
+                                '⛔ Tài xế/Xe đã kín lịch (${sl.startTime}–${sl.endTime}${sl.bookingNo.isNotEmpty ? ' · #${sl.bookingNo}' : ''})',
+                                '⛔ 担当運転手・車両予約済 (${sl.startTime}–${sl.endTime}${sl.bookingNo.isNotEmpty ? ' · #${sl.bookingNo}' : ''})',
+                                '⛔ Driver/Vehicle Busy (${sl.startTime}–${sl.endTime}${sl.bookingNo.isNotEmpty ? ' · #${sl.bookingNo}' : ''})',
+                              );
+                    return Positioned(
+                      key: Key('cal_day_busy_$i'),
+                      top: topOffset,
+                      left: timeAxisWidth + 2,
+                      right: 2,
+                      height: blockHeight,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF1F2).withValues(alpha: 0.9),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFDA4AF)),
+                        ),
+                        alignment: Alignment.topLeft,
+                        child: Text(
+                          busyLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF9F1239),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
 
               // 3. Foreground Google Calendar Proportional Spanned Event Blocks

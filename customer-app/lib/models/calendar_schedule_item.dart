@@ -125,3 +125,32 @@ class CalendarScheduleItem {
     );
   }
 }
+
+class DriverBusySlot {
+  const DriverBusySlot({
+    required this.date,
+    required this.startTime,
+    required this.endTime,
+    this.slotKind = 'OTHER_TRIP',
+    this.bookingId = '',
+    this.bookingNo = '',
+  });
+
+  final String date; // YYYY-MM-DD
+  final String startTime; // HH:MM
+  final String endTime; // HH:MM
+  final String slotKind; // OWN_TRIP | OTHER_TRIP | DRIVER_LEAVE | VEHICLE_MAINT
+  final String bookingId;
+  final String bookingNo;
+
+  factory DriverBusySlot.fromJson(Map<String, dynamic> json) {
+    return DriverBusySlot(
+      date: (json['date'] ?? '').toString(),
+      startTime: (json['start_time'] ?? '').toString(),
+      endTime: (json['end_time'] ?? '').toString(),
+      slotKind: (json['slot_kind'] ?? 'OTHER_TRIP').toString().toUpperCase(),
+      bookingId: (json['booking_id'] ?? '').toString(),
+      bookingNo: (json['booking_no'] ?? '').toString(),
+    );
+  }
+}

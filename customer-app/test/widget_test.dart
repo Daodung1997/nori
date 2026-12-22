@@ -236,6 +236,43 @@ void main() {
         equals(5),
       );
 
+      // 1b. Duplicate / Overlapping schedule validation:
+      //     - Overlapping own saved schedule on 2026-12-21 (14:00-15:30 overlaps 13:30-16:30) MUST be blocked!
+      expect(
+        store.previewCalendarConflict(
+          dates: const ['2026-12-21'],
+          startTime: '14:00',
+          endTime: '15:30',
+        ),
+        isNotNull,
+      );
+      final dupOwnSave = await store.saveCalendarSchedules(
+        dates: const ['2026-12-21'],
+        startTime: '14:00',
+        endTime: '15:30',
+        title: 'Lịch trùng giờ cá nhân',
+        routeText: 'Đào Tấn -> Nội Bài',
+      );
+      expect(dupOwnSave.ok, isFalse);
+
+      //     - Overlapping assigned driver D01's busy trip on 2026-12-07 (BK-105 Mr. Arino 13:30-16:30) MUST also be blocked!
+      expect(
+        store.previewCalendarConflict(
+          dates: const ['2026-12-07'],
+          startTime: '14:00',
+          endTime: '15:30',
+        ),
+        isNotNull,
+      );
+      final dupDrvSave = await store.saveCalendarSchedules(
+        dates: const ['2026-12-07'],
+        startTime: '14:00',
+        endTime: '15:30',
+        title: 'Lịch trùng ca bận tài xế D01',
+        routeText: 'Đào Tấn -> Lotte Center',
+      );
+      expect(dupDrvSave.ok, isFalse);
+
       // 2. Switch to colleague Nguyễn Hoàng Nam (U-C02, SAME company SAKURA-VN) -> CANNOT see Tanaka's 5 weekly items!
       store.signOut();
       await tester.pumpAndSettle();

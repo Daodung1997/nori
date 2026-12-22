@@ -264,7 +264,7 @@
           type="button"
           class="btn btn-warn nr-btn-secondary"
           data-testid="btn_disp_save_draft"
-          :disabled="modalLoading || savingDispatch"
+          :disabled="modalLoading || savingDispatch || Boolean(passengerConflictMsg)"
           @click="saveDispatch(true)"
         >
           <Loader2 v-if="savingDispatch && draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
@@ -275,7 +275,7 @@
           type="button"
           class="btn btn-primary nr-btn-submit"
           data-testid="btn_disp_save"
-          :disabled="modalLoading || savingDispatch"
+          :disabled="modalLoading || savingDispatch || Boolean(passengerConflictMsg)"
           @click="saveDispatch(false)"
         >
           <Loader2 v-if="savingDispatch && !draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
@@ -419,7 +419,7 @@ const isSelectedCustomerCorp = computed(() => {
 })
 
 const dispatchWindowKey = computed(() =>
-  `${form.date}|${form.endDate || form.date}|${form.start}|${form.end}|${editId.value || ''}`
+  `${form.date}|${form.endDate || form.date}|${form.start}|${form.end}|${activeDispatchCusProfileId.value}|${editId.value || ''}`
 )
 
 function closeModal(): void {
