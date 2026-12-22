@@ -24,6 +24,10 @@ pub fn router() -> Router<AppState> {
             delete(remove_maintenance),
         )
         .route("/vehicles/{id}/warmup", post(schedule_warmup))
+        .route(
+            "/vehicles/{id}/renew-inspection",
+            post(renew_vehicle_inspection),
+        )
 }
 
 #[derive(Deserialize)]
@@ -70,10 +74,80 @@ pub struct VehicleItemDto {
     pub paired_driver_id: Option<String>,
     pub paired_driver_name: Option<String>,
     pub paired_driver_phone: Option<String>,
+    pub inspection_expiry_date: String,
+    pub inspection_days_left: Option<i64>,
+    pub inspection_status: String,
     pub active_maint: Option<MaintPeriodItem>,
     pub next_maint: Option<MaintPeriodItem>,
     #[serde(rename = "maintPeriods")]
     pub maint_periods: Vec<MaintPeriodItem>,
+}
+
+pub fn compute_inspection_status(expiry_iso: &str, today_iso: &str) -> (Option<i64>, String) {
+    let exp_trim = expiry_iso.trim();
+    if exp_trim.is_empty() {
+        return (None, "UNSET".to_string());
+    }
+    let Ok(exp_d) = chrono::NaiveDate::parse_from_str(exp_trim, "%Y-%m-%d") else {
+        return (None, "UNSET".to_string());
+    };
+    let Ok(today_d) = chrono::NaiveDate::parse_from_str(today_iso.trim(), "%Y-%m-%d") else {
+        return (None, "UNSET".to_string());
+    };
+    let days_left = (exp_d - today_d).num_days();
+    let status = if days_left <= 0 {
+        "DUE"
+    } else if days_left <= 30 {
+        "EXPIRING_SOON"
+    } else {
+        "VALID"
+    };
+    (Some(days_left), status.to_string())
+}
+
+async fn ensure_vehicle_inspection_defaults(
+    pool: &sqlx::PgPool,
+    today_iso: &str,
+) -> Result<(), ApiError> {
+    let Ok(today_d) = chrono::NaiveDate::parse_from_str(today_iso.trim(), "%Y-%m-%d") else {
+        return Ok(());
+    };
+    let unset_rows = crate::db::query(
+        "SELECT id FROM vehicles WHERE COALESCE(inspection_expiry_date, '') = '' ORDER BY id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    if unset_rows.is_empty() {
+        return Ok(());
+    }
+    for r in unset_rows {
+        let vid: String = r.get("id");
+        let num_seed: i64 = vid
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap_or(1);
+        let offset_days: i64 = match vid.as_str() {
+            "V09" => -4, // Quá hạn đăng kiểm 4 ngày (Đánh đỏ)
+            "V15" => 0,  // Đến hạn đăng kiểm hôm nay (Đánh đỏ)
+            "V03" => 8,  // Còn 8 ngày (Cảnh báo trước 1 tháng)
+            "V12" => 17, // Còn 17 ngày (Cảnh báo trước 1 tháng)
+            "V18" => 26, // Còn 26 ngày (Cảnh báo trước 1 tháng)
+            _ => 75 + ((num_seed * 29) % 260),
+        };
+        let exp_iso = (today_d + chrono::Duration::days(offset_days))
+            .format("%Y-%m-%d")
+            .to_string();
+        crate::db::query(
+            "UPDATE vehicles SET inspection_expiry_date = ? WHERE id = ? AND COALESCE(inspection_expiry_date, '') = ''",
+        )
+        .bind(&exp_iso)
+        .bind(&vid)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 fn norm_maint_kind(raw: &str) -> String {
@@ -129,6 +203,11 @@ async fn hydrate_vehicle_item(
     let model: String = r.get("model_name");
     let odo: i64 = r.get("current_odo_km");
     let idle_days: i64 = r.get("idle_days");
+    let inspection_expiry_date: String = r
+        .try_get::<String, _>("inspection_expiry_date")
+        .unwrap_or_default();
+    let (inspection_days_left, inspection_status) =
+        compute_inspection_status(&inspection_expiry_date, today);
 
     Ok(VehicleItemDto {
         id: vid,
@@ -150,6 +229,9 @@ async fn hydrate_vehicle_item(
         paired_driver_id: r.get("paired_driver_id"),
         paired_driver_name: r.get("paired_driver_name"),
         paired_driver_phone: r.get("paired_driver_phone"),
+        inspection_expiry_date,
+        inspection_days_left,
+        inspection_status,
         active_maint,
         next_maint,
         maint_periods: maints,
@@ -189,6 +271,10 @@ async fn list_vehicles(
     let kw_like = format!("%{}%", kw);
     let today_iso = state.today_iso();
     let today = &today_iso;
+    ensure_vehicle_inspection_defaults(&state.db, today).await?;
+    let plus_30d_iso = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
+        .map(|d| (d + chrono::Duration::days(30)).format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|_| today.clone());
 
     let where_sql = "
         FROM vehicles v
@@ -222,6 +308,9 @@ async fn list_vehicles(
                ))
                OR (? = 'idle' AND v.idle_days >= ?)
                OR (? = 'spare' AND d.id IS NULL)
+               OR (? = 'inspection_due' AND COALESCE(v.inspection_expiry_date, '') != '' AND v.inspection_expiry_date <= ?)
+               OR (? = 'inspection_soon' AND COALESCE(v.inspection_expiry_date, '') > ? AND v.inspection_expiry_date <= ?)
+               OR (? = 'inspection_alert' AND COALESCE(v.inspection_expiry_date, '') != '' AND v.inspection_expiry_date <= ?)
           )
     ";
 
@@ -245,6 +334,13 @@ async fn list_vehicles(
         .bind(&st_filter)
         .bind(idle_threshold)
         .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&st_filter)
+        .bind(today)
+        .bind(&plus_30d_iso)
+        .bind(&st_filter)
+        .bind(&plus_30d_iso)
         .fetch_one(&state.db)
         .await?;
 
@@ -259,7 +355,14 @@ async fn list_vehicles(
             {}
             ORDER BY v.id ASC
          ) sub
-         ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC
+         ORDER BY
+            CASE
+              WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN 0
+              WHEN COALESCE(sub.inspection_expiry_date, '') > ? AND sub.inspection_expiry_date <= ? THEN 1
+              ELSE 2
+            END ASC,
+            CASE WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN sub.inspection_expiry_date END ASC,
+            REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC
          LIMIT ? OFFSET ?",
         where_sql
     ))
@@ -282,6 +385,17 @@ async fn list_vehicles(
     .bind(&st_filter)
     .bind(idle_threshold)
     .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&st_filter)
+    .bind(today)
+    .bind(&plus_30d_iso)
+    .bind(&st_filter)
+    .bind(&plus_30d_iso)
+    .bind(today)
+    .bind(today)
+    .bind(&plus_30d_iso)
+    .bind(&plus_30d_iso)
     .bind(per_page)
     .bind(offset)
     .fetch_all(&state.db)
@@ -323,12 +437,102 @@ async fn list_vehicles(
         Vec::new()
     };
 
+    let (inspection_alerts, inspection_due_count, inspection_soon_count) = if auth.0.role == "R01" {
+        let insp_rows = crate::db::query(
+            "SELECT v.id, v.plate_no, v.model_name, v.inspection_expiry_date, COALESCE(b.code, 'HN') AS branch_code
+             FROM vehicles v
+             LEFT JOIN branches b ON b.id = v.branch_id
+             WHERE COALESCE(v.inspection_expiry_date, '') != ''
+               AND v.inspection_expiry_date <= ?
+               AND (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
+             ORDER BY v.inspection_expiry_date ASC, v.id ASC",
+        )
+        .bind(&plus_30d_iso)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut alerts_out = Vec::new();
+        let mut due_cnt = 0_i64;
+        let mut soon_cnt = 0_i64;
+        for ir in insp_rows {
+            let vid: String = ir.get("id");
+            let plate: String = ir.get("plate_no");
+            let model: String = ir.get("model_name");
+            let exp: String = ir.get("inspection_expiry_date");
+            let br_code: String = ir.get("branch_code");
+            let (days_left_opt, st) = compute_inspection_status(&exp, today);
+            let days_left = days_left_opt.unwrap_or(0);
+            if st == "DUE" {
+                due_cnt += 1;
+            } else if st == "EXPIRING_SOON" {
+                soon_cnt += 1;
+            }
+            let ref_key = format!("VEH_INSP_30D:{}:{}", vid, exp);
+            let (title_vi, title_ja, title_en) = if days_left <= 0 {
+                (
+                    format!("🚨 Xe {} ({}) đã đến hạn đăng kiểm ({})", plate, model, exp),
+                    format!("🚨 車両 {} ({}) 車検期限到来 ({})", plate, model, exp),
+                    format!("🚨 Vehicle {} ({}) inspection due ({})", plate, model, exp),
+                )
+            } else {
+                (
+                    format!(
+                        "⚠️ Xe {} ({}) sắp hết hạn đăng kiểm sau {} ngày ({})",
+                        plate, model, days_left, exp
+                    ),
+                    format!(
+                        "⚠️ 車両 {} ({}) 車検満了まで残り{}日 ({})",
+                        plate, model, days_left, exp
+                    ),
+                    format!(
+                        "⚠️ Vehicle {} ({}) inspection expires in {} days ({})",
+                        plate, model, days_left, exp
+                    ),
+                )
+            };
+            let _ = crate::db::query(
+                "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+                 VALUES (?, 'INSPECTION_EXPIRY', ?, ?, ?, ?, ?, ?, '/vehicles', ?)
+                 ON CONFLICT (ref_key) DO NOTHING",
+            )
+            .bind(format!("NTF-{}", Uuid::new_v4()))
+            .bind(&title_vi)
+            .bind(&title_ja)
+            .bind(&title_en)
+            .bind(format!("Chi nhánh {} · Hạn đăng kiểm: {}", br_code, exp))
+            .bind(format!("拠点 {} · 車検満了日: {}", br_code, exp))
+            .bind(format!("Branch {} · Inspection expiry: {}", br_code, exp))
+            .bind(&ref_key)
+            .execute(&state.db)
+            .await;
+
+            alerts_out.push(serde_json::json!({
+                "id": vid,
+                "plate": plate,
+                "model": model,
+                "branch": br_code,
+                "inspection_expiry_date": exp,
+                "inspection_days_left": days_left,
+                "inspection_status": st,
+            }));
+        }
+        (alerts_out, due_cnt, soon_cnt)
+    } else {
+        (Vec::new(), 0_i64, 0_i64)
+    };
+
     Ok(api_ok(serde_json::json!({
         "items": items,
         "total": total,
         "page": page,
         "per_page": per_page,
-        "idle_vehicles": idle_vehicles
+        "idle_vehicles": idle_vehicles,
+        "inspection_alerts": inspection_alerts,
+        "inspection_due_count": inspection_due_count,
+        "inspection_soon_count": inspection_soon_count
     })))
 }
 
@@ -382,6 +586,16 @@ pub struct UpsertVehicleReq {
     pub min_license: Option<String>,
     pub color_vi: Option<String>,
     pub current_odo_km: Option<i64>,
+    pub inspection_expiry_date: Option<String>,
+}
+
+fn normalize_optional_iso_date(raw: Option<&str>) -> Result<String, ApiError> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(String::new());
+    };
+    chrono::NaiveDate::parse_from_str(val, "%Y-%m-%d")
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .map_err(|_| ApiError::bad_request("MSG-COM-E01"))
 }
 
 async fn create_vehicle(
@@ -394,6 +608,7 @@ async fn create_vehicle(
     if plate.is_empty() || req.model_name.trim().is_empty() || req.seats <= 0 {
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
+    let inspection_expiry = normalize_optional_iso_date(req.inspection_expiry_date.as_deref())?;
 
     let dup: Option<String> =
         crate::db::query_scalar("SELECT id FROM vehicles WHERE UPPER(plate_no) = ? LIMIT 1")
@@ -415,8 +630,8 @@ async fn create_vehicle(
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
     crate::db::query(
-        "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, last_active_date)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, last_active_date, inspection_expiry_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&branch_id)
@@ -429,6 +644,7 @@ async fn create_vehicle(
     .bind(color)
     .bind(req.current_odo_km.unwrap_or(0))
     .bind(state.today_iso())
+    .bind(&inspection_expiry)
     .execute(&state.db)
     .await?;
 
@@ -438,7 +654,12 @@ async fn create_vehicle(
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
-        serde_json::json!({ "id": id, "plate_no": plate, "min_license": min_lic }),
+        serde_json::json!({
+            "id": id,
+            "plate_no": plate,
+            "min_license": min_lic,
+            "inspection_expiry_date": inspection_expiry
+        }),
     ))
 }
 
@@ -470,30 +691,126 @@ async fn update_vehicle(
     let color = req.color_vi.as_deref().unwrap_or("");
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
-    crate::db::query(
-        "UPDATE vehicles
-         SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
-             color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?
-         WHERE id = ?",
-    )
-    .bind(&branch_id)
-    .bind(&plate)
-    .bind(req.model_name.trim())
-    .bind(req.seats)
-    .bind(&min_lic)
-    .bind(color)
-    .bind(color)
-    .bind(color)
-    .bind(req.current_odo_km.unwrap_or(0))
-    .bind(&id)
-    .execute(&state.db)
-    .await?;
+    if let Some(ref raw_exp) = req.inspection_expiry_date {
+        let inspection_expiry = normalize_optional_iso_date(Some(raw_exp.as_str()))?;
+        crate::db::query(
+            "UPDATE vehicles
+             SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
+                 color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?, inspection_expiry_date = ?
+             WHERE id = ?",
+        )
+        .bind(&branch_id)
+        .bind(&plate)
+        .bind(req.model_name.trim())
+        .bind(req.seats)
+        .bind(&min_lic)
+        .bind(color)
+        .bind(color)
+        .bind(color)
+        .bind(req.current_odo_km.unwrap_or(0))
+        .bind(&inspection_expiry)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    } else {
+        crate::db::query(
+            "UPDATE vehicles
+             SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
+                 color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?
+             WHERE id = ?",
+        )
+        .bind(&branch_id)
+        .bind(&plate)
+        .bind(req.model_name.trim())
+        .bind(req.seats)
+        .bind(&min_lic)
+        .bind(color)
+        .bind(color)
+        .bind(color)
+        .bind(req.current_odo_km.unwrap_or(0))
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
     });
 
     Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct RenewInspectionReq {
+    pub next_expiry_date: Option<String>,
+    pub add_months: Option<i64>,
+}
+
+async fn renew_vehicle_inspection(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    body: Option<Json<RenewInspectionReq>>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let cur_row = crate::db::query(
+        "SELECT plate_no, COALESCE(inspection_expiry_date, '') AS inspection_expiry_date FROM vehicles WHERE id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+
+    let today_iso = state.active_today_iso().await;
+    let cur_exp: String = cur_row.get("inspection_expiry_date");
+    let next_exp = if let Some(ref custom) = req.next_expiry_date.as_ref().filter(|s| !s.trim().is_empty()) {
+        normalize_optional_iso_date(Some(custom.as_str()))?
+    } else {
+        let months = req.add_months.unwrap_or(12).clamp(1, 36);
+        let today_d = chrono::NaiveDate::parse_from_str(&today_iso, "%Y-%m-%d")
+            .unwrap_or_else(|_| chrono::Utc::now().date_naive());
+        let base_d = chrono::NaiveDate::parse_from_str(cur_exp.trim(), "%Y-%m-%d")
+            .ok()
+            .filter(|d| *d > today_d)
+            .unwrap_or(today_d);
+        (base_d + chrono::Duration::days(months * 30 + (months / 2)))
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+
+    crate::db::query("UPDATE vehicles SET inspection_expiry_date = ? WHERE id = ?")
+        .bind(&next_exp)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+
+    // Clear stale inspection alerts for this vehicle
+    let ref_prefix = format!("VEH_INSP_30D:{}:%", id);
+    let _ = crate::db::query("DELETE FROM web_notifications WHERE ref_key LIKE ?")
+        .bind(&ref_prefix)
+        .execute(&state.db)
+        .await;
+
+    let (days_left, insp_status) = compute_inspection_status(&next_exp, &today_iso);
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "notifications".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "id": id,
+            "plate_no": cur_row.get::<String, _>("plate_no"),
+            "previous_expiry_date": cur_exp,
+            "inspection_expiry_date": next_exp,
+            "inspection_days_left": days_left,
+            "inspection_status": insp_status,
+        }),
+    ))
 }
 
 #[derive(Deserialize)]

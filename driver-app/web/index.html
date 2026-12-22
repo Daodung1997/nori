@@ -323,6 +323,25 @@
       }
     })();
   </script>
+  <script>
+    (function () {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          var hadSw = regs && regs.length > 0;
+          var tasks = (regs || []).map(function (r) { return r.unregister(); });
+          if (window.caches && caches.keys) {
+            tasks.push(caches.keys().then(function (keys) {
+              return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+            }));
+          }
+          if (hadSw && !sessionStorage.getItem('nori_drv_sw_purged_v2')) {
+            sessionStorage.setItem('nori_drv_sw_purged_v2', '1');
+            Promise.all(tasks).then(function () { window.location.reload(); });
+          }
+        }).catch(function () {});
+      }
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

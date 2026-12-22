@@ -155,6 +155,96 @@
               class="chat-bubble"
               :class="isAdminMsg(m) ? '!bg-[#3730A3] !text-white' : (m.sender_role === 'DRV' ? '!bg-[#F0FDFA] !border !border-[#99F6E4] !text-[#134E4A]' : '!bg-[#F1F5F9] !text-[#0F172A]')"
             >
+              <!-- Rich S3 File & Photo Attachment Card (Excel, Word, PDF, Images & iPhone HEIC) -->
+              <div v-if="m.attachment" class="mb-1.5" :data-testid="`chat_att_${m.attachment.id}`">
+                <div
+                  v-if="m.attachment.is_expired_deleted"
+                  class="px-3 py-2 rounded-lg border text-[11.5px] font-semibold"
+                  :class="isAdminMsg(m) ? 'bg-white/15 border-white/25 text-white/85' : 'bg-slate-100 border-slate-300 text-slate-600'"
+                >
+                  🗑️ {{ bi('Tệp đính kèm đã tự động xóa khỏi S3 sau 2 tháng lưu trữ.', '添付ファイルは2ヶ月の保存期間経過後にS3から自動削除されました。', 'Attachment automatically purged from S3 after 2-month retention.') }}
+                </div>
+                <template v-else-if="m.attachment.category === 'IMAGE'">
+                  <div v-if="!failedPreviewIds.has(m.attachment.id) && (m.attachment.preview_path || !m.attachment.is_heic)" class="space-y-1">
+                    <a
+                      :href="buildAttachmentUrl(m.attachment.download_path)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="block overflow-hidden rounded-lg border"
+                      :class="isAdminMsg(m) ? 'border-white/30' : 'border-slate-300'"
+                    >
+                      <img
+                        :src="buildAttachmentUrl(m.attachment.preview_path || m.attachment.download_path)"
+                        :alt="m.attachment.file_name"
+                        class="max-w-[260px] max-h-[220px] object-cover block bg-slate-900/10"
+                        @error="onImgPreviewError(m.attachment.id)"
+                      >
+                    </a>
+                    <div class="flex items-center justify-between gap-2 text-[11px] opacity-90">
+                      <span class="truncate max-w-[190px]">
+                        <span v-if="m.attachment.is_heic" class="px-1.5 py-0.5 rounded bg-black/20 font-extrabold mr-1">HEIC</span>
+                        {{ m.attachment.file_name }} ({{ formatFileSize(m.attachment.size_bytes) }})
+                      </span>
+                      <a
+                        :href="buildAttachmentUrl(m.attachment.download_path)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="font-bold underline shrink-0"
+                        :class="isAdminMsg(m) ? '!text-white' : '!text-blue-700'"
+                      >
+                        ⬇ {{ bi('Tải gốc', '保存', 'Download') }}
+                      </a>
+                    </div>
+                  </div>
+                  <a
+                    v-else
+                    :href="buildAttachmentUrl(m.attachment.download_path)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex items-center gap-2.5 px-3 py-2 rounded-lg border !no-underline transition-opacity hover:opacity-90"
+                    :class="isAdminMsg(m) ? 'bg-white/18 border-white/35 !text-white' : 'bg-white border-slate-300 !text-slate-900'"
+                  >
+                    <span class="px-2 py-1 rounded-md text-[10.5px] font-extrabold bg-violet-600 text-white shrink-0">
+                      {{ m.attachment.is_heic ? 'iPhone HEIC' : 'IMAGE' }}
+                    </span>
+                    <div class="min-w-0 flex-1">
+                      <div class="font-bold text-[12.5px] truncate">{{ m.attachment.file_name }}</div>
+                      <div class="text-[11px] opacity-80">
+                        {{ formatFileSize(m.attachment.size_bytes) }} · S3
+                        <template v-if="m.attachment.expires_at">
+                          · {{ bi(`Tự xóa ${m.attachment.expires_at.slice(0, 10)}`, `${m.attachment.expires_at.slice(0, 10)} 自動削除`, `Auto-delete ${m.attachment.expires_at.slice(0, 10)}`) }}
+                        </template>
+                      </div>
+                    </div>
+                    <Download class="w-4 h-4 shrink-0" />
+                  </a>
+                </template>
+                <a
+                  v-else
+                  :href="buildAttachmentUrl(m.attachment.download_path)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="flex items-center gap-2.5 px-3 py-2 rounded-lg border !no-underline transition-opacity hover:opacity-90"
+                  :class="isAdminMsg(m) ? 'bg-white/18 border-white/35 !text-white' : 'bg-white border-slate-300 !text-slate-900'"
+                >
+                  <span
+                    class="px-2 py-1 rounded-md text-[10.5px] font-extrabold text-white shrink-0"
+                    :class="attachmentBadgeColor(m.attachment.category)"
+                  >
+                    {{ m.attachment.category }}
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="font-bold text-[12.5px] truncate">{{ m.attachment.file_name }}</div>
+                    <div class="text-[11px] opacity-80">
+                      {{ formatFileSize(m.attachment.size_bytes) }} · {{ m.attachment.file_ext.toUpperCase() }} · S3
+                      <template v-if="m.attachment.expires_at">
+                        ({{ bi(`xóa ${m.attachment.expires_at.slice(0, 10)}`, `${m.attachment.expires_at.slice(0, 10)} 削除`, `exp ${m.attachment.expires_at.slice(0, 10)}`) }})
+                      </template>
+                    </div>
+                  </div>
+                  <Download class="w-4 h-4 shrink-0" />
+                </a>
+              </div>
               <div class="whitespace-pre-wrap break-words">{{ displayBubbleText(m) }}</div>
               <a
                 v-if="extractGpsInfo(displayBubbleText(m))"
@@ -298,6 +388,27 @@
                 </div>
               </div>
 
+              <!-- Hidden File Input (Excel, Word, PDF, Images incl. iPhone HEIC/HEIF) -->
+              <input
+                ref="fileInputRef"
+                type="file"
+                class="hidden"
+                data-testid="inp_admin_chat_file"
+                accept=".xlsx,.xls,.csv,.docx,.doc,.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,image/*,application/pdf"
+                @change="onChatFileChosen"
+              >
+              <button
+                type="button"
+                data-testid="btn_admin_attach_file"
+                class="w-8 h-8 rounded-lg inline-flex items-center justify-center border-0 bg-transparent text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] cursor-pointer transition-colors disabled:opacity-50"
+                :disabled="uploadingFile || !activeRoom"
+                :title="bi('Gửi file Excel, Word, PDF, Ảnh & HEIC iPhone (Lưu S3 · Tự xóa sau 2 tháng)', 'Excel・Word・PDF・画像(iPhone HEIC対応)を送信（S3保存・2ヶ月自動削除）', 'Send Excel, Word, PDF, Images & iPhone HEIC (S3 · 2-month auto-cleanup)')"
+                @click="triggerFilePicker"
+              >
+                <Loader2 v-if="uploadingFile" class="w-4 h-4 animate-spin shrink-0 text-[#2563EB]" />
+                <Paperclip v-else class="w-4 h-4 shrink-0" />
+              </button>
+
               <!-- Compact GPS Location Share Icon -->
               <button
                 type="button"
@@ -335,10 +446,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Check, CheckCheck, ChevronDown, Loader2, MapPin, MessageSquarePlus, Search, SendHorizontal, X } from 'lucide-vue-next'
+import { Check, CheckCheck, ChevronDown, Download, Loader2, MapPin, MessageSquarePlus, Paperclip, Search, SendHorizontal, X } from 'lucide-vue-next'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
+import { apiRequest, buildQuery, getAuthToken, markLocalSyncActivity, resolveApiBase, wsConnectedRef } from '~/lib/noriApi'
 import { soundEnabledRef, toggleNoriAlertSound } from '~/lib/noriSound'
 import {
   detectChatSourceLang,
@@ -369,6 +480,23 @@ interface ChatRoomDto {
   last_message_time: string
 }
 
+interface ChatAttachmentDto {
+  id: string
+  file_name: string
+  file_ext: string
+  content_type: string
+  category: 'IMAGE' | 'EXCEL' | 'WORD' | 'PDF' | string
+  size_bytes: number
+  storage_backend: string
+  s3_bucket?: string
+  s3_key: string
+  download_path: string
+  preview_path?: string | null
+  is_heic: boolean
+  is_expired_deleted: boolean
+  expires_at: string
+}
+
 interface ChatMessageDto {
   id: string
   room_id: string
@@ -379,6 +507,7 @@ interface ChatMessageDto {
   orig_text: string
   display_text: string
   translations: Record<string, string>
+  attachment?: ChatAttachmentDto | null
   time: string
   created_at?: string
   read_by_admin_at?: string | null
@@ -404,11 +533,124 @@ const promptMenuOpen = ref(false)
 const promptSearchKw = ref('')
 const promptCat = ref<'all' | 'pickup' | 'time' | 'location' | 'dropoff' | 'eta'>('all')
 const sharingGps = ref(false)
+const uploadingFile = ref(false)
+const failedPreviewIds = ref<Set<string>>(new Set())
 const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 const chatInputRef = ref<HTMLInputElement | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
 const promptSearchRef = ref<HTMLInputElement | null>(null)
 const composerWrapRef = ref<HTMLElement | null>(null)
+
+function formatFileSize(bytes: number): string {
+  const b = Number(bytes || 0)
+  if (b < 1024) return `${b} B`
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function attachmentBadgeColor(category: string): string {
+  switch (String(category || '').toUpperCase()) {
+    case 'EXCEL': return 'bg-emerald-600'
+    case 'WORD': return 'bg-blue-600'
+    case 'PDF': return 'bg-rose-600'
+    default: return 'bg-violet-600'
+  }
+}
+
+function buildAttachmentUrl(relPath: string): string {
+  const base = resolveApiBase()
+  const tok = getAuthToken() || ''
+  const sep = relPath.includes('?') ? '&' : '?'
+  return `${base}${relPath}${tok ? `${sep}token=${encodeURIComponent(tok)}` : ''}`
+}
+
+function onImgPreviewError(attId: string): void {
+  const next = new Set(failedPreviewIds.value)
+  next.add(attId)
+  failedPreviewIds.value = next
+}
+
+function triggerFilePicker(): void {
+  if (uploadingFile.value || !activeRoom.value) return
+  fileInputRef.value?.click()
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const res = String(reader.result || '')
+      const commaIdx = res.indexOf(',')
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res)
+    }
+    reader.onerror = () => reject(new Error('read_failed'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function onChatFileChosen(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (input) input.value = ''
+  const room = activeRoom.value
+  if (!file || !room) return
+
+  if (file.size > 25 * 1024 * 1024) {
+    toast(
+      bi('Dung lượng file vượt quá 25 MB.', 'ファイルサイズが25MBを超えています。', 'File size exceeds 25 MB limit.'),
+      'Error'
+    )
+    return
+  }
+
+  uploadingFile.value = true
+  try {
+    const b64 = await readFileAsBase64(file)
+    markLocalSyncActivity()
+    const caption = draftText.value.trim()
+    const { status, envelope } = await apiRequest<ChatMessageDto>(
+      `/chat/rooms/${encodeURIComponent(room.id)}/attachments`,
+      {
+        method: 'POST',
+        body: {
+          file_name: file.name,
+          content_type: file.type || undefined,
+          data_base64: b64,
+          caption: caption || undefined,
+          orig_lang: caption ? detectChatSourceLang(caption, lang.value) : lang.value
+        }
+      }
+    )
+    if (status === 200 && envelope.ok && envelope.data) {
+      if (caption) draftText.value = ''
+      recentSentCache.set(envelope.data.id, {
+        msg: envelope.data,
+        expiresAt: Date.now() + 15000
+      })
+      if (!activeMessages.value.some(m => m.id === envelope.data!.id)) {
+        activeMessages.value = sortChatMessages([...activeMessages.value, envelope.data])
+      }
+      await scrollToBottom()
+      applyRoomLastMessageInMemory(room.id, {
+        origText: envelope.data.orig_text,
+        translations: envelope.data.translations,
+        timeLabel: envelope.data.time || formatNowVnHhMm(envelope.data.created_at),
+        senderRole: 'ADMIN',
+        isActiveRoom: true
+      })
+    } else {
+      toast(
+        envelope.detail || bi('Chỉ hỗ trợ Excel, Word, PDF và Ảnh (bao gồm HEIC).', 'Excel・Word・PDF・画像(HEIC)のみ対応しています。', 'Only Excel, Word, PDF, and Images (incl. HEIC) are supported.'),
+        'Error'
+      )
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    uploadingFile.value = false
+  }
+}
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let chatPollTimer: ReturnType<typeof setInterval> | null = null
@@ -1166,6 +1408,7 @@ onNoriRealtime(['chat', 'bookings'], (evt) => {
           orig_text: origText,
           display_text: isOwn ? origText : (trMap[lang.value] || origText),
           translations: trMap,
+          attachment: (evt.attachment as unknown as ChatAttachmentDto | null) || null,
           time: nowTime,
           created_at: evt.created_at,
           read_by_admin_time: nowTime,

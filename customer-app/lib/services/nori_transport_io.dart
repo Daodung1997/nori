@@ -316,6 +316,36 @@ Future<({double lat, double lng})?> requestBrowserGps() async {
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
 
+({String fileName, String contentType, String dataBase64})?
+    testMockPickedChatFile;
+
+Future<({String fileName, String contentType, String dataBase64})?>
+    pickPlatformChatFile() async {
+  if (testMockPickedChatFile != null) {
+    return testMockPickedChatFile;
+  }
+  if (isFlutterTestEnv || !(Platform.isIOS || Platform.isAndroid)) {
+    return null;
+  }
+  try {
+    final res = await _kLauncherChannel
+        .invokeMapMethod<String, dynamic>('pickChatFile');
+    if (res == null) return null;
+    final fileName = (res['fileName'] ?? '').toString().trim();
+    final contentType =
+        (res['contentType'] ?? 'application/octet-stream').toString();
+    final dataBase64 = (res['dataBase64'] ?? '').toString().trim();
+    if (fileName.isEmpty || dataBase64.isEmpty) return null;
+    return (
+      fileName: fileName,
+      contentType: contentType,
+      dataBase64: dataBase64,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<({int statusCode, String body})> transportHttpRequest({
   required String method,
   required Uri uri,

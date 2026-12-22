@@ -413,6 +413,63 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                 ),
                 const SizedBox(height: 12),
 
+                // Senior / Elder-Friendly Large Menu & Button UI Mode Card
+                NoriCard(
+                  key: const Key('crd_cus_senior_ui'),
+                  backgroundColor: store.seniorUiMode
+                      ? NoriTheme.primaryLight
+                      : NoriTheme.surface,
+                  borderColor: store.seniorUiMode
+                      ? NoriTheme.primary
+                      : NoriTheme.border,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              bi(
+                                lang,
+                                '👓 Giao diện Người lớn tuổi (Menu & Nút to)',
+                                '👓 シニア向けUI（大きなメニュー・ボタン）',
+                                '👓 Senior UI Mode (Large Menus & Buttons)',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: NoriTheme.text,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              bi(
+                                lang,
+                                'Phóng to thanh menu dưới, nút bấm đặt xe / gọi tài xế và cỡ chữ để dễ nhìn & dễ bấm hơn.',
+                                '下部メニュー・予約ボタン・文字サイズを大きく表示し、見やすく押しやすくします。',
+                                'Enlarges bottom menu tabs, booking & call buttons, and text size for easier tapping.',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                height: 1.35,
+                                color: NoriTheme.textSub,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Switch.adaptive(
+                        key: const Key('tgl_cus_senior_ui'),
+                        value: store.seniorUiMode,
+                        activeTrackColor: NoriTheme.primary,
+                        onChanged: (val) => store.setSeniorUiMode(val),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+
                 // Language & Face ID Card
                 NoriCard(
                   child: Column(

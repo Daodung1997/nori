@@ -207,6 +207,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
 
   ({
     LatLngPoint carPos,
+    List<LatLngPoint> approachPoly,
     List<LatLngPoint> traveledPoly,
     List<LatLngPoint> activePoly,
     String statusLeft,
@@ -219,11 +220,9 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
             NoriRouteMapEngine.sampleAlongPolyline(_approachRoute.points, 0.12);
         return (
           carPos: sample.position,
-          traveledPoly: sample.traveled,
-          activePoly: <LatLngPoint>[
-            ...sample.remaining,
-            ..._serviceRoute.points.skip(1),
-          ],
+          approachPoly: sample.remaining,
+          traveledPoly: const <LatLngPoint>[],
+          activePoly: _serviceRoute.points,
           statusLeft: _bi(
             'Chờ xuất phát · Điểm đón cách ${sample.remainingKm.toStringAsFixed(1)} km',
             '出発待機中 · 迎車地点まで ${sample.remainingKm.toStringAsFixed(1)} km',
@@ -238,40 +237,43 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
             NoriRouteMapEngine.sampleAlongPolyline(_approachRoute.points, 0.65);
         final remKm = math.max(0.2, sample.remainingKm);
         final eta = math.max(1, (remKm / 26.0 * 60.0).round());
+        final routeKmTxt = _serviceRoute.distanceKm.toStringAsFixed(1);
+        final optTag = _selectedRouteIndex == 0
+            ? _bi('Tối ưu', '最適', 'Optimal')
+            : _bi('Tuyến 2', 'ルート2', 'Option 2');
         return (
           carPos: sample.position,
-          traveledPoly: sample.traveled,
-          activePoly: <LatLngPoint>[
-            ...sample.remaining,
-            ..._serviceRoute.points.skip(1),
-          ],
+          approachPoly: sample.remaining,
+          traveledPoly: const <LatLngPoint>[],
+          activePoly: _serviceRoute.points,
           statusLeft: _bi(
-            '1. Đang tới điểm đón · còn ${remKm.toStringAsFixed(1)} km',
-            '1. 迎車地点へ走行中 · 残り ${remKm.toStringAsFixed(1)} km',
-            '1. En route to pickup · ${remKm.toStringAsFixed(1)} km',
+            '1. Đang đón (${remKm.toStringAsFixed(1)} km · ~${eta}p) · $optTag $routeKmTxt km',
+            '1. 迎車中（残り ${remKm.toStringAsFixed(1)} km · ~$eta分）· $optTag $routeKmTxt km',
+            '1. Pickup (${remKm.toStringAsFixed(1)} km · ~${eta}m) · $optTag $routeKmTxt km',
           ),
-          statusRight: '~$eta ${_bi('phút', '分', 'min')}',
+          statusRight:
+              '~${_serviceRoute.durationMinutes} ${_bi('phút', '分', 'min')}',
         );
 
       case TripStep.onboard:
-        // Advance smoothly between 35% and 88% as driver simulates +15km
         final extraFrac = ((widget.booking.kmToday % 90) / 140.0).clamp(0.0, 0.48);
         final frac = (0.38 + extraFrac).clamp(0.25, 0.88);
-        final sample =
-            NoriRouteMapEngine.sampleAlongPolyline(_serviceRoute.points, frac);
+        final sample = NoriRouteMapEngine.sampleAlongPolyline(
+          _serviceRoute.points,
+          frac,
+          reportedTotalKm: _serviceRoute.distanceKm,
+        );
         final eta =
             math.max(2, (_serviceRoute.durationMinutes * (1.0 - frac)).round());
         return (
           carPos: sample.position,
-          traveledPoly: <LatLngPoint>[
-            ..._approachRoute.points,
-            ...sample.traveled.skip(1),
-          ],
+          approachPoly: const <LatLngPoint>[],
+          traveledPoly: sample.traveled,
           activePoly: sample.remaining,
           statusLeft: _bi(
-            '2. Khách trên xe (GPS đang đo) · còn ${sample.remainingKm.toStringAsFixed(1)} km',
-            '2. 乗車中（GPS計測中）· 残り ${sample.remainingKm.toStringAsFixed(1)} km',
-            '2. On board (GPS active) · ${sample.remainingKm.toStringAsFixed(1)} km left',
+            '2. Khách trên xe (${_serviceRoute.distanceKm.toStringAsFixed(1)} km) · còn ${sample.remainingKm.toStringAsFixed(1)} km',
+            '2. 乗車中（${_serviceRoute.distanceKm.toStringAsFixed(1)} km）· 残り ${sample.remainingKm.toStringAsFixed(1)} km',
+            '2. On board (${_serviceRoute.distanceKm.toStringAsFixed(1)} km) · ${sample.remainingKm.toStringAsFixed(1)} km left',
           ),
           statusRight: '~$eta ${_bi('phút', '分', 'min')}',
         );
@@ -279,10 +281,8 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
       case TripStep.done:
         return (
           carPos: _stops.dropoff,
-          traveledPoly: <LatLngPoint>[
-            ..._approachRoute.points,
-            ..._serviceRoute.points.skip(1),
-          ],
+          approachPoly: const <LatLngPoint>[],
+          traveledPoly: _serviceRoute.points,
           activePoly: <LatLngPoint>[_stops.dropoff],
           statusLeft: _bi(
             '3. Đã hoàn thành lộ trình (${_serviceRoute.distanceKm.toStringAsFixed(1)} km)',
@@ -455,10 +455,13 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
           final pickupPx = project(_stops.pickup);
           final dropoffPx = project(_stops.dropoff);
           final carPx = project(navState.carPos);
+          final approachOffsets = navState.approachPoly.map(project).toList();
           final traveledOffsets = navState.traveledPoly.map(project).toList();
           final activeOffsets = navState.activePoly.map(project).toList();
-          final carHeadingRad =
-              _computeCarHeadingRad(activeOffsets, traveledOffsets);
+          final carHeadingRad = _computeCarHeadingRad(
+            approachOffsets.length >= 2 ? approachOffsets : activeOffsets,
+            traveledOffsets,
+          );
 
           final markerEntries = <_DrvMapMarkerMeta>[
             for (var i = 0; i < _stops.midWaypoints.length; i++)
@@ -599,6 +602,9 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                 alternateOffsets: altRoute != null
                                     ? altRoute.points.map(project).toList()
                                     : const <Offset>[],
+                                approachOffsets: approachOffsets,
+                                selectedFullOffsets:
+                                    _serviceRoute.points.map(project).toList(),
                                 traveledOffsets: traveledOffsets,
                                 activeOffsets: activeOffsets,
                                 isCompleted:
@@ -690,56 +696,166 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                   vw: vw,
                   vh: vh,
                 ),
-              if (altRoute != null && altRoute.corridorAnchorPoint != null)
-                Builder(
-                  builder: (_) {
-                    final altMidPx = project(altRoute.corridorAnchorPoint!);
-                    if (altMidPx.dx < 36 ||
-                        altMidPx.dx > vw - 86 ||
-                        altMidPx.dy < 26 ||
-                        altMidPx.dy > vh - 66) {
-                      return const SizedBox.shrink();
-                    }
-                    final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
-                    return Positioned(
-                      left: altMidPx.dx - 42,
-                      top: altMidPx.dy - 12,
-                      child: InkWell(
-                        key: const ValueKey('chip_drv_alt_route_map'),
-                        onTap: () => _selectRouteOption(altIdx),
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: const Color(0xFF64748B),
-                              width: 1.2,
-                            ),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x260F172A),
-                                blurRadius: 5,
-                                offset: Offset(0, 2),
+              if (_serviceRoute.points.length >= 2)
+                Positioned.fill(
+                  child: Builder(
+                    builder: (_) {
+                      final anchors =
+                          NoriRouteMapEngine.computeSeparatedRouteAnchors(
+                        _serviceRoute,
+                        altRoute,
+                      );
+                      final unit = _bi('p', '分', 'm');
+                      final selIcon = _selectedRouteIndex == 0 ? '⚡' : '🔀';
+                      final selMidPx = project(anchors.selectedAnchor);
+                      final altRawPx = anchors.alternateAnchor != null
+                          ? project(anchors.alternateAnchor!)
+                          : null;
+                      final maxRight = math.max(12.0, vw - 142.0);
+                      final maxBottom = math.max(12.0, vh - 72.0);
+                      final selBiasX = (altRawPx != null &&
+                              (selMidPx.dx - altRawPx.dx).abs() >= 6.0)
+                          ? (selMidPx.dx <= altRawPx.dx ? -82.0 : -20.0)
+                          : -54.0;
+                      var selLeft = (selMidPx.dx + selBiasX)
+                          .clamp(8.0, maxRight)
+                          .toDouble();
+                      var selTop =
+                          (selMidPx.dy - 13.0).clamp(8.0, maxBottom).toDouble();
+
+                      Widget? altChip;
+                      if (altRoute != null && altRawPx != null) {
+                        final altIdx = _selectedRouteIndex == 0 ? 1 : 0;
+                        final altIcon = altIdx == 0 ? '⚡' : '🔀';
+                        final altMidPx = altRawPx;
+                        final altBiasX =
+                            (altMidPx.dx - selMidPx.dx).abs() >= 6.0
+                                ? (altMidPx.dx >= selMidPx.dx ? -16.0 : -76.0)
+                                : -46.0;
+                        var altLeft = (altMidPx.dx + altBiasX)
+                            .clamp(8.0, maxRight)
+                            .toDouble();
+                        var altTop = (altMidPx.dy - 12.0)
+                            .clamp(8.0, maxBottom)
+                            .toDouble();
+
+                        for (final pinPx in [dropoffPx, pickupPx]) {
+                          if ((pinPx.dx - (altLeft + 46.0)).abs() < 56.0 &&
+                              (pinPx.dy - (altTop + 11.0)).abs() < 22.0) {
+                            altTop = (altTop + 22.0 <= maxBottom)
+                                ? altTop + 22.0
+                                : math.max(8.0, altTop - 22.0);
+                          }
+                        }
+
+                        if ((altLeft - selLeft).abs() < 104.0 &&
+                            (altTop - selTop).abs() < 27.0) {
+                          if (selTop <= altTop) {
+                            selTop = math.max(8.0, selTop - 14.0);
+                            altTop = math.min(maxBottom, selTop + 28.0);
+                          } else {
+                            altTop = math.max(8.0, altTop - 14.0);
+                            selTop = math.min(maxBottom, altTop + 28.0);
+                          }
+                        }
+
+                        if (altMidPx.dx >= 12 &&
+                            altMidPx.dx <= vw - 24 &&
+                            altMidPx.dy >= 12 &&
+                            altMidPx.dy <= vh - 36) {
+                          altChip = Positioned(
+                            left: altLeft,
+                            top: altTop,
+                            child: InkWell(
+                              key: const ValueKey('chip_drv_alt_route_map'),
+                              onTap: () => _selectRouteOption(altIdx),
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: const Color(0xFF94A3B8),
+                                    width: 1.1,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x220F172A),
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  '$altIcon ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}$unit',
+                                  style: const TextStyle(
+                                    fontSize: 9.3,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF475569),
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                          child: Text(
-                            '🔀 ${altRoute.distanceKm.toStringAsFixed(1)}km · ~${altRoute.durationMinutes}${_bi('p', '分', 'm')}',
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF334155),
                             ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                          );
+                        }
+                      }
+
+                      final showSel = selMidPx.dx >= 8 &&
+                          selMidPx.dx <= vw - 16 &&
+                          selMidPx.dy >= 8 &&
+                          selMidPx.dy <= vh - 30;
+
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ?altChip,
+                          if (showSel)
+                            Positioned(
+                              left: selLeft,
+                              top: selTop,
+                              child: IgnorePointer(
+                                child: Container(
+                                  key: const ValueKey(
+                                    'chip_drv_active_route_map',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriColors.tealDark,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 1.4,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x380F172A),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit ✓',
+                                    style: const TextStyle(
+                                      fontSize: 9.8,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               Positioned(
                 top: 8,
@@ -1485,12 +1601,16 @@ class _DriverGridPainter extends CustomPainter {
 class _DriverRoutePolylinePainter extends CustomPainter {
   const _DriverRoutePolylinePainter({
     this.alternateOffsets = const [],
+    this.approachOffsets = const [],
+    this.selectedFullOffsets = const [],
     required this.traveledOffsets,
     required this.activeOffsets,
     required this.isCompleted,
   });
 
   final List<Offset> alternateOffsets;
+  final List<Offset> approachOffsets;
+  final List<Offset> selectedFullOffsets;
   final List<Offset> traveledOffsets;
   final List<Offset> activeOffsets;
   final bool isCompleted;
@@ -1507,7 +1627,7 @@ class _DriverRoutePolylinePainter extends CustomPainter {
         Paint()
           ..color = Colors.white.withValues(alpha: 0.88)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 6.6
+          ..strokeWidth = 6.2
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
@@ -1515,10 +1635,54 @@ class _DriverRoutePolylinePainter extends CustomPainter {
         canvas,
         alternateOffsets,
         Paint()
-          ..color = const Color(0xFF64748B).withValues(alpha: 0.85)
+          ..color = const Color(0xFF64748B).withValues(alpha: 0.82)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.8
+          ..strokeWidth = 3.5
           ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    if (approachOffsets.length >= 2) {
+      final appPath = _buildPath(approachOffsets);
+      canvas.drawPath(
+        appPath,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.90)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      _drawDashedPath(
+        canvas,
+        approachOffsets,
+        Paint()
+          ..color = const Color(0xFF16A34A).withValues(alpha: 0.92)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.8
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    if (selectedFullOffsets.length >= 2 && !isCompleted) {
+      final selBase = _buildPath(selectedFullOffsets);
+      canvas.drawPath(
+        selBase,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.92)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 7.6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(
+        selBase,
+        Paint()
+          ..color = const Color(0xFF0D9488).withValues(alpha: 0.40)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
       );
     }
 
@@ -1538,9 +1702,9 @@ class _DriverRoutePolylinePainter extends CustomPainter {
         canvas.drawPath(
           tPath,
           Paint()
-            ..color = const Color(0xFF64748B).withValues(alpha: 0.58)
+            ..color = const Color(0xFF0D9488).withValues(alpha: 0.52)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 5.5
+            ..strokeWidth = 5.2
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round,
         );

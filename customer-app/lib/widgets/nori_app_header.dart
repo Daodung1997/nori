@@ -23,6 +23,9 @@ class NoriAppHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 390;
+    final logoSize = isNarrow ? 26.0 : 32.0;
+    final gap = isNarrow ? 4.0 : 6.0;
     return Container(
       width: double.infinity,
       decoration: const BoxDecoration(
@@ -38,15 +41,18 @@ class NoriAppHeader extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 11 : 16,
+            vertical: 11,
+          ),
           child: Row(
             children: [
               if (showLogoMark) ...[
                 Container(
-                  width: 32,
-                  height: 32,
+                  width: logoSize,
+                  height: logoSize,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(isNarrow ? 7 : 9),
                     border: Border.all(
                       color: Colors.white.withValues(alpha: 0.55),
                       width: 1.2,
@@ -55,12 +61,12 @@ class NoriAppHeader extends StatelessWidget {
                   clipBehavior: Clip.antiAlias,
                   child: Image.asset(
                     'assets/logo/app_logo.png',
-                    width: 32,
-                    height: 32,
+                    width: logoSize,
+                    height: logoSize,
                     fit: BoxFit.cover,
                   ),
                 ),
-                const SizedBox(width: 9),
+                SizedBox(width: isNarrow ? 6 : 9),
               ],
               Expanded(
                 child: Column(
@@ -82,9 +88,9 @@ class NoriAppHeader extends StatelessWidget {
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: Colors.white,
-                        fontSize: 15.5,
+                        fontSize: isNarrow ? 14 : 15.5,
                         fontWeight: FontWeight.w800,
                         height: 1.25,
                       ),
@@ -93,11 +99,11 @@ class NoriAppHeader extends StatelessWidget {
                 ),
               ),
               if (!store.currentScreen.isAuth) ...[
-                const SizedBox(width: 6),
+                SizedBox(width: gap),
                 const NoriHeaderNotifBell(),
               ],
               if (showLangDropdown) ...[
-                const SizedBox(width: 6),
+                SizedBox(width: gap),
                 NoriLangPillDropdown(
                   key: const Key('sel_cus_header_lang'),
                   currentLang: store.lang,
@@ -106,8 +112,8 @@ class NoriAppHeader extends StatelessWidget {
                 ),
               ],
               if (trailing != null) ...[
-                const SizedBox(width: 8),
-                trailing!,
+                SizedBox(width: isNarrow ? 4 : 8),
+                Flexible(flex: 0, child: trailing!),
               ],
             ],
           ),
@@ -129,6 +135,7 @@ class NoriHeaderActionBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isNarrow = MediaQuery.sizeOf(context).width < 390;
     return Material(
       color: Colors.white.withValues(alpha: 0.18),
       borderRadius: BorderRadius.circular(8),
@@ -136,12 +143,17 @@ class NoriHeaderActionBtn extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 7 : 10,
+            vertical: 6,
+          ),
           child: Text(
             label,
-            style: const TextStyle(
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
               color: Colors.white,
-              fontSize: 12.5,
+              fontSize: isNarrow ? 11.5 : 12.5,
               fontWeight: FontWeight.w700,
             ),
           ),

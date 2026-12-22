@@ -29,6 +29,7 @@ export interface ApiAuthAccount {
   dept_en?: string
   ui_lang: NoriLang
   face_id_enabled?: boolean
+  senior_ui_mode?: boolean
   status?: string
 }
 
@@ -43,6 +44,7 @@ export interface NoriWsEvent {
   orig_lang?: string
   orig_text?: string
   translations?: Record<string, string>
+  attachment?: Record<string, unknown> | null
   created_at?: string
   reader_role?: string
   reader_name?: string
@@ -52,12 +54,25 @@ export interface NoriWsEvent {
   notif_type?: string
   title_vi?: string
   vehicle_id?: string
+  alert_id?: string
+  alert_date?: string
+  check_slot?: string
+  booking_no?: string
+  driver_name?: string
+  driver_phone?: string
+  plate_no?: string
+  pickup_time?: string
+  pickup_address?: string
+  distance_km?: number
+  eta_minutes?: number
+  severity?: string
 }
 
 const TOKEN_KEY = 'nori_v02_jwt_token'
 const REFRESH_TOKEN_KEY = 'nori_v02_refresh_token'
 const ACCOUNT_KEY = 'nori_v02_auth_account'
 const LANG_KEY = 'nori_v02_ui_lang'
+const SENIOR_UI_KEY = 'nori_v02_senior_ui'
 const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 
 export const apiOnlineRef = ref<boolean>(true)
@@ -115,6 +130,24 @@ export function getRefreshToken(): string | null {
     return window.localStorage.getItem(REFRESH_TOKEN_KEY)
   } catch {
     return null
+  }
+}
+
+export function loadStoredSeniorMode(): boolean {
+  if (!isClientEnv()) return false
+  try {
+    return window.localStorage.getItem(SENIOR_UI_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function saveStoredSeniorMode(enabled: boolean): void {
+  if (!isClientEnv()) return
+  try {
+    window.localStorage.setItem(SENIOR_UI_KEY, enabled ? '1' : '0')
+  } catch {
+    // ignore storage errors
   }
 }
 

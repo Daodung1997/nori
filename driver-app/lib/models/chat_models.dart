@@ -64,6 +64,65 @@ class ChatRoom {
       };
 }
 
+class ChatAttachment {
+  const ChatAttachment({
+    required this.id,
+    required this.fileName,
+    required this.fileExt,
+    required this.contentType,
+    required this.category,
+    required this.sizeBytes,
+    required this.downloadPath,
+    this.storageBackend = 'S3',
+    this.s3Key = '',
+    this.previewPath,
+    this.isHeic = false,
+    this.isExpiredDeleted = false,
+    this.expiresAt = '',
+  });
+
+  final String id;
+  final String fileName;
+  final String fileExt;
+  final String contentType;
+  final String category; // IMAGE | EXCEL | WORD | PDF
+  final int sizeBytes;
+  final String storageBackend;
+  final String s3Key;
+  final String downloadPath;
+  final String? previewPath;
+  final bool isHeic;
+  final bool isExpiredDeleted;
+  final String expiresAt;
+
+  String get formattedSize {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  factory ChatAttachment.fromJson(Map<String, dynamic> json) {
+    final prev = json['preview_path']?.toString().trim();
+    return ChatAttachment(
+      id: (json['id'] ?? '').toString(),
+      fileName: (json['file_name'] ?? '').toString(),
+      fileExt: (json['file_ext'] ?? '').toString(),
+      contentType: (json['content_type'] ?? 'application/octet-stream').toString(),
+      category: (json['category'] ?? 'PDF').toString().toUpperCase(),
+      sizeBytes: (json['size_bytes'] as num?)?.toInt() ?? 0,
+      storageBackend: (json['storage_backend'] ?? 'S3').toString(),
+      s3Key: (json['s3_key'] ?? '').toString(),
+      downloadPath: (json['download_path'] ?? '').toString(),
+      previewPath: (prev != null && prev.isNotEmpty) ? prev : null,
+      isHeic: json['is_heic'] == true,
+      isExpiredDeleted: json['is_expired_deleted'] == true,
+      expiresAt: (json['expires_at'] ?? '').toString(),
+    );
+  }
+}
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -77,6 +136,7 @@ class ChatMessage {
     this.origText = '',
     this.createdAt = '',
     this.senderName = '',
+    this.attachment,
     this.readByAdminTime,
     this.readByCusTime,
     this.readByDrvTime,
@@ -93,6 +153,7 @@ class ChatMessage {
   final String origText;
   final String createdAt;
   final String senderName;
+  final ChatAttachment? attachment;
   final String? readByAdminTime;
   final String? readByCusTime;
   final String? readByDrvTime;
@@ -102,6 +163,7 @@ class ChatMessage {
     String? vi,
     String? ja,
     String? en,
+    ChatAttachment? attachment,
     String? readByAdminTime,
     String? readByCusTime,
     String? readByDrvTime,
@@ -118,6 +180,7 @@ class ChatMessage {
       origText: origText,
       createdAt: createdAt,
       senderName: senderName,
+      attachment: attachment ?? this.attachment,
       readByAdminTime: readByAdminTime ?? this.readByAdminTime,
       readByCusTime: readByCusTime ?? this.readByCusTime,
       readByDrvTime: readByDrvTime ?? this.readByDrvTime,
@@ -189,9 +252,14 @@ class ChatMessage {
       origText: (json['origText'] ?? json['orig_text'] ?? '').toString(),
       createdAt: (json['createdAt'] ?? json['created_at'] ?? '').toString(),
       time: (json['time'] ?? '').toString(),
-      vi: (json['vi'] ?? '').toString(),
-      ja: (json['ja'] ?? '').toString(),
-      en: (json['en'] ?? '').toString(),
+      vi: (json['vi'] ?? json['orig_text'] ?? '').toString(),
+      ja: (json['ja'] ?? json['orig_text'] ?? '').toString(),
+      en: (json['en'] ?? json['orig_text'] ?? '').toString(),
+      attachment: json['attachment'] is Map
+          ? ChatAttachment.fromJson(
+              Map<String, dynamic>.from(json['attachment'] as Map),
+            )
+          : null,
       readByAdminTime: nonEmptyStr(
         json['readByAdminTime'] ?? json['read_by_admin_time'],
       ),
@@ -235,6 +303,11 @@ class ChatMessage {
       vi: (tr['vi'] ?? origText).toString(),
       ja: (tr['ja'] ?? origText).toString(),
       en: (tr['en'] ?? origText).toString(),
+      attachment: payload['attachment'] is Map
+          ? ChatAttachment.fromJson(
+              Map<String, dynamic>.from(payload['attachment'] as Map),
+            )
+          : null,
       readByAdminTime: sRole == 'admin' && hhmm.isNotEmpty ? hhmm : null,
       readByCusTime: sRole == 'cus' && hhmm.isNotEmpty ? hhmm : null,
       readByDrvTime: sRole == 'drv' && hhmm.isNotEmpty ? hhmm : null,

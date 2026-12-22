@@ -95,6 +95,12 @@ void showLocalNotification({
 
 Future<({double lat, double lng})?> requestBrowserGps() async => null;
 
+({String fileName, String contentType, String dataBase64})?
+    testMockPickedChatFile;
+
+Future<({String fileName, String contentType, String dataBase64})?>
+    pickPlatformChatFile() async => testMockPickedChatFile;
+
 String resolveWebAwareBaseUrl(String configured) =>
     configured.replaceAll(RegExp(r'/+$'), '');
 

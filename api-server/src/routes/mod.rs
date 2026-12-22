@@ -16,6 +16,7 @@ pub mod app_versions;
 pub mod auth;
 pub mod bootstrap;
 pub mod branches;
+pub mod calendar;
 pub mod chat;
 pub mod contracts;
 pub mod customers;
@@ -23,6 +24,7 @@ pub mod dispatch;
 pub mod drivers;
 pub mod mileage;
 pub mod notifications;
+pub mod operations;
 pub mod vehicles;
 
 pub fn api_v1_router() -> Router<AppState> {
@@ -37,8 +39,10 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(contracts::router())
         .merge(dispatch::router())
         .merge(mileage::router())
+        .merge(calendar::router())
         .merge(chat::router())
         .merge(notifications::router())
+        .merge(operations::router())
         .merge(app_versions::router())
 }
 

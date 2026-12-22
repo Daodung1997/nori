@@ -641,3 +641,95 @@ Future<NoriWsSubscription> transportConnectWs(
 
   return completer.future;
 }
+
+extension type _JSFileInputElement._(JSObject _) implements JSObject {
+  external set type(String value);
+  external set accept(String value);
+  external set onchange(JSFunction? fn);
+  external set oncancel(JSFunction? fn);
+  external _JSFileList? get files;
+  external void click();
+  external void remove();
+}
+
+extension type _JSFileList._(JSObject _) implements JSObject {
+  external int get length;
+  external _JSBlobFile? item(int index);
+}
+
+extension type _JSBlobFile._(JSObject _) implements JSObject {
+  external String get name;
+  external String get type;
+  external int get size;
+}
+
+@JS('FileReader')
+extension type _JSFileReader._(JSObject _) implements JSObject {
+  external factory _JSFileReader();
+  external JSAny? get result;
+  external set onload(JSFunction? fn);
+  external set onerror(JSFunction? fn);
+  external void readAsDataURL(JSObject blob);
+}
+
+({String fileName, String contentType, String dataBase64})?
+    testMockPickedChatFile;
+
+Future<({String fileName, String contentType, String dataBase64})?>
+    pickPlatformChatFile() {
+  if (testMockPickedChatFile != null) {
+    return Future.value(testMockPickedChatFile);
+  }
+  final doc = _jsDocument;
+  if (doc == null) return Future.value(null);
+  final completer =
+      Completer<({String fileName, String contentType, String dataBase64})?>();
+  final input = _JSFileInputElement._(doc.createElement('input') as JSObject);
+  input.type = 'file';
+  input.accept =
+      '.xlsx,.xls,.csv,.docx,.doc,.pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,image/*,application/pdf';
+
+  input.oncancel = ((JSObject _) {
+    input.remove();
+    if (!completer.isCompleted) completer.complete(null);
+  }).toJS;
+
+  input.onchange = ((JSObject _) {
+    final files = input.files;
+    final file = (files != null && files.length > 0) ? files.item(0) : null;
+    if (file == null) {
+      input.remove();
+      if (!completer.isCompleted) completer.complete(null);
+      return;
+    }
+    final reader = _JSFileReader();
+    reader.onload = ((JSObject _) {
+      input.remove();
+      final raw = reader.result;
+      if (raw != null && raw.isA<JSString>()) {
+        final dataUrl = (raw as JSString).toDart;
+        final idx = dataUrl.indexOf(',');
+        final b64 = idx >= 0 ? dataUrl.substring(idx + 1) : dataUrl;
+        if (!completer.isCompleted) {
+          completer.complete((
+            fileName: file.name,
+            contentType:
+                file.type.isNotEmpty ? file.type : 'application/octet-stream',
+            dataBase64: b64,
+          ));
+        }
+      } else if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    }).toJS;
+    reader.onerror = ((JSObject _) {
+      input.remove();
+      if (!completer.isCompleted) completer.complete(null);
+    }).toJS;
+    reader.readAsDataURL(file as JSObject);
+  }).toJS;
+
+  doc.body?.appendChild(input as JSObject);
+  input.click();
+  return completer.future;
+}

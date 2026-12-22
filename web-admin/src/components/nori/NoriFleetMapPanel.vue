@@ -2525,7 +2525,11 @@ function overdueKindLabel(kind: string, endDate: string): string {
 function googleMapsUrlForVehicle(v: FleetVehicleMapItem): string {
   const bk = v.active_booking
   if (bk) {
-    return `https://www.google.com/maps/dir/?api=1&origin=${bk.pickup_lat},${bk.pickup_lng}&destination=${bk.dropoff_lat},${bk.dropoff_lng}&travelmode=driving`
+    const activeDir = v.vehicle_id === selectedVehicleId.value ? activeEvaluatedDirection.value : null
+    const wp = activeDir?.labelAnchor
+      ? `&waypoints=${activeDir.labelAnchor[0].toFixed(5)},${activeDir.labelAnchor[1].toFixed(5)}`
+      : ''
+    return `https://www.google.com/maps/dir/?api=1&origin=${bk.pickup_lat},${bk.pickup_lng}&destination=${bk.dropoff_lat},${bk.dropoff_lng}${wp}&travelmode=driving`
   }
   const s = getSnappedVehiclePose(v)
   return `https://www.google.com/maps/?q=${s.lat},${s.lng}`

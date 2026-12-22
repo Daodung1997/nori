@@ -116,6 +116,22 @@ class DriverStore extends ChangeNotifier {
   bool _soundEnabled = true;
   bool get soundEnabled => _soundEnabled;
 
+  // --- Senior / Elder-Friendly Large Menu & Button UI Mode ---
+  bool _seniorUiMode = false;
+  bool get seniorUiMode => _seniorUiMode;
+
+  // --- Daily Shift Check-In State ---
+  DriverCheckInRecord? _todayCheckIn;
+  List<DriverCheckInRecord> _checkInHistory = const <DriverCheckInRecord>[];
+  bool _isCheckingIn = false;
+
+  DriverCheckInRecord? get todayCheckIn => _todayCheckIn;
+  List<DriverCheckInRecord> get checkInHistory =>
+      List.unmodifiable(_checkInHistory);
+  bool get isCheckingIn => _isCheckingIn;
+  bool get hasCheckedInToday =>
+      _todayCheckIn != null && _todayCheckIn!.checkinDate == NoriI18n.todayIso;
+
   // --- In-Car & Chat Voice Readout (TTS) Settings & Playback State ---
   bool _ttsEnabled = true;
   String _ttsVoiceMode = 'auto'; // auto | ui | vi | ja | en
@@ -143,6 +159,7 @@ class DriverStore extends ChangeNotifier {
 
   void _loadPersistedTtsSettings() {
     if (NoriDriverApiClient.isTestEnv) return;
+    _seniorUiMode = readLocalKV('nori_drv_senior_ui') == '1';
     final en = readLocalKV('nori_drv_tts_enabled');
     if (en != null) _ttsEnabled = en != '0';
     final mode = readLocalKV('nori_drv_tts_voice_mode');
@@ -196,6 +213,146 @@ class DriverStore extends ChangeNotifier {
     _ttsAutoReadIncoming = value;
     writeLocalKV('nori_drv_tts_auto_incoming', value ? '1' : '0');
     notifyListeners();
+  }
+
+  void setSeniorUiMode(bool value) {
+    if (_seniorUiMode == value) return;
+    _seniorUiMode = value;
+    writeLocalKV('nori_drv_senior_ui', value ? '1' : '0');
+    if (isLiveMode && _api.hasSessionCredentials) {
+      unawaited(_api.updateSettings(seniorUiMode: value));
+    }
+    emitToast(
+      value
+          ? bi(
+              '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm to dễ thao tác.',
+              '👓 シニア向け大文字・大ボタンモードを有効にしました。',
+              '👓 Senior-Friendly Large Menu & Button Mode enabled.',
+            )
+          : bi(
+              'Đã chuyển về giao diện kích thước tiêu chuẩn.',
+              '標準サイズUIに戻しました。',
+              'Switched back to standard UI size.',
+            ),
+      forceType: NoriMsgType.success,
+    );
+  }
+
+  Future<void> loadDriverCheckIns() async {
+    if (!isLiveMode || _disposed || !_api.hasSessionCredentials) return;
+    final epoch = _sessionEpoch;
+    final res = await _api.fetchDriverCheckInsRemote(limit: 20);
+    if (_disposed || epoch != _sessionEpoch || res == null) return;
+    _todayCheckIn = res.todayCheckIn;
+    _checkInHistory = res.history;
+    notifyListeners();
+  }
+
+  Future<DriverCheckInRecord?> performDailyCheckIn({String note = ''}) async {
+    if (_isCheckingIn || _disposed) return null;
+    _isCheckingIn = true;
+    notifyListeners();
+
+    try {
+      final drv = currentDriver;
+      final vehId = hasTodayAssignedTrip && activeBooking.vehicleId.isNotEmpty
+          ? activeBooking.vehicleId
+          : (drv.todayVeh.isNotEmpty ? drv.todayVeh : drv.defaultVeh);
+      final veh = vehicleById(vehId);
+      final isHp = drv.branch.toUpperCase().contains('HP');
+      final fallbackLat = veh?.gpsLat ?? (isHp ? 20.8615 : 21.0285);
+      final fallbackLng = veh?.gpsLng ?? (isHp ? 106.6835 : 105.8542);
+
+      ({double lat, double lng})? browserGps;
+      if (!NoriDriverApiClient.isTestEnv) {
+        try {
+          browserGps = await requestBrowserGps()
+              .timeout(const Duration(milliseconds: 3500));
+        } catch (_) {
+          browserGps = null;
+        }
+      }
+      final appLat = browserGps?.lat ?? fallbackLat;
+      final appLng = browserGps?.lng ?? fallbackLng;
+
+      if (isLiveMode && _api.hasSessionCredentials) {
+        final remoteRec = await _api.checkInShiftRemote(
+          appLat: appLat,
+          appLng: appLng,
+          vehicleId: vehId,
+          note: note.isNotEmpty
+              ? note
+              : 'Check-in nhận ca trên App Tài xế',
+        );
+        if (remoteRec != null) {
+          _todayCheckIn = remoteRec;
+          _checkInHistory = <DriverCheckInRecord>[
+            remoteRec,
+            ..._checkInHistory.where((c) => c.id != remoteRec.id),
+          ];
+          emitToast(
+            bi(
+              '✅ Check-in thành công lúc ${remoteRec.checkinTime} (${remoteRec.checkinDate}) · Đã lưu vị trí App & Xe ${remoteRec.plateNo}!',
+              '✅ ${remoteRec.checkinTime} に出勤チェックイン完了 · アプリ・車両 (${remoteRec.plateNo}) のGPS位置を記録しました！',
+              '✅ Checked in at ${remoteRec.checkinTime} (${remoteRec.checkinDate}) · Saved App & Vehicle (${remoteRec.plateNo}) GPS!',
+            ),
+            forceType: NoriMsgType.success,
+          );
+          return remoteRec;
+        }
+      }
+
+      // Offline / Mock Test Mode Fallback
+      final vnNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+      final dateStr = NoriI18n.todayIso;
+      final hh = vnNow.hour.toString().padLeft(2, '0');
+      final mm = vnNow.minute.toString().padLeft(2, '0');
+      final ss = vnNow.second.toString().padLeft(2, '0');
+      final timeStr = '$hh:$mm:$ss';
+      final plate = veh?.plate ?? (isHp ? '15A-889.12' : '30K-123.45');
+      final vLat = veh?.gpsLat ?? fallbackLat;
+      final vLng = veh?.gpsLng ?? fallbackLng;
+      final areaLabel = isHp
+          ? 'Trung tâm Ngô Quyền · Hải Phòng'
+          : 'Khu vực Ba Đình / Hoàn Kiếm · Hà Nội';
+
+      final localRec = DriverCheckInRecord(
+        id: 'CHK-${dateStr.replaceAll('-', '')}-$hh$mm$ss',
+        driverId: drv.id,
+        driverName: drv.name,
+        driverPhone: drv.phone,
+        branch: drv.branch,
+        vehicleId: vehId.isNotEmpty ? vehId : null,
+        plateNo: plate,
+        checkinDate: dateStr,
+        checkinTime: timeStr,
+        checkinDatetime: '$dateStr $timeStr',
+        appLat: appLat,
+        appLng: appLng,
+        appAddress: '$areaLabel (${appLat.toStringAsFixed(5)}, ${appLng.toStringAsFixed(5)})',
+        vehicleLat: vLat,
+        vehicleLng: vLng,
+        vehicleAddress: '$areaLabel (${vLat.toStringAsFixed(5)}, ${vLng.toStringAsFixed(5)})',
+        distanceAppToVehicleM: 12,
+        note: note.isNotEmpty ? note : 'Check-in nhận ca trên App Tài xế',
+      );
+      _todayCheckIn = localRec;
+      _checkInHistory = <DriverCheckInRecord>[localRec, ..._checkInHistory];
+      emitToast(
+        bi(
+          '✅ Check-in thành công lúc $timeStr ($dateStr) · Đã lưu vị trí App & Xe $plate!',
+          '✅ $timeStr に出勤チェックイン完了 · アプリ・車両 ($plate) のGPS位置を記録しました！',
+          '✅ Checked in at $timeStr ($dateStr) · Saved App & Vehicle ($plate) GPS!',
+        ),
+        forceType: NoriMsgType.success,
+      );
+      return localRec;
+    } finally {
+      _isCheckingIn = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
   }
 
   /// Resolves the target spoken language for composer / quick-select speech
@@ -558,6 +715,8 @@ class DriverStore extends ChangeNotifier {
         return 'drv_chat';
       case 'SCR_DRV_007':
         return 'drv_settings';
+      case 'SCR_DRV_008':
+        return 'drv_home';
       default:
         return 'drv_home';
     }
@@ -586,6 +745,7 @@ class DriverStore extends ChangeNotifier {
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
       unawaited(syncScreenFromRemote(screenId: _currentScreenId));
+      unawaited(loadDriverCheckIns());
     }
   }
 
@@ -605,6 +765,14 @@ class DriverStore extends ChangeNotifier {
       forceReconnect: forceWsReconnect,
       onStateSynced: (collection) {
         if (_disposed) return;
+        if (collection == 'checkins') {
+          unawaited(loadDriverCheckIns());
+          return;
+        }
+        if (collection == 'calendar_schedules') {
+          unawaited(loadAssignedCustomerCalendar());
+          return;
+        }
         unawaited(
           syncScreenFromRemote(
             screenId: _currentScreenId,
@@ -814,6 +982,12 @@ class DriverStore extends ChangeNotifier {
     if (rawLang.isNotEmpty) {
       _lang = AppLang.fromCode(rawLang);
     }
+    if (acc['senior_ui_mode'] is bool) {
+      _seniorUiMode = acc['senior_ui_mode'] as bool;
+      if (!NoriDriverApiClient.isTestEnv) {
+        writeLocalKV('nori_drv_senior_ui', _seniorUiMode ? '1' : '0');
+      }
+    }
 
     if (_loggedDriverId.isEmpty) return;
 
@@ -955,6 +1129,7 @@ class DriverStore extends ChangeNotifier {
       _api.fetchScreenSync(screen: 'drv_chat'),
       _api.fetchScreenSync(screen: 'drv_mileage'),
     ]);
+    unawaited(loadDriverCheckIns());
     if (_disposed || epoch != _sessionEpoch) return;
 
     var changed = false;
@@ -1596,7 +1771,7 @@ class DriverStore extends ChangeNotifier {
     String? resetEmail,
     bool otpSent = false,
   }) {
-    if (const {'SCR_DRV_004', 'SCR_DRV_005', 'SCR_DRV_006'}
+    if (const {'SCR_DRV_004', 'SCR_DRV_005', 'SCR_DRV_008', 'SCR_DRV_006'}
         .contains(_currentScreenId)) {
       _previousMainScreenId = _currentScreenId;
     }
@@ -1614,6 +1789,9 @@ class DriverStore extends ChangeNotifier {
     _currentScreenId = screenId;
     notifyListeners();
     if (!NoriDriverApiClient.isTestEnv && !isAuthScreen) {
+      if (screenId == 'SCR_DRV_008') {
+        unawaited(loadDriverCheckIns());
+      }
       unawaited(syncScreenFromRemote(screenId: screenId));
     }
   }
@@ -2904,6 +3082,9 @@ class DriverStore extends ChangeNotifier {
     _appNotifications = [];
     _prevRemoteBookings = {};
     _localUnreadChatByRoom.clear();
+    _todayCheckIn = null;
+    _checkInHistory = const <DriverCheckInRecord>[];
+    _isCheckingIn = false;
   }
 
   void _handleRemoteSessionExpired() {
@@ -3295,5 +3476,234 @@ class DriverStore extends ChangeNotifier {
       );
     }
     notifyListeners();
+  }
+
+  // ===========================================================================
+  // Assigned Customer Google Calendar Itinerary & S3 Chat File/HEIC Upload
+  // ===========================================================================
+
+  final List<CalendarScheduleItem> _customerCalendarItems =
+      <CalendarScheduleItem>[];
+  bool _drvCalendarSeededForTests = false;
+  bool _uploadingChatFile = false;
+
+  bool get uploadingChatFile => _uploadingChatFile;
+
+  void _ensureTestDriverCalendarSeeded() {
+    if (_drvCalendarSeededForTests || !NoriDriverApiClient.isTestEnv) return;
+    _drvCalendarSeededForTests = true;
+    final baseDate =
+        DateTime.tryParse(NoriI18n.todayIso) ?? DateTime(2026, 12, 7);
+    final mon = baseDate.subtract(Duration(days: baseDate.weekday - 1));
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    _customerCalendarItems.addAll([
+      CalendarScheduleItem(
+        id: 'CAL-DRV-D01-1',
+        ownerAccountId: 'U-C01',
+        companyName: 'Sakura Electronics VN',
+        contractId: 'C01',
+        assignedDriverId: 'D01',
+        driverName: 'Nguyễn Văn Hùng',
+        driverPhone: '0912345678',
+        assignedVehicleId: 'V01',
+        plateNo: '29LD-321.10',
+        passengerName: 'Tanaka Kenji',
+        passengerPhone: '0901234567',
+        deptName: 'Ban Giám đốc',
+        scheduleDate: fmt(mon),
+        startTime: '07:30',
+        endTime: '11:45',
+        title: 'Đi nhà máy KCN Thăng Long',
+        routeText: 'Myrcella Đào Tấn -> KCN Thăng Long',
+        mapsUrl:
+            'https://www.google.com/maps/dir/?api=1&origin=Myrcella+Dao+Tan&destination=KCN+Thang+Long&travelmode=driving',
+        note: 'Đón trước sảnh 07:25',
+        colorTag: 'BLUE',
+      ),
+      CalendarScheduleItem(
+        id: 'CAL-DRV-D01-2',
+        ownerAccountId: 'U-C01',
+        companyName: 'Sakura Electronics VN',
+        contractId: 'C01',
+        assignedDriverId: 'D01',
+        driverName: 'Nguyễn Văn Hùng',
+        driverPhone: '0912345678',
+        assignedVehicleId: 'V01',
+        plateNo: '29LD-321.10',
+        passengerName: 'Tanaka Kenji',
+        passengerPhone: '0901234567',
+        deptName: 'Ban Giám đốc',
+        scheduleDate: fmt(mon.add(const Duration(days: 2))),
+        startTime: '08:00',
+        endTime: '12:00',
+        title: 'Khảo sát KCN Yên Phong Bắc Ninh',
+        routeText: 'Myrcella Đào Tấn -> KCN Yên Phong (Bắc Ninh)',
+        mapsUrl:
+            'https://www.google.com/maps/dir/?api=1&origin=Myrcella+Dao+Tan&destination=KCN+Yen+Phong&travelmode=driving',
+        note: 'Kiểm tra kho ngoại quan',
+        colorTag: 'VIOLET',
+      ),
+    ]);
+  }
+
+  List<CalendarScheduleItem> get assignedCustomerCalendar {
+    _ensureTestDriverCalendarSeeded();
+    final did = currentDriver.id;
+    final list = _customerCalendarItems
+        .where((s) =>
+            s.status != 'CANCELLED' &&
+            (s.assignedDriverId.isEmpty || s.assignedDriverId == did))
+        .toList()
+      ..sort((a, b) {
+        final c = a.scheduleDate.compareTo(b.scheduleDate);
+        if (c != 0) return c;
+        return a.startTime.compareTo(b.startTime);
+      });
+    return list;
+  }
+
+  Future<void> loadAssignedCustomerCalendar({String? from, String? to}) async {
+    if (NoriDriverApiClient.isTestEnv) {
+      _ensureTestDriverCalendarSeeded();
+      notifyListeners();
+      return;
+    }
+    if (!_api.hasSessionCredentials || _disposed) return;
+    final items =
+        await _api.fetchAssignedCustomerCalendar(from: from, to: to);
+    if (items == null || _disposed) return;
+    _customerCalendarItems
+      ..clear()
+      ..addAll(items);
+    notifyListeners();
+  }
+
+  String buildChatAttachmentUrl(String relPath) =>
+      _api.buildAttachmentUrl(relPath);
+
+  Future<bool> pickAndSendChatAttachment({
+    required String roomId,
+    String caption = '',
+  }) async {
+    if (_uploadingChatFile || roomId.trim().isEmpty) return false;
+    final picked = await pickPlatformChatFile();
+    if (picked == null) return false;
+
+    final ext = picked.fileName.contains('.')
+        ? picked.fileName.split('.').last.toLowerCase()
+        : '';
+    const allowedExts = {
+      'xlsx',
+      'xls',
+      'csv',
+      'docx',
+      'doc',
+      'pdf',
+      'jpg',
+      'jpeg',
+      'png',
+      'webp',
+      'gif',
+      'heic',
+      'heif',
+    };
+    if (!allowedExts.contains(ext)) {
+      emitToast(
+        bi(
+          'Chỉ hỗ trợ gửi file Excel, Word, PDF và Ảnh (bao gồm HEIC iPhone).',
+          'Excel・Word・PDF・画像（iPhone HEIC含む）のみ送信できます。',
+          'Only Excel, Word, PDF, and Images (incl. iPhone HEIC) are supported.',
+        ),
+        forceType: NoriMsgType.error,
+      );
+      return false;
+    }
+
+    _uploadingChatFile = true;
+    notifyListeners();
+    try {
+      if (!NoriDriverApiClient.isTestEnv && _api.hasSessionCredentials) {
+        final res = await _api.uploadChatAttachment(
+          roomId: roomId,
+          fileName: picked.fileName,
+          contentType: picked.contentType,
+          dataBase64: picked.dataBase64,
+          caption: caption.trim().isNotEmpty ? caption.trim() : null,
+          origLang: lang.code,
+        );
+        if (res.ok && res.data != null) {
+          final msg = res.data!;
+          _seenChatMsgIds.add(msg.id);
+          if (!_chatMessages.any((m) => m.id == msg.id)) {
+            _chatMessages.add(msg);
+          }
+          notifyListeners();
+          return true;
+        }
+        emitToast(
+          bi(
+            'Không thể tải tệp lên S3.',
+            'S3へのアップロードに失敗しました。',
+            'Failed to upload file to S3.',
+          ),
+          forceType: NoriMsgType.error,
+        );
+        return false;
+      }
+
+      final cat = switch (ext) {
+        'xlsx' || 'xls' || 'csv' => 'EXCEL',
+        'docx' || 'doc' => 'WORD',
+        'pdf' => 'PDF',
+        _ => 'IMAGE',
+      };
+      final isHeic = ext == 'heic' || ext == 'heif';
+      final att = ChatAttachment(
+        id: 'ATT-DRV-${_chatMessages.length + 1}',
+        fileName: picked.fileName,
+        fileExt: ext,
+        contentType: isHeic ? 'image/heic' : picked.contentType,
+        category: cat,
+        sizeBytes: (picked.dataBase64.length * 3) ~/ 4,
+        storageBackend: 'S3',
+        s3Key: 'chat-attachments/2026/12/$roomId/${picked.fileName}',
+        downloadPath: '/chat/attachments/ATT-DRV/download',
+        previewPath: (cat == 'IMAGE' && !isHeic)
+            ? '/chat/attachments/ATT-DRV/preview'
+            : null,
+        isHeic: isHeic,
+      );
+      final cap = caption.trim();
+      final textVi =
+          cap.isNotEmpty ? cap : '📎 Đã gửi tệp: ${picked.fileName}';
+      final textJa =
+          cap.isNotEmpty ? cap : '📎 ファイルを送信: ${picked.fileName}';
+      final textEn =
+          cap.isNotEmpty ? cap : '📎 Sent file: ${picked.fileName}';
+      _chatMessages.add(
+        ChatMessage(
+          id: 'CM-DRV-ATT-${_chatMessages.length + 1}',
+          roomId: roomId,
+          sender: 'drv',
+          senderName: currentDriver.name,
+          origLang: lang.code,
+          origText: textVi,
+          createdAt: DateTime.now().toUtc().toIso8601String(),
+          time: '10:36',
+          vi: textVi,
+          ja: textJa,
+          en: textEn,
+          attachment: att,
+          readByDrvTime: '10:36',
+        ),
+      );
+      notifyListeners();
+      return true;
+    } finally {
+      _uploadingChatFile = false;
+      notifyListeners();
+    }
   }
 }

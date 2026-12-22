@@ -4,15 +4,17 @@ import CoreLocation
 import Flutter
 import LocalAuthentication
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CLLocationManagerDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CLLocationManagerDelegate, UIDocumentPickerDelegate {
   private let speechSynthesizer = AVSpeechSynthesizer()
   private var cloudTtsPlayer: AVPlayer?
   private var locationManager: CLLocationManager?
   private var pendingLocationResults: [FlutterResult] = []
   private var locationTimeoutWork: DispatchWorkItem?
+  private var pendingChatFileResult: FlutterResult?
 
   override func application(
     _ application: UIApplication,
@@ -137,6 +139,36 @@ import UserNotifications
 
   func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
     resolvePendingLocations(nil)
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    let cb = pendingChatFileResult
+    pendingChatFileResult = nil
+    guard let cb = cb, let url = urls.first else {
+      cb?(nil)
+      return
+    }
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer {
+      if accessed { url.stopAccessingSecurityScopedResource() }
+    }
+    guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+      cb(nil)
+      return
+    }
+    let ext = url.pathExtension.lowercased()
+    let mime = (ext == "heic") ? "image/heic" : ((ext == "heif") ? "image/heif" : "application/octet-stream")
+    cb([
+      "fileName": url.lastPathComponent,
+      "contentType": mime,
+      "dataBase64": data.base64EncodedString(),
+    ])
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    let cb = pendingChatFileResult
+    pendingChatFileResult = nil
+    cb?(nil)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -272,6 +304,28 @@ import UserNotifications
           result("NOT_ENROLLED")
         } else {
           result("SOFT_CONFIRM")
+        }
+      } else if call.method == "pickChatFile" {
+        DispatchQueue.main.async {
+          self.pendingChatFileResult?(nil)
+          self.pendingChatFileResult = result
+          if #available(iOS 14.0, *) {
+            let picker = UIDocumentPickerViewController(
+              forOpeningContentTypes: [.image, .pdf, .spreadsheet, .data],
+              asCopy: true
+            )
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            UIApplication.shared.connectedScenes
+              .compactMap { $0 as? UIWindowScene }
+              .flatMap { $0.windows }
+              .first { $0.isKeyWindow }?
+              .rootViewController?
+              .present(picker, animated: true)
+          } else {
+            self.pendingChatFileResult = nil
+            result(nil)
+          }
         }
       } else {
         result(FlutterMethodNotImplemented)

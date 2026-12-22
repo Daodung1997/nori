@@ -18,6 +18,67 @@
       </button>
     </div>
 
+    <!-- Inspection Expiry Alert Banner (Due / Overdue in Red + Expiring within 1 Month / 30 Days) -->
+    <div
+      v-if="inspectionAlerts.length"
+      class="mb-3.5 rounded-xl border p-3.5 flex flex-col gap-2.5"
+      :class="inspectionDueCount > 0 ? 'border-rose-300 bg-rose-50/90 text-rose-950' : 'border-amber-300 bg-amber-50/90 text-amber-950'"
+      data-testid="bnr_inspection_expiry"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-extrabold text-[13.5px] flex items-center gap-1.5">
+          <span>{{ inspectionDueCount > 0 ? '🚨' : '⚠️' }}</span>
+          <span>
+            {{ bi(
+              `Cảnh báo hạn đăng kiểm xe (trước 1 tháng): ${inspectionDueCount} xe đã đến hạn · ${inspectionSoonCount} xe sắp hết hạn trong ≤ 30 ngày`,
+              `車検満了アラート（1ヶ月前通知）: 期限到来 ${inspectionDueCount}台 · 30日以内満了 ${inspectionSoonCount}台`,
+              `Vehicle Inspection Alerts (1-month advance notice): ${inspectionDueCount} due/overdue · ${inspectionSoonCount} expiring within 30 days`
+            ) }}
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <button
+            v-if="inspectionDueCount > 0"
+            type="button"
+            class="btn btn-sm btn-danger"
+            data-testid="btn_filter_inspection_due"
+            @click="filterStatus = filterStatus === 'inspection_due' ? '' : 'inspection_due'; onFilterChange()"
+          >
+            {{ filterStatus === 'inspection_due'
+              ? bi('Hiện tất cả xe', 'すべて表示', 'Show All')
+              : bi(`Lọc xe đến hạn (${inspectionDueCount})`, `期限到来 (${inspectionDueCount})`, `Filter Due (${inspectionDueCount})`) }}
+          </button>
+          <button
+            v-if="inspectionSoonCount > 0"
+            type="button"
+            class="btn btn-sm btn-warn"
+            data-testid="btn_filter_inspection_soon"
+            @click="filterStatus = filterStatus === 'inspection_soon' ? '' : 'inspection_soon'; onFilterChange()"
+          >
+            {{ filterStatus === 'inspection_soon'
+              ? bi('Hiện tất cả xe', 'すべて表示', 'Show All')
+              : bi(`Sắp đến hạn ≤ 1 tháng (${inspectionSoonCount})`, `1ヶ月以内 (${inspectionSoonCount})`, `Expiring ≤ 1 Month (${inspectionSoonCount})`) }}
+          </button>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          v-for="ia in inspectionAlerts"
+          :key="ia.id"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-bold cursor-pointer transition-opacity hover:opacity-90"
+          :class="ia.inspection_status === 'DUE' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-amber-900 border-amber-300'"
+          :data-testid="`pill_inspection_alert_${ia.id}`"
+          @click="openVeh(ia.id)"
+        >
+          <span>{{ ia.inspection_status === 'DUE' ? '🚨' : '⚠️' }}</span>
+          <span>{{ ia.plate }} ({{ ia.model }})</span>
+          <span>· {{ formatInspectionDaysLabel(ia.inspection_days_left, ia.inspection_status) }}</span>
+          <span class="opacity-85">[{{ ia.inspection_expiry_date }}]</span>
+        </button>
+      </div>
+    </div>
+
     <!-- Idle Engine Warm-Up Alert Banner -->
     <div
       v-if="idleVehicles.length"
@@ -58,11 +119,13 @@
             @change="onFilterChange"
           />
         </div>
-        <div class="field w-[230px]">
+        <div class="field w-[250px]">
           <label>{{ bi('Trạng thái', '車両状態', 'Status') }}</label>
           <select v-model="filterStatus" class="input" data-testid="sel_veh_status" @change="onFilterChange">
             <option value="">{{ bi('Tất cả', 'すべて', 'All') }}</option>
             <option value="ready">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
+            <option value="inspection_due">{{ bi('🚨 Đến hạn / Quá hạn đăng kiểm', '🚨 車検期限到来・超過', '🚨 Inspection Due / Overdue') }}</option>
+            <option value="inspection_soon">{{ bi('⚠️ Gần đến hạn đăng kiểm (≤ 1 tháng)', '⚠️ 車検満了1ヶ月以内', '⚠️ Inspection Expiring (≤ 1 Month)') }}</option>
             <option value="maint">{{ bi('Bảo dưỡng / Đăng kiểm', '整備・車検中', 'Maintenance & Inspection') }}</option>
             <option value="idle">{{ bi('Cần nổ máy kiểm tra', '要エンジン始動点検', 'Warm-up Check Needed') }}</option>
             <option value="spare">{{ bi('Xe dự phòng', '予備車両', 'Spare Vehicle') }}</option>
@@ -94,6 +157,7 @@
               <th>{{ bi('Bằng lái tối thiểu', '必要免許', 'Min License') }}</th>
               <th>{{ bi('Tài xế phụ trách', '担当運転手', 'Assigned Driver') }}</th>
               <th>{{ bi('ODO hiện tại', '現在ODO', 'Current ODO') }}</th>
+              <th>{{ bi('Hạn đăng kiểm', '車検満了日', 'Inspection Expiry') }}</th>
               <th>{{ bi('Số ngày đỗ', '未稼働日数', 'Idle Days') }}</th>
               <th>{{ bi('Trạng thái kỹ thuật', '車両状態', 'Vehicle Status') }}</th>
               <th>{{ bi('Thao tác', '操作', 'Actions') }}</th>
@@ -101,16 +165,20 @@
           </thead>
           <tbody>
             <tr v-if="!vehicles.length">
-              <td colspan="12" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="13" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="v in vehicles"
               :key="v.id"
-              :class="v.active_maint ? 'row-danger' : (v.idleDays >= 5 ? 'row-warn' : '')"
+              :data-testid="`row_vehicle_${v.id}`"
+              :data-inspection-status="v.inspection_status || 'UNSET'"
+              :class="vehicleRowClass(v)"
             >
               <td><b>{{ v.id }}</b></td>
               <td><span class="badge">{{ branchName(v.branch, branchList) }}</span></td>
-              <td class="whitespace-nowrap"><b>🚘 {{ v.plate }}</b></td>
+              <td class="whitespace-nowrap">
+                <b :class="v.inspection_status === 'DUE' ? 'text-rose-800' : ''">🚘 {{ v.plate }}</b>
+              </td>
               <td class="whitespace-nowrap">{{ v.model }}</td>
               <td>{{ tri(v, 'color') }}</td>
               <td class="whitespace-nowrap"><b>{{ v.seats }} {{ bi('chỗ', '席', 'seats') }}</b></td>
@@ -120,6 +188,23 @@
                 <span v-else class="badge teal">{{ bi('Xe dự phòng', '予備車両', 'Spare Pool') }}</span>
               </td>
               <td class="whitespace-nowrap"><b>{{ (v.odo || 0).toLocaleString() }} km</b></td>
+              <td class="whitespace-nowrap">
+                <template v-if="v.inspection_expiry_date">
+                  <div
+                    class="font-extrabold text-[12.5px]"
+                    :class="v.inspection_status === 'DUE' ? 'text-rose-700' : (v.inspection_status === 'EXPIRING_SOON' ? 'text-amber-700' : 'text-slate-800')"
+                  >
+                    {{ v.inspection_expiry_date }}
+                  </div>
+                  <span
+                    class="badge mt-0.5"
+                    :class="v.inspection_status === 'DUE' ? 'danger' : (v.inspection_status === 'EXPIRING_SOON' ? 'warn' : 'ok')"
+                  >
+                    {{ formatInspectionDaysLabel(v.inspection_days_left, v.inspection_status) }}
+                  </span>
+                </template>
+                <span v-else class="muted text-[12px]">—</span>
+              </td>
               <td
                 class="whitespace-nowrap"
                 :class="v.idleDays >= 5 ? 'text-[#B45309] font-bold' : 'text-[#475569]'"
@@ -142,6 +227,17 @@
               </td>
               <td>
                 <div class="flex gap-1.5 flex-nowrap">
+                  <button
+                    v-if="v.inspection_status === 'DUE' || v.inspection_status === 'EXPIRING_SOON'"
+                    type="button"
+                    class="btn btn-sm btn-teal"
+                    :data-testid="`btn_renew_inspection_${v.id}`"
+                    :disabled="renewingVehId === v.id"
+                    :title="bi('Gia hạn đăng kiểm nhanh thêm 12 tháng', '車検満了日を12ヶ月延長', 'Quick renew inspection +12 months')"
+                    @click="quickRenewInspection(v)"
+                  >
+                    🪪 {{ bi('Gia hạn ĐK', '車検更新', 'Renew') }}
+                  </button>
                   <button type="button" class="btn btn-sm" @click="openVeh(v.id)">
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
                   </button>
@@ -288,6 +384,42 @@
                 <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
               </div>
               <div class="field">
+                <div class="flex items-center justify-between gap-1.5 mb-1">
+                  <label class="!mb-0">{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
+                  <div class="flex items-center gap-1">
+                    <button
+                      type="button"
+                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                      :disabled="savingVeh"
+                      @click="applyInspectionPresetMonths(6)"
+                    >
+                      +6T
+                    </button>
+                    <button
+                      type="button"
+                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                      :disabled="savingVeh"
+                      @click="applyInspectionPresetMonths(12)"
+                    >
+                      +1N
+                    </button>
+                    <button
+                      type="button"
+                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                      :disabled="savingVeh"
+                      @click="applyInspectionPresetMonths(24)"
+                    >
+                      +2N
+                    </button>
+                  </div>
+                </div>
+                <NoriDatePicker
+                  v-model="form.inspectionExpiry"
+                  test-id="inp_veh_inspection_expiry"
+                  :disabled="savingVeh"
+                />
+              </div>
+              <div class="field">
                 <label>{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
                 <select v-model="form.maintType" class="input" data-testid="sel_veh_maint_type" :disabled="savingVeh">
                   <option value="">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
@@ -384,6 +516,9 @@ interface VehicleRowDto {
   color_en: string
   odo: number
   idleDays: number
+  inspection_expiry_date?: string
+  inspection_days_left?: number | null
+  inspection_status?: 'DUE' | 'EXPIRING_SOON' | 'VALID' | 'UNSET' | string
   paired_driver_id?: string | null
   paired_driver_name?: string | null
   active_maint?: MaintPeriodDto | null
@@ -398,8 +533,19 @@ interface IdleVehicleDto {
   idleDays: number
 }
 
+interface InspectionAlertDto {
+  id: string
+  plate: string
+  model: string
+  branch: string
+  inspection_expiry_date: string
+  inspection_days_left: number
+  inspection_status: 'DUE' | 'EXPIRING_SOON' | string
+}
+
 const {
   TODAY,
+  addDaysIso,
   bi,
   tri,
   shortDate,
@@ -412,6 +558,9 @@ const {
 const branchList = ref<BranchRow[]>([])
 const vehicles = ref<VehicleRowDto[]>([])
 const idleVehicles = ref<IdleVehicleDto[]>([])
+const inspectionAlerts = ref<InspectionAlertDto[]>([])
+const inspectionDueCount = ref(0)
+const inspectionSoonCount = ref(0)
 const totalCount = ref(0)
 
 const filterBranch = ref('')
@@ -451,11 +600,17 @@ async function loadVehicles(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       items: VehicleRowDto[]
       idle_vehicles: IdleVehicleDto[]
+      inspection_alerts?: InspectionAlertDto[]
+      inspection_due_count?: number
+      inspection_soon_count?: number
       total: number
     }>(`/vehicles${qs}`)
     if (status === 200 && envelope.ok && envelope.data) {
       vehicles.value = envelope.data.items
       idleVehicles.value = envelope.data.idle_vehicles || []
+      inspectionAlerts.value = envelope.data.inspection_alerts || []
+      inspectionDueCount.value = envelope.data.inspection_due_count || 0
+      inspectionSoonCount.value = envelope.data.inspection_soon_count || 0
       totalCount.value = envelope.data.total
     }
   } catch {
@@ -569,6 +724,36 @@ async function deleteVeh(vehId: string): Promise<void> {
   }
 }
 
+function vehicleRowClass(v: VehicleRowDto): string {
+  if (v.inspection_status === 'DUE') {
+    return 'row-danger !bg-rose-50/90 text-rose-950'
+  }
+  if (v.active_maint) {
+    return 'row-danger'
+  }
+  if (v.inspection_status === 'EXPIRING_SOON' || v.idleDays >= 5) {
+    return 'row-warn'
+  }
+  return ''
+}
+
+function formatInspectionDaysLabel(daysLeft?: number | null, st?: string): string {
+  const d = Number(daysLeft ?? 0)
+  if (st === 'DUE' || d <= 0) {
+    return d === 0
+      ? bi('🚨 Đến hạn hôm nay', '🚨 本日満了', '🚨 Due today')
+      : bi(`🚨 Quá hạn ${Math.abs(d)} ngày`, `🚨 ${Math.abs(d)}日超過`, `🚨 Overdue ${Math.abs(d)}d`)
+  }
+  if (st === 'EXPIRING_SOON' || d <= 30) {
+    return bi(`⚠️ Còn ${d} ngày`, `⚠️ 残り${d}日`, `⚠️ ${d}d left`)
+  }
+  return bi(`✅ Còn ${d} ngày`, `✅ 残り${d}日`, `✅ ${d}d left`)
+}
+
+function applyInspectionPresetMonths(months: number): void {
+  form.inspectionExpiry = addDaysIso(TODAY, months * 30)
+}
+
 const modalOpen = ref(false)
 const curVehId = ref<string | null>(null)
 const editingMaintPeriods = ref<MaintPeriodDto[]>([])
@@ -580,6 +765,7 @@ const form = reactive({
   seats: 7,
   minLicense: 'B2' as LicenseClass,
   odo: 0,
+  inspectionExpiry: addDaysIso(TODAY, 365),
   maintType: '' as MaintType,
   maintFrom: TODAY,
   maintTo: TODAY
@@ -670,9 +856,10 @@ async function openVeh(id: string | null): Promise<void> {
     form.seats = v.seats
     form.minLicense = v.minLicense
     form.odo = v.odo
+    form.inspectionExpiry = v.inspection_expiry_date || addDaysIso(TODAY, 365)
     form.maintType = curM ? curM.type : ''
     form.maintFrom = curM ? curM.from : TODAY
-    form.maintTo = curM ? curM.to : useNori().addDaysIso(TODAY, 2)
+    form.maintTo = curM ? curM.to : addDaysIso(TODAY, 2)
   } else {
     vehModalLoading.value = false
     editingMaintPeriods.value = []
@@ -683,6 +870,7 @@ async function openVeh(id: string | null): Promise<void> {
     form.seats = 7
     form.minLicense = 'B2'
     form.odo = 0
+    form.inspectionExpiry = addDaysIso(TODAY, 365)
     form.maintType = ''
     form.maintFrom = TODAY
     form.maintTo = TODAY
@@ -709,7 +897,8 @@ async function saveVeh(): Promise<void> {
         seats: Number(form.seats) || 7,
         min_license: form.minLicense,
         color_vi: colorVal,
-        current_odo_km: Number(form.odo) || 0
+        current_odo_km: Number(form.odo) || 0,
+        inspection_expiry_date: form.inspectionExpiry || ''
       }
     })
     if (status !== 200 || !envelope.ok || !envelope.data) {
@@ -750,6 +939,51 @@ async function saveVeh(): Promise<void> {
     toast('MSG-COM-E01', 'Error')
   } finally {
     savingVeh.value = false
+  }
+}
+
+const renewingVehId = ref<string | null>(null)
+
+async function quickRenewInspection(v: VehicleRowDto): Promise<void> {
+  if (renewingVehId.value) return
+  if (
+    import.meta.client
+    && !window.confirm(
+      bi(
+        `Xác nhận gia hạn đăng kiểm thêm 12 tháng cho xe ${v.plate}?`,
+        `車両 ${v.plate} の車検満了日を12ヶ月更新しますか？`,
+        `Confirm renewing inspection by +12 months for vehicle ${v.plate}?`
+      )
+    )
+  ) {
+    return
+  }
+  renewingVehId.value = v.id
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest<{
+      inspection_expiry_date: string
+    }>(`/vehicles/${encodeURIComponent(v.id)}/renew-inspection`, {
+      method: 'POST',
+      body: { add_months: 12 }
+    })
+    if (status === 200 && envelope.ok && envelope.data) {
+      await loadVehicles()
+      toast(
+        bi(
+          `✅ Đã gia hạn đăng kiểm xe ${v.plate} tới ngày ${envelope.data.inspection_expiry_date}`,
+          `✅ 車両 ${v.plate} の車検を ${envelope.data.inspection_expiry_date} まで更新しました`,
+          `✅ Renewed ${v.plate} inspection until ${envelope.data.inspection_expiry_date}`
+        ),
+        'Success'
+      )
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    renewingVehId.value = null
   }
 }
 </script>

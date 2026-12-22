@@ -21,6 +21,8 @@ pub enum WsEvent {
         orig_lang: String,
         orig_text: String,
         translations: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment: Option<serde_json::Value>,
         created_at: String,
     },
     ChatRoomRead {
@@ -61,6 +63,20 @@ pub enum WsEvent {
     },
     StateSynced {
         collection: String,
+    },
+    MorningAlertCreated {
+        alert_id: String,
+        alert_date: String,
+        check_slot: String,
+        booking_no: String,
+        driver_name: String,
+        driver_phone: String,
+        plate_no: String,
+        pickup_time: String,
+        pickup_address: String,
+        distance_km: f64,
+        eta_minutes: i64,
+        severity: String,
     },
     DatabaseReset {
         today: String,

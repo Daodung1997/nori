@@ -29,7 +29,7 @@ class NoriCustomerBottomNav extends StatelessWidget {
       _BottomTabSpec(
         id: CustomerScreenId.scrCus006,
         emoji: '📅',
-        label: bi(lang, 'Đặt xe', '配車予約', 'Book'),
+        label: bi(lang, 'Lịch trình', '予定表', 'Calendar'),
       ),
       _BottomTabSpec(
         id: CustomerScreenId.scrCus009,
@@ -45,6 +45,7 @@ class NoriCustomerBottomNav extends StatelessWidget {
       ),
     ];
 
+    final isSenior = store.seniorUiMode;
     return Container(
       decoration: const BoxDecoration(
         color: NoriTheme.surface,
@@ -53,7 +54,10 @@ class NoriCustomerBottomNav extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          padding: EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: isSenior ? 8 : 6,
+          ),
           child: Row(
             children: items.map((item) {
               final isSelected = item.id == normalizedActive;
@@ -64,13 +68,23 @@ class NoriCustomerBottomNav extends StatelessWidget {
                     color: isSelected
                         ? NoriTheme.primaryLight
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                      side: isSenior && isSelected
+                          ? const BorderSide(
+                              color: NoriTheme.primary,
+                              width: 1.4,
+                            )
+                          : BorderSide.none,
+                    ),
                     child: InkWell(
                       onTap: () => store.navigate(item.id),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 5, horizontal: 2),
+                        padding: EdgeInsets.symmetric(
+                          vertical: isSenior ? 9 : 5,
+                          horizontal: 2,
+                        ),
                         child: Stack(
                           clipBehavior: Clip.none,
                           alignment: Alignment.center,
@@ -80,18 +94,20 @@ class NoriCustomerBottomNav extends StatelessWidget {
                               children: [
                                 Text(
                                   item.emoji,
-                                  style: const TextStyle(
-                                      fontSize: 18, height: 1.1),
+                                  style: TextStyle(
+                                    fontSize: isSenior ? 21 : 18,
+                                    height: 1.1,
+                                  ),
                                 ),
-                                const SizedBox(height: 2),
+                                SizedBox(height: isSenior ? 3 : 2),
                                 Text(
                                   item.label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: isSelected
-                                        ? FontWeight.w700
+                                    fontSize: isSenior ? 11.8 : 11,
+                                    fontWeight: isSenior || isSelected
+                                        ? FontWeight.w800
                                         : FontWeight.w600,
                                     color: isSelected
                                         ? NoriTheme.primary

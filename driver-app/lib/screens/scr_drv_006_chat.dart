@@ -1086,6 +1086,52 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                                 width: 30,
                                 height: 32,
                                 child: IconButton(
+                                  key: const ValueKey('btn_drv_attach_file'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: _store.bi(
+                                    'Gửi file Excel, Word, PDF, Ảnh & HEIC iPhone',
+                                    'Excel・Word・PDF・画像(HEIC)を送信',
+                                    'Attach Excel, Word, PDF, Photo or iPhone HEIC',
+                                  ),
+                                  onPressed: _store.uploadingChatFile ||
+                                          effectiveRoomId.isEmpty
+                                      ? null
+                                      : () async {
+                                          final cap = _msgCtrl.text.trim();
+                                          final ok = await _store
+                                              .pickAndSendChatAttachment(
+                                            roomId: effectiveRoomId,
+                                            caption: cap,
+                                          );
+                                          if (ok &&
+                                              cap.isNotEmpty &&
+                                              mounted) {
+                                            _msgCtrl.clear();
+                                          }
+                                          if (ok && mounted) {
+                                            _scrollToBottom();
+                                          }
+                                        },
+                                  icon: _store.uploadingChatFile
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.attach_file_rounded,
+                                          size: 18,
+                                          color: Color(0xFF64748B),
+                                        ),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 30,
+                                height: 32,
+                                child: IconButton(
                                   key: const ValueKey('btn_drv_share_gps'),
                                   padding: EdgeInsets.zero,
                                   visualDensity: VisualDensity.compact,
@@ -1147,6 +1193,158 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
 
         NoriDriverBottomNav(store: _store),
       ],
+    );
+  }
+}
+
+class _DrvAttachmentCard extends StatelessWidget {
+  const _DrvAttachmentCard({
+    required this.attachment,
+    required this.isMe,
+    required this.store,
+  });
+
+  final ChatAttachment attachment;
+  final bool isMe;
+  final DriverStore store;
+
+  Color _badgeColor() {
+    switch (attachment.category.toUpperCase()) {
+      case 'EXCEL':
+        return const Color(0xFF059669);
+      case 'WORD':
+        return const Color(0xFF2563EB);
+      case 'PDF':
+        return const Color(0xFFE11D48);
+      default:
+        return const Color(0xFF7C3AED);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (attachment.isExpiredDeleted) {
+      return Container(
+        key: ValueKey('drv_att_expired_${attachment.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: isMe
+              ? Colors.white.withValues(alpha: 0.16)
+              : const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          store.bi(
+            '🗑️ Tệp đã tự động xóa khỏi S3 sau 2 tháng lưu trữ.',
+            '🗑️ 2ヶ月の保存期間経過によりS3から自動削除されました。',
+            '🗑️ Automatically deleted from S3 after 2-month retention.',
+          ),
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: isMe ? Colors.white : NoriColors.textSub,
+          ),
+        ),
+      );
+    }
+
+    final downloadUrl = store.buildChatAttachmentUrl(attachment.downloadPath);
+    final previewUrl = attachment.previewPath != null
+        ? store.buildChatAttachmentUrl(attachment.previewPath!)
+        : (!attachment.isHeic && attachment.category == 'IMAGE'
+            ? downloadUrl
+            : null);
+
+    return InkWell(
+      key: ValueKey('drv_att_card_${attachment.id}'),
+      onTap: () => openExternalUrl(downloadUrl),
+      borderRadius: BorderRadius.circular(9),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: isMe
+              ? Colors.white.withValues(alpha: 0.16)
+              : const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: isMe
+                ? Colors.white.withValues(alpha: 0.32)
+                : NoriColors.border,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (previewUrl != null && attachment.category == 'IMAGE') ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.network(
+                  previewUrl,
+                  width: 210,
+                  height: 145,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _badgeColor(),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    attachment.isHeic ? 'HEIC' : attachment.category,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        attachment.fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isMe ? Colors.white : NoriColors.text,
+                        ),
+                      ),
+                      Text(
+                        '${attachment.formattedSize} · S3',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: isMe
+                              ? Colors.white.withValues(alpha: 0.85)
+                              : NoriColors.textSub,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.download_rounded,
+                  size: 16,
+                  color: isMe ? Colors.white : NoriColors.tealDark,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1367,6 +1565,14 @@ class _ChatBubbleRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (message.attachment != null) ...[
+                  _DrvAttachmentCard(
+                    attachment: message.attachment!,
+                    isMe: isMe,
+                    store: store,
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 Text(
                   primaryText,
                   style: TextStyle(

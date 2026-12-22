@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nori_driver/core/i18n/nori_i18n.dart';
 import 'package:nori_driver/main.dart';
+import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
 import 'package:nori_driver/widgets/nori_driver_chrome.dart';
 import 'package:nori_driver/widgets/nori_proto_bar.dart';
@@ -87,6 +88,10 @@ void main() {
       expect(find.textContaining('Tanaka Kenji'), findsWidgets);
 
       // Advance active trip BK-101 from pickup -> onboard
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('btn_step_onboard')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('btn_step_onboard')));
       await tester.pumpAndSettle();
       expect(store.activeBooking.tripStep.code, 'onboard');
@@ -143,6 +148,199 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('9–11'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Driver App renders Check-In as 3rd bottom menu after Chuyến & Km, records employee/date/HH:MM:SS/App & Vehicle GPS, and Senior UI Mode renders cleanly at 360px',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      store.navigateTo('SCR_DRV_004');
+      await tester.pumpAndSettle();
+
+      // 1. Verify Check-In is NOT cluttering SCR_DRV_004 and IS the 3rd menu tab right after Chuyến & Km
+      expect(
+        find.byKey(const ValueKey('crd_drv_daily_checkin')),
+        findsNothing,
+      );
+      final tab1X =
+          tester.getTopLeft(find.byKey(const ValueKey('drv_tab_SCR_DRV_004'))).dx;
+      final tab2X =
+          tester.getTopLeft(find.byKey(const ValueKey('drv_tab_SCR_DRV_005'))).dx;
+      final tab3X =
+          tester.getTopLeft(find.byKey(const ValueKey('drv_tab_SCR_DRV_008'))).dx;
+      final tab4X =
+          tester.getTopLeft(find.byKey(const ValueKey('drv_tab_SCR_DRV_006'))).dx;
+      expect(tab1X, lessThan(tab2X));
+      expect(tab2X, lessThan(tab3X));
+      expect(tab3X, lessThan(tab4X));
+
+      // 2. Tap 3rd menu tab (📍 Check-in) -> opens dedicated SCR_DRV_008 Check-In screen
+      await tester.tap(find.byKey(const ValueKey('drv_tab_SCR_DRV_008')));
+      await tester.pumpAndSettle();
+      expect(store.currentScreenId, 'SCR_DRV_008');
+      expect(
+        find.byKey(const ValueKey('crd_drv_daily_checkin')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('btn_drv_checkin_now')), findsOneWidget);
+      expect(store.hasCheckedInToday, isFalse);
+
+      // 3. Perform Check-In on Menu #3 -> records employee, YYYY-MM-DD, HH:MM:SS, App GPS & Vehicle GPS + inline history
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_checkin_note')),
+        'Đã kiểm tra xe sẵn sàng đón khách',
+      );
+      await tester.tap(find.byKey(const ValueKey('btn_drv_checkin_now')));
+      await tester.pumpAndSettle();
+
+      expect(store.hasCheckedInToday, isTrue);
+      final rec = store.todayCheckIn!;
+      expect(rec.driverName, isNotEmpty);
+      expect(rec.checkinDate, matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')));
+      expect(rec.checkinTime, matches(RegExp(r'^\d{2}:\d{2}:\d{2}$')));
+      expect(rec.appAddress, isNotEmpty);
+      expect(rec.vehicleAddress, isNotEmpty);
+      expect(rec.plateNo, isNotEmpty);
+      expect(rec.note, contains('Đã kiểm tra xe'));
+      expect(
+        find.byKey(const ValueKey('crd_drv_checkin_history')),
+        findsOneWidget,
+      );
+
+      // 4. Enable Senior UI Mode on SCR_DRV_007 and verify zero overflow across all 4 bottom tabs at 360px
+      store.navigateTo('SCR_DRV_007');
+      await tester.pumpAndSettle();
+      final seniorToggle = find.byKey(const ValueKey('tgl_drv_senior_ui'));
+      await tester.ensureVisible(seniorToggle);
+      await tester.tap(seniorToggle);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isTrue);
+
+      for (final scr in [
+        'SCR_DRV_004',
+        'SCR_DRV_005',
+        'SCR_DRV_008',
+        'SCR_DRV_006',
+      ]) {
+        store.navigateTo(scr);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'Driver App views assigned customer weekly Google Calendar itinerary on SCR_DRV_004 and sends Excel/HEIC attachments on SCR_DRV_006',
+    (WidgetTester tester) async {
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      store.navigateTo('SCR_DRV_004');
+      await tester.pumpAndSettle();
+
+      // Switch to Customer Calendar tab (`tab_drv_sched_calendar`)
+      final calTab = find.byKey(const ValueKey('tab_drv_sched_calendar'));
+      await tester.ensureVisible(calTab);
+      await tester.tap(calTab);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('lst_drv_customer_calendar')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Tanaka Kenji'), findsWidgets);
+      expect(find.textContaining('Đi nhà máy KCN Thăng Long'), findsOneWidget);
+
+      // Navigate to Driver Chat (`SCR_DRV_006`) and send an Excel attachment
+      store.navigateTo('SCR_DRV_006');
+      await tester.pumpAndSettle();
+      testMockPickedChatFile = (
+        fileName: 'Bang_ke_Km_T12.xlsx',
+        contentType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        dataBase64: 'c2FtcGxlLWV4Y2VsLWNvbnRlbnQ=',
+      );
+      addTearDown(() => testMockPickedChatFile = null);
+
+      await tester.tap(find.byKey(const ValueKey('btn_drv_attach_file')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Bang_ke_Km_T12.xlsx'), findsOneWidget);
+      expect(find.text('EXCEL'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'DriverRouteMapWidget keeps on-map active pill, alt pill, header, and bottom ETA bar synchronized when toggling Option 1 and Option 2',
+    (WidgetTester tester) async {
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      store.navigateTo('SCR_DRV_004');
+      await tester.pumpAndSettle();
+
+      final opt0Finder = find.byKey(const ValueKey('btn_drv_route_opt_0'));
+      final opt1Finder = find.byKey(const ValueKey('btn_drv_route_opt_1'));
+      await tester.ensureVisible(opt0Finder);
+      expect(opt0Finder, findsOneWidget);
+      expect(opt1Finder, findsOneWidget);
+
+      final activeChipFinder =
+          find.byKey(const ValueKey('chip_drv_active_route_map'));
+      final altChipFinder =
+          find.byKey(const ValueKey('chip_drv_alt_route_map'));
+      expect(activeChipFinder, findsOneWidget);
+      expect(altChipFinder, findsOneWidget);
+
+      final activeText0 = tester
+          .widget<Text>(
+            find.descendant(of: activeChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      final altText0 = tester
+          .widget<Text>(
+            find.descendant(of: altChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      expect(activeText0, startsWith('⚡ '));
+      expect(activeText0, endsWith('✓'));
+      expect(altText0, startsWith('🔀 '));
+
+      final activeRect0 = tester.getRect(activeChipFinder);
+      final altRect0 = tester.getRect(altChipFinder);
+      expect(activeRect0.overlaps(altRect0), isFalse);
+
+      // Tap Option 2 -> active badge becomes 🔀 <Option2 km & min> ✓, alt badge becomes ⚡ <Option1 km & min>
+      await tester.tap(opt1Finder);
+      await tester.pumpAndSettle();
+
+      final activeText1 = tester
+          .widget<Text>(
+            find.descendant(of: activeChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      final altText1 = tester
+          .widget<Text>(
+            find.descendant(of: altChipFinder, matching: find.byType(Text)),
+          )
+          .data!;
+      expect(activeText1, startsWith('🔀 '));
+      expect(activeText1, endsWith('✓'));
+      expect(activeText1.replaceFirst(' ✓', ''), equals(altText0));
+      expect(altText1, equals(activeText0.replaceFirst(' ✓', '')));
     },
   );
 }

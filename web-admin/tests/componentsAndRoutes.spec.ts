@@ -116,10 +116,10 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     expect(runMiddleware({ path: '/app-versions', query: {} })).toBeUndefined()
   })
 
-  it('applies tbl-sticky-action to all 15 action tables (excluding 30-day matrix) and anti-overflow CSS rules', () => {
+  it('applies tbl-sticky-action to all 17 action tables (excluding 30-day matrix) and anti-overflow CSS rules', () => {
     const pagesDir = resolve(__dirname, '../src/pages')
     const actionPages: Array<[string, number]> = [
-      ['dispatch.vue', 3],
+      ['dispatch.vue', 4],
       ['vehicles.vue', 1],
       ['drivers.vue', 2],
       ['customers/index.vue', 1],
@@ -140,12 +140,12 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
       expect(matches.length, `sticky action count in ${relFile}`).toBe(expectedCount)
       totalStickyTables += matches.length
     }
-    expect(totalStickyTables).toBe(16)
+    expect(totalStickyTables).toBe(17)
 
-    // Verify 30-day matrix table in dispatch.vue uses tbl-matrix with vertical day borders
+    // Verify 30-day matrix & check-in tables in dispatch.vue use tbl-matrix with vertical day borders
     const dispatchSrc = readFileSync(resolve(pagesDir, 'dispatch.vue'), 'utf8')
     const allDispatchTables = dispatchSrc.match(/<table class="tbl[^"]*"/g) || []
-    expect(allDispatchTables.length).toBe(4)
+    expect(allDispatchTables.length).toBe(8)
     expect(dispatchSrc).toContain('class="tbl tbl-matrix"')
 
     // Verify globals.css defines sticky-right action rules, matrix day borders, and overflow prevention

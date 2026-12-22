@@ -521,3 +521,179 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS pickup_lng DOUBLE PRECISION;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS dropoff_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS dropoff_lat DOUBLE PRECISION;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS dropoff_lng DOUBLE PRECISION;
+
+-- 29. Driver Live GPS & Senior / Elder-Friendly UI Mode Preference
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS gps_lat DOUBLE PRECISION NOT NULL DEFAULT 21.0285;
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS gps_lng DOUBLE PRECISION NOT NULL DEFAULT 105.8542;
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS gps_address TEXT NOT NULL DEFAULT '';
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS gps_updated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS senior_ui_mode BIGINT NOT NULL DEFAULT 0;
+
+-- 30. Driver Daily Shift Check-In & Audit History (Driver App + Web Admin Dispatch)
+CREATE TABLE IF NOT EXISTS driver_checkins (
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES driver_profiles(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  driver_name TEXT NOT NULL,
+  driver_phone TEXT NOT NULL DEFAULT '',
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  plate_no TEXT NOT NULL DEFAULT '',
+  checkin_date TEXT NOT NULL,
+  checkin_time TEXT NOT NULL,
+  checkin_datetime TEXT NOT NULL,
+  app_lat DOUBLE PRECISION NOT NULL,
+  app_lng DOUBLE PRECISION NOT NULL,
+  app_address TEXT NOT NULL DEFAULT '',
+  vehicle_lat DOUBLE PRECISION NOT NULL,
+  vehicle_lng DOUBLE PRECISION NOT NULL,
+  vehicle_address TEXT NOT NULL DEFAULT '',
+  distance_app_to_vehicle_m BIGINT NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_checkins_driver_date ON driver_checkins(driver_id, checkin_date, checkin_time DESC);
+CREATE INDEX IF NOT EXISTS idx_driver_checkins_date_time ON driver_checkins(checkin_date DESC, checkin_time DESC);
+
+-- 31. Morning 00:00 Vehicle-to-Nearest-Appointment Distance & ETA Baselines
+CREATE TABLE IF NOT EXISTS morning_route_baselines (
+  id TEXT PRIMARY KEY,
+  alert_date TEXT NOT NULL,
+  booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  booking_no TEXT NOT NULL,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  driver_name TEXT NOT NULL DEFAULT '',
+  driver_phone TEXT NOT NULL DEFAULT '',
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  plate_no TEXT NOT NULL DEFAULT '',
+  passenger_name TEXT NOT NULL DEFAULT '',
+  pickup_time TEXT NOT NULL,
+  pickup_address TEXT NOT NULL DEFAULT '',
+  pickup_lat DOUBLE PRECISION NOT NULL,
+  pickup_lng DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_lat DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_lng DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_address TEXT NOT NULL DEFAULT '',
+  baseline_distance_km DOUBLE PRECISION NOT NULL,
+  baseline_eta_minutes BIGINT NOT NULL,
+  latest_vehicle_lat DOUBLE PRECISION NOT NULL,
+  latest_vehicle_lng DOUBLE PRECISION NOT NULL,
+  latest_vehicle_address TEXT NOT NULL DEFAULT '',
+  latest_distance_km DOUBLE PRECISION NOT NULL,
+  latest_eta_minutes BIGINT NOT NULL,
+  has_moved BIGINT NOT NULL DEFAULT 0,
+  scanned_at_00h TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  UNIQUE (alert_date, booking_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_morning_baselines_date ON morning_route_baselines(alert_date, pickup_time ASC);
+
+-- 32. Morning 05:00+ (Every 15 Minutes) Unmoved Vehicle / Driver No-Show Operator Alerts
+CREATE TABLE IF NOT EXISTS morning_noshow_alerts (
+  id TEXT PRIMARY KEY,
+  alert_date TEXT NOT NULL,
+  first_triggered_slot TEXT NOT NULL DEFAULT '05:00',
+  last_check_slot TEXT NOT NULL DEFAULT '05:00',
+  check_count BIGINT NOT NULL DEFAULT 1,
+  booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  booking_no TEXT NOT NULL,
+  branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  driver_name TEXT NOT NULL DEFAULT '',
+  driver_phone TEXT NOT NULL DEFAULT '',
+  driver_checked_in BIGINT NOT NULL DEFAULT 0,
+  driver_checkin_time TEXT,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  plate_no TEXT NOT NULL DEFAULT '',
+  passenger_name TEXT NOT NULL DEFAULT '',
+  customer_name TEXT NOT NULL DEFAULT '',
+  pickup_time TEXT NOT NULL,
+  pickup_address TEXT NOT NULL DEFAULT '',
+  pickup_lat DOUBLE PRECISION NOT NULL,
+  pickup_lng DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_lat DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_lng DOUBLE PRECISION NOT NULL,
+  baseline_vehicle_address TEXT NOT NULL DEFAULT '',
+  current_vehicle_lat DOUBLE PRECISION NOT NULL,
+  current_vehicle_lng DOUBLE PRECISION NOT NULL,
+  current_vehicle_address TEXT NOT NULL DEFAULT '',
+  baseline_distance_km DOUBLE PRECISION NOT NULL,
+  current_distance_km DOUBLE PRECISION NOT NULL,
+  baseline_eta_minutes BIGINT NOT NULL,
+  current_eta_minutes BIGINT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'WARNING' CHECK (severity IN ('WARNING', 'CRITICAL')),
+  is_read BIGINT NOT NULL DEFAULT 0,
+  read_at TEXT,
+  read_by_name TEXT NOT NULL DEFAULT '',
+  call_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (call_status IN ('PENDING', 'CALLED_CONFIRMED', 'NO_ANSWER_NEED_SUB')),
+  called_at TEXT,
+  called_by_name TEXT NOT NULL DEFAULT '',
+  operator_note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US'),
+  UNIQUE (alert_date, booking_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_morning_alerts_date ON morning_noshow_alerts(alert_date, is_read ASC, pickup_time ASC);
+
+-- 33. Vehicle Inspection Expiry Date & 1-Month Advance Warning Support
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS inspection_expiry_date TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_vehicles_inspection_expiry ON vehicles(inspection_expiry_date);
+
+-- 34. Personal Google Calendar-Style Customer Trip & Weekly Schedules
+CREATE TABLE IF NOT EXISTS customer_calendar_schedules (
+  id TEXT PRIMARY KEY,
+  owner_account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  customer_profile_id TEXT REFERENCES customer_profiles(id) ON DELETE SET NULL,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  assigned_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  assigned_vehicle_id TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+  linked_booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+  passenger_name TEXT NOT NULL,
+  passenger_phone TEXT NOT NULL DEFAULT '',
+  dept_name TEXT NOT NULL DEFAULT '',
+  schedule_date TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  title TEXT NOT NULL,
+  route_text TEXT NOT NULL,
+  maps_url TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  color_tag TEXT NOT NULL DEFAULT 'BLUE' CHECK (color_tag IN ('BLUE', 'EMERALD', 'AMBER', 'VIOLET', 'ROSE')),
+  repeat_group_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED', 'COMPLETED', 'CANCELLED')),
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+);
+
+CREATE INDEX IF NOT EXISTS idx_cus_cal_owner_date ON customer_calendar_schedules(owner_account_id, schedule_date, start_time);
+CREATE INDEX IF NOT EXISTS idx_cus_cal_driver_date ON customer_calendar_schedules(assigned_driver_id, schedule_date, start_time);
+
+-- 35. Chat File & Photo Attachments (Excel, Word, PDF, Images incl. iPhone HEIC) on S3 with 2-Month Retention
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  message_id TEXT REFERENCES chat_messages(id) ON DELETE CASCADE,
+  room_id TEXT NOT NULL REFERENCES chat_rooms(id) ON DELETE CASCADE,
+  uploader_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+  file_name TEXT NOT NULL,
+  file_ext TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('IMAGE', 'EXCEL', 'WORD', 'PDF')),
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  storage_backend TEXT NOT NULL DEFAULT 'S3' CHECK (storage_backend IN ('S3', 'S3_LOCAL_COMPAT')),
+  s3_bucket TEXT NOT NULL DEFAULT '',
+  s3_key TEXT NOT NULL,
+  preview_s3_key TEXT NOT NULL DEFAULT '',
+  is_heic BIGINT NOT NULL DEFAULT 0,
+  is_expired_deleted BIGINT NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_message ON chat_attachments(message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_room ON chat_attachments(room_id);
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_expiry ON chat_attachments(is_expired_deleted, expires_at);

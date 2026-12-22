@@ -35,7 +35,10 @@ class MainActivity : FlutterActivity() {
         private const val NOTIF_CHANNEL_NAME = "NORI Booking Notifications"
         private const val REQ_CODE_NOTIFICATIONS = 2001
         private const val REQ_CODE_LOCATION = 2002
+        private const val REQ_CODE_PICK_CHAT_FILE = 2003
     }
+
+    private var pendingChatFileResult: MethodChannel.Result? = null
 
     private var ttsEngine: TextToSpeech? = null
     private var ttsInitialized = false
@@ -256,6 +259,40 @@ class MainActivity : FlutterActivity() {
                 fetchDeviceLocationNow()
             } else {
                 resolvePendingLocations(null)
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CODE_PICK_CHAT_FILE) {
+            val cb = pendingChatFileResult
+            pendingChatFileResult = null
+            if (cb == null) return
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            try {
+                val cr = contentResolver
+                val mime = cr.getType(uri) ?: "application/octet-stream"
+                var fileName = "attachment"
+                cr.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && cursor.moveToFirst()) {
+                        fileName = cursor.getString(nameIdx) ?: fileName
+                    }
+                }
+                val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null || bytes.isEmpty()) {
+                    cb.success(null)
+                } else {
+                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    cb.success(mapOf("fileName" to fileName, "contentType" to mime, "dataBase64" to b64))
+                }
+            } catch (_: Exception) {
+                cb.success(null)
             }
         }
     }
@@ -559,6 +596,32 @@ class MainActivity : FlutterActivity() {
                         )
                     } catch (_: Exception) {
                         finishOnce("SOFT_CONFIRM")
+                    }
+                }
+                "pickChatFile" -> {
+                    pendingChatFileResult?.success(null)
+                    pendingChatFileResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf(
+                                    "image/*",
+                                    "application/pdf",
+                                    "application/msword",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.ms-excel",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "text/csv"
+                                )
+                            )
+                        }
+                        startActivityForResult(intent, REQ_CODE_PICK_CHAT_FILE)
+                    } catch (_: Exception) {
+                        pendingChatFileResult = null
+                        result.success(null)
                     }
                 }
                 else -> result.notImplemented()

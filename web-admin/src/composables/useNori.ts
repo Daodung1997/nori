@@ -18,9 +18,11 @@ import {
   authAccountRef,
   getAuthToken,
   loadStoredLang,
+  loadStoredSeniorMode,
   logoutSessionRemote,
   restoreAuthSession,
   saveStoredLang,
+  saveStoredSeniorMode,
   setAuthSession,
   subscribeNoriWs,
   type ApiAuthAccount,
@@ -76,15 +78,25 @@ export function addDaysIso(iso: string, days: number): string {
 
 let initialized = false
 const langRef = ref<NoriLang>('vi')
+const seniorModeRef = ref<boolean>(false)
 const toastsRef = ref<ToastItem[]>([])
 let toastSeq = 1
+
+function applyDomSeniorMode(enabled: boolean): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('nr-senior-ui', enabled)
+}
 
 function ensureInitialized(): void {
   if (initialized || !import.meta.client) return
   initialized = true
   restoreAuthSession()
   langRef.value = authAccountRef.value?.ui_lang || loadStoredLang()
+  const storedSenior = loadStoredSeniorMode()
+  const accSenior = Boolean(authAccountRef.value?.senior_ui_mode)
+  seniorModeRef.value = storedSenior || accSenior
   document.documentElement.lang = langRef.value
+  applyDomSeniorMode(seniorModeRef.value)
 }
 
 export function onNoriRealtime(
@@ -99,6 +111,10 @@ export function onNoriRealtime(
         return
       }
       if (evt.event === 'NotificationCreated' && collections.includes('notifications')) {
+        onRefresh(evt)
+        return
+      }
+      if (evt.event === 'MorningAlertCreated' && collections.includes('morning_alerts')) {
         onRefresh(evt)
         return
       }
@@ -199,6 +215,38 @@ export function useNori() {
     }
   }
 
+  const setSeniorMode = (enabled: boolean, silent = false) => {
+    seniorModeRef.value = enabled
+    saveStoredSeniorMode(enabled)
+    applyDomSeniorMode(enabled)
+    if (authAccountRef.value) {
+      authAccountRef.value = { ...authAccountRef.value, senior_ui_mode: enabled }
+      setAuthSession(getAuthToken(), authAccountRef.value)
+    }
+    if (import.meta.client && getAuthToken()) {
+      void apiRequest('/auth/settings', {
+        method: 'PATCH',
+        body: { senior_ui_mode: enabled }
+      }).catch(() => {})
+    }
+    if (!silent) {
+      toast(
+        enabled
+          ? bi(
+              '👓 Đã bật Chế độ Người lớn tuổi (Menu & nút bấm cỡ lớn dễ thao tác)',
+              '👓 シニア向け大文字・大ボタンUIモードを有効にしました',
+              '👓 Senior-Friendly Large Menu & Button UI Mode enabled'
+            )
+          : bi(
+              'Đã chuyển về giao diện kích thước tiêu chuẩn',
+              '標準サイズUIに戻しました',
+              'Switched back to standard UI size'
+            ),
+        'Success'
+      )
+    }
+  }
+
   const loginWebApi = async (
     loginId: string,
     password: string
@@ -222,6 +270,11 @@ export function useNori() {
         if (envelope.data.account.ui_lang) {
           langRef.value = envelope.data.account.ui_lang
           saveStoredLang(envelope.data.account.ui_lang)
+        }
+        if (typeof envelope.data.account.senior_ui_mode === 'boolean') {
+          seniorModeRef.value = envelope.data.account.senior_ui_mode
+          saveStoredSeniorMode(envelope.data.account.senior_ui_mode)
+          applyDomSeniorMode(envelope.data.account.senior_ui_mode)
         }
         return { ok: true }
       }
@@ -260,6 +313,7 @@ export function useNori() {
   const updateSettingsApi = async (opts: {
     email?: string
     ui_lang?: NoriLang
+    senior_ui_mode?: boolean
   }): Promise<{ ok: boolean, errorMsg?: string }> => {
     try {
       const { status, envelope } = await apiRequest('/auth/settings', {
@@ -267,11 +321,17 @@ export function useNori() {
         body: opts
       })
       if (status === 200 && envelope.ok) {
+        if (typeof opts.senior_ui_mode === 'boolean') {
+          seniorModeRef.value = opts.senior_ui_mode
+          saveStoredSeniorMode(opts.senior_ui_mode)
+          applyDomSeniorMode(opts.senior_ui_mode)
+        }
         if (authAccountRef.value) {
           authAccountRef.value = {
             ...authAccountRef.value,
             email: opts.email ?? authAccountRef.value.email,
-            ui_lang: opts.ui_lang ?? authAccountRef.value.ui_lang
+            ui_lang: opts.ui_lang ?? authAccountRef.value.ui_lang,
+            senior_ui_mode: opts.senior_ui_mode ?? authAccountRef.value.senior_ui_mode
           }
           setAuthSession(getAuthToken(), authAccountRef.value)
         }
@@ -474,6 +534,7 @@ export function useNori() {
     LANG_SKILLS,
     WEEKDAYS_META,
     lang: langRef,
+    seniorMode: seniorModeRef,
     toasts: toastsRef,
     apiOnline: apiOnlineRef,
     authAccount: authAccountRef,
@@ -485,6 +546,7 @@ export function useNori() {
     toast,
     removeToast,
     setLang,
+    setSeniorMode,
     loginWebApi,
     logoutWeb,
     fetchMeApi,

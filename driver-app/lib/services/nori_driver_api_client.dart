@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../models/calendar_schedule_item.dart';
+import '../models/chat_models.dart';
+import '../models/driver_checkin.dart';
 import '../repositories/driver_repository.dart';
 import 'nori_transport.dart';
 
@@ -536,6 +539,7 @@ class NoriDriverApiClient {
     String? email,
     String? uiLang,
     bool? faceIdEnabled,
+    bool? seniorUiMode,
   }) async {
     if (!hasSessionCredentials) return;
     final res = await requestJson(
@@ -545,6 +549,7 @@ class NoriDriverApiClient {
         'email': ?email,
         'ui_lang': ?uiLang,
         'face_id_enabled': ?faceIdEnabled,
+        'senior_ui_mode': ?seniorUiMode,
       },
     );
     if (faceIdEnabled == false) {
@@ -689,6 +694,64 @@ class NoriDriverApiClient {
     return res.ok;
   }
 
+  Future<DriverCheckInRecord?> checkInShiftRemote({
+    double? appLat,
+    double? appLng,
+    String? appAddress,
+    String? vehicleId,
+    String? note,
+  }) async {
+    if (!hasSessionCredentials) return null;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/check-in',
+      method: 'POST',
+      body: {
+        'app_lat': ?appLat,
+        'app_lng': ?appLng,
+        if (appAddress != null && appAddress.trim().isNotEmpty)
+          'app_address': appAddress.trim(),
+        if (vehicleId != null && vehicleId.trim().isNotEmpty)
+          'vehicle_id': vehicleId.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    );
+    if (res.ok && res.data != null) {
+      final raw = res.data!['checkin'];
+      if (raw is Map) {
+        return DriverCheckInRecord.fromJson(Map<String, dynamic>.from(raw));
+      }
+    }
+    return null;
+  }
+
+  Future<({DriverCheckInRecord? todayCheckIn, List<DriverCheckInRecord> history})?>
+      fetchDriverCheckInsRemote({int limit = 20}) async {
+    if (!hasSessionCredentials) return null;
+    final res = await requestJson('/driver/check-ins?limit=$limit');
+    if (res.ok && res.data != null) {
+      DriverCheckInRecord? todayRec;
+      final rawToday = res.data!['today_checkin'];
+      if (rawToday is Map) {
+        todayRec =
+            DriverCheckInRecord.fromJson(Map<String, dynamic>.from(rawToday));
+      }
+      final rawList = res.data!['history'];
+      final history = <DriverCheckInRecord>[];
+      if (rawList is List) {
+        for (final item in rawList) {
+          if (item is Map) {
+            history.add(
+              DriverCheckInRecord.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+      }
+      return (todayCheckIn: todayRec, history: history);
+    }
+    return null;
+  }
+
   Future<Map<String, dynamic>?> sendChatMessageRemote({
     required String roomId,
     required String text,
@@ -743,6 +806,66 @@ class NoriDriverApiClient {
     await requestJson(
       '/app-notifications/read-all',
       method: 'POST',
+    );
+  }
+
+  String buildAttachmentUrl(String relPath) {
+    final tok = authToken;
+    if (tok == null || tok.isEmpty) {
+      return '$activeBaseUrl$relPath';
+    }
+    final sep = relPath.contains('?') ? '&' : '?';
+    return '$activeBaseUrl$relPath${sep}token=${Uri.encodeQueryComponent(tok)}';
+  }
+
+  Future<List<CalendarScheduleItem>?> fetchAssignedCustomerCalendar({
+    String? from,
+    String? to,
+  }) async {
+    if (!hasSessionCredentials) return null;
+    final qp = <String>[
+      if (from != null && from.isNotEmpty)
+        'from=${Uri.encodeQueryComponent(from)}',
+      if (to != null && to.isNotEmpty) 'to=${Uri.encodeQueryComponent(to)}',
+    ];
+    final qs = qp.isEmpty ? '' : '?${qp.join('&')}';
+    final res = await requestJson('/calendar-schedules$qs');
+    if (!res.ok || res.data is! Map) return null;
+    final map = Map<String, dynamic>.from(res.data as Map);
+    final rawItems = map['items'] is List ? map['items'] as List : const [];
+    return rawItems
+        .whereType<Map>()
+        .map((e) => CalendarScheduleItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<DriverApiResult<ChatMessage>> uploadChatAttachment({
+    required String roomId,
+    required String fileName,
+    required String contentType,
+    required String dataBase64,
+    String? caption,
+    String? origLang,
+  }) async {
+    markLocalMutation();
+    final res = await requestJson(
+      '/chat/rooms/${Uri.encodeComponent(roomId)}/attachments',
+      method: 'POST',
+      body: {
+        'file_name': fileName,
+        'content_type': contentType,
+        'data_base64': dataBase64,
+        'caption': ?caption,
+        'orig_lang': ?origLang,
+      },
+    );
+    return DriverApiResult<ChatMessage>(
+      statusCode: res.statusCode,
+      ok: res.ok,
+      code: res.code,
+      data: res.data is Map
+          ? ChatMessage.fromJson(Map<String, dynamic>.from(res.data as Map))
+          : null,
     );
   }
 

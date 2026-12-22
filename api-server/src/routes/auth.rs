@@ -59,6 +59,7 @@ pub struct AccountDto {
     pub dept_en: String,
     pub ui_lang: String,
     pub face_id_enabled: bool,
+    pub senior_ui_mode: bool,
     pub status: String,
 }
 
@@ -150,7 +151,7 @@ async fn web_login(
     let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
-                ui_lang, face_id_enabled, status
+                ui_lang, face_id_enabled, COALESCE(senior_ui_mode, 0) AS senior_ui_mode, status
          FROM accounts
          WHERE role = 'R01' AND UPPER(login_id) = UPPER(?)",
     )
@@ -207,6 +208,7 @@ async fn web_login(
             dept_en: row.get("dept_en"),
             ui_lang,
             face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
+            senior_ui_mode: row.get::<i64, _>("senior_ui_mode") != 0,
             status,
         },
         driver_profile: None,
@@ -252,7 +254,7 @@ async fn customer_login(
     let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
                 COALESCE(dept_vi, '') AS dept_vi, COALESCE(dept_ja, '') AS dept_ja, COALESCE(dept_en, '') AS dept_en,
-                ui_lang, face_id_enabled, status
+                ui_lang, face_id_enabled, COALESCE(senior_ui_mode, 0) AS senior_ui_mode, status
          FROM accounts
          WHERE role IN ('R03', 'R04', 'R05')
            AND (phone = ? OR LOWER(email) = LOWER(?))",
@@ -348,6 +350,7 @@ async fn customer_login(
             dept_en: row.get("dept_en"),
             ui_lang,
             face_id_enabled: face_enabled,
+            senior_ui_mode: row.get::<i64, _>("senior_ui_mode") != 0,
             status,
         },
         driver_profile: None,
@@ -384,7 +387,8 @@ async fn driver_login(
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
-                COALESCE(d.branch_id, a.branch_id) AS branch_id, a.ui_lang, a.face_id_enabled, a.status,
+                COALESCE(d.branch_id, a.branch_id) AS branch_id, a.ui_lang, a.face_id_enabled,
+                COALESCE(a.senior_ui_mode, 0) AS senior_ui_mode, a.status,
                 d.id AS driver_id, d.license_class, d.spoken_langs_csv,
                 d.default_vehicle_id, d.today_vehicle_id, d.rating,
                 COALESCE(d.exp_vi, '') AS exp_vi, COALESCE(d.exp_ja, '') AS exp_ja, COALESCE(d.exp_en, '') AS exp_en,
@@ -520,6 +524,7 @@ async fn driver_login(
             dept_en: row.get("dept_en"),
             ui_lang,
             face_id_enabled: face_enabled,
+            senior_ui_mode: row.get::<i64, _>("senior_ui_mode") != 0,
             status,
         },
         driver_profile: Some(drv_profile_json),
@@ -1195,7 +1200,8 @@ async fn refresh_access_token(
     let acc_row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.full_name, a.branch_id,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
-                a.customer_profile_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
+                a.customer_profile_id, a.ui_lang, a.face_id_enabled,
+                COALESCE(a.senior_ui_mode, 0) AS senior_ui_mode, a.status, d.id AS driver_id
          FROM accounts a
          LEFT JOIN driver_profiles d ON d.account_id = a.id
          WHERE a.id = ?",
@@ -1301,6 +1307,7 @@ async fn refresh_access_token(
             dept_en: row.get("dept_en"),
             ui_lang,
             face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
+            senior_ui_mode: row.get::<i64, _>("senior_ui_mode") != 0,
             status,
         },
         driver_profile: None,
@@ -1396,7 +1403,8 @@ async fn get_me(
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.full_name, a.branch_id,
                 COALESCE(a.dept_vi, '') AS dept_vi, COALESCE(a.dept_ja, '') AS dept_ja, COALESCE(a.dept_en, '') AS dept_en,
-                a.customer_profile_id, a.ui_lang, a.face_id_enabled, a.status, d.id AS driver_id
+                a.customer_profile_id, a.ui_lang, a.face_id_enabled,
+                COALESCE(a.senior_ui_mode, 0) AS senior_ui_mode, a.status, d.id AS driver_id
          FROM accounts a
          LEFT JOIN driver_profiles d ON d.account_id = a.id
          WHERE a.id = ?",
@@ -1421,6 +1429,7 @@ async fn get_me(
         dept_en: row.get("dept_en"),
         ui_lang: row.get("ui_lang"),
         face_id_enabled: row.get::<i64, _>("face_id_enabled") != 0,
+        senior_ui_mode: row.get::<i64, _>("senior_ui_mode") != 0,
         status: row.get("status"),
     }))
 }
@@ -1429,6 +1438,7 @@ async fn get_me(
 pub struct UpdateSettingsReq {
     pub ui_lang: Option<String>,
     pub face_id_enabled: Option<bool>,
+    pub senior_ui_mode: Option<bool>,
     pub email: Option<String>,
 }
 
@@ -1485,11 +1495,19 @@ async fn update_settings(
             .ok();
         }
     }
+    if let Some(senior) = req.senior_ui_mode {
+        crate::db::query("UPDATE accounts SET senior_ui_mode = ? WHERE id = ?")
+            .bind(if senior { 1 } else { 0 })
+            .bind(&claims.sub)
+            .execute(&state.db)
+            .await?;
+    }
     Ok(api_ok_msg(
         "MSG-COM-S01",
         serde_json::json!({
             "account_id": claims.sub,
             "biometric_token": enrolled_biometric_token,
+            "senior_ui_mode": req.senior_ui_mode,
         }),
     ))
 }

@@ -175,6 +175,8 @@ pub async fn init_state_with_schema(
     let initial_seeded_date = if is_live_mode && isolated_schema.is_none() {
         let live_today = state::live_vietnam_today_iso();
         seed_extended::ensure_live_today_operational_data(&pool, &live_today).await?;
+        routes::operations::ensure_operational_checkins_and_morning_alerts(&pool, &live_today)
+            .await?;
         live_today
     } else {
         String::new()
@@ -219,7 +221,7 @@ pub async fn init_state_with_schema(
         });
     }
 
-    Ok(AppState {
+    let app_state = AppState {
         db: pool,
         jwt_secret,
         jwt_expires_hours: (jwt_access_expires_minutes / 60).max(1),
@@ -230,7 +232,14 @@ pub async fn init_state_with_schema(
         ws_tx,
         translator,
         rate_limiter: AuthRateLimiter::default(),
-    })
+    };
+
+    if isolated_schema.is_none() {
+        routes::operations::spawn_morning_noshow_scheduler(app_state.clone());
+        domain::s3_storage::spawn_chat_attachment_retention_cleaner(app_state.db.clone());
+    }
+
+    Ok(app_state)
 }
 
 pub async fn drop_isolated_schema(database_url: &str, schema_name: &str) -> Result<(), ApiError> {

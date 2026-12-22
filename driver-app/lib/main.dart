@@ -10,6 +10,7 @@ import 'screens/scr_drv_004_home.dart';
 import 'screens/scr_drv_005_mileage.dart';
 import 'screens/scr_drv_006_chat.dart';
 import 'screens/scr_drv_007_settings.dart';
+import 'screens/scr_drv_008_checkin.dart';
 import 'state/driver_store.dart';
 import 'widgets/driver_route_map_widget.dart';
 import 'widgets/nori_driver_biometric_overlay.dart';
@@ -134,6 +135,7 @@ class _NoriDriverAppState extends State<NoriDriverApp>
       'SCR_DRV_005' => ScrDrv005Mileage(store: _store),
       'SCR_DRV_006' => ScrDrv006Chat(store: _store),
       'SCR_DRV_007' => ScrDrv007Settings(store: _store),
+      'SCR_DRV_008' => ScrDrv008CheckIn(store: _store),
       _ => ScrDrv001Login(store: _store),
     };
   }
@@ -147,16 +149,26 @@ class _NoriDriverAppState extends State<NoriDriverApp>
           title: 'NORI Partner',
           debugShowCheckedModeBanner: false,
           scaffoldMessengerKey: _messengerKey,
-          theme: NoriDriverTheme.light(),
+          theme: NoriDriverTheme.light(seniorMode: _store.seniorUiMode),
           builder: (context, child) {
-            if (!kIsWeb || child == null) {
-              return child ?? const SizedBox.shrink();
+            if (child == null) return const SizedBox.shrink();
+            final baseMq = MediaQuery.of(context);
+            final scaledChild = _store.seniorUiMode
+                ? MediaQuery(
+                    data: baseMq.copyWith(
+                      textScaler: const TextScaler.linear(1.12),
+                    ),
+                    child: child,
+                  )
+                : child;
+            if (!kIsWeb) {
+              return scaledChild;
             }
             return ValueListenableBuilder<bool>(
               valueListenable: noriDriverMapFullscreen,
               builder: (context, isMapFull, _) {
                 final mq = MediaQuery.of(context);
-                if (isMapFull || mq.size.width <= 560) return child;
+                if (isMapFull || mq.size.width <= 560) return scaledChild;
                 const phoneW = 430.0;
                 final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
                 return ColoredBox(
@@ -182,7 +194,12 @@ class _NoriDriverAppState extends State<NoriDriverApp>
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: MediaQuery(
-                        data: mq.copyWith(size: Size(phoneW, phoneH)),
+                        data: mq.copyWith(
+                          size: Size(phoneW, phoneH),
+                          textScaler: _store.seniorUiMode
+                              ? const TextScaler.linear(1.12)
+                              : mq.textScaler,
+                        ),
                         child: child,
                       ),
                     ),

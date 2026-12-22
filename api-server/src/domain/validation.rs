@@ -608,6 +608,29 @@ pub async fn check_booking_conflicts(
                 ),
             ));
         }
+
+        // 2b. Check Vehicle Registration Inspection Expiry (Hạn đăng kiểm)
+        let insp_hit = crate::db::query(
+            "SELECT plate_no, COALESCE(inspection_expiry_date, '') AS inspection_expiry_date
+             FROM vehicles
+             WHERE id = ? AND COALESCE(inspection_expiry_date, '') != '' AND inspection_expiry_date < ?
+             LIMIT 1",
+        )
+        .bind(v)
+        .bind(params.end_date)
+        .fetch_optional(pool)
+        .await?;
+        if let Some(irow) = insp_hit {
+            let plate: String = irow.get("plate_no");
+            let exp_date: String = irow.get("inspection_expiry_date");
+            return Err(ApiError::conflict(
+                "MSG-WEB-E01",
+                format!(
+                    "Xe {} hết hạn đăng kiểm ({}) trước ngày hoàn thành chuyến ({})",
+                    plate, exp_date, params.end_date
+                ),
+            ));
+        }
     }
 
     // 3. Check Driver Leave periods (ALL: 00:00-23:59, AM: 00:00-12:00, PM: 12:00-23:59)

@@ -92,7 +92,7 @@ class NoriTheme {
         ),
       ];
 
-  static ThemeData buildTheme() {
+  static ThemeData buildTheme({bool seniorMode = false}) {
     final base = ThemeData(
       useMaterial3: true,
       scaffoldBackgroundColor: bg,
@@ -106,6 +106,12 @@ class NoriTheme {
     );
 
     return base.copyWith(
+      materialTapTargetSize: seniorMode
+          ? MaterialTapTargetSize.padded
+          : MaterialTapTargetSize.shrinkWrap,
+      visualDensity: seniorMode
+          ? const VisualDensity(horizontal: 0.4, vertical: 0.8)
+          : VisualDensity.standard,
       textTheme: base.textTheme.apply(
         bodyColor: text,
         displayColor: text,
@@ -114,8 +120,10 @@ class NoriTheme {
         filled: true,
         fillColor: surface,
         isDense: true,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: seniorMode ? 14 : 11,
+        ),
         hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13.5),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),

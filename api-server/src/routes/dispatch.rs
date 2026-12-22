@@ -129,6 +129,14 @@ pub struct BookingDto {
     pub driver_name: Option<String>,
     pub driver_phone: Option<String>,
     pub driver_on_leave: bool,
+    pub driver_checked_in: bool,
+    #[serde(rename = "driverCheckedIn")]
+    pub driver_checked_in_camel: bool,
+    pub driver_checkin_time: Option<String>,
+    #[serde(rename = "driverCheckinTime")]
+    pub driver_checkin_time_camel: Option<String>,
+    pub driver_checkin_app_address: String,
+    pub driver_checkin_vehicle_address: String,
     pub vehicle_id: Option<String>,
     #[serde(rename = "vehicleId")]
     pub vehicle_id_camel: String,
@@ -422,6 +430,20 @@ fn push_booking_filters<'a>(
             "c_keep" => {
                 qb.push(" AND UPPER(b.color_state) = 'KEEP'");
             }
+            "not_checked_in" => {
+                qb.push(
+                    " AND b.driver_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ",
+                )
+                .push_bind(target_date)
+                .push(")");
+            }
+            "checked_in" => {
+                qb.push(
+                    " AND b.driver_id IS NOT NULL AND EXISTS (SELECT 1 FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ",
+                )
+                .push_bind(target_date)
+                .push(")");
+            }
             _ => {}
         }
     }
@@ -485,6 +507,22 @@ fn row_to_booking_dto(
         extract_or_derive_pickup_dropoff(&r, &route_vi_val);
     let maps: String = r.get("maps_url");
     let msent = r.get::<i64, _>("mail_sent") != 0;
+    let drv_ci_time: Option<String> = r
+        .try_get::<Option<String>, _>("driver_checkin_time")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let drv_checked_in = drv_ci_time.is_some();
+    let drv_ci_app_addr: String = r
+        .try_get::<Option<String>, _>("driver_checkin_app_address")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let drv_ci_veh_addr: String = r
+        .try_get::<Option<String>, _>("driver_checkin_vehicle_address")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
 
     BookingDto {
         id: r.get("id"),
@@ -533,6 +571,12 @@ fn row_to_booking_dto(
         driver_name: r.get("driver_name"),
         driver_phone: r.get("driver_phone"),
         driver_on_leave: r.get::<i64, _>("drv_leave_cnt") > 0,
+        driver_checked_in: drv_checked_in,
+        driver_checked_in_camel: drv_checked_in,
+        driver_checkin_time: drv_ci_time.clone(),
+        driver_checkin_time_camel: drv_ci_time,
+        driver_checkin_app_address: drv_ci_app_addr,
+        driver_checkin_vehicle_address: drv_ci_veh_addr,
         vehicle_id: vid.clone(),
         vehicle_id_camel: vid.unwrap_or_default(),
         plate_no: r.get("plate_no"),
@@ -591,6 +635,9 @@ async fn query_bookings_for_date(
                 COALESCE(c.driver_notes_en, '') AS driver_notes_en,
                 v.plate_no, v.model_name AS vehicle_model,
                 da.full_name AS driver_name, da.phone AS driver_phone,
+                (SELECT dci.checkin_time FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ? ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_time,
+                (SELECT dci.app_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ? ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_app_address,
+                (SELECT dci.vehicle_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ? ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_vehicle_address,
                 (SELECT mo.id FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ? LIMIT 1) AS moff_id,
                 (SELECT COUNT(*) FROM driver_leave_periods dl WHERE dl.driver_id = b.driver_id AND NOT (dl.to_date < ? OR dl.from_date > ?)) AS drv_leave_cnt,
                 (SELECT COUNT(*) FROM vehicle_maintenance_periods vm WHERE vm.vehicle_id = b.vehicle_id AND NOT (vm.to_date < ? OR vm.from_date > ?)) AS veh_maint_cnt
@@ -606,6 +653,9 @@ async fn query_bookings_for_date(
            AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))
          ORDER BY b.start_time ASC, b.booking_no ASC",
     )
+    .bind(target_date)
+    .bind(target_date)
+    .bind(target_date)
     .bind(target_date)
     .bind(target_date)
     .bind(target_date)
@@ -698,9 +748,15 @@ async fn query_paginated_bookings(
                 COALESCE(c.driver_notes_en, '') AS driver_notes_en,
                 v.plate_no, v.model_name AS vehicle_model,
                 da.full_name AS driver_name, da.phone AS driver_phone,
-                (SELECT mo.id FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ",
+                (SELECT dci.checkin_time FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ",
     );
     list_qb
+        .push_bind(target_date)
+        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_time, (SELECT dci.app_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ")
+        .push_bind(target_date)
+        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_app_address, (SELECT dci.vehicle_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ")
+        .push_bind(target_date)
+        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_vehicle_address, (SELECT mo.id FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ")
         .push_bind(target_date)
         .push(" LIMIT 1) AS moff_id, (SELECT COUNT(*) FROM driver_leave_periods dl WHERE dl.driver_id = b.driver_id AND NOT (dl.to_date < ")
         .push_bind(target_date)
@@ -1338,7 +1394,8 @@ async fn get_dispatch_matrix(
         let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT d.id, d.license_class, d.spoken_langs_csv, a.full_name, br.code AS branch_code, v.plate_no
+            "SELECT d.id, d.license_class, d.spoken_langs_csv, d.gps_lat, d.gps_lng, d.gps_address,
+                    a.full_name, a.phone, br.code AS branch_code, v.plate_no
              FROM driver_profiles d
              JOIN accounts a ON a.id = d.account_id
              LEFT JOIN branches br ON br.id = d.branch_id
@@ -1420,6 +1477,32 @@ async fn get_dispatch_matrix(
             .fetch_all(&state.db)
             .await?;
 
+            let ci_rows = crate::db::query(
+                "SELECT checkin_date, checkin_time, app_address, vehicle_address
+                 FROM driver_checkins
+                 WHERE driver_id = ? AND ((checkin_date >= ? AND checkin_date <= ?) OR checkin_date = ?)
+                 ORDER BY checkin_time ASC",
+            )
+            .bind(&did)
+            .bind(&start_str)
+            .bind(&end_str)
+            .bind(kpi_date)
+            .fetch_all(&state.db)
+            .await?;
+
+            let mut ci_by_date: HashMap<String, (String, String, String)> = HashMap::new();
+            for cr in ci_rows {
+                ci_by_date.insert(
+                    cr.get::<String, _>("checkin_date"),
+                    (
+                        cr.get::<String, _>("checkin_time"),
+                        cr.get::<String, _>("app_address"),
+                        cr.get::<String, _>("vehicle_address"),
+                    ),
+                );
+            }
+            let today_ci = ci_by_date.get(kpi_date).cloned();
+
             let mut cells = Vec::with_capacity(day_list.len());
             for day in &day_list {
                 let leave_hit = leaves.iter().find(|lv| {
@@ -1484,11 +1567,21 @@ async fn get_dispatch_matrix(
                     })
                 });
 
+                let day_ci = ci_by_date.get(day);
+                let uncheckin_alert = !day_trips.is_empty()
+                    && day_ci.is_none()
+                    && day.as_str() <= today_iso.as_str();
+
                 cells.push(serde_json::json!({
                     "date": day,
                     "state": cell_state,
                     "trip_count": day_trips.len(),
                     "has_multi_leg": day_trips.len() > 1,
+                    "checked_in": day_ci.is_some(),
+                    "checkin_time": day_ci.map(|c| c.0.clone()),
+                    "checkin_app_address": day_ci.map(|c| c.1.clone()).unwrap_or_default(),
+                    "checkin_vehicle_address": day_ci.map(|c| c.2.clone()).unwrap_or_default(),
+                    "uncheckin_alert": uncheckin_alert,
                     "leave": leave_json,
                     "monthlyOff": is_moff,
                     "trips": day_trips,
@@ -1500,11 +1593,19 @@ async fn get_dispatch_matrix(
                 "driver_id": did,
                 "name": drv.get::<String, _>("full_name"),
                 "driver_name": drv.get::<String, _>("full_name"),
+                "phone": drv.get::<String, _>("phone"),
                 "license": drv.get::<String, _>("license_class"),
                 "license_class": drv.get::<String, _>("license_class"),
                 "langs": langs,
                 "branch": drv.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
                 "default_plate": drv.get::<Option<String>, _>("plate_no"),
+                "gps_lat": drv.get::<f64, _>("gps_lat"),
+                "gps_lng": drv.get::<f64, _>("gps_lng"),
+                "gps_address": drv.get::<String, _>("gps_address"),
+                "checked_in_today": today_ci.is_some(),
+                "checkin_time_today": today_ci.as_ref().map(|c| c.0.clone()),
+                "checkin_app_address_today": today_ci.as_ref().map(|c| c.1.clone()).unwrap_or_default(),
+                "checkin_vehicle_address_today": today_ci.as_ref().map(|c| c.2.clone()).unwrap_or_default(),
                 "cells": cells
             }));
         }
@@ -2655,8 +2756,10 @@ async fn get_dispatch_select_options(
                 .fetch_one(&state.db)
                 .await?;
 
+            let today_iso = state.active_today_iso().await;
             let rows = crate::db::query(&format!(
-                "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
+                "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code,
+                        COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date
                  {}
                  ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC
                  LIMIT ? OFFSET ?",
@@ -2677,6 +2780,9 @@ async fn get_dispatch_select_options(
             let mut items = Vec::with_capacity(rows.len());
             for vr in rows {
                 let vid: String = vr.get("id");
+                let insp_exp: String = vr.get("inspection_expiry_date");
+                let (insp_days_left, insp_status) =
+                    crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
                 let conflict_detail = if valid_window {
                     check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, excl)
                         .await
@@ -2705,6 +2811,9 @@ async fn get_dispatch_select_options(
                     "seats": vr.get::<i64, _>("seats"),
                     "minLicense": vr.get::<String, _>("min_license"),
                     "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                    "inspectionExpiryDate": insp_exp,
+                    "inspectionDaysLeft": insp_days_left,
+                    "inspectionStatus": insp_status,
                     "hasMonthlyOff": moff_cnt > 0,
                     "hasConflict": conflict_detail.is_some(),
                     "conflictReason": conflict_detail.unwrap_or_default(),
@@ -2718,7 +2827,8 @@ async fn get_dispatch_select_options(
                     .any(|it| it.get("id").and_then(|v| v.as_str()) == Some(ev))
                 {
                     if let Some(vr) = crate::db::query(
-                        "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
+                        "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code,
+                                COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date
                          FROM vehicles v
                          LEFT JOIN branches br ON br.id = v.branch_id
                          WHERE v.id = ? LIMIT 1",
@@ -2728,6 +2838,9 @@ async fn get_dispatch_select_options(
                     .await?
                     {
                         let vid: String = vr.get("id");
+                        let insp_exp: String = vr.get("inspection_expiry_date");
+                        let (insp_days_left, insp_status) =
+                            crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
                         let conflict_detail = if valid_window {
                             check_dispatch_conflicts(
                                 &state.db,
@@ -2765,6 +2878,9 @@ async fn get_dispatch_select_options(
                             "seats": vr.get::<i64, _>("seats"),
                             "minLicense": vr.get::<String, _>("min_license"),
                             "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
+                            "inspectionExpiryDate": insp_exp,
+                            "inspectionDaysLeft": insp_days_left,
+                            "inspectionStatus": insp_status,
                             "hasMonthlyOff": moff_cnt > 0,
                             "hasConflict": conflict_detail.is_some(),
                             "conflictReason": conflict_detail.unwrap_or_default(),
@@ -5091,6 +5207,37 @@ async fn advance_driver_trip_step(
         notify_booking_lifecycle_event(&state, &booking_id, nk, None, false).await;
     }
 
+    // Auto-sync Morning No-Show Baseline & Alerts when driver starts moving / advances trip step
+    if target_step != "WAITING" {
+        let _ = crate::db::query(
+            "UPDATE morning_route_baselines SET has_moved = 1 WHERE booking_id = ?",
+        )
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await;
+
+        if let Ok(resolved) = crate::db::query(
+            "UPDATE morning_noshow_alerts
+             SET is_read = 1,
+                 call_status = 'CALLED',
+                 operator_note = CASE
+                     WHEN COALESCE(operator_note, '') = '' THEN 'Tự động đóng cảnh báo: Tài xế đã bấm xuất phát đón khách trên App'
+                     ELSE operator_note
+                 END
+             WHERE booking_id = ? AND call_status != 'CALLED'",
+        )
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await
+        {
+            if resolved.rows_affected() > 0 {
+                let _ = state.ws_tx.send(WsEvent::StateSynced {
+                    collection: "morning_alerts".to_string(),
+                });
+            }
+        }
+    }
+
     Ok(api_ok_msg(
         msg_code,
         serde_json::json!({
@@ -5126,6 +5273,21 @@ async fn push_driver_gps(
         .bind(&req.vehicle_id)
         .execute(&state.db)
         .await?;
+
+    let gps_addr = crate::routes::operations::describe_vietnam_gps(req.lat, req.lng);
+    let now_vn = (chrono::Utc::now() + chrono::Duration::hours(7))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let _ = crate::db::query(
+        "UPDATE driver_profiles SET gps_lat = ?, gps_lng = ?, gps_address = ?, gps_updated_at = ? WHERE id = ?",
+    )
+    .bind(req.lat)
+    .bind(req.lng)
+    .bind(&gps_addr)
+    .bind(&now_vn)
+    .bind(&driver_id)
+    .execute(&state.db)
+    .await;
 
     let plate: String = crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
         .bind(&req.vehicle_id)
@@ -5466,7 +5628,7 @@ fn strip_vi_lower(s: &str) -> String {
     out
 }
 
-fn match_landmark_coord(
+pub(crate) fn match_landmark_coord(
     segment: &str,
 ) -> Option<((f64, f64), &'static str, &'static str, &'static str)> {
     let norm = strip_vi_lower(segment);
