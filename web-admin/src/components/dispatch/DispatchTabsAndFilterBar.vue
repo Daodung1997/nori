@@ -66,6 +66,20 @@
         </select>
       </div>
 
+      <!-- Availability Mode Select placed first on the left (consistent with 30-Day Matrix Scope) -->
+      <div v-if="curView === 'avail'" class="field w-[195px]">
+        <label class="req">{{ bi('Chế độ xem', '表示対象', 'View Option') }}</label>
+        <select
+          :value="availTarget"
+          class="input font-bold text-slate-900"
+          data-testid="sel_avail_target"
+          @change="emit('update:availTarget', ($event.target as HTMLSelectElement).value as AvailTargetOption); emit('filterChange')"
+        >
+          <option value="veh">🚘 {{ bi('Xe trống', '空き車両', 'Free Vehicles') }}</option>
+          <option value="drv">🧑‍✈️ {{ bi('Lái xe trống', '空き運転手', 'Free Drivers') }}</option>
+        </select>
+      </div>
+
       <div v-if="curView !== 'avail'" class="field w-[252px]">
         <label>{{ bi('Ngày xem', '対象日', 'View Date') }}</label>
         <div class="flex items-center gap-1.5">
@@ -163,25 +177,12 @@
         >
       </div>
 
-      <!-- Unified Availability Filter Bar (Consolidated Free Vehicles + Free Drivers + All) -->
+      <!-- Unified Availability Filter Bar: Conditionally displays fields by Target (Vehicle vs Driver) & Scale (Day Hourly vs Month 30-Day) -->
       <div
         v-if="curView === 'avail'"
         data-testid="filter_unified_availability"
         class="flex gap-2.5 flex-wrap items-end"
       >
-        <div class="field w-[195px]">
-          <label class="req">{{ bi('Chế độ xem', '表示対象', 'View Option') }}</label>
-          <select
-            :value="availTarget"
-            class="input font-bold text-slate-900"
-            data-testid="sel_avail_target"
-            @change="emit('update:availTarget', ($event.target as HTMLSelectElement).value as AvailTargetOption); emit('filterChange')"
-          >
-            <option value="veh">🚘 {{ bi('Xe trống', '空き車両', 'Free Vehicles') }}</option>
-            <option value="drv">🧑‍✈️ {{ bi('Lái xe trống', '空き運転手', 'Free Drivers') }}</option>
-          </select>
-        </div>
-
         <div class="field w-[238px]">
           <label class="req">
             {{ availViewScale === 'day'
@@ -211,27 +212,31 @@
           </div>
         </div>
 
-        <div class="field w-[120px]">
-          <label class="req">{{ bi('Khung giờ từ', '開始時刻', 'From Time') }}</label>
-          <NoriTimePicker
-            :model-value="availStart"
-            test-id="inp_avail_start"
-            @update:model-value="emit('update:availStart', $event)"
-            @change="emit('filterChange')"
-          />
-        </div>
+        <!-- Hourly Time Window: ONLY shown when viewing By Day (Hourly Slots) -->
+        <template v-if="availViewScale === 'day'">
+          <div class="field w-[120px]">
+            <label class="req">{{ bi('Khung giờ từ', '開始時刻', 'From Time') }}</label>
+            <NoriTimePicker
+              :model-value="availStart"
+              test-id="inp_avail_start"
+              @update:model-value="emit('update:availStart', $event)"
+              @change="emit('filterChange')"
+            />
+          </div>
 
-        <div class="field w-[120px]">
-          <label class="req">{{ bi('Đến giờ', '終了時刻', 'To Time') }}</label>
-          <NoriTimePicker
-            :model-value="availEnd"
-            test-id="inp_avail_end"
-            @update:model-value="emit('update:availEnd', $event)"
-            @change="emit('filterChange')"
-          />
-        </div>
+          <div class="field w-[120px]">
+            <label class="req">{{ bi('Đến giờ', '終了時刻', 'To Time') }}</label>
+            <NoriTimePicker
+              :model-value="availEnd"
+              test-id="inp_avail_end"
+              @update:model-value="emit('update:availEnd', $event)"
+              @change="emit('filterChange')"
+            />
+          </div>
+        </template>
 
-        <div class="field w-[150px]">
+        <!-- Vehicle-Specific Filter: Min Seats (ONLY shown when viewing Free Vehicles) -->
+        <div v-if="availTarget === 'veh'" class="field w-[155px]">
           <label>{{ bi('Số chỗ tối thiểu', '最低定員', 'Min Seats') }}</label>
           <select
             :value="availMinSeats"
@@ -246,45 +251,56 @@
           </select>
         </div>
 
-        <div class="field w-[126px]">
-          <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
-          <select
-            :value="availDrvLicense"
-            class="input"
-            data-testid="sel_avail_drv_license"
-            @change="emit('update:availDrvLicense', ($event.target as HTMLSelectElement).value); emit('filterChange')"
-          >
-            <option value="">{{ bi('Tất cả bằng', '全免許', 'All Classes') }}</option>
-            <option value="B2">B2</option>
-            <option value="C">C</option>
-            <option value="D">D</option>
-            <option value="D2">D2</option>
-            <option value="E">E</option>
-          </select>
-        </div>
+        <!-- Driver-Specific Filters: License Class & Check-In Status (ONLY shown when viewing Free Drivers) -->
+        <template v-if="availTarget === 'drv'">
+          <div class="field w-[132px]">
+            <label>{{ bi('Hạng bằng lái', '免許区分', 'License Class') }}</label>
+            <select
+              :value="availDrvLicense"
+              class="input"
+              data-testid="sel_avail_drv_license"
+              @change="emit('update:availDrvLicense', ($event.target as HTMLSelectElement).value); emit('filterChange')"
+            >
+              <option value="">{{ bi('Tất cả bằng', '全免許', 'All Classes') }}</option>
+              <option value="B2">B2</option>
+              <option value="C">C</option>
+              <option value="D">D</option>
+              <option value="D2">D2</option>
+              <option value="E">E</option>
+            </select>
+          </div>
 
-        <div class="field w-[165px]">
-          <label>{{ bi('Trạng thái Check-in', '出勤チェックイン', 'Check-In Status') }}</label>
-          <select
-            :value="availDrvCheckinFilter"
-            class="input"
-            data-testid="sel_avail_drv_checkin"
-            @change="emit('update:availDrvCheckinFilter', ($event.target as HTMLSelectElement).value); emit('filterChange')"
-          >
-            <option value="all">{{ bi('Tất cả', 'すべて', 'All') }}</option>
-            <option value="checked_in">✅ {{ bi('Đã Check-in', 'チェックイン済', 'Checked In') }}</option>
-            <option value="not_checked_in">🚨 {{ bi('Chưa Check-in', '未チェックイン', 'Not Checked In') }}</option>
-          </select>
-        </div>
+          <div class="field w-[170px]">
+            <label>{{ bi('Trạng thái Check-in', '出勤チェックイン', 'Check-In Status') }}</label>
+            <select
+              :value="availDrvCheckinFilter"
+              class="input"
+              data-testid="sel_avail_drv_checkin"
+              @change="emit('update:availDrvCheckinFilter', ($event.target as HTMLSelectElement).value); emit('filterChange')"
+            >
+              <option value="all">{{ bi('Tất cả', 'すべて', 'All') }}</option>
+              <option value="checked_in">✅ {{ bi('Đã Check-in', 'チェックイン済', 'Checked In') }}</option>
+              <option value="not_checked_in">🚨 {{ bi('Chưa Check-in', '未チェックイン', 'Not Checked In') }}</option>
+            </select>
+          </div>
+        </template>
 
-        <div class="field w-[225px]">
-          <label>{{ bi('Tìm biển số / dòng xe / tài xế / SĐT', '車両番号・車種・運転手・電話', 'Search plate / model / driver / phone') }}</label>
+        <!-- Context-Aware Search Input -->
+        <div class="field w-[235px]">
+          <label>
+            {{ availTarget === 'veh'
+              ? bi('Tìm Biển số / Dòng xe', '車両番号・車種検索', 'Search Plate / Model')
+              : bi('Tìm Lái xe / Mã TX / SĐT', '運転手名・ID・電話検索', 'Search Driver / ID / Phone')
+            }}
+          </label>
           <input
             :value="searchKw"
             type="search"
             class="input"
             data-testid="inp_search_avail_unified"
-            :placeholder="bi('Biển số, dòng xe, tên TX, SĐT...', '車両番号・車種・名前・電話...', 'Plate, model, driver, phone...')"
+            :placeholder="availTarget === 'veh'
+              ? bi('Biển số 30K..., Innova, Sedona...', '車両番号・車種を入力...', 'Plate 30K..., Innova, Sedona...')
+              : bi('Tên lái xe, mã DRV, SĐT 09...', '氏名・運転手ID・電話番号...', 'Driver name, DRV ID, phone...')"
             @input="emit('update:searchKw', ($event.target as HTMLInputElement).value); emit('searchInput')"
           >
         </div>

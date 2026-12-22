@@ -446,13 +446,18 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
     await flushPromises()
 
-    // 3. Unified Available Vehicles & Drivers tab (2 select options: Vehicles vs Drivers — never stacked)
+    // 3. Unified Available Vehicles & Drivers tab (2 select options + conditional filter visibility)
     await wrapper.find('[data-testid="tab_avail_vehicles"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="filter_unified_availability"]').exists()).toBe(true)
     expect((wrapper.find('[data-testid="sel_avail_target"]').element as HTMLSelectElement).value).toBe('veh')
     expect(wrapper.find('[data-testid="section_avail_vehicles"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(false)
+    // In Vehicles + Day mode: Min Seats & Time Range are shown; Driver License & Check-in filters are hidden
+    expect(wrapper.find('[data-testid="sel_avail_seats"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inp_avail_start"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_avail_drv_license"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sel_avail_drv_checkin"]').exists()).toBe(false)
 
     // Pin cell 09h (single click: mousedown + window mouseup)
     const hr9 = wrapper.find('[data-testid="cell_avail_veh_hr_V01_9"]')
@@ -468,11 +473,13 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="bar_avail_range_selection"]').exists()).toBe(false)
 
-    // Restore V01 and drag across 3 days in Month (30-Day Grid) mode
+    // Restore V01 and switch to Month (30-Day Grid) mode -> Hourly time inputs auto-hide!
     vehRowVariant = 'A'
     await wrapper.find('[data-testid="btn_avail_scale_month"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="tbl_avail_vehicles_30d"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inp_avail_start"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="inp_avail_end"]').exists()).toBe(false)
 
     const d1 = wrapper.find('[data-testid="cell_avail_veh_V01_2026-12-22"]')
     const d3 = wrapper.find('[data-testid="cell_avail_veh_V01_2026-12-24"]')
@@ -487,11 +494,14 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(false)
 
-    // 4. Filter unified availability select to 'drv' (Drivers only) -> Employee Phone & GPS Inspect modal -> Dispatch
+    // 4. Filter unified availability select to 'drv' (Drivers only) -> Min Seats hides, Driver License & Check-in show!
     await wrapper.find('[data-testid="sel_avail_target"]').setValue('drv')
     await flushPromises()
     expect(wrapper.find('[data-testid="section_avail_vehicles"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="section_avail_drivers_30d"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_avail_seats"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sel_avail_drv_license"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_avail_drv_checkin"]').exists()).toBe(true)
     await wrapper.find('[data-testid="cell_avail_drv_info_DRV-01"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_avail_driver_phone"]').exists()).toBe(true)

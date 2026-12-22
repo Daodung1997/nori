@@ -314,6 +314,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 let liveBoardPollTimer: ReturnType<typeof setInterval> | null = null
 
 const availTimeInvalid = computed(() => {
+  if (availViewScale.value !== 'day') return false
   const st = parseClockMinutes(availStart.value || '08:00', 480)
   const et = parseClockMinutes(availEnd.value || '17:00', 1020)
   return et <= st
@@ -438,16 +439,15 @@ async function fetchAvailableVehiclesPart(): Promise<number> {
     availVehMatrixRows.value = []
     return 0
   }
+  const isDayScale = availViewScale.value === 'day'
   const qs = buildQuery({
     from_date: availFrom.value || TODAY,
-    days: availViewScale.value === 'day' ? 1 : 30,
+    days: isDayScale ? 1 : 30,
     view_scale: availViewScale.value,
-    start_time: availStart.value || '08:00',
-    end_time: availEnd.value || '17:00',
+    start_time: isDayScale ? (availStart.value || '08:00') : undefined,
+    end_time: isDayScale ? (availEnd.value || '17:00') : undefined,
     branch: filterBranch.value,
     min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
-    license_class: availDrvLicense.value || undefined,
-    checkin_filter: availDrvCheckinFilter.value,
     only_free: true,
     q: searchKw.value.trim() || undefined,
     page: page.value,
@@ -469,12 +469,12 @@ async function fetchAvailableVehiclesPart(): Promise<number> {
     const fb = await synthesizeAvailVehiclesMatrixFallback({
       startIso: availFrom.value || TODAY,
       viewScale: availViewScale.value,
-      availStart: availStart.value,
-      availEnd: availEnd.value,
+      availStart: isDayScale ? availStart.value : '00:00',
+      availEnd: isDayScale ? availEnd.value : '23:59',
       branchFilter: filterBranch.value,
       minSeats: availMinSeats.value,
-      licenseFilter: availDrvLicense.value,
-      checkinFilter: availDrvCheckinFilter.value,
+      licenseFilter: '',
+      checkinFilter: 'all',
       searchKw: searchKw.value,
       page: page.value,
       pageSize: pageSize.value
@@ -488,18 +488,22 @@ async function fetchAvailableVehiclesPart(): Promise<number> {
 }
 
 async function fetchAvailableDriversPart(): Promise<number> {
+  if (availTimeInvalid.value) {
+    availDrvRows.value = []
+    return 0
+  }
+  const isDayScale = availViewScale.value === 'day'
   const qs = buildQuery({
     from_date: availFrom.value || TODAY,
-    days: availViewScale.value === 'day' ? 1 : 30,
+    days: isDayScale ? 1 : 30,
     view_scale: availViewScale.value,
-    start_time: availStart.value || '08:00',
-    end_time: availEnd.value || '17:00',
+    start_time: isDayScale ? (availStart.value || '08:00') : undefined,
+    end_time: isDayScale ? (availEnd.value || '17:00') : undefined,
     branch: filterBranch.value,
-    min_seats: availMinSeats.value > 0 ? availMinSeats.value : undefined,
     license_class: availDrvLicense.value || undefined,
     checkin_filter: availDrvCheckinFilter.value,
     only_free: true,
-    q: searchKw.value.trim(),
+    q: searchKw.value.trim() || undefined,
     page: page.value,
     per_page: pageSize.value
   })
