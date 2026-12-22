@@ -42,6 +42,8 @@ api-server/*.db-wal
 api-server/data/*.db
 api-server/data/*.db-shm
 api-server/data/*.db-wal
+api-server/data/s3-bucket/
+.neon
 api-server/releases/android/*
 !api-server/releases/android/.gitkeep
 api-server/releases/ios/*

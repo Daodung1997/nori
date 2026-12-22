@@ -79,9 +79,21 @@ deploy_app() {
       -o "${out_dir}"
   )
   write_vercel_config "${out_dir}"
+  cat > "${out_dir}/flutter_service_worker.js" <<'SWEOF'
+self.addEventListener('install', (e) => { self.skipWaiting(); });
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((k) => caches.delete(k)));
+    await self.registration.unregister();
+    const clients = await self.clients.matchAll({ type: 'window' });
+    for (const c of clients) { c.navigate(c.url); }
+  })());
+});
+SWEOF
 
   echo "🚀 [2/2] Deploying ${label} to Vercel project: ${project_name}"
-  npx vercel deploy "${out_dir}" \
+  npx --yes vercel deploy "${out_dir}" \
     --project "${project_name}" \
     --create-if-missing \
     --prod \

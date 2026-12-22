@@ -191,7 +191,7 @@ impl ChatS3Config {
         let bucket = env::var("S3_BUCKET")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "nori-chat-s3".to_string());
+            .unwrap_or_else(|| "nori-chat-files".to_string());
         let region = env::var("S3_REGION")
             .or_else(|_| env::var("AWS_REGION"))
             .ok()
@@ -240,11 +240,21 @@ impl ChatS3Config {
     }
 
     pub fn is_remote_s3_configured(&self) -> bool {
-        let env_bucket_set = env::var("S3_BUCKET")
+        let has_bucket_or_endpoint = env::var("S3_BUCKET")
             .ok()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        env_bucket_set && !self.access_key_id.is_empty() && !self.secret_access_key.is_empty()
+            .filter(|s| !s.trim().is_empty())
+            .is_some()
+            || env::var("AWS_ENDPOINT_URL_S3")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .is_some()
+            || env::var("S3_ENDPOINT")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .is_some();
+        has_bucket_or_endpoint
+            && !self.access_key_id.is_empty()
+            && !self.secret_access_key.is_empty()
     }
 
     pub fn storage_backend_name(&self) -> &'static str {

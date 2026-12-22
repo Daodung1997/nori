@@ -169,14 +169,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 12 (${BUILD_TIME}): Thêm Cài đặt & nút phát giọng nói (TTS) tại ô nhập chat tự động dịch và đọc theo ngôn ngữ Tài xế / người nghe trên xe (VI ⇄ JA ⇄ EN), bổ sung nhóm câu mẫu giao tiếp trên xe."
+  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Lịch trình cá nhân & cả tuần kiểu Google Calendar (bảo mật theo cá nhân), gửi file Excel/Word/PDF/Ảnh & iPhone HEIC lưu Neon S3 (tự xóa sau 2 tháng), Mode UI người lớn tuổi, và bản đồ 2 phương án tuyến đường bộ."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} Build 12 (${BUILD_TIME}): Thêm Cài đặt & nút phát giọng nói (TTS) tại ô nhập chat tự động dịch và đọc theo ngôn ngữ Khách trên xe (VI ⇄ JA ⇄ EN), bổ sung nhóm câu mẫu giao tiếp trên xe."
+  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Menu số 3 Check-in nhận ca kèm xác thực khoảng cách GPS App-Xe, xem lịch tuần Google Calendar của khách hàng đảm nhận, gửi file Excel/Word/PDF/Ảnh & HEIC lưu Neon S3, Mode UI người lớn tuổi và tối ưu bản đồ tuyến đường."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

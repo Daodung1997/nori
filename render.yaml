@@ -18,5 +18,17 @@ services:
         generateValue: true
       - key: NORI_DEMO_TODAY
         value: "LIVE"
+      - key: S3_BUCKET
+        value: "nori-chat-files"
+      - key: AWS_REGION
+        value: "ap-southeast-1"
+      - key: AWS_ENDPOINT_URL_S3
+        value: "https://br-calm-river-bi0doru0.storage.c-5.ap-southeast-1.aws.neon.tech"
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: CHAT_FILE_RETENTION_DAYS
+        value: "60"
       - key: RUST_LOG
         value: nori_api_server=info,tower_http=info
