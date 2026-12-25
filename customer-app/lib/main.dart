@@ -16,10 +16,10 @@ import 'screens/scr_cus_008_approvals.dart';
 import 'screens/scr_cus_009_chat.dart';
 import 'screens/scr_cus_010_settings.dart';
 import 'state/customer_store.dart';
-import 'widgets/live_gps_map_widget.dart';
 import 'widgets/nori_biometric_permission_overlay.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
 import 'widgets/nori_emergency_dispatch_overlay.dart';
+import 'widgets/nori_mobile_web_overlays.dart';
 import 'widgets/nori_notifications_overlay.dart';
 
 void main() {
@@ -51,6 +51,8 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
   late final CustomerStore _store;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey _navigatorSubtreeKey = GlobalKey();
   int _lastToastStamp = 0;
 
   @override
@@ -152,65 +154,65 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
           return MaterialApp(
             title: 'NORI Booking',
             debugShowCheckedModeBanner: false,
+            navigatorKey: _navigatorKey,
             scaffoldMessengerKey: _messengerKey,
             theme: NoriTheme.buildTheme(seniorMode: _store.seniorUiMode),
             builder: (context, child) {
               if (child == null) return const SizedBox.shrink();
+              final keyedNav = KeyedSubtree(
+                key: _navigatorSubtreeKey,
+                child: child,
+              );
               final baseMq = MediaQuery.of(context);
               final scaledChild = _store.seniorUiMode
                   ? MediaQuery(
                       data: baseMq.copyWith(
                         textScaler: const TextScaler.linear(1.12),
                       ),
-                      child: child,
+                      child: keyedNav,
                     )
-                  : child;
+                  : keyedNav;
               if (!kIsWeb) return scaledChild;
-              return ValueListenableBuilder<bool>(
-                valueListenable: noriCustomerMapFullscreen,
-                builder: (context, isMapFull, _) {
-                  final mq = MediaQuery.of(context);
-                  if (isMapFull || mq.size.width <= 560) return scaledChild;
-                  const phoneW = 430.0;
-                  final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
-                  return ColoredBox(
-                    color: const Color(0xFF0F172A),
-                    child: Center(
-                      child: Container(
-                        width: phoneW,
-                        height: phoneH,
-                        decoration: BoxDecoration(
-                          color: NoriTheme.bg,
-                          borderRadius: BorderRadius.circular(28),
-                          border: Border.all(
-                            color: const Color(0xFF334155),
-                            width: 3,
-                          ),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x88000000),
-                              blurRadius: 36,
-                              offset: Offset(0, 16),
-                            ),
-                          ],
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: MediaQuery(
-                          data: mq.copyWith(
-                            size: Size(phoneW, phoneH),
-                            textScaler: _store.seniorUiMode
-                                ? const TextScaler.linear(1.12)
-                                : mq.textScaler,
-                          ),
-                          child: child,
-                        ),
+              final mq = MediaQuery.of(context);
+              if (mq.size.width <= 560) return scaledChild;
+              const phoneW = 430.0;
+              final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+              return ColoredBox(
+                color: const Color(0xFF0F172A),
+                child: Center(
+                  child: Container(
+                    width: phoneW,
+                    height: phoneH,
+                    decoration: BoxDecoration(
+                      color: NoriTheme.bg,
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: const Color(0xFF334155),
+                        width: 3,
                       ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x88000000),
+                          blurRadius: 36,
+                          offset: Offset(0, 16),
+                        ),
+                      ],
                     ),
-                  );
-                },
+                    clipBehavior: Clip.antiAlias,
+                    child: MediaQuery(
+                      data: mq.copyWith(
+                        size: Size(phoneW, phoneH),
+                        textScaler: _store.seniorUiMode
+                            ? const TextScaler.linear(1.12)
+                            : mq.textScaler,
+                      ),
+                      child: keyedNav,
+                    ),
+                  ),
+                ),
               );
             },
-            home: const _NoriCustomerShell(),
+            home: _NoriCustomerShell(navigatorKey: _navigatorKey),
           );
         },
       ),
@@ -219,7 +221,9 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
 }
 
 class _NoriCustomerShell extends StatelessWidget {
-  const _NoriCustomerShell();
+  const _NoriCustomerShell({required this.navigatorKey});
+
+  final GlobalKey<NavigatorState> navigatorKey;
 
   Widget _buildActiveScreen(CustomerScreenId screen) {
     switch (screen) {
@@ -273,6 +277,11 @@ class _NoriCustomerShell extends StatelessWidget {
               const Positioned.fill(
                 child: NoriBiometricPermissionOverlay(),
               ),
+            Positioned.fill(
+              child: NoriCustomerMobileWebOverlayHost(
+                navigatorKey: navigatorKey,
+              ),
+            ),
           ],
         ),
       ),

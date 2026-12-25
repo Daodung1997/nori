@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/i18n/nori_i18n.dart';
@@ -575,15 +576,17 @@ class ScrCus005Home extends StatelessWidget {
                     if (!opened) {
                       Clipboard.setData(ClipboardData(text: phone));
                     }
-                    store.emitToast(
-                      bi(
-                        lang,
-                        '📞 Đang mở ứng dụng Gọi điện tới $name ($phone)...',
-                        '📞 $name ($phone) へ電話アプリを起動中...',
-                        '📞 Opening Phone app to call $name ($phone)...',
-                      ),
-                      forceType: NoriMsgType.info,
-                    );
+                    if (!kIsWeb) {
+                      store.emitToast(
+                        bi(
+                          lang,
+                          '📞 Đang mở ứng dụng Gọi điện tới $name ($phone)...',
+                          '📞 $name ($phone) へ電話アプリを起動中...',
+                          '📞 Opening Phone app to call $name ($phone)...',
+                        ),
+                        forceType: NoriMsgType.info,
+                      );
+                    }
                   },
                 ),
 

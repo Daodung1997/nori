@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import '../core/theme/nori_driver_theme.dart';
 import '../models/booking.dart';
 import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
+import 'nori_driver_mobile_web_overlays.dart';
 
 /// Notifies `MaterialApp.builder` on Web to temporarily expand out of the 430px
 /// phone preview frame to 100% full browser viewport while Fullscreen Map is open.
@@ -30,6 +32,7 @@ class DriverRouteMapWidget extends StatefulWidget {
     this.isFullscreen = false,
     this.initialRouteIndex = 0,
     this.onRouteIndexChanged,
+    this.onCloseFullscreen,
   });
 
   final AppLang lang;
@@ -41,6 +44,7 @@ class DriverRouteMapWidget extends StatefulWidget {
   final bool isFullscreen;
   final int initialRouteIndex;
   final ValueChanged<int>? onRouteIndexChanged;
+  final VoidCallback? onCloseFullscreen;
 
   @override
   State<DriverRouteMapWidget> createState() => _DriverRouteMapWidgetState();
@@ -175,6 +179,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
 
   Future<void> _openFullscreenMap(BuildContext context) async {
     if (widget.isFullscreen) return;
+    pushWebInAppHistoryGuard();
     noriDriverMapFullscreen.value = true;
     try {
       await Navigator.of(context).push<void>(
@@ -295,16 +300,25 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
   }
 
   Future<void> _launchGoogleMapsNavigation(BuildContext context) async {
+    NoriDriverWebMapContext.setNext(
+      NoriDriverWebMapHint(
+        booking: widget.booking,
+        plate: widget.plate,
+        routeIndex: _selectedRouteIndex,
+      ),
+    );
     final navUrl = _stops.googleMapsDirectionsUrlFor(_serviceRoute);
     final opened = openExternalUrl(navUrl);
     if (opened) {
-      widget.onToast?.call(
-        _bi(
-          '🗺️ Đã mở chỉ đường Google Maps trong tab mới.',
-          '🗺️ 新しいタブでGoogleマップ経路案内を開きました。',
-          '🗺️ Opened Google Maps turn-by-turn navigation.',
-        ),
-      );
+      if (!kIsWeb) {
+        widget.onToast?.call(
+          _bi(
+            '🗺️ Đã mở chỉ đường Google Maps trong tab mới.',
+            '🗺️ 新しいタブでGoogleマップ経路案内を開きました。',
+            '🗺️ Opened Google Maps turn-by-turn navigation.',
+          ),
+        );
+      }
       return;
     }
 
@@ -949,7 +963,11 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                         height: ctrlHeight,
                         onTap: () {
                           if (isFull) {
-                            Navigator.of(context).maybePop();
+                            if (widget.onCloseFullscreen != null) {
+                              widget.onCloseFullscreen!();
+                            } else {
+                              Navigator.of(context).maybePop();
+                            }
                           } else {
                             _openFullscreenMap(context);
                           }
@@ -1056,7 +1074,13 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                 if (isFull) ...[
                   OutlinedButton.icon(
                     key: const ValueKey('btn_drv_map_exit_fullscreen'),
-                    onPressed: () => Navigator.of(context).maybePop(),
+                    onPressed: () {
+                      if (widget.onCloseFullscreen != null) {
+                        widget.onCloseFullscreen!();
+                      } else {
+                        Navigator.of(context).maybePop();
+                      }
+                    },
                     icon: const Icon(Icons.close_fullscreen_rounded, size: 15),
                     label: Text(
                       _bi('Thu nhỏ', '縮小', 'Collapse'),

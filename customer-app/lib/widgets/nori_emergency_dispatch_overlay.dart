@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -33,22 +34,24 @@ class _NoriEmergencyDispatchOverlayState
     String phone,
     String label,
   ) {
+    if (Navigator.of(dialogCtx).canPop()) {
+      Navigator.of(dialogCtx).pop();
+    }
     final opened = launchPhoneDialer(phone);
     if (!opened) {
       Clipboard.setData(ClipboardData(text: phone));
     }
-    if (Navigator.of(dialogCtx).canPop()) {
-      Navigator.of(dialogCtx).pop();
+    if (!kIsWeb) {
+      store.emitToast(
+        bi(
+          store.lang,
+          '🚨 Đang kết nối cuộc gọi khẩn cấp tới $label ($phone)...',
+          '🚨 $label ($phone) へ緊急発信中...',
+          '🚨 Launching emergency call to $label ($phone)...',
+        ),
+        forceType: NoriMsgType.warning,
+      );
     }
-    store.emitToast(
-      bi(
-        store.lang,
-        '🚨 Đang kết nối cuộc gọi khẩn cấp tới $label ($phone)...',
-        '🚨 $label ($phone) へ緊急発信中...',
-        '🚨 Launching emergency call to $label ($phone)...',
-      ),
-      forceType: NoriMsgType.warning,
-    );
   }
 
   Future<void> _openEmergencyDialog(

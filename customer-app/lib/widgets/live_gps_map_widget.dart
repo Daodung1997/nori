@@ -10,6 +10,7 @@ import '../core/theme/nori_theme.dart';
 import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
+import 'nori_mobile_web_overlays.dart';
 
 /// Notifies `MaterialApp.builder` on Web to temporarily expand out of the 430px
 /// phone preview frame to 100% full browser viewport while Fullscreen Map is open.
@@ -36,6 +37,8 @@ class LiveGpsMapWidget extends StatefulWidget {
     this.isFullscreen = false,
     this.initialRouteIndex = 0,
     this.onRouteIndexChanged,
+    this.onCloseFullscreen,
+    this.hideExternalMapsChip = false,
   });
 
   final AppLang lang;
@@ -52,6 +55,8 @@ class LiveGpsMapWidget extends StatefulWidget {
   final bool isFullscreen;
   final int initialRouteIndex;
   final ValueChanged<int>? onRouteIndexChanged;
+  final VoidCallback? onCloseFullscreen;
+  final bool hideExternalMapsChip;
 
   @override
   State<LiveGpsMapWidget> createState() => _LiveGpsMapWidgetState();
@@ -182,6 +187,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
 
   Future<void> _openFullscreenMap(BuildContext context) async {
     if (widget.isFullscreen) return;
+    pushWebInAppHistoryGuard();
     noriCustomerMapFullscreen.value = true;
     try {
       await Navigator.of(context).push<void>(
@@ -346,6 +352,17 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   }
 
   Future<void> _handleOpenGoogleMaps() async {
+    NoriCustomerWebMapContext.setNext(
+      NoriCustomerWebMapHint(
+        routeText: widget.routeText,
+        fallbackRouteVi: widget.fallbackRouteVi,
+        branch: widget.branch,
+        plate: widget.plate,
+        tripStep: widget.tripStep,
+        posStep: widget.posStep,
+        routeIndex: _selectedRouteIndex,
+      ),
+    );
     final url = _stops.googleMapsDirectionsUrlFor(_serviceRoute);
     final opened = openExternalUrl(url);
     if (!opened) {
@@ -930,7 +947,11 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                         height: ctrlHeight,
                         onTap: () {
                           if (isFull) {
-                            Navigator.of(context).maybePop();
+                            if (widget.onCloseFullscreen != null) {
+                              widget.onCloseFullscreen!();
+                            } else {
+                              Navigator.of(context).maybePop();
+                            }
                           } else {
                             _openFullscreenMap(context);
                           }
@@ -1033,7 +1054,13 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                 if (isFull) ...[
                   OutlinedButton.icon(
                     key: const Key('btn_cus_map_exit_fullscreen'),
-                    onPressed: () => Navigator.of(context).maybePop(),
+                    onPressed: () {
+                      if (widget.onCloseFullscreen != null) {
+                        widget.onCloseFullscreen!();
+                      } else {
+                        Navigator.of(context).maybePop();
+                      }
+                    },
                     icon: const Icon(Icons.close_fullscreen_rounded, size: 15),
                     label: Text(
                       bi(lang, 'Thu nhỏ', '縮小', 'Collapse'),
@@ -1182,28 +1209,30 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                     ),
                   ),
                 ],
-                const SizedBox(width: 5),
-                InkWell(
-                  onTap: _handleOpenGoogleMaps,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: NoriTheme.primaryLight,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: NoriTheme.primaryBorder),
-                    ),
-                    child: Text(
-                      bi(lang, '↗ Bản đồ', '↗ マップ', '↗ Maps'),
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: NoriTheme.primary,
+                if (!widget.hideExternalMapsChip) ...[
+                  const SizedBox(width: 5),
+                  InkWell(
+                    onTap: _handleOpenGoogleMaps,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: NoriTheme.primaryLight,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: NoriTheme.primaryBorder),
+                      ),
+                      child: Text(
+                        bi(lang, '↗ Bản đồ', '↗ マップ', '↗ Maps'),
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: NoriTheme.primary,
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

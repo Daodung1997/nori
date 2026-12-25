@@ -1,0 +1,116 @@
+# Tài Liệu Nghiệp Vụ Quản Lý Đội Xe, Tài Xế, Khách Hàng & 3 Mô Hình Hợp Đồng (`FIXED` / `SHARED` / `SPOT`)
+
+> **Phạm vi tài liệu:** Đặc tả toàn bộ các quy tắc quản trị dữ liệu nguồn (Master Data) và ràng buộc kinh doanh nền tảng của hệ thống NORI: Chi nhánh động, Đội xe & Hạn đăng kiểm, Tài xế & Ghép cặp xe 1:1, Hồ sơ Khách hàng (Doanh nghiệp vs Cá nhân), 3 mô hình Hợp đồng thuê xe, và quy chuẩn Xóa đơn lẻ / Xóa hàng loạt toàn hệ thống.
+
+---
+
+## 1. Quản Lý Chi Nhánh Động (`branches`)
+
+- **Vị trí mã nguồn:** `web-admin/src/pages/branches.vue` ↔ `api-server/src/routes/branches.rs`
+- **Quy tắc nghiệp vụ (`BR-FLEET-01`):**
+  - Hệ thống không giới hạn cứng số lượng chi nhánh (mặc định khởi tạo Hà Nội `HN` và Hải Phòng `HP`, Admin có thể mở rộng thêm Đà Nẵng, TP.HCM, Bắc Ninh, v.v.).
+  - Mỗi chi nhánh lưu tên đa ngôn ngữ (`name_vi`, `name_ja`, `name_en`), mã viết tắt `code` duy nhất và trạng thái `ACTIVE` / `INACTIVE`.
+  - **Bảo toàn dữ liệu lịch sử:** Khi chuyển một chi nhánh sang `INACTIVE`, chi nhánh đó được ẩn khỏi các ô chọn tạo mới (Xe, Tài xế, Khách hàng, Điều phối), nhưng toàn bộ chuyến đi và chứng từ đối soát Km lịch sử của chi nhánh đó vẫn được giữ nguyên 100%.
+
+---
+
+## 2. Quản Lý Đội Xe, Ma Trận Bằng Lái, Đăng Kiểm & Bảo Dưỡng (`vehicles`)
+
+- **Vị trí mã nguồn:** `web-admin/src/pages/vehicles.vue` ↔ `api-server/src/routes/vehicles.rs` & `domain/validation.rs`
+
+### 2.1. Ma trận Hạng Bằng lái Tối thiểu theo Số chỗ ngồi
+Hệ thống áp dụng thứ bậc hạng bằng lái nghiêm ngặt: **`B2 < C < D < D2 < E`**.
+- Xe **4 – 9 chỗ**: yêu cầu tối thiểu bằng **`B2`**.
+- Xe **10 – 16 chỗ**: yêu cầu tối thiểu bằng **`D`** (hoặc `D2`).
+- Xe **từ 29 chỗ trở lên**: bắt buộc bằng **`E`**.
+- Mọi thao tác gán cặp Tài xế – Xe trên Hồ sơ Tài xế, Hợp đồng, Bảng điều phối `/dispatch`, hoặc Tài xế tự đổi xe trong ngày đều gọi `ensure_driver_license` — nếu bằng của tài xế thấp hơn `vehicles.min_license` sẽ bị chặn ngay với mã lỗi `MSG-WEB-E02`.
+
+### 2.2. Quản lý Thời hạn Đăng kiểm (`inspection_expiry_date`)
+Hàm `compute_inspection_status(inspection_expiry_date, today_iso)` tính số ngày còn lại `days_left` và phân thành 3 cấp độ:
+
+| Trạng thái đăng kiểm | Điều kiện `days_left` | Hiển thị trên Master Xe (`/vehicles`) & Thông báo | Tác động lên Điều phối (`/dispatch`) |
+| :--- | :--- | :--- | :--- |
+| **`VALID`** (Còn hạn) | `> 30 ngày` | Hiển thị ngày đăng kiểm bình thường (Xanh). | Cho phép điều phối bình thường. |
+| **`EXPIRING_SOON`** (Sắp đến hạn) | `1 .. 30 ngày` (trước 1 tháng) | Hiển thị huy hiệu cảnh báo vàng/cam **Sắp đến hạn đăng kiểm (còn X ngày)** trên màn Master Xe & Chuông cảnh báo. | Vẫn cho chạy các chuyến kết thúc trước ngày hết hạn; chặn các chuyến kéo dài vượt quá ngày hết hạn. |
+| **`DUE`** (Đến hạn / Quá hạn) | `<= 0 ngày` | **Đánh đỏ toàn bộ dòng bản ghi (Red Highlight)** trên màn danh sách Master Xe; có nút **Gia hạn đăng kiểm nhanh** (`POST /api/v1/vehicles/{id}/renew-inspection`). | **Khóa cứng `409 Conflict`:** Không cho phép xếp chuyến mới, không cho đổi xe vào xe này cho tới khi cập nhật hạn đăng kiểm mới. |
+
+### 2.3. Kỳ Bảo dưỡng / Sửa chữa & Cảnh báo Nổ máy Xe Nhàn rỗi
+1. **Kỳ bảo dưỡng / sửa chữa (`vehicle_maintenance_periods`):**
+   - Phân loại: `Repair` (Sửa chữa), `Registry` (Đăng kiểm), `Repaint` (Đồng sơn) theo khoảng ngày `[from_date, to_date]`.
+   - Ngay khi Admin thêm lịch bảo dưỡng (`POST /api/v1/vehicles/{id}/maintenance`):
+     - Ô lịch của xe trên **Lưới 30 ngày** chuyển sang trạng thái khóa kỹ thuật màu **Đỏ (`RED`)**.
+     - Mọi chuyến đi `CONFIRMED` đang gán xe này trong khoảng ngày bảo dưỡng **tự động chuyển sang `NEED_SUB` (`YELLOW`, `is_substitute_bu = 1`)** và gửi cảnh báo để Admin bố trí xe BU thay thế.
+2. **Cảnh báo Nổ máy bảo quản ắc-quy (`vehicle_warmup_schedules`):**
+   - Ngưỡng cấu hình động trong `system_configs`: `vehicle_idle_threshold_days` (mặc định **`5` ngày**).
+   - Xe đỗ bãi không phát sinh chuyến từ `5` ngày trở lên (`idle_days >= 5`) sẽ bật cờ `needs_warmup = true` trên màn Quản lý Xe.
+   - Khi Admin lập lịch nổ máy tại bãi (`POST /api/v1/vehicles/{id}/warmup`), bản ghi lưu vào `vehicle_warmup_schedules` (chỉ phục vụ đội kỹ thuật bãi xe, không đẩy nhầm thành chuyến đón khách trên App Tài xế) và đặt lại `idle_days = 0`.
+
+---
+
+## 3. Quản Lý Tài Xế, Cặp Xe Tiêu Chuẩn 1:1 & Nghỉ Phép Theo Buổi (`drivers`)
+
+- **Vị trí mã nguồn:** `web-admin/src/pages/drivers.vue` ↔ `api-server/src/routes/drivers.rs`
+- **Nguyên tắc Cặp Tài xế – Xe 1:1 (`BR-PAIR-01`):**
+  - Mỗi hồ sơ tài xế (`driver_profiles`) lưu:
+    - `default_vehicle_id`: Xe gắn cặp cố định lâu dài (hoặc để trống nếu là tài xế dự phòng Pool/BU).
+    - `today_vehicle_id`: Xe đang cầm lái thực tế trong ngày hôm nay (khi tài xế đổi xe tạm thời qua `POST /api/v1/driver/vehicle-swap`).
+  - Khi Admin chọn Tài xế trên Form Điều phối hoặc Hợp đồng, giao diện tự động gợi ý `default_vehicle_id` đi kèm, nhưng cho phép ghi đè xe khác cho riêng ngày hôm đó để xử lý tình huống BU mà không làm hỏng cặp xe cố định của các ngày sau.
+- **Ngoại ngữ giao tiếp (`spoken_langs_csv`):** Ghi nhận khả năng ngoại ngữ (`VI`, `JA`, `EN`) hiển thị trên Lưới 30 ngày & Quỹ tài xế trống để điều phối viên ưu tiên xếp tài xế biết tiếng Nhật/Anh cho chuyên gia nước ngoài.
+- **Lịch nghỉ phép theo buổi (`driver_leave_periods`):**
+  - Hỗ trợ nghỉ theo khoảng ngày `[from_date, to_date]` kết hợp ca nghỉ:
+    - **`ALL`**: Nghỉ cả ngày (`00:00 – 23:59`).
+    - **`AM`**: Nghỉ buổi sáng (`00:00 – 12:00`) — buổi chiều sau `12:00` vẫn xếp chuyến bình thường!
+    - **`PM`**: Nghỉ buổi chiều (`12:00 – 23:59`) — buổi sáng trước `12:00` vẫn xếp chuyến bình thường!
+  - Tự động đẩy các chuyến `CONFIRMED` giao thoa với ca nghỉ sang trạng thái `NEED_SUB` (`YELLOW`) để chờ tài xế BU.
+
+---
+
+## 4. Quản Lý Hồ Sơ Khách Hàng & Ghi Chú Phục Vụ Tài Xế (`customers`)
+
+- **Vị trí mã nguồn:** `web-admin/src/pages/customers/`, `customer-accounts/` ↔ `api-server/src/routes/customers.rs`
+- **2 Loại hình Hồ sơ Khách hàng (`customer_profiles.profile_type`):**
+  1. **Khách hàng Doanh nghiệp (`CORPORATE`):**
+     - Có **Mã công ty (`company_code`)** duy nhất để nhân viên tự đăng ký vào đúng công ty.
+     - Một hồ sơ doanh nghiệp quản lý nhiều tài khoản người dùng (`R03` Quản lý & `R04` Nhân viên) và nhiều Hợp đồng thuê xe (1 công ty thuê 5 xe cố định sẽ có 5 hợp đồng tương ứng).
+  2. **Khách hàng Cá nhân (`INDIVIDUAL` — Khởi tạo All-in-One):**
+     - Khi Admin tạo mới khách hàng loại Cá nhân trên Web Admin, hệ thống tự động tạo đồng thời cả `customer_profiles` lẫn tài khoản đăng nhập App `accounts` (`role = 'R05'`) trong cùng 1 thao tác để khách dùng App được ngay.
+- **Ghi chú Phục vụ Cố định cho Tài xế (`driver_notes` — `BR-NOTE-01`):**
+  - Mỗi khách hàng có trường `driver_notes` (ví dụ: *"Khách Nhật cần xe luôn bật điều hòa 23 độ, đón tại sảnh B tòa Lotte, không bấm còi"*).
+  - Ghi chú này tự động đi theo **mọi chuyến xe** của khách hàng đó (kể cả khi đổi sang tài xế BU chạy thay hôm đó).
+  - Trên **App Lái xe (`SCR_DRV_004`)**, hộp ghi chú màu vàng cam hiển thị ngay bên dưới khối Số điện thoại gọi khách và phía trên mục Lộ trình (tự động thu gọn tối đa 3 dòng kèm nút *Xem thêm / Thu gọn* để giao diện gọn gàng).
+
+---
+
+## 5. Ba Mô Hình Hợp Đồng Thuê Xe (`FIXED` / `SHARED` / `SPOT`)
+
+- **Vị trí mã nguồn:** `web-admin/src/pages/contracts/` ↔ `api-server/src/routes/contracts.rs`
+
+```mermaid
+flowchart TD
+    CT["📄 Hợp đồng Thuê xe (contracts)\nNguyên tắc cốt lõi: 1 Hợp đồng = 1 Xe"]
+    CT --> M1["1. FIXED (Thuê tháng Xe riêng cố định)"]
+    CT --> M2["2. SHARED (Thuê tháng Xe dùng chung DN)"]
+    CT --> M3["3. SPOT (Thuê lẻ theo chuyến)"]
+
+    M1 --> F1["• Bắt buộc gắn cặp 1 Xe + 1 Tài xế độc quyền\n• Không cho HĐ khác hoặc khách khác dùng trùng cặp này\n• Tự sinh lịch chạy hàng tháng (CT-YYMM-XXXX)\n• Có quyền Báo nghỉ Monthly-Off để nhả xe vào Pool"]
+    M2 --> S1["• Gắn hạn mức Km & Đơn giá vượt Km cho phòng ban/công ty\n• Có thể gắn cặp Xe/TX ưu tiên (không trùng với HĐ khác)\n• Nhân viên lên lịch dùng xe theo nhu cầu công tác"]
+    M3 --> P1["• Không khóa cứng xe cố định theo tháng\n• Đặt chuyến nào điều phối xe trống (Pool) chuyến đó\n• Hỗ trợ thu Công nợ (INVOICE) hoặc Tiền mặt (CASH)"]
+```
+
+### Bảng So Sánh Quy Tắc Nghiệp Vụ 3 Mô Hình Hợp Đồng
+
+| Tiêu chí | `FIXED` (Thuê tháng cố định) | `SHARED` (Thuê tháng dùng chung) | `SPOT` (Thuê theo chuyến) |
+| :--- | :--- | :--- | :--- |
+| **Cặp Xe & Tài xế (`paired_vehicle_id`, `paired_driver_id`)** | **Độc quyền cứng** trong suốt `[start_date, end_date]` vào các thứ làm việc của hợp đồng. Khách khác chỉ mượn được xe này vào ngày khách chính báo `Monthly-Off`. | Có thể gán cặp Xe/TX phục vụ công ty; hệ thống kiểm tra `check_fixed_contract_pair_conflicts` không cho 2 hợp đồng `FIXED`/`SHARED` đang hiệu lực chiếm cùng 1 Xe hoặc cùng 1 Tài xế. | Không giữ xe cố định; điều phối linh hoạt từ đội xe trống. |
+| **Tự động sinh lịch đầu tháng** | **Có** (`CT-YYMM-XXXX`) theo `operating_weekdays_csv` và `fixed_start_time..fixed_end_time`. | Không sinh cứng cả tháng; tạo chuyến khi khách lên lịch trên App hoặc gửi yêu cầu. | Không sinh tự động; đặt theo từng chuyến phát sinh. |
+| **Báo nghỉ xe tháng (`Monthly-Off`)** | **Có** (`SCR_CUS_005` & `/dispatch`). | Không áp dụng. | Không áp dụng. |
+| **Chế độ tính định mức Km (`km_calc_mode`)** | Hỗ trợ `DAILY` (mặc định, ví dụ `100 km/ngày`) hoặc `MONTHLY_POOL` (hạn mức gộp tháng, ví dụ `2,600 km/tháng`). | Hỗ trợ `DAILY` hoặc `MONTHLY_POOL` theo cấu hình hợp đồng. | Tính theo thỏa thuận chuyến / đơn giá hợp đồng chuyến. |
+| **Theo dõi hết hạn & Gia hạn nhanh** | Cảnh báo vàng `expiring` khi còn **`<= 30 ngày`**; đánh dấu `expired` khi quá hạn và chặn đặt lịch ngoài kỳ hạn (`MSG-CUS-E02`). Hỗ trợ nút **Nhân bản / Gia hạn (`POST /contracts/{id}/clone`)**. | Cảnh báo `<= 30 ngày`, hỗ trợ `clone` gia hạn tương tự `FIXED`. | Trạng thái `spot` linh hoạt. |
+
+---
+
+## 6. Quy Chuẩn Xóa Bản Ghi & Xóa Hàng Loạt Toàn Hệ Thống (Custom Confirm Dialog)
+
+- Trên toàn bộ các màn hình quản trị của **Web Admin** (Điều phối `/dispatch`, Lịch nghỉ phép Tài xế `/drivers`, Bảo dưỡng Xe `/vehicles`, Phiên bản App `/app-versions`, ...):
+  1. **Không dùng hộp thoại `window.confirm` mặc định của trình duyệt:** Mọi thao tác xóa/hủy đều mở **Hộp thoại xác nhận riêng của hệ thống NORI (`ConfirmDeleteModal`)** với thiết kế tối giản, rõ ràng số lượng & mã bản ghi sắp xóa để tránh bấm nhầm.
+  2. **Hỗ trợ chọn Checkbox & Xóa hàng loạt (Batch Delete API):** Các bảng danh sách đều có cột tích chọn từng dòng / chọn tất cả trên trang kèm thanh tác vụ xóa nhiều bản ghi cùng lúc (`POST /bookings/batch-cancel`, `POST /drivers/leaves/batch-delete`, `POST /app-versions/batch-delete`, ...) giúp giảm tối đa thao tác click cho người vận hành.

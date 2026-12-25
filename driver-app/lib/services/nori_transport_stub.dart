@@ -9,6 +9,33 @@ bool get isAndroidPlatform => false;
 
 Map<String, String>? get mapTileHttpHeaders => null;
 
+bool isMobileTouchBrowser() => false;
+void playDialingRingbackTone() {}
+void pushWebInAppHistoryGuard() {}
+void registerWebBackInterceptor(bool Function()? onBack) {}
+void registerWebMobileExperienceHooks({
+  bool Function(String cleanPhone)? onDialPhone,
+  bool Function(String url)? onOpenMapUrl,
+  Future<String> Function({
+    required String title,
+    required String subtitle,
+    required String description,
+    required String cancelLabel,
+    required String userId,
+    required String userName,
+    required bool isEnrollment,
+  })? onBiometricPrompt,
+  void Function({
+    required String id,
+    required String title,
+    required String body,
+    required bool sound,
+  })? onLocalNotification,
+}) {}
+
+bool launchNativeSimDialerDirect(String rawPhone) => launchPhoneDialer(rawPhone);
+bool openExternalBrowserTabDirect(String url) => openExternalUrl(url);
+
 bool openExternalUrl(String url) => false;
 
 final List<String> testDialedPhones = <String>[];

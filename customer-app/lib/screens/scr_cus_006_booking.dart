@@ -12,6 +12,7 @@ import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
 import '../widgets/nori_card.dart';
 import '../widgets/nori_map_picker_dialog.dart';
+import '../widgets/nori_mobile_web_overlays.dart';
 
 /// SCR_CUS_006 — Google Calendar-Style Personal Trip & Weekly Schedule Planner
 /// - Replaces shared-car booking with personal weekly/daily itinerary planning
@@ -2041,7 +2042,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                           ),
                           if (ev.mapsUrl.isNotEmpty)
                             InkWell(
-                              onTap: () => openExternalUrl(ev.mapsUrl),
+                              onTap: () {
+                                NoriCustomerWebMapContext.setNext(
+                                  NoriCustomerWebMapHint(
+                                    routeText: ev.routeText,
+                                    fallbackRouteVi: ev.routeText,
+                                  ),
+                                );
+                                openExternalUrl(ev.mapsUrl);
+                              },
                               child: Padding(
                                 padding:
                                     const EdgeInsets.symmetric(horizontal: 4),
@@ -2354,7 +2363,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                   ),
                   if (ev.mapsUrl.isNotEmpty)
                     InkWell(
-                      onTap: () => openExternalUrl(ev.mapsUrl),
+                      onTap: () {
+                        NoriCustomerWebMapContext.setNext(
+                          NoriCustomerWebMapHint(
+                            routeText: ev.routeText,
+                            fallbackRouteVi: ev.routeText,
+                          ),
+                        );
+                        openExternalUrl(ev.mapsUrl);
+                      },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 5),
                         child: Icon(

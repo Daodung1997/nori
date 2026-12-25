@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,6 +12,7 @@ import '../state/driver_store.dart';
 import '../widgets/driver_route_map_widget.dart';
 import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
+import '../widgets/nori_driver_mobile_web_overlays.dart';
 
 /// SCR_DRV_004 — Driver Home: Personal Identity Strip, Active Trip 3-Step Progress,
 /// Payment Instructions, Google Maps, Customer Notes, and Personal Schedule & History Tabs.
@@ -66,14 +68,16 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     if (!opened) {
       Clipboard.setData(ClipboardData(text: phone));
     }
-    store.emitToast(
-      store.bi(
-        '📞 Đang mở cuộc gọi tới khách hàng $pax ($phone)...',
-        '📞 お客様 $pax ($phone) へ電話アプリを起動中...',
-        '📞 Opening Phone app to call passenger $pax ($phone)...',
-      ),
-      forceType: NoriMsgType.info,
-    );
+    if (!kIsWeb) {
+      store.emitToast(
+        store.bi(
+          '📞 Đang mở cuộc gọi tới khách hàng $pax ($phone)...',
+          '📞 お客様 $pax ($phone) へ電話アプリを起動中...',
+          '📞 Opening Phone app to call passenger $pax ($phone)...',
+        ),
+        forceType: NoriMsgType.info,
+      );
+    }
   }
 
   Color _calendarAccentColor(String tag) {
@@ -326,7 +330,12 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     if (ev.mapsUrl.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       InkWell(
-                        onTap: () => openExternalUrl(ev.mapsUrl),
+                        onTap: () {
+                          NoriDriverWebMapContext.setNext(
+                            NoriDriverWebMapHint(routeText: ev.routeText),
+                          );
+                          openExternalUrl(ev.mapsUrl);
+                        },
                         child: Text(
                           store.bi(
                             '🗺️ Mở chỉ đường Google Maps ↗',

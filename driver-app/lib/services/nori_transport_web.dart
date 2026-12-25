@@ -84,13 +84,137 @@ void writeLocalKV(String key, String? value) {
   } catch (_) {}
 }
 
-@JS('window.noriRequestWebAuthnBiometric')
-external JSPromise<JSString>? _jsRequestWebAuthnBiometric(
-  String mode,
-  String userId,
-  String userName,
-  String rpName,
-);
+@JS('window.navigator.userAgent')
+external String? get _jsUserAgent;
+
+@JS('window.navigator.maxTouchPoints')
+external int? get _jsMaxTouchPoints;
+
+@JS('window.history')
+external _JSHistory? get _jsHistory;
+
+extension type _JSHistory._(JSObject _) implements JSObject {
+  external void pushState(JSAny? data, String unused, [String? url]);
+}
+
+@JS('window.addEventListener')
+external void _jsWindowAddEventListener(String type, JSFunction listener);
+
+bool Function(String cleanPhone)? _webPhoneDialerHook;
+bool Function(String url)? _webMapUrlHook;
+Future<String> Function({
+  required String title,
+  required String subtitle,
+  required String description,
+  required String cancelLabel,
+  required String userId,
+  required String userName,
+  required bool isEnrollment,
+})? _webBiometricHook;
+void Function({
+  required String id,
+  required String title,
+  required String body,
+  required bool sound,
+})? _webLocalNotifHook;
+
+bool Function()? _webBackInterceptor;
+bool _webPopListenerAttached = false;
+int _webGuardDepth = 0;
+
+void registerWebMobileExperienceHooks({
+  bool Function(String cleanPhone)? onDialPhone,
+  bool Function(String url)? onOpenMapUrl,
+  Future<String> Function({
+    required String title,
+    required String subtitle,
+    required String description,
+    required String cancelLabel,
+    required String userId,
+    required String userName,
+    required bool isEnrollment,
+  })? onBiometricPrompt,
+  void Function({
+    required String id,
+    required String title,
+    required String body,
+    required bool sound,
+  })? onLocalNotification,
+}) {
+  _webPhoneDialerHook = onDialPhone;
+  _webMapUrlHook = onOpenMapUrl;
+  _webBiometricHook = onBiometricPrompt;
+  _webLocalNotifHook = onLocalNotification;
+}
+
+void pushWebInAppHistoryGuard() {
+  try {
+    _jsHistory?.pushState('nori_in_app'.toJS, '');
+    _webGuardDepth += 1;
+  } catch (_) {}
+}
+
+void registerWebBackInterceptor(bool Function()? onBack) {
+  _webBackInterceptor = onBack;
+  if (!_webPopListenerAttached) {
+    _webPopListenerAttached = true;
+    try {
+      _jsWindowAddEventListener(
+        'popstate',
+        ((JSObject _) {
+          if (_webGuardDepth > 0) {
+            _webGuardDepth -= 1;
+          }
+          final handler = _webBackInterceptor;
+          if (handler != null && handler()) {
+            pushWebInAppHistoryGuard();
+          }
+        }).toJS,
+      );
+    } catch (_) {}
+  }
+  if (onBack != null && _webGuardDepth == 0) {
+    pushWebInAppHistoryGuard();
+  }
+}
+
+bool isMobileTouchBrowser() {
+  try {
+    final ua = (_jsUserAgent ?? '').toLowerCase();
+    if (ua.contains('iphone') ||
+        ua.contains('android') ||
+        ua.contains('ipod') ||
+        ua.contains('mobile')) {
+      return true;
+    }
+    if (ua.contains('ipad') ||
+        (ua.contains('macintosh') && (_jsMaxTouchPoints ?? 0) > 1)) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+bool isMapOrLocationUrl(String rawUrl) {
+  final lower = rawUrl.trim().toLowerCase();
+  return lower.startsWith('geo:') ||
+      lower.contains('google.com/maps') ||
+      lower.contains('maps.google.') ||
+      lower.contains('goo.gl/maps') ||
+      lower.contains('maps.app.goo.gl') ||
+      lower.contains('openstreetmap.org');
+}
+
+void playDialingRingbackTone() {
+  try {
+    final ctx = _sharedWebAudioCtx ??= _JSAudioContext();
+    if (ctx.state == 'suspended') {
+      ctx.resume();
+    }
+    _playWebTone(ctx, 425.0, 0.0, 0.65, 0.07, 'sine');
+    _playWebTone(ctx, 450.0, 0.0, 0.65, 0.05, 'sine');
+  } catch (_) {}
+}
 
 Future<String> requestPlatformBiometricPrompt({
   required String title,
@@ -101,19 +225,19 @@ Future<String> requestPlatformBiometricPrompt({
   required String userName,
   bool isEnrollment = false,
 }) async {
-  try {
-    final p = _jsRequestWebAuthnBiometric(
-      isEnrollment ? 'enroll' : 'verify',
-      userId,
-      userName,
-      'NORI Partner',
+  final hook = _webBiometricHook;
+  if (hook != null) {
+    return hook(
+      title: title,
+      subtitle: subtitle,
+      description: description,
+      cancelLabel: cancelLabel,
+      userId: userId,
+      userName: userName,
+      isEnrollment: isEnrollment,
     );
-    if (p == null) return 'SOFT_CONFIRM';
-    final jsRes = await p.toDart;
-    return jsRes.toDart;
-  } catch (_) {
-    return 'SOFT_CONFIRM';
   }
+  return 'SOFT_CONFIRM';
 }
 
 @JS('navigator.geolocation')
@@ -185,13 +309,18 @@ void showLocalNotification({
   required String title,
   required String body,
   bool sound = true,
-}) {}
+}) {
+  if (sound) {
+    playAlertSound(isChat: false);
+  }
+  _webLocalNotifHook?.call(id: id, title: title, body: body, sound: sound);
+}
 
 Future<({double lat, double lng})?> requestBrowserGps() {
   final geo = _jsGeolocation;
   if (geo == null) return Future.value(null);
   final completer = Completer<({double lat, double lng})?>();
-  final timer = Timer(const Duration(milliseconds: 3200), () {
+  final timer = Timer(const Duration(milliseconds: 1400), () {
     if (!completer.isCompleted) completer.complete(null);
   });
   try {
@@ -455,10 +584,31 @@ bool _clickSelfSchemeLink(String schemeUrl) {
   }
 }
 
-bool launchPhoneDialer(String rawPhone) {
+bool launchNativeSimDialerDirect(String rawPhone) {
   final clean = sanitizePhoneForDialer(rawPhone);
   if (clean.isEmpty) return false;
   return _clickSelfSchemeLink('tel:$clean');
+}
+
+bool launchPhoneDialer(String rawPhone) {
+  final clean = sanitizePhoneForDialer(rawPhone);
+  if (clean.isEmpty) return false;
+  final hook = _webPhoneDialerHook;
+  if (hook != null && hook(clean)) {
+    return true;
+  }
+  return _clickSelfSchemeLink('tel:$clean');
+}
+
+bool openExternalBrowserTabDirect(String url) {
+  final clean = url.trim();
+  if (clean.isEmpty) return false;
+  try {
+    _jsWindowOpen(clean, '_blank');
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 bool openExternalUrl(String url) {
@@ -471,12 +621,11 @@ bool openExternalUrl(String url) {
   if (lower.startsWith('mailto:') || lower.startsWith('sms:')) {
     return _clickSelfSchemeLink(clean);
   }
-  try {
-    _jsWindowOpen(clean, '_blank');
+  final mapHook = _webMapUrlHook;
+  if (mapHook != null && isMapOrLocationUrl(clean) && mapHook(clean)) {
     return true;
-  } catch (_) {
-    return false;
   }
+  return openExternalBrowserTabDirect(clean);
 }
 
 String resolveWebAwareBaseUrl(String configured) {

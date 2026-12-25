@@ -12,9 +12,9 @@ import 'screens/scr_drv_006_chat.dart';
 import 'screens/scr_drv_007_settings.dart';
 import 'screens/scr_drv_008_checkin.dart';
 import 'state/driver_store.dart';
-import 'widgets/driver_route_map_widget.dart';
 import 'widgets/nori_driver_biometric_overlay.dart';
 import 'widgets/nori_driver_emergency_overlay.dart';
+import 'widgets/nori_driver_mobile_web_overlays.dart';
 import 'widgets/nori_driver_notifications_overlay.dart';
 
 void main() {
@@ -36,6 +36,8 @@ class _NoriDriverAppState extends State<NoriDriverApp>
   late final bool _ownsStore;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey _navigatorSubtreeKey = GlobalKey();
   DateTime? _lastShownToastAt;
   String? _lastScreenId;
 
@@ -148,64 +150,64 @@ class _NoriDriverAppState extends State<NoriDriverApp>
         return MaterialApp(
           title: 'NORI Partner',
           debugShowCheckedModeBanner: false,
+          navigatorKey: _navigatorKey,
           scaffoldMessengerKey: _messengerKey,
           theme: NoriDriverTheme.light(seniorMode: _store.seniorUiMode),
           builder: (context, child) {
             if (child == null) return const SizedBox.shrink();
+            final keyedNav = KeyedSubtree(
+              key: _navigatorSubtreeKey,
+              child: child,
+            );
             final baseMq = MediaQuery.of(context);
             final scaledChild = _store.seniorUiMode
                 ? MediaQuery(
                     data: baseMq.copyWith(
                       textScaler: const TextScaler.linear(1.12),
                     ),
-                    child: child,
+                    child: keyedNav,
                   )
-                : child;
+                : keyedNav;
             if (!kIsWeb) {
               return scaledChild;
             }
-            return ValueListenableBuilder<bool>(
-              valueListenable: noriDriverMapFullscreen,
-              builder: (context, isMapFull, _) {
-                final mq = MediaQuery.of(context);
-                if (isMapFull || mq.size.width <= 560) return scaledChild;
-                const phoneW = 430.0;
-                final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
-                return ColoredBox(
-                  color: const Color(0xFF0F172A),
-                  child: Center(
-                    child: Container(
-                      width: phoneW,
-                      height: phoneH,
-                      decoration: BoxDecoration(
-                        color: NoriColors.bg,
-                        borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                          color: const Color(0xFF334155),
-                          width: 3,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x88000000),
-                            blurRadius: 36,
-                            offset: Offset(0, 16),
-                          ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: MediaQuery(
-                        data: mq.copyWith(
-                          size: Size(phoneW, phoneH),
-                          textScaler: _store.seniorUiMode
-                              ? const TextScaler.linear(1.12)
-                              : mq.textScaler,
-                        ),
-                        child: child,
-                      ),
+            final mq = MediaQuery.of(context);
+            if (mq.size.width <= 560) return scaledChild;
+            const phoneW = 430.0;
+            final phoneH = (mq.size.height - 32).clamp(640.0, 900.0);
+            return ColoredBox(
+              color: const Color(0xFF0F172A),
+              child: Center(
+                child: Container(
+                  width: phoneW,
+                  height: phoneH,
+                  decoration: BoxDecoration(
+                    color: NoriColors.bg,
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: const Color(0xFF334155),
+                      width: 3,
                     ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x88000000),
+                        blurRadius: 36,
+                        offset: Offset(0, 16),
+                      ),
+                    ],
                   ),
-                );
-              },
+                  clipBehavior: Clip.antiAlias,
+                  child: MediaQuery(
+                    data: mq.copyWith(
+                      size: Size(phoneW, phoneH),
+                      textScaler: _store.seniorUiMode
+                          ? const TextScaler.linear(1.12)
+                          : mq.textScaler,
+                    ),
+                    child: keyedNav,
+                  ),
+                ),
+              ),
             );
           },
           home: Builder(
@@ -236,6 +238,12 @@ class _NoriDriverAppState extends State<NoriDriverApp>
                         Positioned.fill(
                           child: NoriDriverBiometricOverlay(store: _store),
                         ),
+                      Positioned.fill(
+                        child: NoriDriverMobileWebOverlayHost(
+                          store: _store,
+                          navigatorKey: _navigatorKey,
+                        ),
+                      ),
                     ],
                   ),
                 ),
