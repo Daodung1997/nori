@@ -159,13 +159,24 @@ bool launchPhoneDialer(String rawPhone) {
     unawaited(
       _kLauncherChannel
           .invokeMethod<bool>('dialPhone', <String, dynamic>{'phone': clean})
-          .catchError(
-            (_) => _kLauncherChannel.invokeMethod<bool>(
-              'openUrl',
-              <String, dynamic>{'url': 'tel:$clean'},
-            ),
-          )
-          .catchError((_) => false),
+          .then((ok) {
+            if (ok == true) return true;
+            return _kLauncherChannel
+                .invokeMethod<bool>(
+                  'openUrl',
+                  <String, dynamic>{'url': 'tel:$clean'},
+                )
+                .then((fallbackOk) {
+                  if (fallbackOk != true) {
+                    Clipboard.setData(ClipboardData(text: clean));
+                  }
+                  return fallbackOk == true;
+                });
+          })
+          .catchError((_) {
+            Clipboard.setData(ClipboardData(text: clean));
+            return false;
+          }),
     );
     return true;
   }
@@ -193,7 +204,10 @@ final Map<String, String> _ioMemKv = <String, String>{};
 File _kvFile() {
   if (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS)) {
     try {
-      final base = Directory.systemTemp.parent.path;
+      final envHome = (Platform.environment['HOME'] ?? '').trim();
+      final base = (Platform.isIOS && envHome.isNotEmpty)
+          ? envHome.replaceAll(RegExp(r'/+$'), '')
+          : Directory.systemTemp.parent.path;
       final permanentDir = Platform.isIOS
           ? Directory('$base/Library/Application Support')
           : Directory('$base/files');

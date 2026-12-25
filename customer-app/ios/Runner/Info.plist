@@ -31,12 +31,20 @@
 		<string>tel</string>
 		<string>telprompt</string>
 		<string>comgooglemaps</string>
+		<string>comgooglemaps-x-callback</string>
+		<string>maps</string>
+		<string>mailto</string>
+		<string>sms</string>
 		<string>https</string>
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Cho phép NORI Booking sử dụng Face ID / Touch ID để đăng nhập nhanh và bảo mật tài khoản của bạn.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Cho phép NORI Booking truy cập vị trí hiện tại của bạn để chọn điểm đón chính xác và chia sẻ GPS trong chuyến đi.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Cho phép NORI Booking chọn ảnh từ thư viện iPhone để gửi hình ảnh điểm đón và chứng từ vào cuộc trò chuyện chuyến đi.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Cho phép NORI Booking chụp ảnh trực tiếp để gửi hình ảnh điểm đón hoặc tài liệu vào cuộc trò chuyện với tài xế và điều phối.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

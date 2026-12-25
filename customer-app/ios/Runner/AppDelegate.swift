@@ -3,14 +3,23 @@ import AVFoundation
 import CoreLocation
 import Flutter
 import LocalAuthentication
+import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CLLocationManagerDelegate, UIDocumentPickerDelegate {
+@objc class AppDelegate: FlutterAppDelegate,
+                         FlutterImplicitEngineDelegate,
+                         CLLocationManagerDelegate,
+                         UIDocumentPickerDelegate,
+                         PHPickerViewControllerDelegate,
+                         UIImagePickerControllerDelegate,
+                         UINavigationControllerDelegate,
+                         AVSpeechSynthesizerDelegate {
   private let speechSynthesizer = AVSpeechSynthesizer()
   private var cloudTtsPlayer: AVPlayer?
+  private var cloudTtsEndObserver: NSObjectProtocol?
   private var locationManager: CLLocationManager?
   private var pendingLocationResults: [FlutterResult] = []
   private var locationTimeoutWork: DispatchWorkItem?
@@ -21,6 +30,7 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    speechSynthesizer.delegate = self
     let center = UNUserNotificationCenter.current()
     center.delegate = self
     center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
@@ -39,7 +49,38 @@ import UserNotifications
     }
   }
 
+  // MARK: - Audio Session & TTS Delegate (Releases CarPlay / Bluetooth Ducking Cleanly)
+
+  private func deactivateSpokenAudioDucking() {
+    DispatchQueue.main.async {
+      if !self.speechSynthesizer.isSpeaking && self.cloudTtsPlayer == nil {
+        try? AVAudioSession.sharedInstance().setActive(
+          false,
+          options: [.notifyOthersOnDeactivation]
+        )
+      }
+    }
+  }
+
+  func speechSynthesizer(
+    _ synthesizer: AVSpeechSynthesizer,
+    didFinish utterance: AVSpeechUtterance
+  ) {
+    deactivateSpokenAudioDucking()
+  }
+
+  func speechSynthesizer(
+    _ synthesizer: AVSpeechSynthesizer,
+    didCancel utterance: AVSpeechUtterance
+  ) {
+    deactivateSpokenAudioDucking()
+  }
+
   private func stopCloudTtsPlayer() {
+    if let obs = cloudTtsEndObserver {
+      NotificationCenter.default.removeObserver(obs)
+      cloudTtsEndObserver = nil
+    }
     cloudTtsPlayer?.pause()
     cloudTtsPlayer = nil
   }
@@ -52,14 +93,223 @@ import UserNotifications
       URLQueryItem(name: "rate", value: String(format: "%.2f", rateScale)),
       URLQueryItem(name: "text", value: text),
     ]
-    guard let url = comps?.url else { return }
-    let player = AVPlayer(url: url)
+    guard let url = comps?.url else {
+      deactivateSpokenAudioDucking()
+      return
+    }
+    let item = AVPlayerItem(url: url)
+    let player = AVPlayer(playerItem: item)
+    player.automaticallyWaitsToMinimizeStalling = true
     cloudTtsPlayer = player
-    player.play()
-    if rateScale != 1.0 {
-      player.rate = Float(min(max(rateScale, 0.7), 1.45))
+    cloudTtsEndObserver = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] _ in
+      self?.stopCloudTtsPlayer()
+      self?.deactivateSpokenAudioDucking()
+    }
+    let safeRate = Float(min(max(rateScale, 0.7), 1.45))
+    player.playImmediately(atRate: safeRate)
+  }
+
+  // MARK: - Top-Most UIScene ViewController Resolver
+
+  private func topMostViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+    let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    let window = activeScene?.windows.first { $0.isKeyWindow } ?? activeScene?.windows.first
+    var top = window?.rootViewController
+    while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+      top = presented
+    }
+    return top
+  }
+
+  // MARK: - Native iOS Phone Dialer (`tel:` + `telprompt:` fallback)
+
+  private func dialPhoneOnIos(_ rawPhone: String, result: @escaping FlutterResult) {
+    let trimmed = rawPhone.trimmingCharacters(in: .whitespacesAndNewlines)
+    let withoutPrefix: String
+    if trimmed.lowercased().hasPrefix("tel:") {
+      withoutPrefix = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+    } else {
+      withoutPrefix = trimmed
+    }
+    let hasPlus = withoutPrefix.hasPrefix("+")
+    let digits = withoutPrefix.filter { $0.isNumber || $0 == "*" || $0 == "#" }
+    let clean = (hasPlus && !digits.isEmpty) ? "+\(digits)" : digits
+    guard digits.count >= 3 else {
+      result(false)
+      return
+    }
+
+    let candidates = ["tel:\(clean)", "telprompt:\(clean)"]
+    DispatchQueue.main.async {
+      func tryCandidate(_ index: Int) {
+        guard index < candidates.count else {
+          result(false)
+          return
+        }
+        guard let url = URL(string: candidates[index]),
+              UIApplication.shared.canOpenURL(url) else {
+          tryCandidate(index + 1)
+          return
+        }
+        UIApplication.shared.open(url, options: [:]) { ok in
+          if ok {
+            result(true)
+          } else {
+            tryCandidate(index + 1)
+          }
+        }
+      }
+      tryCandidate(0)
     }
   }
+
+  // MARK: - Smart iOS Native Maps Navigation (Google Maps App -> Apple Maps App -> Universal HTTPS)
+
+  private func parseSafeIosUrl(_ rawUrl: String) -> URL? {
+    let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let direct = URL(string: trimmed) {
+      return direct
+    }
+    if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+      return URL(string: encoded)
+    }
+    return nil
+  }
+
+  private func buildNativeIosMapCandidates(from url: URL) -> [URL] {
+    guard let host = url.host?.lowercased(),
+          host.contains("google.com") || host.contains("maps.google.") else {
+      return [url]
+    }
+    let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    let items = comps?.queryItems ?? []
+    func qVal(_ names: [String]) -> String? {
+      for name in names {
+        if let v = items.first(where: { $0.name.lowercased() == name })?.value?
+          .trimmingCharacters(in: .whitespacesAndNewlines),
+           !v.isEmpty {
+          return v
+        }
+      }
+      return nil
+    }
+
+    let origin = qVal(["origin", "saddr"])
+    let destination = qVal(["destination", "daddr"])
+    let waypoints = qVal(["waypoints"])
+    let searchQuery = qVal(["q", "query"])
+
+    let hasGoogleMapsApp: Bool = {
+      guard let probe = URL(string: "comgooglemaps://") else { return false }
+      return UIApplication.shared.canOpenURL(probe)
+    }()
+
+    var candidates: [URL] = []
+
+    if let dest = destination {
+      var chainedDaddr = dest
+      if let wpRaw = waypoints, !wpRaw.isEmpty {
+        let wpParts = wpRaw
+          .split(separator: "|")
+          .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+        if !wpParts.isEmpty {
+          chainedDaddr = (wpParts + [dest]).joined(separator: "+to:")
+        }
+      }
+      if hasGoogleMapsApp {
+        var gm = URLComponents()
+        gm.scheme = "comgooglemaps"
+        gm.host = ""
+        var qItems: [URLQueryItem] = []
+        if let orig = origin {
+          qItems.append(URLQueryItem(name: "saddr", value: orig))
+        }
+        qItems.append(URLQueryItem(name: "daddr", value: chainedDaddr))
+        qItems.append(URLQueryItem(name: "directionsmode", value: "driving"))
+        gm.queryItems = qItems
+        if let gmUrl = gm.url {
+          candidates.append(gmUrl)
+        }
+      } else {
+        var am = URLComponents()
+        am.scheme = "maps"
+        am.host = ""
+        var qItems: [URLQueryItem] = []
+        if let orig = origin {
+          qItems.append(URLQueryItem(name: "saddr", value: orig))
+        }
+        qItems.append(URLQueryItem(name: "daddr", value: dest))
+        qItems.append(URLQueryItem(name: "dirflg", value: "d"))
+        am.queryItems = qItems
+        if let amUrl = am.url {
+          candidates.append(amUrl)
+        }
+      }
+    } else if let q = searchQuery {
+      if hasGoogleMapsApp {
+        var gm = URLComponents()
+        gm.scheme = "comgooglemaps"
+        gm.host = ""
+        gm.queryItems = [
+          URLQueryItem(name: "q", value: q),
+          URLQueryItem(name: "zoom", value: "16"),
+        ]
+        if let gmUrl = gm.url {
+          candidates.append(gmUrl)
+        }
+      } else {
+        var am = URLComponents()
+        am.scheme = "maps"
+        am.host = ""
+        am.queryItems = [URLQueryItem(name: "q", value: q)]
+        if let amUrl = am.url {
+          candidates.append(amUrl)
+        }
+      }
+    }
+
+    candidates.append(url)
+    return candidates
+  }
+
+  private func openExternalOrMapUrlOnIos(_ rawUrl: String, result: @escaping FlutterResult) {
+    let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.lowercased().hasPrefix("tel:") {
+      dialPhoneOnIos(trimmed, result: result)
+      return
+    }
+    guard let parsed = parseSafeIosUrl(trimmed) else {
+      result(false)
+      return
+    }
+    DispatchQueue.main.async {
+      let candidates = self.buildNativeIosMapCandidates(from: parsed)
+      func tryNext(_ idx: Int) {
+        guard idx < candidates.count else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(candidates[idx], options: [:]) { ok in
+          if ok {
+            result(true)
+          } else {
+            tryNext(idx + 1)
+          }
+        }
+      }
+      tryNext(0)
+    }
+  }
+
+  // MARK: - CoreLocation GPS
 
   private func resolvePendingLocations(_ payload: [String: Double]?) {
     locationTimeoutWork?.cancel()
@@ -142,13 +392,223 @@ import UserNotifications
     resolvePendingLocations(nil)
   }
 
+  // MARK: - Chat Attachments: Photos Gallery (HEIC->JPEG) + Camera + Files (Word/Excel/PDF)
+
+  private func finishPendingChatPick(_ items: [[String: String]]) {
+    DispatchQueue.main.async {
+      guard let cb = self.pendingChatFileResult else { return }
+      let isMulti = self.pendingChatMultiMode
+      self.pendingChatFileResult = nil
+      self.pendingChatMultiMode = false
+      if isMulti {
+        cb(items)
+      } else {
+        cb(items.first)
+      }
+    }
+  }
+
+  private func mimeTypeForExtension(_ ext: String) -> String {
+    switch ext.lowercased() {
+    case "jpg", "jpeg": return "image/jpeg"
+    case "png": return "image/png"
+    case "webp": return "image/webp"
+    case "gif": return "image/gif"
+    case "heic": return "image/heic"
+    case "heif": return "image/heif"
+    case "pdf": return "application/pdf"
+    case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    case "xls": return "application/vnd.ms-excel"
+    case "csv": return "text/csv"
+    case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    case "doc": return "application/msword"
+    default:
+      if let ut = UTType(filenameExtension: ext), let pref = ut.preferredMIMEType {
+        return pref
+      }
+      return "application/octet-stream"
+    }
+  }
+
+  private func normalizedJpegData(from image: UIImage) -> Data? {
+    if image.imageOrientation == .up {
+      return image.jpegData(compressionQuality: 0.86)
+    }
+    UIGraphicsBeginImageContextWithOptions(image.size, false, image.scale)
+    image.draw(in: CGRect(origin: .zero, size: image.size))
+    let normalized = UIGraphicsGetImageFromCurrentImageContext()
+    UIGraphicsEndImageContext()
+    return (normalized ?? image).jpegData(compressionQuality: 0.86)
+  }
+
+  private func presentIosChatAttachmentSheet(isMulti: Bool, result: @escaping FlutterResult) {
+    DispatchQueue.main.async {
+      if let prev = self.pendingChatFileResult {
+        prev(self.pendingChatMultiMode ? [] : nil)
+      }
+      self.pendingChatFileResult = result
+      self.pendingChatMultiMode = isMulti
+
+      guard let presenter = self.topMostViewController() else {
+        self.finishPendingChatPick([])
+        return
+      }
+
+      let sheet = UIAlertController(
+        title: "Đính kèm vào cuộc trò chuyện",
+        message: nil,
+        preferredStyle: .actionSheet
+      )
+
+      sheet.addAction(UIAlertAction(title: "🖼️ Thư viện Ảnh iPhone (Photos)", style: .default) { [weak self] _ in
+        guard let self = self, let top = self.topMostViewController() else {
+          self?.finishPendingChatPick([])
+          return
+        }
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = isMulti ? 10 : 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        top.present(picker, animated: true)
+      })
+
+      if UIImagePickerController.isSourceTypeAvailable(.camera) {
+        sheet.addAction(UIAlertAction(title: "📷 Chụp ảnh trực tiếp", style: .default) { [weak self] _ in
+          guard let self = self, let top = self.topMostViewController() else {
+            self?.finishPendingChatPick([])
+            return
+          }
+          let cam = UIImagePickerController()
+          cam.sourceType = .camera
+          cam.delegate = self
+          top.present(cam, animated: true)
+        })
+      }
+
+      sheet.addAction(UIAlertAction(title: "📁 Tệp tài liệu (Excel, Word, PDF, Ảnh)", style: .default) { [weak self] _ in
+        guard let self = self, let top = self.topMostViewController() else {
+          self?.finishPendingChatPick([])
+          return
+        }
+        var allowed: [UTType] = [.image, .pdf, .spreadsheet, .commaSeparatedText]
+        for ext in ["docx", "doc", "xlsx", "xls", "csv", "heic", "heif"] {
+          if let ut = UTType(filenameExtension: ext), !allowed.contains(ut) {
+            allowed.append(ut)
+          }
+        }
+        let docPicker = UIDocumentPickerViewController(
+          forOpeningContentTypes: allowed,
+          asCopy: true
+        )
+        docPicker.delegate = self
+        docPicker.allowsMultipleSelection = isMulti
+        top.present(docPicker, animated: true)
+      })
+
+      sheet.addAction(UIAlertAction(title: "Hủy", style: .cancel) { [weak self] _ in
+        self?.finishPendingChatPick([])
+      })
+
+      if let pop = sheet.popoverPresentationController {
+        pop.sourceView = presenter.view
+        pop.sourceRect = CGRect(
+          x: presenter.view.bounds.midX,
+          y: presenter.view.bounds.midY,
+          width: 1,
+          height: 1
+        )
+        pop.permittedArrowDirections = []
+      }
+
+      presenter.present(sheet, animated: true)
+    }
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true)
+    guard !results.isEmpty else {
+      finishPendingChatPick([])
+      return
+    }
+    let slice = Array(results.prefix(10))
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var indexedItems: [(Int, [String: String])] = []
+
+    for (idx, item) in slice.enumerated() {
+      group.enter()
+      let baseName = item.itemProvider.suggestedName?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let safeStem = (baseName?.isEmpty == false) ? baseName! : "iphone_photo_\(idx + 1)"
+
+      if item.itemProvider.canLoadObject(ofClass: UIImage.self) {
+        item.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+          defer { group.leave() }
+          guard let self = self,
+                let img = obj as? UIImage,
+                let jpgData = self.normalizedJpegData(from: img) else {
+            return
+          }
+          let payload: [String: String] = [
+            "fileName": "\(safeStem).jpg",
+            "contentType": "image/jpeg",
+            "dataBase64": jpgData.base64EncodedString(),
+          ]
+          lock.lock()
+          indexedItems.append((idx, payload))
+          lock.unlock()
+        }
+      } else {
+        item.itemProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
+          defer { group.leave() }
+          guard let self = self, let raw = data, !raw.isEmpty else { return }
+          if let img = UIImage(data: raw), let jpgData = self.normalizedJpegData(from: img) {
+            let payload: [String: String] = [
+              "fileName": "\(safeStem).jpg",
+              "contentType": "image/jpeg",
+              "dataBase64": jpgData.base64EncodedString(),
+            ]
+            lock.lock()
+            indexedItems.append((idx, payload))
+            lock.unlock()
+          }
+        }
+      }
+    }
+
+    group.notify(queue: .main) { [weak self] in
+      let ordered = indexedItems.sorted { $0.0 < $1.0 }.map { $0.1 }
+      self?.finishPendingChatPick(ordered)
+    }
+  }
+
+  func imagePickerController(
+    _ picker: UIImagePickerController,
+    didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+  ) {
+    picker.dismiss(animated: true)
+    guard let img = (info[.editedImage] ?? info[.originalImage]) as? UIImage,
+          let jpgData = normalizedJpegData(from: img) else {
+      finishPendingChatPick([])
+      return
+    }
+    let ts = Int(Date().timeIntervalSince1970)
+    finishPendingChatPick([[
+      "fileName": "camera_\(ts).jpg",
+      "contentType": "image/jpeg",
+      "dataBase64": jpgData.base64EncodedString(),
+    ]])
+  }
+
+  func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+    picker.dismiss(animated: true)
+    finishPendingChatPick([])
+  }
+
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    let cb = pendingChatFileResult
-    let isMulti = pendingChatMultiMode
-    pendingChatFileResult = nil
-    pendingChatMultiMode = false
-    guard let cb = cb, !urls.isEmpty else {
-      cb?(isMulti ? [] : nil)
+    guard !urls.isEmpty else {
+      finishPendingChatPick([])
       return
     }
     var items: [[String: String]] = []
@@ -159,28 +619,32 @@ import UserNotifications
       }
       if let data = try? Data(contentsOf: url), !data.isEmpty {
         let ext = url.pathExtension.lowercased()
-        let mime = (ext == "heic") ? "image/heic" : ((ext == "heif") ? "image/heif" : "application/octet-stream")
-        items.append([
-          "fileName": url.lastPathComponent,
-          "contentType": mime,
-          "dataBase64": data.base64EncodedString(),
-        ])
+        if (ext == "heic" || ext == "heif"),
+           let img = UIImage(data: data),
+           let jpgData = normalizedJpegData(from: img) {
+          let stem = url.deletingPathExtension().lastPathComponent
+          items.append([
+            "fileName": "\(stem.isEmpty ? "iphone_heic" : stem).jpg",
+            "contentType": "image/jpeg",
+            "dataBase64": jpgData.base64EncodedString(),
+          ])
+        } else {
+          items.append([
+            "fileName": url.lastPathComponent,
+            "contentType": mimeTypeForExtension(ext),
+            "dataBase64": data.base64EncodedString(),
+          ])
+        }
       }
     }
-    if isMulti {
-      cb(items)
-    } else {
-      cb(items.first)
-    }
+    finishPendingChatPick(items)
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    let cb = pendingChatFileResult
-    let isMulti = pendingChatMultiMode
-    pendingChatFileResult = nil
-    pendingChatMultiMode = false
-    cb?(isMulti ? [] : nil)
+    finishPendingChatPick([])
   }
+
+  // MARK: - Flutter MethodChannel Bridge
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -193,35 +657,18 @@ import UserNotifications
         result(false)
         return
       }
-      if call.method == "dialPhone" {
+      switch call.method {
+      case "dialPhone":
         let args = call.arguments as? [String: Any]
-        let rawPhone = (args?["phone"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasPlus = rawPhone.hasPrefix("+")
-        let digits = rawPhone.filter { $0.isNumber || $0 == "*" || $0 == "#" }
-        let clean = (hasPlus && !digits.isEmpty) ? "+\(digits)" : digits
-        guard !clean.isEmpty,
-              let url = URL(string: "tel://\(clean)") ?? URL(string: "tel:\(clean)") else {
-          result(false)
-          return
-        }
-        DispatchQueue.main.async {
-          UIApplication.shared.open(url, options: [:]) { ok in
-            result(ok)
-          }
-        }
-      } else if call.method == "openUrl" {
+        let rawPhone = (args?["phone"] as? String) ?? ""
+        self.dialPhoneOnIos(rawPhone, result: result)
+
+      case "openUrl":
         let args = call.arguments as? [String: Any]
-        let rawUrl = (args?["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
-          result(false)
-          return
-        }
-        DispatchQueue.main.async {
-          UIApplication.shared.open(url, options: [:]) { ok in
-            result(ok)
-          }
-        }
-      } else if call.method == "playAlertSound" {
+        let rawUrl = (args?["url"] as? String) ?? ""
+        self.openExternalOrMapUrlOnIos(rawUrl, result: result)
+
+      case "playAlertSound":
         let args = call.arguments as? [String: Any]
         let isChat = args?["isChat"] as? Bool ?? false
         DispatchQueue.main.async {
@@ -230,7 +677,8 @@ import UserNotifications
           AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
           result(true)
         }
-      } else if call.method == "showLocalNotification" {
+
+      case "showLocalNotification":
         let args = call.arguments as? [String: Any]
         let id = (args?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = (args?["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -253,9 +701,11 @@ import UserNotifications
             result(err == nil)
           }
         }
-      } else if call.method == "getCurrentLocation" {
+
+      case "getCurrentLocation":
         self.requestDeviceLocation(result: result)
-      } else if call.method == "speakTts" {
+
+      case "speakTts":
         let args = call.arguments as? [String: Any]
         let text = (args?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lang = (args?["lang"] as? String ?? "vi").lowercased()
@@ -285,15 +735,18 @@ import UserNotifications
           }
           result(true)
         }
-      } else if call.method == "stopTts" {
+
+      case "stopTts":
         DispatchQueue.main.async {
           self.stopCloudTtsPlayer()
           if self.speechSynthesizer.isSpeaking {
             self.speechSynthesizer.stopSpeaking(at: .immediate)
           }
+          self.deactivateSpokenAudioDucking()
           result(true)
         }
-      } else if call.method == "authenticateBiometric" {
+
+      case "authenticateBiometric":
         let args = call.arguments as? [String: Any]
         let reason = (args?["title"] as? String) ?? "Xác thực Face ID / Touch ID"
         let ctx = LAContext()
@@ -316,32 +769,12 @@ import UserNotifications
         } else {
           result("SOFT_CONFIRM")
         }
-      } else if call.method == "pickChatFile" || call.method == "pickChatFiles" {
+
+      case "pickChatFile", "pickChatFiles":
         let isMulti = (call.method == "pickChatFiles")
-        DispatchQueue.main.async {
-          self.pendingChatFileResult?(nil)
-          self.pendingChatFileResult = result
-          self.pendingChatMultiMode = isMulti
-          if #available(iOS 14.0, *) {
-            let picker = UIDocumentPickerViewController(
-              forOpeningContentTypes: [.image, .pdf, .spreadsheet, .data],
-              asCopy: true
-            )
-            picker.delegate = self
-            picker.allowsMultipleSelection = isMulti
-            UIApplication.shared.connectedScenes
-              .compactMap { $0 as? UIWindowScene }
-              .flatMap { $0.windows }
-              .first { $0.isKeyWindow }?
-              .rootViewController?
-              .present(picker, animated: true)
-          } else {
-            self.pendingChatFileResult = nil
-            self.pendingChatMultiMode = false
-            result(isMulti ? [] : nil)
-          }
-        }
-      } else {
+        self.presentIosChatAttachmentSheet(isMulti: isMulti, result: result)
+
+      default:
         result(FlutterMethodNotImplemented)
       }
     }
