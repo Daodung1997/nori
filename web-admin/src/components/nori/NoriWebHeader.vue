@@ -103,7 +103,7 @@
           <button
             type="button"
             class="nr-nav-trigger"
-            :class="{ active: ['branches', 'admin-accounts', 'app-versions', 'email-settings'].includes(activeSection) }"
+            :class="{ active: ['branches', 'admin-accounts', 'app-versions', 'email-settings', 'map-settings'].includes(activeSection) }"
             @click.stop="toggleDrop('admin')"
           >
             <span>{{ bi('⚙️ Quản trị', '⚙️ 管理', '⚙️ Admin') }}</span>
@@ -121,6 +121,9 @@
             </NuxtLink>
             <NuxtLink to="/email-settings" :class="{ active: activeSection === 'email-settings' }" @click="closeAll">
               {{ bi('📧 Cấu hình Email & SMTP', '📧 メール・SMTP設定', '📧 Email & SMTP Settings') }}
+            </NuxtLink>
+            <NuxtLink to="/map-settings" data-testid="nav_map_settings" :class="{ active: activeSection === 'map-settings' }" @click="closeAll">
+              {{ bi('🧭 Cấu hình Bản đồ, GPS & Giao thông', '🧭 地図・GPS・渋滞設定', '🧭 Map, GPS & Traffic Engine') }}
             </NuxtLink>
           </div>
         </div>
@@ -384,6 +387,10 @@
               <span>📧</span>
               <span>{{ bi('Cấu hình Email & SMTP', 'メール・SMTP設定', 'Email & SMTP Settings') }}</span>
             </NuxtLink>
+            <NuxtLink to="/map-settings" class="nr-drawer-link" :class="{ active: activeSection === 'map-settings' }" @click="closeAll">
+              <span>🧭</span>
+              <span>{{ bi('Cấu hình Bản đồ, GPS & Giao thông', '地図・GPS・渋滞設定', 'Map, GPS & Traffic Engine') }}</span>
+            </NuxtLink>
           </div>
         </div>
 
@@ -498,6 +505,8 @@ const currentSectionLabel = computed(() => {
       return bi('👥 TK Admin', '👥 管理者', '👥 Admins')
     case 'app-versions':
       return bi('📱 Phiên bản App', '📱 アプリ版管理', '📱 App Versions')
+    case 'map-settings':
+      return bi('🧭 Cấu hình Bản đồ & GPS', '🧭 地図・GPS設定', '🧭 Map & GPS Engine')
     case 'email-settings':
       return bi('📧 Email & SMTP', '📧 メール・SMTP', '📧 Email & SMTP')
     case 'mileage':

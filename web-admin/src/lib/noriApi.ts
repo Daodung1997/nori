@@ -74,7 +74,8 @@ const REFRESH_TOKEN_KEY = 'nori_v02_refresh_token'
 const ACCOUNT_KEY = 'nori_v02_auth_account'
 const LANG_KEY = 'nori_v02_ui_lang'
 const SENIOR_UI_KEY = 'nori_v02_senior_ui'
-const DEFAULT_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
+export const RENDER_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
+export const LOCAL_API_PORT = 8088
 
 export const apiOnlineRef = ref<boolean>(true)
 export const wsConnectedRef = ref<boolean>(false)
@@ -86,22 +87,36 @@ function isClientEnv(): boolean {
   return Boolean(import.meta.client) || typeof window !== 'undefined'
 }
 
-export function resolveApiBase(): string {
-  if (isClientEnv()) {
-    const w = window as unknown as { __NUXT__?: { config?: { public?: { apiBase?: string } } } }
-    const rawBase = (w.__NUXT__?.config?.public?.apiBase || DEFAULT_API_BASE).replace(/\/+$/, '')
-    const pageHost = window.location.hostname
-    if (
-      pageHost
-      && pageHost !== 'localhost'
-      && pageHost !== '127.0.0.1'
-      && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(rawBase)
-    ) {
-      return rawBase.replace(/\/\/(localhost|127\.0\.0\.1)/i, `//${pageHost}`)
+export function resolveApiBase(overrideHostname?: string, overrideConfiguredBase?: string): string {
+  if (isClientEnv() || overrideHostname !== undefined) {
+    const w = typeof window !== 'undefined'
+      ? (window as unknown as { __NUXT__?: { config?: { public?: { apiBase?: string } } } })
+      : undefined
+    const rawConfigured = (overrideConfiguredBase ?? w?.__NUXT__?.config?.public?.apiBase ?? '')
+      .trim()
+      .replace(/\/+$/, '')
+    const pageHost = (overrideHostname ?? (typeof window !== 'undefined' ? window.location.hostname : ''))
+      .trim()
+      .toLowerCase()
+
+    if (rawConfigured) {
+      if (
+        pageHost
+        && pageHost !== 'localhost'
+        && pageHost !== '127.0.0.1'
+        && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(rawConfigured)
+      ) {
+        return rawConfigured.replace(/\/\/(localhost|127\.0\.0\.1)/i, `//${pageHost}`)
+      }
+      return rawConfigured
     }
-    return rawBase
+
+    if (pageHost === 'localhost' || pageHost === '127.0.0.1') {
+      return `http://${pageHost}:${LOCAL_API_PORT}/api/v1`
+    }
+    return RENDER_API_BASE
   }
-  return DEFAULT_API_BASE
+  return RENDER_API_BASE
 }
 
 export function buildQuery(

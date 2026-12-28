@@ -17,6 +17,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/vehicles", get(list_vehicles).post(create_vehicle))
+        .route("/vehicles/obd-telemetry", post(ingest_obd_telemetry))
         .route("/vehicles/{id}", get(get_vehicle).put(update_vehicle))
         .route("/vehicles/{id}/maintenance", post(add_maintenance))
         .route(
@@ -77,10 +78,75 @@ pub struct VehicleItemDto {
     pub inspection_expiry_date: String,
     pub inspection_days_left: Option<i64>,
     pub inspection_status: String,
+    pub gps_provider: String,
+    pub gps_device_id: String,
+    pub gps_sim_note: String,
+    pub routing_profile: String,
+    pub allow_toll_highway: bool,
+    pub last_gps_source: String,
+    pub last_gps_at: String,
+    pub gps_linkage_status: String,
     pub active_maint: Option<MaintPeriodItem>,
     pub next_maint: Option<MaintPeriodItem>,
     #[serde(rename = "maintPeriods")]
     pub maint_periods: Vec<MaintPeriodItem>,
+}
+
+pub fn suggested_routing_profile(seats: i64, model_name: &str) -> &'static str {
+    if seats >= 29 {
+        return "COACH_29_45";
+    }
+    if seats >= 12 {
+        return "MINIBUS_16";
+    }
+    let m_up = model_name.to_uppercase();
+    let is_high_clearance = [
+        "SUV", "CROSS", "CX-5", "CX5", "CX-8", "CR-V", "CRV", "TUCSON", "SANTAFE",
+        "FORTUNER", "EVEREST", "INNOVA", "CARNIVAL", "XPANDER", "VELOZ", "LAND CRUISER",
+    ]
+    .iter()
+    .any(|kw| m_up.contains(kw));
+    if seats <= 5 && !is_high_clearance {
+        "CAR_LOW_SEDAN"
+    } else {
+        "CAR_SUV_MPV"
+    }
+}
+
+pub fn normalize_gps_provider(raw: Option<&str>) -> String {
+    match raw.unwrap_or("APP_ONLY").trim().to_uppercase().as_str() {
+        "VIETMAP_MOTRAK" => "VIETMAP_MOTRAK".to_string(),
+        "BINH_ANH_BAGPS" => "BINH_ANH_BAGPS".to_string(),
+        "VIETTEL_VTRACKING" => "VIETTEL_VTRACKING".to_string(),
+        "OTHER_OBD" => "OTHER_OBD".to_string(),
+        _ => "APP_ONLY".to_string(),
+    }
+}
+
+pub fn normalize_routing_profile(raw: Option<&str>, seats: i64, model_name: &str) -> String {
+    match raw.unwrap_or("").trim().to_uppercase().as_str() {
+        "CAR_LOW_SEDAN" => "CAR_LOW_SEDAN".to_string(),
+        "CAR_SUV_MPV" => "CAR_SUV_MPV".to_string(),
+        "MINIBUS_16" => "MINIBUS_16".to_string(),
+        "COACH_29_45" => "COACH_29_45".to_string(),
+        _ => suggested_routing_profile(seats, model_name).to_string(),
+    }
+}
+
+pub fn compute_gps_linkage_status(
+    gps_provider: &str,
+    gps_device_id: &str,
+    last_gps_source: &str,
+) -> &'static str {
+    if gps_provider.trim().eq_ignore_ascii_case("APP_ONLY") || gps_provider.trim().is_empty() {
+        "APP_GPS"
+    } else if gps_device_id.trim().is_empty() {
+        "OBD_MISSING_ID"
+    } else if last_gps_source.trim().eq_ignore_ascii_case("OBD_BLACKBOX") {
+        "OBD_LIVE"
+    } else {
+        "OBD_PENDING"
+    }
 }
 
 pub fn compute_inspection_status(expiry_iso: &str, today_iso: &str) -> (Option<i64>, String) {
@@ -201,6 +267,7 @@ async fn hydrate_vehicle_item(
 
     let plate: String = r.get("plate_no");
     let model: String = r.get("model_name");
+    let seats: i64 = r.get("seats");
     let odo: i64 = r.get("current_odo_km");
     let idle_days: i64 = r.get("idle_days");
     let inspection_expiry_date: String = r
@@ -208,6 +275,40 @@ async fn hydrate_vehicle_item(
         .unwrap_or_default();
     let (inspection_days_left, inspection_status) =
         compute_inspection_status(&inspection_expiry_date, today);
+
+    let gps_provider = normalize_gps_provider(
+        r.try_get::<String, _>("gps_provider")
+            .ok()
+            .as_deref(),
+    );
+    let gps_device_id: String = r
+        .try_get::<String, _>("gps_device_id")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let gps_sim_note: String = r
+        .try_get::<String, _>("gps_sim_note")
+        .unwrap_or_default();
+    let raw_rp = r.try_get::<String, _>("routing_profile").unwrap_or_default();
+    let routing_profile = if raw_rp.trim().is_empty()
+        || (raw_rp == "CAR_SUV_MPV" && (seats <= 5 || seats >= 12))
+    {
+        suggested_routing_profile(seats, &model).to_string()
+    } else {
+        normalize_routing_profile(Some(&raw_rp), seats, &model)
+    };
+    let allow_toll_highway = r
+        .try_get::<i64, _>("allow_toll_highway")
+        .unwrap_or(1)
+        != 0;
+    let last_gps_source: String = r
+        .try_get::<String, _>("last_gps_source")
+        .unwrap_or_else(|_| "APP_GPS".to_string());
+    let last_gps_at: String = r
+        .try_get::<String, _>("last_gps_at")
+        .unwrap_or_default();
+    let gps_linkage_status =
+        compute_gps_linkage_status(&gps_provider, &gps_device_id, &last_gps_source).to_string();
 
     Ok(VehicleItemDto {
         id: vid,
@@ -217,7 +318,7 @@ async fn hydrate_vehicle_item(
         plate_no: plate,
         model: model.clone(),
         model_name: model,
-        seats: r.get("seats"),
+        seats,
         min_license: r.get("min_license"),
         color_vi: r.get("color_vi"),
         color_ja: r.get("color_ja"),
@@ -232,6 +333,14 @@ async fn hydrate_vehicle_item(
         inspection_expiry_date,
         inspection_days_left,
         inspection_status,
+        gps_provider,
+        gps_device_id,
+        gps_sim_note,
+        routing_profile,
+        allow_toll_highway,
+        last_gps_source,
+        last_gps_at,
+        gps_linkage_status,
         active_maint,
         next_maint,
         maint_periods: maints,
@@ -297,7 +406,8 @@ async fn list_vehicles(
           AND (? = ''
                OR LOWER(v.plate_no) LIKE ?
                OR LOWER(v.model_name) LIKE ?
-               OR LOWER(COALESCE(a.full_name, '')) LIKE ?)
+               OR LOWER(COALESCE(a.full_name, '')) LIKE ?
+               OR LOWER(COALESCE(v.gps_device_id, '')) LIKE ?)
           AND (
                ? = ''
                OR (? = 'ready' AND NOT EXISTS (
@@ -313,6 +423,9 @@ async fn list_vehicles(
                OR (? = 'inspection_due' AND COALESCE(v.inspection_expiry_date, '') != '' AND v.inspection_expiry_date <= ?)
                OR (? = 'inspection_soon' AND COALESCE(v.inspection_expiry_date, '') > ? AND v.inspection_expiry_date <= ?)
                OR (? = 'inspection_alert' AND COALESCE(v.inspection_expiry_date, '') != '' AND v.inspection_expiry_date <= ?)
+               OR (? = 'obd_linked' AND COALESCE(v.gps_provider, 'APP_ONLY') != 'APP_ONLY' AND COALESCE(BTRIM(v.gps_device_id), '') != '')
+               OR (? = 'obd_pending' AND COALESCE(v.gps_provider, 'APP_ONLY') != 'APP_ONLY' AND COALESCE(v.last_gps_source, '') != 'OBD_BLACKBOX')
+               OR (? = 'app_gps' AND COALESCE(v.gps_provider, 'APP_ONLY') = 'APP_ONLY')
           )
     ";
 
@@ -325,6 +438,7 @@ async fn list_vehicles(
         .bind(&br_filter)
         .bind(&br_filter)
         .bind(&kw)
+        .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
@@ -343,6 +457,9 @@ async fn list_vehicles(
         .bind(&plus_30d_iso)
         .bind(&st_filter)
         .bind(&plus_30d_iso)
+        .bind(&st_filter)
+        .bind(&st_filter)
+        .bind(&st_filter)
         .fetch_one(&state.db)
         .await?;
 
@@ -379,6 +496,7 @@ async fn list_vehicles(
     .bind(&kw_like)
     .bind(&kw_like)
     .bind(&kw_like)
+    .bind(&kw_like)
     .bind(&st_filter)
     .bind(&st_filter)
     .bind(today)
@@ -394,6 +512,9 @@ async fn list_vehicles(
     .bind(&plus_30d_iso)
     .bind(&st_filter)
     .bind(&plus_30d_iso)
+    .bind(&st_filter)
+    .bind(&st_filter)
+    .bind(&st_filter)
     .bind(today)
     .bind(today)
     .bind(&plus_30d_iso)
@@ -591,6 +712,22 @@ pub struct UpsertVehicleReq {
     pub color_vi: Option<String>,
     pub current_odo_km: Option<i64>,
     pub inspection_expiry_date: Option<String>,
+    pub gps_provider: Option<String>,
+    pub gps_device_id: Option<String>,
+    pub gps_sim_note: Option<String>,
+    pub routing_profile: Option<String>,
+    pub allow_toll_highway: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct ObdTelemetryIngestReq {
+    pub gps_device_id: Option<String>,
+    pub plate_no: Option<String>,
+    pub provider: Option<String>,
+    pub lat: f64,
+    pub lng: f64,
+    pub speed_kmh: Option<f64>,
+    pub current_odo_km: Option<i64>,
 }
 
 fn normalize_optional_iso_date(raw: Option<&str>) -> Result<String, ApiError> {
@@ -630,12 +767,48 @@ async fn create_vehicle(
         .map(|s| s.trim().to_uppercase())
         .unwrap_or_else(|| suggested_min_license(req.seats).to_string());
     let color = req.color_vi.as_deref().unwrap_or("");
+    let gps_provider = normalize_gps_provider(req.gps_provider.as_deref());
+    let gps_device_id = if gps_provider == "APP_ONLY" {
+        String::new()
+    } else {
+        req.gps_device_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_uppercase()
+    };
+    if gps_provider != "APP_ONLY" && gps_device_id.is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E02"));
+    }
+    if !gps_device_id.is_empty() {
+        let dup_imei: Option<String> = crate::db::query_scalar(
+            "SELECT id FROM vehicles WHERE UPPER(BTRIM(gps_device_id)) = UPPER(?) LIMIT 1",
+        )
+        .bind(&gps_device_id)
+        .fetch_optional(&state.db)
+        .await?;
+        if dup_imei.is_some() {
+            return Err(ApiError::conflict("MSG-WEB-E03", "Duplicate gps_device_id"));
+        }
+    }
+    let gps_sim_note = if gps_provider == "APP_ONLY" {
+        String::new()
+    } else {
+        req.gps_sim_note.as_deref().unwrap_or("").trim().to_string()
+    };
+    let routing_profile =
+        normalize_routing_profile(req.routing_profile.as_deref(), req.seats, req.model_name.trim());
+    let allow_toll: i64 = if req.allow_toll_highway.unwrap_or(true) { 1 } else { 0 };
     let id = crate::domain::compact_ids::next_compact_entity_id(&state.db, "vehicles", "V", 2).await?;
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
     crate::db::query(
-        "INSERT INTO vehicles (id, branch_id, plate_no, model_name, seats, min_license, color_vi, color_ja, color_en, current_odo_km, last_active_date, inspection_expiry_date)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO vehicles (
+            id, branch_id, plate_no, model_name, seats, min_license,
+            color_vi, color_ja, color_en, current_odo_km, last_active_date, inspection_expiry_date,
+            gps_provider, gps_device_id, gps_sim_note, routing_profile, allow_toll_highway
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&branch_id)
@@ -649,6 +822,11 @@ async fn create_vehicle(
     .bind(req.current_odo_km.unwrap_or(0))
     .bind(state.today_iso())
     .bind(&inspection_expiry)
+    .bind(&gps_provider)
+    .bind(&gps_device_id)
+    .bind(&gps_sim_note)
+    .bind(&routing_profile)
+    .bind(allow_toll)
     .execute(&state.db)
     .await?;
 
@@ -662,7 +840,11 @@ async fn create_vehicle(
             "id": id,
             "plate_no": plate,
             "min_license": min_lic,
-            "inspection_expiry_date": inspection_expiry
+            "inspection_expiry_date": inspection_expiry,
+            "gps_provider": gps_provider,
+            "gps_device_id": gps_device_id,
+            "routing_profile": routing_profile,
+            "allow_toll_highway": allow_toll != 0
         }),
     ))
 }
@@ -695,47 +877,106 @@ async fn update_vehicle(
     let color = req.color_vi.as_deref().unwrap_or("");
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
-    if let Some(ref raw_exp) = req.inspection_expiry_date {
-        let inspection_expiry = normalize_optional_iso_date(Some(raw_exp.as_str()))?;
-        crate::db::query(
-            "UPDATE vehicles
-             SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
-                 color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?, inspection_expiry_date = ?
-             WHERE id = ?",
-        )
-        .bind(&branch_id)
-        .bind(&plate)
-        .bind(req.model_name.trim())
-        .bind(req.seats)
-        .bind(&min_lic)
-        .bind(color)
-        .bind(color)
-        .bind(color)
-        .bind(req.current_odo_km.unwrap_or(0))
-        .bind(&inspection_expiry)
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
+    let existing_row = crate::db::query(
+        "SELECT COALESCE(inspection_expiry_date, '') AS inspection_expiry_date,
+                COALESCE(gps_provider, 'APP_ONLY') AS gps_provider,
+                COALESCE(gps_device_id, '') AS gps_device_id,
+                COALESCE(gps_sim_note, '') AS gps_sim_note,
+                COALESCE(routing_profile, '') AS routing_profile,
+                COALESCE(allow_toll_highway, 1) AS allow_toll_highway
+         FROM vehicles WHERE id = ? LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Vehicle not found"))?;
+
+    let inspection_expiry = if let Some(ref raw_exp) = req.inspection_expiry_date {
+        normalize_optional_iso_date(Some(raw_exp.as_str()))?
     } else {
-        crate::db::query(
-            "UPDATE vehicles
-             SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
-                 color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?
-             WHERE id = ?",
-        )
-        .bind(&branch_id)
-        .bind(&plate)
-        .bind(req.model_name.trim())
-        .bind(req.seats)
-        .bind(&min_lic)
-        .bind(color)
-        .bind(color)
-        .bind(color)
-        .bind(req.current_odo_km.unwrap_or(0))
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
+        existing_row.get::<String, _>("inspection_expiry_date")
+    };
+
+    let gps_provider = if req.gps_provider.is_some() {
+        normalize_gps_provider(req.gps_provider.as_deref())
+    } else {
+        normalize_gps_provider(Some(&existing_row.get::<String, _>("gps_provider")))
+    };
+
+    let gps_device_id = if gps_provider == "APP_ONLY" {
+        String::new()
+    } else if let Some(ref raw_dev) = req.gps_device_id {
+        raw_dev.trim().to_uppercase()
+    } else {
+        existing_row
+            .get::<String, _>("gps_device_id")
+            .trim()
+            .to_uppercase()
+    };
+
+    if gps_provider != "APP_ONLY" && gps_device_id.is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E02"));
     }
+    if !gps_device_id.is_empty() {
+        let dup_imei: Option<String> = crate::db::query_scalar(
+            "SELECT id FROM vehicles WHERE UPPER(BTRIM(gps_device_id)) = UPPER(?) AND id != ? LIMIT 1",
+        )
+        .bind(&gps_device_id)
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?;
+        if dup_imei.is_some() {
+            return Err(ApiError::conflict("MSG-WEB-E03", "Duplicate gps_device_id"));
+        }
+    }
+
+    let gps_sim_note = if gps_provider == "APP_ONLY" {
+        String::new()
+    } else if let Some(ref raw_sim) = req.gps_sim_note {
+        raw_sim.trim().to_string()
+    } else {
+        existing_row.get::<String, _>("gps_sim_note")
+    };
+
+    let routing_profile = if req.routing_profile.is_some() {
+        normalize_routing_profile(req.routing_profile.as_deref(), req.seats, req.model_name.trim())
+    } else {
+        let cur_rp = existing_row.get::<String, _>("routing_profile");
+        normalize_routing_profile(Some(&cur_rp), req.seats, req.model_name.trim())
+    };
+
+    let allow_toll: i64 = match req.allow_toll_highway {
+        Some(b) => if b { 1 } else { 0 },
+        None => existing_row.get::<i64, _>("allow_toll_highway"),
+    };
+
+    crate::db::query(
+        "UPDATE vehicles
+         SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
+             color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?, inspection_expiry_date = ?,
+             gps_provider = ?, gps_device_id = ?, gps_sim_note = ?, routing_profile = ?, allow_toll_highway = ?,
+             last_gps_source = CASE WHEN ? = 'APP_ONLY' THEN 'APP_GPS' ELSE last_gps_source END
+         WHERE id = ?",
+    )
+    .bind(&branch_id)
+    .bind(&plate)
+    .bind(req.model_name.trim())
+    .bind(req.seats)
+    .bind(&min_lic)
+    .bind(color)
+    .bind(color)
+    .bind(color)
+    .bind(req.current_odo_km.unwrap_or(0))
+    .bind(&inspection_expiry)
+    .bind(&gps_provider)
+    .bind(&gps_device_id)
+    .bind(&gps_sim_note)
+    .bind(&routing_profile)
+    .bind(allow_toll)
+    .bind(&gps_provider)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
@@ -1072,4 +1313,190 @@ async fn schedule_warmup(
         "MSG-COM-S01",
         serde_json::json!({ "warmup_id": id, "vehicle_id": vehicle_id }),
     ))
+}
+
+/// POST /api/v1/vehicles/obd-telemetry — Ingests real-time GPS & ODO telemetry from linked Vehicle OBD Blackboxes
+/// (Vietmap Motrak, Bình Anh BA GPS, Viettel vTracking, etc.), matching primarily by `gps_device_id` (IMEI)
+/// and secondarily by normalized alphanumeric `plate_no`.
+async fn ingest_obd_telemetry(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ObdTelemetryIngestReq>,
+) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
+    auth.require_admin()?;
+    if !(-90.0..=90.0).contains(&req.lat) || !(-180.0..=180.0).contains(&req.lng) {
+        return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    let dev_id = req
+        .gps_device_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    let norm_plate: String = req
+        .plate_no
+        .as_deref()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_uppercase();
+
+    if dev_id.is_empty() && norm_plate.is_empty() {
+        return Err(ApiError::bad_request("MSG-COM-E02"));
+    }
+
+    let matched_row = if !dev_id.is_empty() {
+        crate::db::query(
+            "SELECT id, plate_no, current_odo_km, COALESCE(gps_provider, 'APP_ONLY') AS gps_provider
+             FROM vehicles
+             WHERE UPPER(BTRIM(gps_device_id)) = UPPER(?)
+             LIMIT 1",
+        )
+        .bind(&dev_id)
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        None
+    };
+
+    let matched_row = match matched_row {
+        Some(r) => r,
+        None if !norm_plate.is_empty() => crate::db::query(
+            "SELECT id, plate_no, current_odo_km, COALESCE(gps_provider, 'APP_ONLY') AS gps_provider
+             FROM vehicles
+             WHERE REGEXP_REPLACE(UPPER(plate_no), '[^A-Z0-9]', '', 'g') = ?
+             LIMIT 1",
+        )
+        .bind(&norm_plate)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("No vehicle linked to gps_device_id or plate_no"))?,
+        None => {
+            return Err(ApiError::not_found(
+                "No vehicle linked to provided gps_device_id",
+            ))
+        }
+    };
+
+    let vid: String = matched_row.get("id");
+    let plate_no: String = matched_row.get("plate_no");
+    let cur_odo: i64 = matched_row.get("current_odo_km");
+    let cur_provider: String = matched_row.get("gps_provider");
+    let next_odo = req
+        .current_odo_km
+        .map(|o| o.max(cur_odo))
+        .unwrap_or(cur_odo);
+    let spd = req.speed_kmh.unwrap_or(0.0).clamp(0.0, 180.0);
+    let next_provider = if let Some(ref p) = req.provider {
+        let np = normalize_gps_provider(Some(p.as_str()));
+        if np != "APP_ONLY" {
+            np
+        } else if cur_provider != "APP_ONLY" {
+            cur_provider
+        } else {
+            "OTHER_OBD".to_string()
+        }
+    } else if cur_provider != "APP_ONLY" {
+        cur_provider
+    } else {
+        "OTHER_OBD".to_string()
+    };
+
+    crate::db::query(
+        "UPDATE vehicles
+         SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ?, current_odo_km = ?,
+             gps_provider = ?,
+             gps_device_id = CASE WHEN COALESCE(BTRIM(gps_device_id), '') = '' AND ? != '' THEN ? ELSE gps_device_id END,
+             last_gps_source = 'OBD_BLACKBOX',
+             last_gps_at = TO_CHAR(NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS'),
+             updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         WHERE id = ?",
+    )
+    .bind(req.lat)
+    .bind(req.lng)
+    .bind(spd)
+    .bind(next_odo)
+    .bind(&next_provider)
+    .bind(&dev_id)
+    .bind(&dev_id)
+    .bind(&vid)
+    .execute(&state.db)
+    .await?;
+
+    let _ = state.ws_tx.send(WsEvent::GpsUpdated {
+        vehicle_id: vid.clone(),
+        plate_no: plate_no.clone(),
+        lat: req.lat,
+        lng: req.lng,
+        speed_kmh: spd,
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "vehicles".to_string(),
+    });
+
+    Ok(api_ok_msg(
+        "MSG-COM-S01",
+        serde_json::json!({
+            "vehicle_id": vid,
+            "plate_no": plate_no,
+            "gps_provider": next_provider,
+            "gps_source": "OBD_BLACKBOX",
+            "gps_linkage_status": "OBD_LIVE",
+            "lat": req.lat,
+            "lng": req.lng,
+            "speed_kmh": spd,
+            "current_odo_km": next_odo
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        compute_gps_linkage_status, normalize_gps_provider, suggested_routing_profile,
+    };
+
+    #[test]
+    fn vehicle_routing_profile_and_obd_linkage_rules_work() {
+        assert_eq!(
+            suggested_routing_profile(4, "Toyota Camry 2.5Q"),
+            "CAR_LOW_SEDAN"
+        );
+        assert_eq!(
+            suggested_routing_profile(5, "Toyota Corolla Cross"),
+            "CAR_SUV_MPV"
+        );
+        assert_eq!(
+            suggested_routing_profile(7, "Toyota Innova Cross"),
+            "CAR_SUV_MPV"
+        );
+        assert_eq!(
+            suggested_routing_profile(16, "Ford Transit Luxury"),
+            "MINIBUS_16"
+        );
+        assert_eq!(
+            suggested_routing_profile(29, "Hyundai County 29"),
+            "COACH_29_45"
+        );
+
+        assert_eq!(normalize_gps_provider(None), "APP_ONLY");
+        assert_eq!(
+            normalize_gps_provider(Some("vietmap_motrak")),
+            "VIETMAP_MOTRAK"
+        );
+        assert_eq!(
+            compute_gps_linkage_status("APP_ONLY", "", "APP_GPS"),
+            "APP_GPS"
+        );
+        assert_eq!(
+            compute_gps_linkage_status("VIETMAP_MOTRAK", "867123059912345", "APP_GPS"),
+            "OBD_PENDING"
+        );
+        assert_eq!(
+            compute_gps_linkage_status("VIETMAP_MOTRAK", "867123059912345", "OBD_BLACKBOX"),
+            "OBD_LIVE"
+        );
+    }
 }

@@ -629,8 +629,14 @@ bool openExternalUrl(String url) {
 }
 
 String resolveWebAwareBaseUrl(String configured) {
-  final clean = configured.replaceAll(RegExp(r'/+$'), '');
-  final host = Uri.base.host;
+  final clean = configured.trim().replaceAll(RegExp(r'/+$'), '');
+  final host = Uri.base.host.trim().toLowerCase();
+  if (clean.isEmpty) {
+    if (host == 'localhost' || host == '127.0.0.1') {
+      return 'http://$host:8088/api/v1';
+    }
+    return 'https://nori-api-server.onrender.com/api/v1';
+  }
   if (host.isNotEmpty &&
       host != 'localhost' &&
       host != '127.0.0.1' &&

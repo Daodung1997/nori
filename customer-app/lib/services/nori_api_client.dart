@@ -40,7 +40,7 @@ class NoriCustomerApiClient {
   }) : _configuredBaseUrl = baseUrl ??
             const String.fromEnvironment(
               'NORI_API_BASE',
-              defaultValue: 'https://nori-api-server.onrender.com/api/v1',
+              defaultValue: '',
             ) {
     if (!isTestEnv) {
       authToken = readLocalKV('nori_cus_auth_token');

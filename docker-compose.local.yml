@@ -31,9 +31,9 @@ services:
       context: ./web-admin
       dockerfile: Dockerfile
       args:
-        NUXT_PUBLIC_API_BASE: https://nori-api-server.onrender.com/api/v1
+        NUXT_PUBLIC_API_BASE: ""
     environment:
-      - NUXT_PUBLIC_API_BASE=https://nori-api-server.onrender.com/api/v1
+      - NUXT_PUBLIC_API_BASE=
 
   customer-web:
     image: nginx:alpine

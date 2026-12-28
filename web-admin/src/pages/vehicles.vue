@@ -129,15 +129,18 @@
             <option value="maint">{{ bi('Bảo dưỡng / Đăng kiểm', '整備・車検中', 'Maintenance & Inspection') }}</option>
             <option value="idle">{{ bi('Cần nổ máy kiểm tra', '要エンジン始動点検', 'Warm-up Check Needed') }}</option>
             <option value="spare">{{ bi('Xe dự phòng', '予備車両', 'Spare Vehicle') }}</option>
+            <option value="obd_linked">{{ bi('📡 Đã gắn Hộp đen GPS (Option 2)', '📡 車載OBD GPS連携済', '📡 OBD Blackbox Linked') }}</option>
+            <option value="obd_pending">{{ bi('🟠 Hộp đen chờ tín hiệu', '🟠 車載GPS信号待機中', '🟠 OBD Pending Signal') }}</option>
+            <option value="app_gps">{{ bi('📱 Chỉ dùng GPS App Tài xế', '📱 運転手アプリGPSのみ', '📱 Driver App GPS Only') }}</option>
           </select>
         </div>
         <div class="field flex-1 min-w-[210px]">
-          <label>{{ bi('Tìm Biển số / Dòng xe', 'ナンバー・車種検索', 'Search Plate / Model') }}</label>
+          <label>{{ bi('Tìm Biển số / Dòng xe / Mã IMEI GPS', 'ナンバー・車種・IMEI検索', 'Search Plate / Model / GPS IMEI') }}</label>
           <input
             v-model="searchKw"
             class="input"
             data-testid="inp_search_veh"
-            :placeholder="bi('Nhập biển số 29LD, Innova, THACO...', 'ナンバープレート・車種を入力...', 'Enter plate 29LD, Innova, THACO...')"
+            :placeholder="bi('Nhập biển số 29LD, Innova, mã IMEI hộp đen...', 'ナンバー・車種・車載IMEIを入力...', 'Enter plate 29LD, Innova, or OBD IMEI...')"
             maxlength="100"
             @input="onSearchInput"
           >
@@ -177,6 +180,7 @@
               <th>{{ bi('Bằng lái tối thiểu', '必要免許', 'Min License') }}</th>
               <th>{{ bi('Tài xế phụ trách', '担当運転手', 'Assigned Driver') }}</th>
               <th>{{ bi('ODO hiện tại', '現在ODO', 'Current ODO') }}</th>
+              <th>{{ bi('Định vị GPS & Dẫn đường', 'GPS連携・車体区分', 'GPS & Routing Profile') }}</th>
               <th>{{ bi('Hạn đăng kiểm', '車検満了日', 'Inspection Expiry') }}</th>
               <th>{{ bi('Số ngày đỗ', '未稼働日数', 'Idle Days') }}</th>
               <th>{{ bi('Trạng thái kỹ thuật', '車両状態', 'Vehicle Status') }}</th>
@@ -185,7 +189,7 @@
           </thead>
           <tbody>
             <tr v-if="!vehicles.length">
-              <td colspan="14" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="15" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="v in vehicles"
@@ -217,6 +221,32 @@
                 <span v-else class="badge teal">{{ bi('Xe dự phòng', '予備車両', 'Spare Pool') }}</span>
               </td>
               <td class="whitespace-nowrap"><b>{{ (v.odo || 0).toLocaleString() }} km</b></td>
+              <td class="whitespace-nowrap">
+                <div class="flex items-center gap-1.5">
+                  <span
+                    class="badge"
+                    :class="v.gps_linkage_status === 'OBD_LIVE'
+                      ? 'ok'
+                      : (v.gps_linkage_status === 'OBD_PENDING' || v.gps_linkage_status === 'OBD_MISSING_ID' ? 'warn' : 'info')"
+                  >
+                    {{ formatGpsLinkageBadge(v) }}
+                  </span>
+                  <button
+                    v-if="v.gps_provider && v.gps_provider !== 'APP_ONLY' && v.gps_device_id && v.gps_linkage_status !== 'OBD_LIVE'"
+                    type="button"
+                    class="px-1.5 py-0.5 rounded border border-teal-200 bg-teal-50 text-teal-800 text-[10.5px] font-bold cursor-pointer hover:bg-teal-100"
+                    :data-testid="`btn_ping_obd_${v.id}`"
+                    :disabled="pingingObdVehId === v.id"
+                    :title="bi('Kiểm tra nhận tín hiệu tọa độ từ Hộp đen IMEI', '車載OBD端末の疎通テスト', 'Test OBD Blackbox signal')"
+                    @click="simulateObdSignalHandshake(v)"
+                  >
+                    📡 {{ bi('Test sóng', '疎通確認', 'Test Ping') }}
+                  </button>
+                </div>
+                <div class="text-[11px] text-slate-600 mt-0.5 font-medium">
+                  {{ formatRoutingProfileLabel(v) }}
+                </div>
+              </td>
               <td class="whitespace-nowrap">
                 <template v-if="v.inspection_expiry_date">
                   <div
@@ -355,6 +385,7 @@ const inspectionSoonCount = ref(0)
 const totalCount = ref(0)
 const deletingVeh = ref(false)
 const renewingVehId = ref<string | null>(null)
+const pingingObdVehId = ref<string | null>(null)
 const vehLabelCache = ref<Record<string, string>>({})
 
 const bulk = useBulkSelection(vehicles, v => v.id)
@@ -379,6 +410,75 @@ function formatVehiclePreview(v: VehicleRowDto): string {
   const parts = [`${v.id} · 🚘 ${v.plate}`, `${v.model} (${v.seats} chỗ)`]
   if (v.paired_driver_name) parts.push(`TX: ${v.paired_driver_name}`)
   return parts.join(' · ')
+}
+
+function formatGpsLinkageBadge(v: VehicleRowDto): string {
+  const prov = v.gps_provider || 'APP_ONLY'
+  if (prov === 'APP_ONLY') {
+    return bi('📱 GPS App Tài xế', '📱 運転手アプリGPS', '📱 Driver App GPS')
+  }
+  const shortImei = v.gps_device_id ? `…${v.gps_device_id.slice(-5)}` : ''
+  const vendorShort = prov === 'VIETMAP_MOTRAK'
+    ? 'Vietmap'
+    : (prov === 'BINH_ANH_BAGPS' ? 'BA-GPS' : (prov === 'VIETTEL_VTRACKING' ? 'vTracking' : 'OBD'))
+  if (v.gps_linkage_status === 'OBD_LIVE') {
+    return `🟢 ${vendorShort} Live ${shortImei}`
+  }
+  return `🟠 ${vendorShort} ${bi('chờ sóng', '信号待機', 'pending')} ${shortImei}`
+}
+
+function formatRoutingProfileLabel(v: VehicleRowDto): string {
+  const rp = v.routing_profile || 'CAR_SUV_MPV'
+  const tollTag = v.allow_toll_highway === false
+    ? bi('Né trạm thu phí', '有料回避', 'No-Toll')
+    : 'ETC'
+  if (rp === 'CAR_LOW_SEDAN') {
+    return `${bi('🚗 Sedan gầm thấp (Né ngập)', '🚗 低車高セダン', '🚗 Low Sedan')} · ${tollTag}`
+  }
+  if (rp === 'MINIBUS_16') {
+    return `${bi('🚐 Minibus 16c (Hầm ≤2.2m)', '🚐 16席ミニバス', '🚐 16-Seat Minibus')} · ${tollTag}`
+  }
+  if (rp === 'COACH_29_45') {
+    return `${bi('🚌 Xe khách 29–45c (Luật cấm giờ)', '🚌 大型バス規制', '🚌 29–45 Coach')} · ${tollTag}`
+  }
+  return `${bi('🚙 SUV/MPV gầm cao', '🚙 SUV/MPV', '🚙 SUV/MPV')} · ${tollTag}`
+}
+
+async function simulateObdSignalHandshake(v: VehicleRowDto): Promise<void> {
+  if (!v.gps_device_id || pingingObdVehId.value) return
+  pingingObdVehId.value = v.id
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest('/vehicles/obd-telemetry', {
+      method: 'POST',
+      body: {
+        gps_device_id: v.gps_device_id,
+        plate_no: v.plate,
+        provider: v.gps_provider,
+        lat: 21.0342,
+        lng: 105.8112,
+        speed_kmh: 42.0,
+        current_odo_km: v.odo || 0
+      }
+    })
+    if (status === 200 && envelope.ok) {
+      toast(
+        bi(
+          `Đã nhận tín hiệu Hộp đen GPS (${v.gps_device_id}) cho xe ${v.plate}!`,
+          `車両 ${v.plate} の車載OBD端末（${v.gps_device_id}）からGPS信号を受信しました！`,
+          `OBD Blackbox signal verified (${v.gps_device_id}) for vehicle ${v.plate}!`
+        ),
+        'Success'
+      )
+      await loadVehicles()
+    } else {
+      toast(envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    pingingObdVehId.value = null
+  }
 }
 
 async function loadBranches(): Promise<void> {

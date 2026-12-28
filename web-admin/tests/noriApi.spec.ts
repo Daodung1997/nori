@@ -10,6 +10,8 @@ import {
   loadStoredLang,
   logoutSessionRemote,
   pendingApiCountRef,
+  RENDER_API_BASE,
+  resolveApiBase,
   restoreAuthSession,
   saveStoredLang,
   setAuthSession,
@@ -258,5 +260,14 @@ describe('noriApi client utilities & session management', () => {
     await apiRequest('/vehicles?page=1')
     expect(observedPendingDuringForeground).toBe(1)
     expect(pendingApiCountRef.value).toBe(0)
+  })
+
+  it('resolveApiBase routes localhost/127.0.0.1 to local BE :8088 and deployed sites to Render API', () => {
+    expect(resolveApiBase('localhost', '')).toBe('http://localhost:8088/api/v1')
+    expect(resolveApiBase('127.0.0.1', '')).toBe('http://127.0.0.1:8088/api/v1')
+    expect(resolveApiBase('nori-web-admin.vercel.app', '')).toBe(RENDER_API_BASE)
+    expect(resolveApiBase('nori-web-admin.vercel.app', 'https://custom-api.example.com/api/v1/')).toBe(
+      'https://custom-api.example.com/api/v1'
+    )
   })
 })

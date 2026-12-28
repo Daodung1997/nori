@@ -7230,7 +7230,10 @@ async fn report_vehicle_gps(
     let spd = req.speed_kmh.unwrap_or(0.0).clamp(0.0, 180.0);
     let updated = crate::db::query(
         "UPDATE vehicles
-         SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ?, updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         SET gps_lat = ?, gps_lng = ?, gps_speed_kmh = ?,
+             last_gps_source = 'APP_GPS',
+             last_gps_at = TO_CHAR(NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI:SS'),
+             updated_at = TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
          WHERE id = ?",
     )
     .bind(req.lat)

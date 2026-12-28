@@ -354,8 +354,12 @@ Future<({double lat, double lng})?> requestBrowserGps() async {
   }
 }
 
-String resolveWebAwareBaseUrl(String configured) =>
-    configured.replaceAll(RegExp(r'/+$'), '');
+String resolveWebAwareBaseUrl(String configured) {
+  final clean = configured.trim().replaceAll(RegExp(r'/+$'), '');
+  return clean.isEmpty
+      ? 'https://nori-api-server.onrender.com/api/v1'
+      : clean;
+}
 
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;

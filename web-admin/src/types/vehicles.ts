@@ -1,5 +1,24 @@
 import type { LicenseClass, MaintType } from '~/types/nori'
 
+export type GpsProviderCode =
+  | 'APP_ONLY'
+  | 'VIETMAP_MOTRAK'
+  | 'BINH_ANH_BAGPS'
+  | 'VIETTEL_VTRACKING'
+  | 'OTHER_OBD'
+
+export type VehicleRoutingProfile =
+  | 'CAR_LOW_SEDAN'
+  | 'CAR_SUV_MPV'
+  | 'MINIBUS_16'
+  | 'COACH_29_45'
+
+export type GpsLinkageStatus =
+  | 'APP_GPS'
+  | 'OBD_LIVE'
+  | 'OBD_PENDING'
+  | 'OBD_MISSING_ID'
+
 export interface VehicleBranchRow {
   id: string
   code: string
@@ -33,6 +52,14 @@ export interface VehicleRowDto {
   inspection_expiry_date?: string
   inspection_days_left?: number | null
   inspection_status?: 'DUE' | 'EXPIRING_SOON' | 'VALID' | 'UNSET' | string
+  gps_provider?: GpsProviderCode | string
+  gps_device_id?: string
+  gps_sim_note?: string
+  routing_profile?: VehicleRoutingProfile | string
+  allow_toll_highway?: boolean
+  last_gps_source?: string
+  last_gps_at?: string
+  gps_linkage_status?: GpsLinkageStatus | string
   paired_driver_id?: string | null
   paired_driver_name?: string | null
   active_maint?: MaintPeriodDto | null

@@ -22,6 +22,7 @@ pub mod contracts;
 pub mod customers;
 pub mod dispatch;
 pub mod drivers;
+pub mod map_engine;
 pub mod mileage;
 pub mod notifications;
 pub mod operations;
@@ -43,6 +44,7 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(chat::router())
         .merge(notifications::router())
         .merge(operations::router())
+        .merge(map_engine::router())
         .merge(app_versions::router())
 }
 

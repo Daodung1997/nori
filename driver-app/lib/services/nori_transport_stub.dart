@@ -143,8 +143,12 @@ bool downloadChatAttachmentUrl(String url, {String fileName = ''}) {
   return openExternalUrl('$url${sep}download=1');
 }
 
-String resolveWebAwareBaseUrl(String configured) =>
-    configured.replaceAll(RegExp(r'/+$'), '');
+String resolveWebAwareBaseUrl(String configured) {
+  final clean = configured.trim().replaceAll(RegExp(r'/+$'), '');
+  return clean.isEmpty
+      ? 'https://nori-api-server.onrender.com/api/v1'
+      : clean;
+}
 
 Future<({int statusCode, String body})> transportHttpRequest({
   required String method,

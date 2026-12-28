@@ -70,6 +70,27 @@
       </button>
     </div>
 
+    <div
+      class="card card-pad mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 !border-indigo-200 bg-gradient-to-r from-indigo-50/60 to-white"
+      data-testid="crd_web_goto_map_settings"
+    >
+      <div class="space-y-1 min-w-0">
+        <div class="font-bold text-[15px] text-[#1E3A8A]">
+          🧭 {{ bi('Cấu hình Bản đồ, Vị trí Xe & Định tuyến Tắc đường / Ngập úng', '地図・車両GPS・渋滞／冠水ルートエンジン設定', 'Map, Vehicle GPS & Traffic / Flood Routing Settings') }}
+        </div>
+        <div class="text-[12.5px] text-slate-600 leading-relaxed">
+          {{ bi(
+            'Chuyển đổi giữa Option 1 (Miễn phí OSM/OSRM hiện tại) và Option 2 (Hybrid Thông Minh: Vietmap + Google Routes TRAFFIC_AWARE_OPTIMAL + TomTom Ngập/Sự cố) kèm bảng dự toán chi phí 30–500 xe.',
+            'Option 1（現行無料OSM/OSRM）とOption 2（スマートHybrid：Vietmap + Google Routes + TomTom冠水検知）の切替および30〜500台のコスト試算を確認します。',
+            'Switch between Option 1 (Current Free OSM/OSRM) and Option 2 (Smart Hybrid: Vietmap + Google Routes + TomTom Flood API) with 30–500 vehicle cost estimator.'
+          ) }}
+        </div>
+      </div>
+      <NuxtLink to="/map-settings" class="btn btn-primary shrink-0" data-testid="lnk_goto_map_settings">
+        <span>{{ bi('🧭 Mở Cấu hình Bản đồ ➔', '🧭 地図エンジン設定へ ➔', '🧭 Open Map Settings ➔') }}</span>
+      </NuxtLink>
+    </div>
+
     <div class="card card-pad nr-form-card flex flex-col gap-3.5">
       <div class="font-bold text-[15px] text-[#1E3A8A]">
         {{ bi('🔐 Đổi mật khẩu & Email bảo mật', '🔐 パスワード・登録メール変更', '🔐 Change Password & Security Email') }}

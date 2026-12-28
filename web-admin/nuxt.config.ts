@@ -27,7 +27,10 @@ export default defineNuxtConfig({
 
   runtimeConfig: {
     public: {
-      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'https://nori-api-server.onrender.com/api/v1'
+      // Leave blank unless explicitly overridden so resolveApiBase() connects
+      // localhost / 127.0.0.1 -> http://localhost:8088/api/v1 (Local Rust BE)
+      // and deployed production sites -> https://nori-api-server.onrender.com/api/v1 (Render BE)
+      apiBase: process.env.NUXT_PUBLIC_API_BASE || ''
     }
   },
 

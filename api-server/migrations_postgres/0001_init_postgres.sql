@@ -702,3 +702,15 @@ CREATE INDEX IF NOT EXISTS idx_chat_attachments_expiry ON chat_attachments(is_ex
 ALTER TABLE web_notifications DROP CONSTRAINT IF EXISTS web_notifications_notif_type_check;
 ALTER TABLE customer_calendar_schedules ADD COLUMN IF NOT EXISTS linked_booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_cus_cal_linked_booking ON customer_calendar_schedules(linked_booking_id);
+
+-- 37. Vehicle Option 2 GPS Blackbox Linkage & Car Chassis Routing Profile Fields
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS gps_provider TEXT NOT NULL DEFAULT 'APP_ONLY';
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS gps_device_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS gps_sim_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS routing_profile TEXT NOT NULL DEFAULT 'CAR_SUV_MPV';
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS allow_toll_highway BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS last_gps_source TEXT NOT NULL DEFAULT 'APP_GPS';
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS last_gps_at TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicles_unique_gps_device_id
+  ON vehicles (UPPER(BTRIM(gps_device_id)))
+  WHERE COALESCE(BTRIM(gps_device_id), '') != '';

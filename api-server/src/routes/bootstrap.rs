@@ -2423,6 +2423,7 @@ pub struct ValidateUniqueReq {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub plate_no: Option<String>,
+    pub gps_device_id: Option<String>,
     pub branch_code: Option<String>,
     pub company_code: Option<String>,
     pub exclude_account_id: Option<String>,
@@ -2525,19 +2526,36 @@ async fn post_validate_unique(
         }
     }
 
+    let excl_veh = req.exclude_vehicle_id.unwrap_or_default();
+
     if let Some(ref plate) = req.plate_no {
         let clean = plate.trim();
         if !clean.is_empty() {
-            let excl_v = req.exclude_vehicle_id.unwrap_or_default();
             let hit: Option<String> = crate::db::query_scalar(
                 "SELECT id FROM vehicles WHERE UPPER(plate_no) = UPPER(?) AND id != ? LIMIT 1",
             )
             .bind(clean)
-            .bind(&excl_v)
+            .bind(&excl_veh)
             .fetch_optional(&state.db)
             .await?;
             if hit.is_some() {
                 errors.insert("plate_no", "MSG-WEB-E03");
+            }
+        }
+    }
+
+    if let Some(ref imei) = req.gps_device_id {
+        let clean = imei.trim();
+        if !clean.is_empty() {
+            let hit: Option<String> = crate::db::query_scalar(
+                "SELECT id FROM vehicles WHERE UPPER(BTRIM(gps_device_id)) = UPPER(?) AND id != ? LIMIT 1",
+            )
+            .bind(clean)
+            .bind(&excl_veh)
+            .fetch_optional(&state.db)
+            .await?;
+            if hit.is_some() {
+                errors.insert("gps_device_id", "MSG-WEB-E03");
             }
         }
     }
