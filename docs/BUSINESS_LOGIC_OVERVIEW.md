@@ -15,7 +15,7 @@
 | **05** | **[CHAT_TRANSLATION_VOICE_AND_S3_FILES_LOGIC.md](./CHAT_TRANSLATION_VOICE_AND_S3_FILES_LOGIC.md)** | **Chat 3 Bên, Dịch Tự Động, Đọc Giọng Nói & File S3:** 3 loại phòng chat (`TRIP_GROUP`, `CUS_ADMIN`, `DRV_ADMIN`), tự nhận diện ngôn ngữ & dịch `VI ⇄ JA ⇄ EN`, **đọc giọng nói chéo ngôn ngữ trực tiếp tại ô nhập trên xe (TTS)**, gửi nhiều ảnh (kể cả `.heic` iPhone) / Excel / Word / PDF lên S3, xem ảnh trong App và tự xóa file quá 2 tháng. |
 | **06** | **[NOTIFICATIONS_EMAIL_AND_APP_RELEASE_LOGIC.md](./NOTIFICATIONS_EMAIL_AND_APP_RELEASE_LOGIC.md)** | **Thông báo Đa kênh, Email Đơn ngữ & Phát hành App:** Chuông Web Admin (nhắc trước 3 ngày), Cảnh báo sáng gom nhóm chống tràn màn hình, Thông báo đẩy vòng đời chuyến trên 2 App, 7 mẫu Email đơn ngữ kèm Outbox Fallback khi hết hạn mức SMTP, và quản lý phiên bản `APK`/`IPA` + DeployGate. |
 | **07** | **[BACKEND_DB_ARCHITECTURE.md](./BACKEND_DB_ARCHITECTURE.md)** | **Kiến trúc CSDL & Đối chiếu Spec gốc:** Sơ đồ quan hệ dữ liệu (ERD), kiến trúc kỹ thuật Rust + Axum + SQLx + PostgreSQL và bảng đối chiếu 53 tab đặc tả thiết kế ban đầu. |
-| **08** | **[MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md](./MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md)** | **Cấu hình Bản đồ, GPS, Dự báo Tắc/Ngập & Dự toán Chi phí (30–500 Xe):** Giải trình cơ chế lấy vị trí xe hiện tại (`Option 1 — 0 VNĐ`), kiến trúc `Option 2 — Hybrid Vietmap + Google Routes + TomTom Ngập úng` trên `/map-settings`, và bảng dự toán TCO toàn hệ thống báo cáo khách hàng. |
+| **08** | **[MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md](./MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md)** | **Cấu hình 3 Phương án Bản đồ, GPS Xe & Dự toán Chi phí (30–500 Xe):** Giải trình cơ chế lấy vị trí xe hiện tại, liên kết IMEI hộp đen trên từng xe, cấu hình 3 chế độ trên `/map-settings` (**Option 1: OSM + OSRM** · **Option 2: 100% Vietmap** · **Option 3: Vietmap + Google Giờ cao điểm**) và bảng dự toán TCO báo cáo khách hàng. |
 
 ---
 
@@ -71,9 +71,9 @@ Các tham số vận hành quan trọng được lưu trong bảng `system_confi
 | `dispatch_hotline_phone` | Số trực ban Tổ điều phối | Số điện thoại đường dây nóng kết nối trực tiếp với **Nút Gọi Khẩn Cấp SOS** trên toàn bộ màn hình của App Khách hàng và App Lái xe. |
 | `morning_last_00h_scan_date` | `YYYY-MM-DD` | Dấu mốc ngày Việt Nam gần nhất đã hoàn thành quét vị trí gốc `00:00` (`operations.rs` tự động cập nhật). |
 | `morning_last_15m_slot_key` | `YYYY-MM-DD HH:MM` | Dấu mốc khung 15 phút gần nhất (từ `05:00` đến `23:45`) đã chạy kiểm tra cảnh báo buổi sáng (`operations.rs` tự động cập nhật). |
-| `map_engine_mode` | `LEGACY_OSM_OSRM` | Chế độ động cơ bản đồ & giao thông điều khiển từ `/map-settings`: `LEGACY_OSM_OSRM` (**Option 1** — Giữ nguyên miễn phí) hoặc `HYBRID_SMART_PA3` (**Option 2** — Hybrid Vietmap + Google Routes + TomTom Ngập úng) (`map_engine.rs`). |
-| `map_engine_gps_source_mode` | `APP_DEVICE_GPS` | Nguồn thu thập tọa độ GPS xe: `APP_DEVICE_GPS` (từ App Lái xe + nội suy bám đường) hoặc `OBD_BLACKBOX_HYBRID` (kết hợp hộp đen GPS hợp chuẩn Bộ GTVT 10–15s/lần) (`map_engine.rs`). |
-| `map_engine_peak_windows` | `06:30-09:00,16:30-19:30` | Khung giờ cao điểm tự động kích hoạt Google Routes `TRAFFIC_AWARE_OPTIMAL` trong chế độ `Option 2` (`map_engine.rs`). |
+| `map_engine_mode` | `LEGACY_OSM_OSRM` | Chế độ động cơ bản đồ điều khiển từ `/map-settings`: `LEGACY_OSM_OSRM` (**Option 1** — OSM + OSRM 0đ), `PURE_VIETMAP` (**Option 2** — 100% Vietmap), hoặc `HYBRID_VIETMAP_GOOGLE_PEAK` (**Option 3** — Vietmap + Google Giờ cao điểm) (`map_engine.rs`). |
+| `map_engine_gps_source` | `APP_DEVICE_GPS` | Nguồn thu thập tọa độ GPS xe: `APP_DEVICE_GPS` (từ App Lái xe + nội suy bám đường) hoặc `OBD_BLACKBOX_HYBRID` (kết hợp hộp đen GPS gắn theo IMEI từng xe) (`map_engine.rs`, `vehicles.rs`). |
+| `map_engine_peak_hours_csv` | `06:30-09:00,16:30-19:30` | Khung giờ cao điểm tự động kích hoạt Google Maps Traffic tiêu chuẩn (`TRAFFIC_AWARE`) trong chế độ `Option 3` (`map_engine.rs`). |
 
 ---
 

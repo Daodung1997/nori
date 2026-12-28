@@ -4,9 +4,9 @@
       <div>
         <h1 data-testid="lbl_map_settings_title">
           {{ bi(
-            '🧭 Cấu hình Bản đồ, Vị trí Xe & Định tuyến Tắc đường / Ngập úng',
-            '🧭 地図・車両GPS・渋滞／冠水ルートエンジン設定',
-            '🧭 Map, Vehicle GPS & Traffic / Flood Routing Engine'
+            '🧭 Cấu hình Bản đồ, Vị trí Xe & Định tuyến Đường đi Ô tô',
+            '🧭 地図・車両GPS・自動車ルート計算エンジン設定',
+            '🧭 Map, Vehicle GPS & Car Routing Engine Settings'
           ) }}
         </h1>
       </div>
@@ -39,20 +39,17 @@
     <div class="nr-stat-grid cols-4 mb-4" data-testid="grid_map_engine_kpis">
       <div
         class="nr-stat-card"
-        :class="form.engine_mode === 'HYBRID_SMART_PA3' ? 'tone-primary' : 'tone-emerald'"
+        :class="form.engine_mode === 'LEGACY_OSM_OSRM' ? 'tone-emerald' : (form.engine_mode === 'PURE_VIETMAP' ? 'tone-slate' : 'tone-primary')"
       >
         <div class="nr-stat-head">
-          <div class="nr-stat-title truncate">{{ bi('Chế độ Định tuyến Đang chạy', '稼働中ルートモード', 'Active Routing Mode') }}</div>
+          <div class="nr-stat-title truncate">{{ bi('Chế độ Định tuyến Đang chọn', '選択中ルートモード', 'Selected Routing Mode') }}</div>
           <span class="nr-stat-icon bg-blue-50 text-blue-600 border-blue-200/80">
             <Compass class="w-4 h-4" />
           </span>
         </div>
         <div class="nr-stat-main">
           <div class="text-[13.5px] font-extrabold text-[#0F172A] truncate" data-testid="kpi_map_active_mode">
-            {{ form.engine_mode === 'HYBRID_SMART_PA3'
-              ? bi('🚀 Option 2 · Hybrid Thông Minh (PA3)', '🚀 Option 2 · スマートHybrid', '🚀 Option 2 · Smart Hybrid (PA3)')
-              : bi('🟢 Option 1 · Mặc định OSM / OSRM', '🟢 Option 1 · 標準 OSM / OSRM', '🟢 Option 1 · Default OSM / OSRM')
-            }}
+            {{ activeModeTitle }}
           </div>
         </div>
         <div class="nr-stat-foot">
@@ -85,7 +82,7 @@
         <div class="nr-stat-foot">
           <div class="nr-stat-foot-row">
             <NuxtLink to="/vehicles" class="text-[11.5px] font-bold text-teal-700 hover:underline">
-              {{ bi(`Gắn IMEI từng xe (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`, `車両別IMEI設定 (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`, `Per-Vehicle IMEI (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`) }}
+              {{ bi(`Gắn IMEI từng xe (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`, `車両別IMEI (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`, `Per-Vehicle IMEI (${obdLinkedVehicleCount}/${fleetVehicleCount}) →`) }}
             </NuxtLink>
             <span class="nr-stat-pill bg-teal-50 text-teal-700 border-teal-200">
               {{ fleetVehicleCount }} {{ bi('xe', '台', 'cars') }}
@@ -96,18 +93,17 @@
 
       <div
         class="nr-stat-card"
-        :class="configuredKeysCount === 3 ? 'tone-emerald' : 'tone-amber'"
+        :class="requiredKeysReady ? 'tone-emerald' : 'tone-amber'"
       >
         <div class="nr-stat-head">
-          <div class="nr-stat-title truncate">{{ bi('Kết nối API Tắc & Ngập Tự động', '渋滞・冠水API連携', 'Traffic & Flood API Keys') }}</div>
+          <div class="nr-stat-title truncate">{{ bi('Trạng thái Khóa Kết nối API', 'APIキー設定状態', 'API Key Readiness') }}</div>
           <span class="nr-stat-icon bg-amber-50 text-amber-700 border-amber-200/80">
-            <CloudRain class="w-4 h-4" />
+            <KeyRound class="w-4 h-4" />
           </span>
         </div>
         <div class="nr-stat-main">
           <div class="nr-stat-val-wrap">
-            <span class="nr-stat-val text-[#0F172A]">{{ configuredKeysCount }}/3</span>
-            <span class="nr-stat-unit">API Key</span>
+            <span class="nr-stat-val text-[#0F172A]">{{ configuredKeysSummary }}</span>
           </div>
           <span class="nr-stat-pill bg-emerald-50 text-emerald-700 border-emerald-200">
             {{ form.auto_fallback_osm ? 'Safe Fallback ON' : 'Strict' }}
@@ -117,59 +113,53 @@
           <div class="nr-stat-foot-row text-[11px] text-slate-600">
             <span>Vietmap: <b>{{ hasVietmapKey ? '✔' : '—' }}</b></span>
             <span>Google: <b>{{ hasGoogleKey ? '✔' : '—' }}</b></span>
-            <span>TomTom: <b>{{ hasTomtomKey ? '✔' : '—' }}</b></span>
           </div>
         </div>
       </div>
 
       <div class="nr-stat-card tone-primary">
         <div class="nr-stat-head">
-          <div class="nr-stat-title truncate">{{ bi('Dự toán Chi phí Map / Tháng', '月間マップ費用試算', 'Est. Monthly Map Cost') }}</div>
+          <div class="nr-stat-title truncate">
+            {{ bi(`Chi phí ước tính (${simFleetSize} xe/tháng)`, `月間想定コスト (${simFleetSize}台)`, `Est. Cost (${simFleetSize} cars/mo)`) }}
+          </div>
           <span class="nr-stat-icon bg-indigo-50 text-indigo-700 border-indigo-200/80">
             <Coins class="w-4 h-4" />
           </span>
         </div>
         <div class="nr-stat-main">
           <div class="text-[15px] font-extrabold text-[#1E3A8A]" data-testid="kpi_map_est_cost">
-            {{ form.engine_mode === 'LEGACY_OSM_OSRM'
-              ? '0 VNĐ / tháng'
-              : formatVnd(calcSmartHybridCostVnd(simFleetSize)) + ' / tháng'
-            }}
+            {{ formatVnd(selectedModeEstimatedMonthlyVnd) }}
           </div>
         </div>
         <div class="nr-stat-foot">
-          <div class="nr-stat-foot-row">
-            <span class="text-slate-500">
-              {{ bi(`Tính theo quy mô ${simFleetSize} xe`, `${simFleetSize}台規模で試算`, `For ${simFleetSize} vehicles`) }}
-            </span>
+          <div class="nr-stat-foot-row text-[11px] text-slate-500">
+            <span>{{ bi('Thuần 100% Google:', '100% Google比:', 'vs 100% Google:') }} <b>{{ formatVnd(calcPureGoogleCostVnd(simFleetSize)) }}</b></span>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 2. Two Core Selectable Business Options (Option 1 vs Option 2) -->
+    <!-- 2. 3-Option Architecture Selector -->
     <div class="card card-pad mb-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div>
-          <div class="font-extrabold text-[15.5px] text-[#0F172A]">
-            {{ bi(
-              '1. Chọn Chế độ Vận hành Bản đồ & Đánh giá Đường đi Ô tô',
-              '1. 地図・車両位置および最適ルート評価モードの選択',
-              '1. Select Fleet Map, Vehicle Tracking & Route Optimization Mode'
-            ) }}
-          </div>
-          <div class="text-[12.5px] text-slate-500">
-            {{ bi(
-              'Chuyển đổi tức thì giữa chế độ Miễn phí hiện tại và chế độ Hybrid Thông Minh (Vietmap + Google Routes + TomTom Ngập/Tắc tự động).',
-              '現在の無料OSMモードとスマートHybridモード（Vietmap + Google Routes + TomTom自動冠水検知）を即座に切り替えられます。',
-              'Switch seamlessly between the current zero-cost OSM/OSRM mode and Smart Hybrid mode (Vietmap + Google Routes + TomTom Flood/Traffic).'
-            ) }}
-          </div>
+      <div class="mb-3">
+        <div class="font-extrabold text-[15.5px] text-[#0F172A]">
+          {{ bi(
+            '1. Chọn Phương án Vận hành Bản đồ & Định tuyến Đường đi Ô tô (3 Lựa chọn)',
+            '1. 地図・車両位置および自動車ルート計算方式の選択（3つのオプション）',
+            '1. Select Fleet Map & Car Routing Engine Mode (3 Options)'
+          ) }}
+        </div>
+        <div class="text-[12.5px] text-slate-500">
+          {{ bi(
+            'Tùy chọn linh hoạt giữa Miễn phí (OSM + OSRM), Nội địa 100% có VAT (Vietmap) hoặc Kết hợp Google Maps tránh tắc khung giờ cao điểm.',
+            '無料（OSM + OSRM）、ベトナム国内100%（Vietmap・VAT対応）、またはピーク時のみGoogle渋滞回避を組み合わせる方式から選択できます。',
+            'Choose between Free (OSM + OSRM), 100% Vietnam Domestic with VAT (Vietmap), or Vietmap + Peak-Hour Google Traffic.'
+          ) }}
         </div>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-        <!-- OPTION 1: KEEP AS CURRENT -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+        <!-- OPTION 1: OSM + OSRM -->
         <div
           role="button"
           tabindex="0"
@@ -192,64 +182,57 @@
                   class="w-4 h-4 accent-emerald-600"
                   @change="form.engine_mode = 'LEGACY_OSM_OSRM'"
                 >
-                <span class="font-extrabold text-[14.5px] text-[#0F172A]">
-                  {{ bi(
-                    'Option 1 — Giữ nguyên như hiện tại (OSM + OSRM / Valhalla)',
-                    'Option 1 — 現行維持（OpenStreetMap + OSRM / Valhalla）',
-                    'Option 1 — Current Default (OpenStreetMap + OSRM / Valhalla)'
-                  ) }}
+                <span class="font-extrabold text-[14px] text-[#0F172A]">
+                  {{ bi('Option 1 — OSM + OSRM (Hiện tại)', 'Option 1 — OSM + OSRM（現行）', 'Option 1 — OSM + OSRM (Current)') }}
                 </span>
               </div>
-              <span class="badge ok shrink-0">0 VNĐ / {{ bi('tháng', '月', 'mo') }}</span>
+              <span class="badge ok shrink-0">0 VNĐ</span>
             </div>
 
-            <div class="rounded-lg bg-white/90 border border-slate-200 p-3 text-[12.5px] text-slate-700 space-y-1.5 leading-relaxed">
-              <div class="font-bold text-slate-900">
-                📍 {{ bi('Cơ chế lấy vị trí xe & tìm đường hiện tại:', '現在の車両位置取得とルート計算方式:', 'How vehicle position & routing currently work:') }}
-              </div>
+            <div class="rounded-lg bg-white/95 border border-slate-200 p-3 text-[12px] text-slate-700 space-y-1.5 leading-relaxed">
               <div>
-                • <b>{{ bi('Vị trí xe thực tế:', '車両位置取得:', 'Live Vehicle GPS:') }}</b>
+                • <b>{{ bi('Vị trí GPS xe:', '車両GPS:', 'Vehicle GPS:') }}</b>
                 {{ bi(
-                  'Lấy từ chip GPS điện thoại trên App Tài xế khi Check-in ca sáng, bấm 3 bước tiến trình (Đang đón → Khách lên xe → Hoàn thành), hoặc đẩy trực tiếp qua API POST /api/v1/vehicles/{id}/gps (tự cảnh báo khi cách điểm đón ≤ 1.6 km).',
-                  '運転手アプリの端末GPS（出勤チェックイン・3段階進行・POST /api/v1/vehicles/{id}/gps）から取得し、迎車1.6km以内で自動通知します。',
-                  'Captured from Driver App hardware GPS during Check-in, 3-step trip transitions, and POST /api/v1/vehicles/{id}/gps (auto-alerts within 1.6 km of pickup).'
+                  'Từ chip GPS App Tài xế (Check-in, 3 bước chuyến, Live GPS ≤1.6km) + nội suy bám đường bộ thực tế.',
+                  '運転手アプリ端末GPS（出勤・3段階進行・1.6km接近通知）＋道路ポリライン補間。',
+                  'From Driver App hardware GPS + smooth road-snapped polyline interpolation.'
                 ) }}
               </div>
               <div>
-                • <b>{{ bi('Nội suy bám mặt đường:', '道路スナップ補間:', 'Road-Snapped Interpolation:') }}</b>
+                • <b>{{ bi('Bản đồ & Lộ trình:', '地図とルート:', 'Map & Routing:') }}</b>
                 {{ bi(
-                  'Giữa các lần gửi GPS, vị trí xe trượt mượt đúng theo đường cong đường bộ thực tế (không vẽ đường chim bay).',
-                  'GPS更新間隔中は実際の道路ポリラインに沿って滑らかに車両位置を補間表示します。',
-                  'Between GPS pings, vehicle markers glide smoothly along actual road geometry rather than straight-line crow-flies.'
+                  'OpenStreetMap + OSRM / Valhalla miễn phí 100% (gợi ý 2 tuyến đường bộ ô tô).',
+                  'OpenStreetMap + OSRM / Valhalla 完全無料（2ルート提案）。',
+                  '100% free OpenStreetMap + OSRM / Valhalla dual car routes.'
                 ) }}
               </div>
               <div>
-                • <b>{{ bi('Bản đồ & Lộ trình:', '地図と経路計算:', 'Map & Routing:') }}</b>
+                • <b>{{ bi('Lưu ý:', '備考:', 'Note:') }}</b>
                 {{ bi(
-                  'Dùng OpenStreetMap + OSRM & Valhalla miễn phí 100% (gợi ý 2 tuyến đường bộ ô tô), nhưng chưa có dữ liệu kẹt xe / ngập úng thời gian thực.',
-                  'OpenStreetMap + OSRM/Valhalla（完全無料・2ルート提案）を使用。リアルタイム渋滞・冠水データは含まれません。',
-                  '100% free OpenStreetMap + OSRM/Valhalla dual car routes; does not include commercial live traffic jam or flood feeds.'
+                  'Không cần API Key, không phát sinh phí; chưa có dữ liệu mật độ kẹt xe thời gian thực.',
+                  'APIキー不要・費用ゼロ。リアルタイム渋滞情報は含まれません。',
+                  'Zero API keys or fees; does not include live commercial traffic congestion.'
                 ) }}
               </div>
             </div>
           </div>
 
-          <div class="text-[11.8px] font-semibold text-emerald-800 flex items-center justify-between pt-1">
-            <span>{{ bi('✔ Phù hợp chạy Demo, UAT hoặc tối ưu 0 đồng chi phí API', '✔ デモ・UAT・API費用ゼロ運用に最適', '✔ Ideal for Demo, UAT, or zero-API-cost operations') }}</span>
+          <div class="text-[11.5px] font-semibold text-emerald-800 pt-1">
+            {{ bi('✔ Tối ưu 0 đồng chi phí bản đồ cho mọi số lượng xe', '✔ 台数無制限でマップ費用ゼロ運用', '✔ Zero monthly map cost for any fleet size') }}
           </div>
         </div>
 
-        <!-- OPTION 2: SMART HYBRID PA3 -->
+        <!-- OPTION 2: 100% VIETMAP -->
         <div
           role="button"
           tabindex="0"
-          data-testid="opt_map_mode_hybrid"
+          data-testid="opt_map_mode_vietmap"
           class="rounded-xl border-2 p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
-          :class="form.engine_mode === 'HYBRID_SMART_PA3'
-            ? 'border-blue-600 bg-blue-50/45 shadow-sm'
+          :class="form.engine_mode === 'PURE_VIETMAP'
+            ? 'border-teal-600 bg-teal-50/45 shadow-sm'
             : 'border-slate-200 bg-white hover:border-slate-300'"
-          @click="form.engine_mode = 'HYBRID_SMART_PA3'"
-          @keydown.enter.prevent="form.engine_mode = 'HYBRID_SMART_PA3'"
+          @click="form.engine_mode = 'PURE_VIETMAP'"
+          @keydown.enter.prevent="form.engine_mode = 'PURE_VIETMAP'"
         >
           <div class="space-y-2.5">
             <div class="flex items-start justify-between gap-2">
@@ -257,55 +240,111 @@
                 <input
                   type="radio"
                   name="engine_mode"
-                  value="HYBRID_SMART_PA3"
-                  :checked="form.engine_mode === 'HYBRID_SMART_PA3'"
-                  class="w-4 h-4 accent-blue-600"
-                  @change="form.engine_mode = 'HYBRID_SMART_PA3'"
+                  value="PURE_VIETMAP"
+                  :checked="form.engine_mode === 'PURE_VIETMAP'"
+                  class="w-4 h-4 accent-teal-600"
+                  @change="form.engine_mode = 'PURE_VIETMAP'"
                 >
-                <span class="font-extrabold text-[14.5px] text-[#1E3A8A]">
-                  {{ bi(
-                    'Option 2 — Phương án 3: Hybrid Thông Minh (Vietmap + Google Routes + TomTom)',
-                    'Option 2 — 方式3：スマートHybrid（Vietmap + Google Routes + TomTom）',
-                    'Option 2 — Plan 3: Smart Hybrid (Vietmap + Google Routes + TomTom)'
-                  ) }}
+                <span class="font-extrabold text-[14px] text-teal-950">
+                  {{ bi('Option 2 — 100% Vietmap', 'Option 2 — 100% Vietmap', 'Option 2 — 100% Vietmap') }}
                 </span>
               </div>
-              <span class="badge info shrink-0">{{ bi('Khuyên dùng Production', '本番推奨', 'Recommended') }}</span>
+              <span class="badge teal shrink-0">{{ bi('100% Hóa đơn VAT', '国内VAT請求書', '100% VN VAT') }}</span>
             </div>
 
-            <div class="rounded-lg bg-white/95 border border-blue-200 p-3 text-[12.5px] text-slate-700 space-y-1.5 leading-relaxed">
-              <div class="font-bold text-[#1E3A8A]">
-                🚀 {{ bi('Phối hợp tự động 3 nguồn API thương mại (Không cần lái xe báo tay):', '3つの商用APIを自動連携（運転手の手動報告不要）:', 'Automated 3-API orchestration (Zero manual driver reporting required):') }}
-              </div>
+            <div class="rounded-lg bg-white/95 border border-teal-200 p-3 text-[12px] text-slate-700 space-y-1.5 leading-relaxed">
               <div>
-                • <b>Vietmap Platform API:</b>
+                • <b>{{ bi('Bản đồ & Địa chỉ VN:', 'ベトナム地図・住所:', 'VN Map & Address:') }}</b>
                 {{ bi(
-                  'Hiển thị bản đồ nền, tìm địa chỉ KCN/tòa nhà Việt Nam & dẫn đường ô tô khung giờ thường (~42.5 đ/trans, chuẩn biển cấm ô tô theo giờ tại VN, có hóa đơn VAT).',
-                  'ベトナム専用地図・住所検索・通常時間帯の自動車ルート（時間帯通行止め対応・VAT請求書発行可）。',
-                  'Vietnam car map tiles, address autocomplete & off-peak car routing (~42.5 VND/trans, Vietnam car restriction aware, VAT invoice).'
+                  'Hiển thị bản đồ hành chính VN, tìm chính xác cổng nhà máy, tòa nhà và khu công nghiệp.',
+                  'ベトナム行政地図・工業団地ゲート・ビル名を正確に検索。',
+                  'Accurate Vietnam industrial park gates, buildings & administrative addresses.'
                 ) }}
               </div>
               <div>
-                • <b>Google Routes API v2 (TRAFFIC_AWARE_OPTIMAL):</b>
+                • <b>{{ bi('Định tuyến ô tô 24/7:', '24時間自動車ルート:', '24/7 Car Routing:') }}</b>
                 {{ bi(
-                  'Tự động bật vào khung giờ cao điểm hoặc khi có sự cố/mưa ngập để phân đoạn Xanh / Vàng / Đỏ (TRAFFIC_ON_POLYLINE) và chọn tuyến né tắc chính xác từng phút.',
-                  'ピーク時間帯や雨天・障害発生時に自動起動し、リアルタイム渋滞区間（緑/黄/赤）を解析して最適迂回ルートを算出します。',
-                  'Auto-activates during rush hours or active hazards to compute TRAFFIC_ON_POLYLINE speed intervals and fastest jam-avoiding route.'
+                  'Toàn bộ lộ trình tính qua Vietmap Car Routing (~30–42,5 đ/trans), tuân thủ biển cấm ô tô & tốc độ maxspeed tại VN.',
+                  '全便Vietmap自動車ルートを使用（時間帯通行止め・制限速度対応）。',
+                  'All trips routed via Vietmap Car Routing with Vietnam car restriction rules.'
                 ) }}
               </div>
               <div>
-                • <b>TomTom Traffic Incidents API v5 (0 đ/tháng):</b>
+                • <b>{{ bi('Quản lý & Kế toán:', '契約・経理:', 'Billing & Tax:') }}</b>
                 {{ bi(
-                  'Tự động quét theo vùng 5 phút/lần trả về điểm Ngập úng (iconCategory=11), Đóng đường (8), Tai nạn (1) trong gói miễn phí 2.500 req/ngày.',
-                  '5分毎にエリア自動スキャンし、冠水(11)・通行止め(8)・事故(1)を自動取得（無料枠2,500回/日内）。',
-                  'Regional 5-min bbox scan returning automated Flooding (11), Road Closed (8) & Accident (1) alerts within the 2,500/day free tier.'
+                  'Chỉ làm việc với 1 đầu mối Vietmap duy nhất, thanh toán VNĐ, xuất hóa đơn đỏ VAT, không mất thuế nhà thầu quốc tế.',
+                  '契約窓口はVietmap1社のみ。VND決済・VAT赤インボイス100%対応。',
+                  'Single domestic vendor, VND payment, full VAT invoice, zero foreign contractor tax.'
                 ) }}
               </div>
             </div>
           </div>
 
-          <div class="text-[11.8px] font-semibold text-blue-800 flex items-center justify-between pt-1">
-            <span>{{ bi('✔ Tiết kiệm ~65–70% so với thuần Google Maps · Tự động Fallback an toàn nếu chưa nhập Key', '✔ 純Google比65〜70%コスト削減 · キー未設定時は自動でOSMへ安全フォールバック', '✔ Saves ~65–70% vs pure Google Maps · Auto safe-fallback when keys unset') }}</span>
+          <div class="text-[11.5px] font-semibold text-teal-800 pt-1">
+            {{ bi('✔ Rẻ hơn ~80% so với Google · Đơn giản 1 API Key duy nhất', '✔ Google比約80%安価・APIキー1つのみ', '✔ ~80% cheaper than Google · Single domestic API key') }}
+          </div>
+        </div>
+
+        <!-- OPTION 3: VIETMAP + GOOGLE PEAK HOURS -->
+        <div
+          role="button"
+          tabindex="0"
+          data-testid="opt_map_mode_hybrid_peak"
+          class="rounded-xl border-2 p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
+          :class="form.engine_mode === 'HYBRID_VIETMAP_GOOGLE_PEAK'
+            ? 'border-blue-600 bg-blue-50/45 shadow-sm'
+            : 'border-slate-200 bg-white hover:border-slate-300'"
+          @click="form.engine_mode = 'HYBRID_VIETMAP_GOOGLE_PEAK'"
+          @keydown.enter.prevent="form.engine_mode = 'HYBRID_VIETMAP_GOOGLE_PEAK'"
+        >
+          <div class="space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="engine_mode"
+                  value="HYBRID_VIETMAP_GOOGLE_PEAK"
+                  :checked="form.engine_mode === 'HYBRID_VIETMAP_GOOGLE_PEAK'"
+                  class="w-4 h-4 accent-blue-600"
+                  @change="form.engine_mode = 'HYBRID_VIETMAP_GOOGLE_PEAK'"
+                >
+                <span class="font-extrabold text-[14px] text-[#1E3A8A]">
+                  {{ bi('Option 3 — Vietmap + Google Giờ Cao Điểm', 'Option 3 — Vietmap + ピーク時Google', 'Option 3 — Vietmap + Peak-Hour Google') }}
+                </span>
+              </div>
+              <span class="badge info shrink-0">{{ bi('Tối ưu Kẹt xe', '渋滞回避推奨', 'Smart Peak') }}</span>
+            </div>
+
+            <div class="rounded-lg bg-white/95 border border-blue-200 p-3 text-[12px] text-slate-700 space-y-1.5 leading-relaxed">
+              <div>
+                • <b>{{ bi('Giờ thường & Bản đồ nền:', '通常時間・地図表示:', 'Off-Peak & Base Map:') }}</b>
+                {{ bi(
+                  'Dùng Vietmap cho 100% hiển thị bản đồ, tìm kiếm địa chỉ VN và dẫn đường ngoài giờ cao điểm.',
+                  '地図表示・住所検索・オフピーク経路はすべて低コストなVietmapを使用。',
+                  'Uses low-cost Vietmap for all map tiles, VN address search & off-peak routing.'
+                ) }}
+              </div>
+              <div>
+                • <b>{{ bi('Giờ cao điểm (06:30–09:00, 16:30–19:30):', 'ピーク時間帯（朝夕ラッシュ）:', 'Rush Hours (06:30–09:00, 16:30–19:30):') }}</b>
+                {{ bi(
+                  'Tự động bật Google Maps Traffic tiêu chuẩn (TRAFFIC_AWARE $5/1k — KHÔNG dùng Routes Pro đắt tiền), miễn phí 10.000 lượt/tháng đầu.',
+                  '標準Google Traffic（$5/1k・高価なRoutes Pro不使用・月1万回無料）を自動起動し渋滞遅延と迂回路を算出。',
+                  'Auto-switches to standard Google Traffic ($5/1k, 10k free/mo — no costly Routes Pro) to avoid jams.'
+                ) }}
+              </div>
+              <div>
+                • <b>{{ bi('Bảo vệ chi phí:', 'コスト保護:', 'Cost Guardrails:') }}</b>
+                {{ bi(
+                  'Cache lộ trình 5 phút + Khóa di chuyển 200m giúp đội 30 xe gần như nằm trọn trong gói miễn phí 10k lượt Google.',
+                  '5分キャッシュ＋200m移動フィルタにより30台規模ならGoogle無料枠内で稼働可能。',
+                  '5-min cache + 200m move filter keeps ~30-car fleets inside Google’s 10k free tier.'
+                ) }}
+              </div>
+            </div>
+          </div>
+
+          <div class="text-[11.5px] font-semibold text-blue-800 pt-1">
+            {{ bi('✔ Tiết kiệm ~75% so với thuần Google mà vẫn né tắc giờ cao điểm', '✔ 純Google比約75%削減しつつラッシュ渋滞を回避', '✔ Saves ~75% vs pure Google with full rush-hour jam avoidance') }}
           </div>
         </div>
       </div>
@@ -315,15 +354,15 @@
     <div class="card card-pad mb-4">
       <div class="font-extrabold text-[15px] text-[#0F172A] mb-3">
         {{ bi(
-          '2. Thiết lập Nguồn GPS Xe, Khóa Bảo vệ Chi phí & Khóa Kết nối API',
-          '2. 車両GPSソース・コスト保護ルール・APIキー設定',
-          '2. Vehicle GPS Telemetry Source, Cost Guardrails & API Credentials'
+          '2. Thiết lập Nguồn GPS Xe, Khung Giờ Cao Điểm & Khóa Kết Nối API',
+          '2. 車両GPSソース・ピーク時間帯・APIキー設定',
+          '2. Vehicle GPS Source, Peak-Hour Windows & API Credentials'
         ) }}
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3.5">
         <div class="field">
-          <label>{{ bi('Nguồn lấy tọa độ GPS Xe', '車両GPS取得方式', 'Vehicle GPS Source') }}</label>
+          <label>{{ bi('Nguồn lấy tọa độ GPS Xe mặc định', '標準の車両GPS取得方式', 'Default Vehicle GPS Source') }}</label>
           <select v-model="form.gps_source_mode" class="input" data-testid="sel_gps_source_mode">
             <option value="APP_DEVICE_GPS">
               {{ bi('GPS App Tài xế + Nội suy tuyến (Hiện tại)', '運転手アプリGPS + 道路補間（現行）', 'Driver App GPS + Road Interpolation (Current)') }}
@@ -335,13 +374,13 @@
         </div>
 
         <div class="field">
-          <label>{{ bi('Nhà cung cấp Hộp đen GPS (nếu đấu nối)', '車載GPSプロバイダ', 'OBD / Blackbox Provider') }}</label>
+          <label>{{ bi('Hãng Hộp đen GPS mặc định (Gắn IMEI ở mục Quản lý Xe)', '標準の車載GPSプロバイダ', 'Default OBD GPS Vendor') }}</label>
           <select
             v-model="form.obd_provider"
             class="input"
             :disabled="form.gps_source_mode !== 'OBD_BLACKBOX_HYBRID'"
           >
-            <option value="NONE">{{ bi('Chưa đấu nối hộp đen riêng', '未連携（アプリGPSのみ）', 'None (Driver App GPS Only)') }}</option>
+            <option value="NONE">{{ bi('Theo cấu hình riêng trên từng xe', '車両ごとの個別設定に従う', 'Follow per-vehicle setting') }}</option>
             <option value="VIETMAP_MOTRAK">Vietmap Motrak / Vietmap GPS</option>
             <option value="BINH_ANH_BAGPS">Bình Anh (BA GPS Hợp chuẩn)</option>
             <option value="VIETTEL_VTRACKING">Viettel vTracking</option>
@@ -349,19 +388,20 @@
         </div>
 
         <div class="field">
-          <label>{{ bi('Khung giờ Cao điểm bật Google Routes Pro', 'Google渋滞最適化するピーク時間帯', 'Peak Windows for Google Routes Pro') }}</label>
+          <label>{{ bi('Khung giờ Cao điểm bật Google Traffic (Áp dụng Option 3)', 'Google渋滞計算を起動するピーク時間帯（Option 3用）', 'Peak Windows for Google Traffic (Option 3)') }}</label>
           <input
             v-model="form.peak_hours_csv"
             type="text"
             class="input font-mono text-[12.5px]"
+            :disabled="form.engine_mode !== 'HYBRID_VIETMAP_GOOGLE_PEAK'"
             placeholder="06:30-09:00,16:30-19:30"
           >
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5 mb-4">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-4">
         <div class="field">
-          <label>{{ bi('Cache lưu tuyến đường (Phút)', 'ルートキャッシュ保持（分）', 'Route Cache TTL (Min)') }}</label>
+          <label>{{ bi('Cache lưu tuyến đường trùng (Phút)', '同一ルートキャッシュ保持（分）', 'Route Cache TTL (Min)') }}</label>
           <input v-model.number="form.route_cache_ttl_minutes" type="number" min="1" max="60" class="input">
         </div>
         <div class="field">
@@ -372,16 +412,12 @@
           <label>{{ bi('Khoảng cách xe di chuyển tối thiểu để gọi lại API (Mét)', '再計算する最小移動距離（m）', 'Min Move Distance to Re-query (m)') }}</label>
           <input v-model.number="form.morning_scan_min_move_meters" type="number" min="50" max="2000" class="input">
         </div>
-        <div class="field">
-          <label>{{ bi('Chu kỳ quét Ngập/Sự cố TomTom (Phút)', 'TomTom冠水スキャン周期（分）', 'TomTom Flood Scan Interval (Min)') }}</label>
-          <input v-model.number="form.tomtom_flood_scan_interval_minutes" type="number" min="2" max="60" class="input">
-        </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 mb-3">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 mb-3">
         <div class="field">
           <label class="flex items-center justify-between">
-            <span>Vietmap Platform API Key</span>
+            <span>Vietmap Platform API Key {{ bi('(Dùng cho Option 2 & Option 3)', '（Option 2・3で使用）', '(Used by Option 2 & 3)') }}</span>
             <span class="text-[11px] font-bold" :class="hasVietmapKey ? 'text-emerald-700' : 'text-slate-400'">
               {{ hasVietmapKey ? bi('● Đã cấu hình', '● 設定済', '● Configured') : bi('○ Chưa nhập', '○ 未設定', '○ Unset') }}
             </span>
@@ -397,33 +433,18 @@
 
         <div class="field">
           <label class="flex items-center justify-between">
-            <span>Google Routes API v2 Key</span>
+            <span>Google Maps Traffic API Key {{ bi('(Tiêu chuẩn TRAFFIC_AWARE — Chỉ dùng cho Option 3)', '（標準TRAFFIC_AWARE・Option 3のみ）', '(Standard TRAFFIC_AWARE — Option 3 Only)') }}</span>
             <span class="text-[11px] font-bold" :class="hasGoogleKey ? 'text-emerald-700' : 'text-slate-400'">
-              {{ hasGoogleKey ? bi('● Đã cấu hình', '● 設定済', '● Configured') : bi('○ Chưa nhập', '○ 未設定', '○ Unset') }}
+              {{ hasGoogleKey ? bi('● Đã cấu hình', '● 設定済', '● Configured') : bi('○ Chưa nhập (10.000 req/tháng Free)', '○ 未設定（月10,000回無料）', '○ Unset (10k/mo Free)') }}
             </span>
           </label>
           <input
-            v-model="form.google_routes_api_key"
+            v-model="form.google_maps_api_key"
             type="password"
             class="input font-mono text-[12.5px]"
-            data-testid="inp_google_routes_api_key"
-            :placeholder="googleMasked || 'AIzaSy... (Compute Routes Pro)'"
-          >
-        </div>
-
-        <div class="field">
-          <label class="flex items-center justify-between">
-            <span>TomTom Traffic Incidents Key</span>
-            <span class="text-[11px] font-bold" :class="hasTomtomKey ? 'text-emerald-700' : 'text-slate-400'">
-              {{ hasTomtomKey ? bi('● Đã cấu hình', '● 設定済', '● Configured') : bi('○ Chưa nhập (Free 2.500/ngày)', '○ 未設定（無料2,500/日）', '○ Unset (Free 2.5k/day)') }}
-            </span>
-          </label>
-          <input
-            v-model="form.tomtom_api_key"
-            type="password"
-            class="input font-mono text-[12.5px]"
-            data-testid="inp_tomtom_api_key"
-            :placeholder="tomtomMasked || 'developer.tomtom.com key...'"
+            data-testid="inp_google_maps_api_key"
+            :disabled="form.engine_mode === 'PURE_VIETMAP'"
+            :placeholder="googleMasked || 'AIzaSy... (Google Standard Traffic Routing)'"
           >
         </div>
       </div>
@@ -431,9 +452,9 @@
       <label class="inline-flex items-center gap-2 text-[12.5px] font-semibold text-slate-700 cursor-pointer select-none">
         <input v-model="form.auto_fallback_osm" type="checkbox" class="w-4 h-4 accent-blue-600">
         <span>{{ bi(
-          'Tự động Fallback về OSRM / OpenStreetMap miễn phí khi chưa điền API Key hoặc khi nhà cung cấp hết hạn mức (Đảm bảo hệ thống hoạt động 24/7 không lỗi).',
-          'APIキー未入力またはクォータ超過時は自動的に無料OSRM/OpenStreetMapへフォールバック（24時間無停止保証）。',
-          'Automatically fall back to free OSRM/OpenStreetMap when API keys are blank or quota-limited (24/7 zero-downtime guarantee).'
+          'Tự động Fallback về OSM + OSRM miễn phí khi chưa điền API Key hoặc khi hết hạn mức (Đảm bảo hệ thống hoạt động 24/7 không gián đoạn).',
+          'APIキー未入力またはクォータ超過時は自動的に無料OSM + OSRMへフォールバック（24時間無停止保証）。',
+          'Automatically fall back to free OSM + OSRM when API keys are blank or quota-limited (24/7 zero-downtime guarantee).'
         ) }}</span>
       </label>
 
@@ -449,14 +470,14 @@
             <span class="badge info ml-1.5">{{ probeResult.resolved_provider }}</span>
           </div>
           <span class="font-bold text-slate-700">
-            {{ bi('Chi phí lượt gọi này:', 'このリクエストの費用:', 'Call Cost:') }}
+            {{ bi('Đơn giá lượt gọi này:', 'このリクエストの単価:', 'Call Cost:') }}
             <b>{{ probeResult.estimated_call_cost_vnd }} VNĐ</b>
           </span>
         </div>
         <div class="text-slate-800">
           📏 <b>{{ probeResult.distance_km }} km</b> ·
           ⏱️ {{ bi('Giờ tiêu chuẩn:', '通常時間:', 'Base ETA:') }} <b>~{{ probeResult.static_duration_minutes }} {{ bi('phút', '分', 'min') }}</b> ·
-          🚦 {{ bi('Giờ tính cả giao thông:', '渋滞考慮時間:', 'Traffic ETA:') }} <b>~{{ probeResult.traffic_duration_minutes }} {{ bi('phút', '分', 'min') }}</b>
+          🚦 {{ bi('Giờ thực tế:', '渋滞考慮時間:', 'Traffic ETA:') }} <b>~{{ probeResult.traffic_duration_minutes }} {{ bi('phút', '分', 'min') }}</b>
           <span v-if="probeResult.congestion_delay_minutes > 0" class="text-rose-600 font-bold">
             (+{{ probeResult.congestion_delay_minutes }}p {{ bi('kẹt xe', '渋滞遅延', 'jam delay') }})
           </span>
@@ -465,22 +486,22 @@
       </div>
     </div>
 
-    <!-- 4. Interactive Fleet Cost Estimator & Executive Comparison Matrix -->
+    <!-- 4. Interactive Fleet Cost Estimator & 3-Option Comparison Matrix -->
     <div class="card card-pad">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
           <div class="font-extrabold text-[15px] text-[#0F172A]">
             {{ bi(
-              '3. Bảng Dự Toán & So Sánh Chi Phí Vận Hành Hàng Tháng Theo Quy Mô Đội Xe',
-              '3. 車両台数別の月間マップ運用コスト比較シミュレーター',
-              '3. Monthly Fleet Map Operating Cost Simulator & Executive Comparison'
+              '3. Bảng Dự Toán & So Sánh Chi Phí Hàng Tháng Giữa 3 Phương Án (30 – 500 Xe)',
+              '3. 車両台数別・3方式の月間マップ運用コスト比較表（30〜500台）',
+              '3. Monthly Fleet Map Cost Comparison Across the 3 Options (30 – 500 Vehicles)'
             ) }}
           </div>
           <div class="text-[12.5px] text-slate-500">
             {{ bi(
-              'Định mức chuẩn: 26 ngày/tháng · 3.5 chuyến/xe/ngày (~90 chuyến/tháng) · Đã bật Cache 5 phút & Khóa dịch chuyển 200m cho Cảnh báo sáng.',
-              '基準：月26日稼働・1台あたり3.5便/日（約90便/月）・5分キャッシュおよび200m移動フィルタ適用済。',
-              'Baseline: 26 active days/mo · 3.5 trips/vehicle/day (~90 trips/mo) · 5-min route cache & 200m movement guard enabled.'
+              'Định mức thực tế: 26 ngày/tháng · ~90 chuyến/xe/tháng · Đã bật Cache 5 phút & Khóa dịch chuyển 200m (Google tính gói chuẩn TRAFFIC_AWARE $5/1k, miễn phí 10.000 lượt đầu/tháng).',
+              '基準：月26日稼働・約90便/台/月・5分キャッシュ＋200m移動フィルタ適用（Googleは標準TRAFFIC_AWARE $5/1k、月1万回無料枠適用）。',
+              'Baseline: 26 days/mo · ~90 trips/car/mo · 5-min cache & 200m filter (Google Standard TRAFFIC_AWARE $5/1k with 10,000 free calls/mo).'
             ) }}
           </div>
         </div>
@@ -506,35 +527,45 @@
           <thead>
             <tr>
               <th>{{ bi('Quy mô Đội xe', '車両規模', 'Fleet Size') }}</th>
-              <th>{{ bi('Option 1: Hiện tại (OSM / OSRM)', 'Option 1: 現行無料 OSM', 'Option 1: Current Free OSM') }}</th>
-              <th>{{ bi('Thuần 100% Vietmap + TomTom', '100% Vietmap + TomTom', '100% Vietmap + TomTom') }}</th>
-              <th class="!bg-blue-50 !text-[#1E3A8A]">
-                {{ bi('Option 2: Hybrid Thông Minh (PA3 ★)', 'Option 2: スマートHybrid ★', 'Option 2: Smart Hybrid (PA3 ★)') }}
+              <th>{{ bi('Option 1: OSM + OSRM (Hiện tại)', 'Option 1: OSM + OSRM（無料）', 'Option 1: OSM + OSRM (Free)') }}</th>
+              <th class="!bg-teal-50 !text-teal-900">
+                {{ bi('Option 2: 100% Vietmap (100% VAT)', 'Option 2: 100% Vietmap（VAT対応）', 'Option 2: 100% Vietmap (VAT)') }}
               </th>
-              <th>{{ bi('Hybrid Full (100% Google Routes)', 'フルHybrid (全便Google)', 'Full Hybrid (100% Google)') }}</th>
-              <th>{{ bi('Thuần 100% Google Maps', '100% Google Maps', '100% Google Maps') }}</th>
+              <th class="!bg-blue-50 !text-[#1E3A8A]">
+                {{ bi('Option 3: Vietmap + Google Giờ Cao Điểm ★', 'Option 3: Vietmap + ピーク時Google ★', 'Option 3: Vietmap + Peak Google ★') }}
+              </th>
+              <th>{{ bi('Tham chiếu: Thuần 100% Google Maps', '参考: 100% Google Maps', 'Reference: 100% Google Maps') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr
               v-for="tier in fleetCostTiers"
               :key="tier.cars"
-              :class="tier.cars === simFleetSize ? 'bg-blue-50/40 font-semibold' : ''"
+              :class="tier.cars === simFleetSize ? 'bg-blue-50/35 font-semibold' : ''"
             >
               <td class="font-bold text-[#0F172A]">
                 {{ tier.cars }} {{ bi('Xe', '台', 'Cars') }}
                 <div class="text-[11px] font-normal text-slate-500">~{{ (tier.cars * 90).toLocaleString('vi-VN') }} {{ bi('chuyến/tháng', '便/月', 'trips/mo') }}</div>
               </td>
               <td class="text-emerald-700 font-bold">0 VNĐ</td>
-              <td>{{ formatVnd(calcPureVietmapCostVnd(tier.cars)) }}</td>
-              <td class="bg-blue-50/55 font-extrabold text-[#1E3A8A]">
-                {{ formatVnd(calcSmartHybridCostVnd(tier.cars)) }}
-                <div class="text-[11px] font-semibold text-blue-700">
-                  (~{{ formatVnd(Math.round(calcSmartHybridCostVnd(tier.cars) / tier.cars)) }}/{{ bi('xe', '台', 'car') }})
+              <td class="bg-teal-50/45 font-extrabold text-teal-900">
+                {{ formatVnd(calcPureVietmapCostVnd(tier.cars)) }}
+                <div class="text-[11px] font-semibold text-teal-700">
+                  (~{{ formatVnd(Math.round(calcPureVietmapCostVnd(tier.cars) / tier.cars)) }}/{{ bi('xe', '台', 'car') }})
                 </div>
               </td>
-              <td>{{ formatVnd(calcFullHybridCostVnd(tier.cars)) }}</td>
-              <td class="text-slate-500">{{ formatVnd(calcPureGoogleCostVnd(tier.cars)) }}</td>
+              <td class="bg-blue-50/55 font-extrabold text-[#1E3A8A]">
+                {{ formatVnd(calcVietmapGooglePeakCostVnd(tier.cars)) }}
+                <div class="text-[11px] font-semibold text-blue-700">
+                  (~{{ formatVnd(Math.round(calcVietmapGooglePeakCostVnd(tier.cars) / tier.cars)) }}/{{ bi('xe', '台', 'car') }})
+                </div>
+              </td>
+              <td class="text-slate-500">
+                {{ formatVnd(calcPureGoogleCostVnd(tier.cars)) }}
+                <div class="text-[11px] text-slate-400">
+                  (~{{ formatVnd(Math.round(calcPureGoogleCostVnd(tier.cars) / tier.cars)) }}/{{ bi('xe', '台', 'car') }})
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -545,26 +576,25 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Activity, CloudRain, Coins, Compass, Loader2, Navigation, Save } from 'lucide-vue-next'
+import { Activity, Coins, Compass, KeyRound, Loader2, Navigation, Save } from 'lucide-vue-next'
 import { useNori } from '~/composables/useNori'
 import { apiRequest } from '~/lib/noriApi'
 
+type MapEngineMode = 'LEGACY_OSM_OSRM' | 'PURE_VIETMAP' | 'HYBRID_VIETMAP_GOOGLE_PEAK'
+
 interface MapEngineSettingsDto {
-  engine_mode: 'LEGACY_OSM_OSRM' | 'HYBRID_SMART_PA3'
+  engine_mode: MapEngineMode
   gps_source_mode: 'APP_DEVICE_GPS' | 'OBD_BLACKBOX_HYBRID'
   obd_provider: string
   peak_hours_csv: string
   route_cache_ttl_minutes: number
   morning_scan_window_minutes: number
   morning_scan_min_move_meters: number
-  tomtom_flood_scan_interval_minutes: number
   auto_fallback_osm: boolean
   has_vietmap_key: boolean
-  has_google_routes_key: boolean
-  has_tomtom_key: boolean
+  has_google_maps_key: boolean
   vietmap_api_key_masked: string
-  google_routes_api_key_masked: string
-  tomtom_api_key_masked: string
+  google_maps_api_key_masked: string
   active_fleet_vehicle_count: number
   obd_linked_vehicle_count?: number
   is_peak_hour_now_vn: boolean
@@ -574,7 +604,7 @@ interface RouteProbeDto {
   active_engine_mode: string
   resolved_provider: string
   fallback_used: boolean
-  is_peak_or_hazard_trigger: boolean
+  is_peak_trigger: boolean
   distance_km: number
   static_duration_minutes: number
   traffic_duration_minutes: number
@@ -592,10 +622,8 @@ const testingRoute = ref(false)
 
 const hasVietmapKey = ref(false)
 const hasGoogleKey = ref(false)
-const hasTomtomKey = ref(false)
 const vietmapMasked = ref('')
 const googleMasked = ref('')
-const tomtomMasked = ref('')
 const fleetVehicleCount = ref(30)
 const obdLinkedVehicleCount = ref(0)
 const simFleetSize = ref(30)
@@ -603,23 +631,46 @@ const isPeakNow = ref(false)
 const probeResult = ref<RouteProbeDto | null>(null)
 
 const form = reactive({
-  engine_mode: 'LEGACY_OSM_OSRM' as 'LEGACY_OSM_OSRM' | 'HYBRID_SMART_PA3',
+  engine_mode: 'LEGACY_OSM_OSRM' as MapEngineMode,
   gps_source_mode: 'APP_DEVICE_GPS' as 'APP_DEVICE_GPS' | 'OBD_BLACKBOX_HYBRID',
   obd_provider: 'NONE',
   peak_hours_csv: '06:30-09:00,16:30-19:30',
   route_cache_ttl_minutes: 5,
   morning_scan_window_minutes: 90,
   morning_scan_min_move_meters: 200,
-  tomtom_flood_scan_interval_minutes: 5,
   auto_fallback_osm: true,
   vietmap_api_key: '',
-  google_routes_api_key: '',
-  tomtom_api_key: ''
+  google_maps_api_key: ''
 })
 
-const configuredKeysCount = computed(() =>
-  (hasVietmapKey.value ? 1 : 0) + (hasGoogleKey.value ? 1 : 0) + (hasTomtomKey.value ? 1 : 0)
-)
+const activeModeTitle = computed(() => {
+  if (form.engine_mode === 'PURE_VIETMAP') {
+    return bi('🗺️ Option 2 · 100% Vietmap', '🗺️ Option 2 · 100% Vietmap', '🗺️ Option 2 · 100% Vietmap')
+  }
+  if (form.engine_mode === 'HYBRID_VIETMAP_GOOGLE_PEAK') {
+    return bi('🚦 Option 3 · Vietmap + Google Cao điểm', '🚦 Option 3 · Vietmap + ピーク時Google', '🚦 Option 3 · Vietmap + Peak Google')
+  }
+  return bi('🟢 Option 1 · OSM + OSRM (0đ)', '🟢 Option 1 · OSM + OSRM（無料）', '🟢 Option 1 · OSM + OSRM (Free)')
+})
+
+const requiredKeysReady = computed(() => {
+  if (form.engine_mode === 'LEGACY_OSM_OSRM') return true
+  if (form.engine_mode === 'PURE_VIETMAP') return hasVietmapKey.value
+  return hasVietmapKey.value && hasGoogleKey.value
+})
+
+const configuredKeysSummary = computed(() => {
+  if (form.engine_mode === 'LEGACY_OSM_OSRM') return bi('0 Key cần nhập', 'キー不要', '0 Keys Needed')
+  if (form.engine_mode === 'PURE_VIETMAP') return `${hasVietmapKey.value ? 1 : 0}/1 API Key`
+  const cnt = (hasVietmapKey.value ? 1 : 0) + (hasGoogleKey.value ? 1 : 0)
+  return `${cnt}/2 API Key`
+})
+
+const selectedModeEstimatedMonthlyVnd = computed(() => {
+  if (form.engine_mode === 'LEGACY_OSM_OSRM') return 0
+  if (form.engine_mode === 'PURE_VIETMAP') return calcPureVietmapCostVnd(simFleetSize.value)
+  return calcVietmapGooglePeakCostVnd(simFleetSize.value)
+})
 
 const fleetCostTiers = [
   { cars: 30 },
@@ -634,12 +685,16 @@ function vietmapUnitVnd(totalTrans: number): number {
   return 30
 }
 
-function googleRoutesCostVnd(requests: number): number {
-  const billable = Math.max(0, requests - 5000)
-  const tier1 = Math.min(billable, 95000)
-  const tier2 = Math.max(0, billable - 95000)
-  const usd = (tier1 / 1000) * 10 + (tier2 / 1000) * 8
-  return Math.round(usd * 25500)
+/**
+ * Standard Google Maps Traffic-Aware Routing ($5.00/1k for 0-100k, $4.00/1k for 100k-500k,
+ * first 10,000 calls/month free, +12.5% FX & Foreign Contractor Tax allowance in Vietnam).
+ */
+function googleStandardTrafficCostVnd(requests: number): number {
+  const billable = Math.max(0, requests - 10000)
+  const tier1 = Math.min(billable, 90000)
+  const tier2 = Math.max(0, billable - 90000)
+  const usd = (tier1 / 1000) * 5.0 + (tier2 / 1000) * 4.0
+  return Math.round(usd * 25500 * 1.125)
 }
 
 function calcPureVietmapCostVnd(cars: number): number {
@@ -647,23 +702,18 @@ function calcPureVietmapCostVnd(cars: number): number {
   return Math.round(trans * vietmapUnitVnd(trans))
 }
 
-function calcSmartHybridCostVnd(cars: number): number {
-  // 42% peak/rain routes via Google Routes Pro, 58% off-peak + tiles/autocomplete via Vietmap, TomTom free tier 0 VND
-  const vmTrans = Math.round(cars * (770 + 720 * 0.58))
-  const ggReqs = Math.round(cars * 720 * 0.42)
-  return Math.round(vmTrans * vietmapUnitVnd(vmTrans)) + googleRoutesCostVnd(ggReqs)
-}
-
-function calcFullHybridCostVnd(cars: number): number {
-  const vmTrans = cars * 770
-  const ggReqs = cars * 720
-  return Math.round(vmTrans * vietmapUnitVnd(vmTrans)) + googleRoutesCostVnd(ggReqs)
+function calcVietmapGooglePeakCostVnd(cars: number): number {
+  // ~38% routes fall inside rush-hour windows (routed via Google Standard Traffic),
+  // ~62% off-peak routes + 100% map tiles & VN address autocomplete handled by Vietmap.
+  const vmTrans = Math.round(cars * (770 + 720 * 0.62))
+  const ggPeakReqs = Math.round(cars * 720 * 0.38)
+  return Math.round(vmTrans * vietmapUnitVnd(vmTrans)) + googleStandardTrafficCostVnd(ggPeakReqs)
 }
 
 function calcPureGoogleCostVnd(cars: number): number {
-  const routesVnd = googleRoutesCostVnd(cars * 720)
+  const routesVnd = googleStandardTrafficCostVnd(cars * 720)
   const placesAndWebMapsUsd = Math.max(0, (cars * 250 - 10000) / 1000) * 4.5 + Math.max(0, (cars * 650 - 10000) / 1000) * 7.0
-  return routesVnd + Math.round(placesAndWebMapsUsd * 25500)
+  return routesVnd + Math.round(placesAndWebMapsUsd * 25500 * 1.125)
 }
 
 function formatVnd(amount: number): string {
@@ -678,21 +728,17 @@ function applyDto(dto: MapEngineSettingsDto): void {
   form.route_cache_ttl_minutes = dto.route_cache_ttl_minutes
   form.morning_scan_window_minutes = dto.morning_scan_window_minutes
   form.morning_scan_min_move_meters = dto.morning_scan_min_move_meters
-  form.tomtom_flood_scan_interval_minutes = dto.tomtom_flood_scan_interval_minutes
   form.auto_fallback_osm = dto.auto_fallback_osm
   hasVietmapKey.value = dto.has_vietmap_key
-  hasGoogleKey.value = dto.has_google_routes_key
-  hasTomtomKey.value = dto.has_tomtom_key
+  hasGoogleKey.value = dto.has_google_maps_key
   vietmapMasked.value = dto.vietmap_api_key_masked
-  googleMasked.value = dto.google_routes_api_key_masked
-  tomtomMasked.value = dto.tomtom_api_key_masked
+  googleMasked.value = dto.google_maps_api_key_masked
   fleetVehicleCount.value = dto.active_fleet_vehicle_count
   obdLinkedVehicleCount.value = dto.obd_linked_vehicle_count || 0
   simFleetSize.value = Math.max(10, Math.min(500, Math.round(dto.active_fleet_vehicle_count / 10) * 10 || 30))
   isPeakNow.value = dto.is_peak_hour_now_vn
   form.vietmap_api_key = ''
-  form.google_routes_api_key = ''
-  form.tomtom_api_key = ''
+  form.google_maps_api_key = ''
 }
 
 async function loadSettings(): Promise<void> {
@@ -719,22 +765,20 @@ async function saveConfig(): Promise<void> {
       route_cache_ttl_minutes: form.route_cache_ttl_minutes,
       morning_scan_window_minutes: form.morning_scan_window_minutes,
       morning_scan_min_move_meters: form.morning_scan_min_move_meters,
-      tomtom_flood_scan_interval_minutes: form.tomtom_flood_scan_interval_minutes,
       auto_fallback_osm: form.auto_fallback_osm
     }
     if (form.vietmap_api_key.trim()) payload.vietmap_api_key = form.vietmap_api_key.trim()
-    if (form.google_routes_api_key.trim()) payload.google_routes_api_key = form.google_routes_api_key.trim()
-    if (form.tomtom_api_key.trim()) payload.tomtom_api_key = form.tomtom_api_key.trim()
+    if (form.google_maps_api_key.trim()) payload.google_maps_api_key = form.google_maps_api_key.trim()
 
-    const { envelope } = await apiRequest<MapEngineSettingsDto>('/map-engine/settings', {
+    const { status, envelope } = await apiRequest<MapEngineSettingsDto>('/map-engine/settings', {
       method: 'PUT',
       body: payload
     })
-    if (envelope.ok && envelope.data) {
+    if (status === 200 && envelope.ok && envelope.data) {
       applyDto(envelope.data)
       toast('MSG-COM-S01', 'Success')
     } else {
-      toast('MSG-COM-E01', 'Error')
+      toast(envelope.code || 'MSG-COM-E01', 'Error')
     }
   } finally {
     saving.value = false
@@ -742,13 +786,20 @@ async function saveConfig(): Promise<void> {
 }
 
 async function runLiveRouteProbe(forcePeak: boolean): Promise<void> {
+  if (testingRoute.value) return
   testingRoute.value = true
   try {
-    const { envelope } = await apiRequest<RouteProbeDto>('/map-engine/test-route', {
+    const { status, envelope } = await apiRequest<RouteProbeDto>('/map-engine/test-route', {
       method: 'POST',
-      body: { force_peak_or_rain: forcePeak }
+      body: {
+        origin_lat: 21.0342,
+        origin_lng: 105.8112,
+        dest_lat: 21.1186,
+        dest_lng: 105.7812,
+        force_peak_hour: forcePeak ? true : undefined
+      }
     })
-    if (envelope.ok && envelope.data) {
+    if (status === 200 && envelope.ok && envelope.data) {
       probeResult.value = envelope.data
     }
   } finally {

@@ -76,13 +76,13 @@
     >
       <div class="space-y-1 min-w-0">
         <div class="font-bold text-[15px] text-[#1E3A8A]">
-          🧭 {{ bi('Cấu hình Bản đồ, Vị trí Xe & Định tuyến Tắc đường / Ngập úng', '地図・車両GPS・渋滞／冠水ルートエンジン設定', 'Map, Vehicle GPS & Traffic / Flood Routing Settings') }}
+          🧭 {{ bi('Cấu hình Bản đồ, Vị trí Xe & Định tuyến Đường đi Ô tô (3 Lựa chọn)', '地図・車両GPS・自動車ルート計算エンジン設定（3方式）', 'Map, Vehicle GPS & Car Routing Engine Settings (3 Options)') }}
         </div>
         <div class="text-[12.5px] text-slate-600 leading-relaxed">
           {{ bi(
-            'Chuyển đổi giữa Option 1 (Miễn phí OSM/OSRM hiện tại) và Option 2 (Hybrid Thông Minh: Vietmap + Google Routes TRAFFIC_AWARE_OPTIMAL + TomTom Ngập/Sự cố) kèm bảng dự toán chi phí 30–500 xe.',
-            'Option 1（現行無料OSM/OSRM）とOption 2（スマートHybrid：Vietmap + Google Routes + TomTom冠水検知）の切替および30〜500台のコスト試算を確認します。',
-            'Switch between Option 1 (Current Free OSM/OSRM) and Option 2 (Smart Hybrid: Vietmap + Google Routes + TomTom Flood API) with 30–500 vehicle cost estimator.'
+            'Chuyển đổi linh hoạt giữa 3 phương án: (1) OSM + OSRM miễn phí 0đ · (2) 100% Vietmap có hóa đơn VAT · (3) Vietmap + Google Maps Giờ Cao Điểm kèm bảng dự toán chi phí 30–500 xe.',
+            '3つの方式を切替可能：(1) 無料 OSM + OSRM · (2) 100% Vietmap（国内VAT対応） · (3) Vietmap + ピーク時Google渋滞回避（30〜500台コスト試算付）。',
+            'Switch between 3 options: (1) Free OSM + OSRM · (2) 100% Vietmap with VN VAT · (3) Vietmap + Peak-Hour Google Traffic with 30–500 vehicle cost matrix.'
           ) }}
         </div>
       </div>
