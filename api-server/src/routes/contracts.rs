@@ -75,6 +75,18 @@ pub struct ContractDto {
     pub daily_km_limit: i64,
     pub monthly_km_limit: i64,
     pub excess_km_rate_vnd: i64,
+    pub cca_no: String,
+    pub cutoff_start_day: i64,
+    pub cutoff_end_day: i64,
+    pub base_monthly_fee_vnd: i64,
+    pub overtime_hourly_rate_vnd: i64,
+    pub weekend_start_time: String,
+    pub weekend_end_time: String,
+    pub sunday_holiday_extra_km: i64,
+    pub sunday_sub_day_rate_vnd: i64,
+    pub national_holiday_rate_vnd: i64,
+    pub overnight_rate_vnd: i64,
+    pub vat_percent: f64,
     pub contract_note: String,
     pub assigned_account_ids: Vec<String>,
     pub assigned_users: Vec<AssignedUserMini>,
@@ -175,6 +187,18 @@ async fn hydrate_contract(
         daily_km_limit: r.get("daily_km_limit"),
         monthly_km_limit: r.get("monthly_km_limit"),
         excess_km_rate_vnd: r.get("excess_km_rate_vnd"),
+        cca_no: r.try_get::<String, _>("cca_no").unwrap_or_default(),
+        cutoff_start_day: r.try_get::<i64, _>("cutoff_start_day").unwrap_or(1),
+        cutoff_end_day: r.try_get::<i64, _>("cutoff_end_day").unwrap_or(31),
+        base_monthly_fee_vnd: r.try_get::<i64, _>("base_monthly_fee_vnd").unwrap_or(34500000),
+        overtime_hourly_rate_vnd: r.try_get::<i64, _>("overtime_hourly_rate_vnd").unwrap_or(94000),
+        weekend_start_time: r.try_get::<String, _>("weekend_start_time").unwrap_or_else(|_| "08:00".to_string()),
+        weekend_end_time: r.try_get::<String, _>("weekend_end_time").unwrap_or_else(|_| "17:00".to_string()),
+        sunday_holiday_extra_km: r.try_get::<i64, _>("sunday_holiday_extra_km").unwrap_or(100),
+        sunday_sub_day_rate_vnd: r.try_get::<i64, _>("sunday_sub_day_rate_vnd").unwrap_or(1470000),
+        national_holiday_rate_vnd: r.try_get::<i64, _>("national_holiday_rate_vnd").unwrap_or(1920000),
+        overnight_rate_vnd: r.try_get::<i64, _>("overnight_rate_vnd").unwrap_or(520000),
+        vat_percent: r.try_get::<f64, _>("vat_percent").unwrap_or(8.0),
         contract_note: r.get("contract_note"),
         assigned_account_ids: assigned_ids,
         assigned_users,
@@ -493,8 +517,31 @@ pub struct UpsertContractReq {
     pub daily_km_limit: Option<i64>,
     pub monthly_km_limit: Option<i64>,
     pub excess_km_rate_vnd: Option<i64>,
+    pub cca_no: Option<String>,
+    pub cutoff_start_day: Option<i64>,
+    pub cutoff_end_day: Option<i64>,
+    pub base_monthly_fee_vnd: Option<i64>,
+    pub overtime_hourly_rate_vnd: Option<i64>,
+    pub weekend_start_time: Option<String>,
+    pub weekend_end_time: Option<String>,
+    pub sunday_holiday_extra_km: Option<i64>,
+    pub sunday_sub_day_rate_vnd: Option<i64>,
+    pub national_holiday_rate_vnd: Option<i64>,
+    pub overnight_rate_vnd: Option<i64>,
+    pub vat_percent: Option<f64>,
     pub contract_note: Option<String>,
     pub assigned_account_ids: Option<Vec<String>>,
+}
+
+pub fn standard_working_days_for_weekdays(days_csv: &str) -> i64 {
+    let lower = days_csv.to_lowercase();
+    if lower.contains("sun") {
+        30
+    } else if lower.contains("sat") {
+        26
+    } else {
+        22
+    }
 }
 
 async fn validate_contract_pair(
@@ -585,13 +632,43 @@ async fn create_contract(
         .await?;
     }
 
+    let daily_lim = req.daily_km_limit.unwrap_or(100).max(1);
+    let std_days = standard_working_days_for_weekdays(&days_csv);
+    let monthly_lim = req
+        .monthly_km_limit
+        .filter(|m| *m > 0)
+        .unwrap_or(daily_lim * std_days);
+    let excess_rate = req.excess_km_rate_vnd.unwrap_or(12000).max(0);
+    let cca_no = req
+        .cca_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("CCA-{}", id));
+    let cutoff_s = req.cutoff_start_day.unwrap_or(1).clamp(1, 28);
+    let cutoff_e = req.cutoff_end_day.unwrap_or(31).clamp(1, 31);
+    let base_fee = req.base_monthly_fee_vnd.unwrap_or(34500000).max(0);
+    let ot_rate = req.overtime_hourly_rate_vnd.unwrap_or(94000).max(0);
+    let wes = req.weekend_start_time.as_deref().unwrap_or("08:00").trim();
+    let wee = req.weekend_end_time.as_deref().unwrap_or("17:00").trim();
+    let sun_extra_km = req.sunday_holiday_extra_km.unwrap_or(100).max(0);
+    let sun_rate = req.sunday_sub_day_rate_vnd.unwrap_or(1470000).max(0);
+    let nat_rate = req.national_holiday_rate_vnd.unwrap_or(1920000).max(0);
+    let ovn_rate = req.overnight_rate_vnd.unwrap_or(520000).max(0);
+    let vat_pct = req.vat_percent.unwrap_or(8.0).clamp(0.0, 25.0);
+
     crate::db::query(
         "INSERT INTO contracts (
             id, customer_profile_id, name, rental_model, start_date, end_date,
             operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
             approver_account_id, paired_driver_id, paired_vehicle_id,
-            km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd, contract_note
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd,
+            cca_no, cutoff_start_day, cutoff_end_day, base_monthly_fee_vnd,
+            overtime_hourly_rate_vnd, weekend_start_time, weekend_end_time,
+            sunday_holiday_extra_km, sunday_sub_day_rate_vnd, national_holiday_rate_vnd,
+            overnight_rate_vnd, vat_percent, contract_note
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&req.customer_profile_id)
@@ -607,9 +684,21 @@ async fn create_contract(
     .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
     .bind(req.paired_vehicle_id.as_deref().filter(|s| !s.is_empty()))
     .bind(kmode)
-    .bind(req.daily_km_limit.unwrap_or(100))
-    .bind(req.monthly_km_limit.unwrap_or(2600))
-    .bind(req.excess_km_rate_vnd.unwrap_or(12000))
+    .bind(daily_lim)
+    .bind(monthly_lim)
+    .bind(excess_rate)
+    .bind(&cca_no)
+    .bind(cutoff_s)
+    .bind(cutoff_e)
+    .bind(base_fee)
+    .bind(ot_rate)
+    .bind(if wes.is_empty() { "08:00" } else { wes })
+    .bind(if wee.is_empty() { "17:00" } else { wee })
+    .bind(sun_extra_km)
+    .bind(sun_rate)
+    .bind(nat_rate)
+    .bind(ovn_rate)
+    .bind(vat_pct)
     .bind(req.contract_note.as_deref().unwrap_or(""))
     .execute(&state.db)
     .await?;
@@ -718,12 +807,102 @@ async fn update_contract(
         .await?;
     }
 
+    let cur_ct = crate::db::query("SELECT * FROM contracts WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Contract not found"))?;
+
+    let daily_lim = req
+        .daily_km_limit
+        .unwrap_or_else(|| cur_ct.get::<i64, _>("daily_km_limit"))
+        .max(1);
+    let std_days = standard_working_days_for_weekdays(&days_csv);
+    let monthly_lim = req
+        .monthly_km_limit
+        .filter(|m| *m > 0)
+        .unwrap_or(daily_lim * std_days);
+    let kmode = req
+        .km_calc_mode
+        .as_deref()
+        .unwrap_or_else(|| {
+            if req.monthly_km_limit.is_some() {
+                "MONTHLY_POOL"
+            } else {
+                "DAILY"
+            }
+        });
+    let excess_rate = req
+        .excess_km_rate_vnd
+        .unwrap_or_else(|| cur_ct.get::<i64, _>("excess_km_rate_vnd"))
+        .max(0);
+    let cur_cca = cur_ct.try_get::<String, _>("cca_no").unwrap_or_default();
+    let cca_no = req
+        .cca_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if cur_cca.trim().is_empty() {
+                format!("CCA-{}", id)
+            } else {
+                cur_cca
+            }
+        });
+    let cutoff_s = req
+        .cutoff_start_day
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("cutoff_start_day").unwrap_or(1))
+        .clamp(1, 28);
+    let cutoff_e = req
+        .cutoff_end_day
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("cutoff_end_day").unwrap_or(31))
+        .clamp(1, 31);
+    let base_fee = req
+        .base_monthly_fee_vnd
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("base_monthly_fee_vnd").unwrap_or(34500000))
+        .max(0);
+    let ot_rate = req
+        .overtime_hourly_rate_vnd
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("overtime_hourly_rate_vnd").unwrap_or(94000))
+        .max(0);
+    let wes = req
+        .weekend_start_time
+        .unwrap_or_else(|| cur_ct.try_get::<String, _>("weekend_start_time").unwrap_or_else(|_| "08:00".to_string()));
+    let wee = req
+        .weekend_end_time
+        .unwrap_or_else(|| cur_ct.try_get::<String, _>("weekend_end_time").unwrap_or_else(|_| "17:00".to_string()));
+    let sun_extra_km = req
+        .sunday_holiday_extra_km
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("sunday_holiday_extra_km").unwrap_or(100))
+        .max(0);
+    let sun_rate = req
+        .sunday_sub_day_rate_vnd
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("sunday_sub_day_rate_vnd").unwrap_or(1470000))
+        .max(0);
+    let nat_rate = req
+        .national_holiday_rate_vnd
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("national_holiday_rate_vnd").unwrap_or(1920000))
+        .max(0);
+    let ovn_rate = req
+        .overnight_rate_vnd
+        .unwrap_or_else(|| cur_ct.try_get::<i64, _>("overnight_rate_vnd").unwrap_or(520000))
+        .max(0);
+    let vat_pct = req
+        .vat_percent
+        .unwrap_or_else(|| cur_ct.try_get::<f64, _>("vat_percent").unwrap_or(8.0))
+        .clamp(0.0, 25.0);
+
     crate::db::query(
         "UPDATE contracts
          SET customer_profile_id = ?, name = ?, rental_model = ?, start_date = ?, end_date = ?,
              operating_weekdays_csv = ?, fixed_start_time = ?, fixed_end_time = ?, target_dept = ?,
              approver_account_id = ?, paired_driver_id = ?, paired_vehicle_id = ?, km_calc_mode = ?,
-             daily_km_limit = ?, monthly_km_limit = ?, excess_km_rate_vnd = ?, contract_note = ?
+             daily_km_limit = ?, monthly_km_limit = ?, excess_km_rate_vnd = ?,
+             cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?, base_monthly_fee_vnd = ?,
+             overtime_hourly_rate_vnd = ?, weekend_start_time = ?, weekend_end_time = ?,
+             sunday_holiday_extra_km = ?, sunday_sub_day_rate_vnd = ?, national_holiday_rate_vnd = ?,
+             overnight_rate_vnd = ?, vat_percent = ?, contract_note = ?
          WHERE id = ?",
     )
     .bind(&req.customer_profile_id)
@@ -738,14 +917,61 @@ async fn update_contract(
     .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
     .bind(req.paired_driver_id.as_deref().filter(|s| !s.is_empty()))
     .bind(req.paired_vehicle_id.as_deref().filter(|s| !s.is_empty()))
-    .bind(req.km_calc_mode.as_deref().unwrap_or("DAILY"))
-    .bind(req.daily_km_limit.unwrap_or(100))
-    .bind(req.monthly_km_limit.unwrap_or(2600))
-    .bind(req.excess_km_rate_vnd.unwrap_or(12000))
+    .bind(kmode)
+    .bind(daily_lim)
+    .bind(monthly_lim)
+    .bind(excess_rate)
+    .bind(&cca_no)
+    .bind(cutoff_s)
+    .bind(cutoff_e)
+    .bind(base_fee)
+    .bind(ot_rate)
+    .bind(wes.trim())
+    .bind(wee.trim())
+    .bind(sun_extra_km)
+    .bind(sun_rate)
+    .bind(nat_rate)
+    .bind(ovn_rate)
+    .bind(vat_pct)
     .bind(req.contract_note.as_deref().unwrap_or(""))
     .bind(&id)
     .execute(&state.db)
     .await?;
+
+    // Sync contract_billing_terms immediately so any open billing report reflects the updated Contract Master!
+    let _ = crate::db::query(
+        "UPDATE contract_billing_terms
+         SET cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?,
+             base_monthly_fee_vnd = ?, monthly_km_quota = ?, sunday_holiday_extra_km = ?,
+             weekday_start_time = ?, weekday_end_time = ?, weekend_start_time = ?, weekend_end_time = ?,
+             overtime_hourly_rate_vnd = ?, excess_km_rate_vnd = ?, sunday_sub_day_rate_vnd = ?,
+             national_holiday_rate_vnd = ?, overnight_rate_vnd = ?, vat_percent = ?,
+             updated_at = TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+         WHERE contract_id = ?",
+    )
+    .bind(&cca_no)
+    .bind(cutoff_s)
+    .bind(cutoff_e)
+    .bind(base_fee)
+    .bind(monthly_lim)
+    .bind(sun_extra_km)
+    .bind(fst)
+    .bind(fet)
+    .bind(wes.trim())
+    .bind(wee.trim())
+    .bind(ot_rate)
+    .bind(excess_rate)
+    .bind(sun_rate)
+    .bind(nat_rate)
+    .bind(ovn_rate)
+    .bind(vat_pct)
+    .bind(&id)
+    .execute(&state.db)
+    .await;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "billingReports".to_string(),
+    });
 
     if let Some(accs) = req.assigned_account_ids {
         crate::db::query("DELETE FROM contract_assigned_accounts WHERE contract_id = ?")

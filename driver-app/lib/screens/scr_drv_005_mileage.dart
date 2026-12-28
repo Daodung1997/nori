@@ -1,25 +1,43 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
 import '../state/driver_store.dart';
+import '../widgets/daily_report_history_viewer_sheet.dart';
+import '../widgets/daily_working_report_sheet.dart';
 import '../widgets/driver_route_map_widget.dart';
 import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
 
-/// SCR_DRV_005 — Driver Daily GPS Service Mileage Summary (View-Only per SPEC Sheet 47 & BR-KM-01)
-class ScrDrv005Mileage extends StatelessWidget {
+/// SCR_DRV_005 — Driver Daily GPS/ODO Service Mileage Summary & Historical Daily Working Reports
+class ScrDrv005Mileage extends StatefulWidget {
   const ScrDrv005Mileage({super.key, required this.store});
 
   final DriverStore store;
 
-  DriverStore get _store => store;
+  @override
+  State<ScrDrv005Mileage> createState() => _ScrDrv005MileageState();
+}
+
+class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
+  DriverStore get _store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_store.isLiveMode && _store.apiClient.hasSessionCredentials) {
+      unawaited(_store.loadDailyWorkingReportsHistory());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final bk = _store.activeBooking;
     final veh = _store.vehicleById(bk.vehicleId);
     final sameDayLegs = _store.sameDayLegsForVehicle(bk.vehicleId);
+    final todayReport = _store.todayDailyWorkingReportForVehicle(bk.vehicleId);
     final totalKm = _store.totalGpsKmTodayForVehicle(bk.vehicleId);
     final contract = _store.contractById(bk.cusId);
     final limitKm = contract?.limitKm ?? bk.limitKm;
@@ -190,30 +208,229 @@ class ScrDrv005Mileage extends StatelessWidget {
                       key: const ValueKey('lbl_multi_leg_summary'),
                       tone: NoriAlertTone.info,
                       text: '',
+                      child: Builder(
+                        builder: (_) {
+                          final repLegs = (todayReport != null &&
+                                  todayReport['legs'] is List &&
+                                  (todayReport['legs'] as List).isNotEmpty)
+                              ? (todayReport['legs'] as List)
+                                  .whereType<Map>()
+                                  .toList()
+                              : const <Map>[];
+                          if (repLegs.isNotEmpty) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '📋 ${_store.bi('Chi tiết các chặng ODO hôm nay (${repLegs.length} chuyến — ${totalKm.toStringAsFixed(0)} km):', '本日の区間別ODO内訳（${repLegs.length}便 — ${totalKm.toStringAsFixed(0)} km）:', "Today's Recorded ODO Trips (${repLegs.length} — ${totalKm.toStringAsFixed(0)} km):")}',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF1E40AF),
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                for (var i = 0; i < repLegs.length; i++)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 3.5),
+                                    child: Text(
+                                      '• #${i + 1} (${repLegs[i]['start_time'] ?? ''}–${repLegs[i]['end_time'] ?? ''}): ${repLegs[i]['from_place'] ?? ''} → ${repLegs[i]['to_place'] ?? ''} — ODO ${repLegs[i]['odo_start_km'] ?? 0} → ${repLegs[i]['odo_end_km'] ?? 0} (${((repLegs[i]['odo_end_km'] as num? ?? 0) - (repLegs[i]['odo_start_km'] as num? ?? 0)).clamp(0, 99999)} km)',
+                                      style: const TextStyle(
+                                        fontSize: 11.8,
+                                        color: Color(0xFF1E3A8A),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          }
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '📋 ${_store.bi('Chi tiết chuyến trong ngày (${sameDayLegs.length} chuyến):', '本日の運行内訳（${sameDayLegs.length}便）:', "Today's Trips (${sameDayLegs.length}):")}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF1E40AF),
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              for (final leg in sameDayLegs)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 3),
+                                  child: Text(
+                                    '• ${leg.hasAnyActualTime ? '${_store.bi('Đặt', '予定', 'Sch')} ${leg.start}–${leg.end} | ${_store.bi('TT', '実', 'Act')} ${leg.actualPickupTime.isNotEmpty ? leg.actualPickupTime : leg.start}–${leg.actualDropoffTime.isNotEmpty ? leg.actualDropoffTime : '…'}' : '${leg.start}–${leg.end}'}: ${leg.bookingNo} ${leg.passenger} — ${leg.odoStartKm > 0 && leg.odoEndKm > 0 ? 'ODO ${leg.odoStartKm}→${leg.odoEndKm} (${leg.effectiveKm.toStringAsFixed(0)} km)' : '${leg.effectiveKm.toStringAsFixed(0)} km'}',
+                                    style: const TextStyle(
+                                      fontSize: 11.8,
+                                      color: Color(0xFF1E3A8A),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 2b. Driver Daily Working Report (Fuel Gasoline/Diesel Badge + 16-Item Check)
+                    NoriCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '📋 ${_store.bi('Chi tiết chuyến GPS trong ngày (${sameDayLegs.length} chuyến):', '本日のGPS運行内訳（${sameDayLegs.length}便）:', "Today's GPS Trips (${sameDayLegs.length}):")}',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF1E40AF),
-                            ),
+                          Row(
+                            children: [
+                              const Text('📝 ', style: TextStyle(fontSize: 16)),
+                              Expanded(
+                                child: Text(
+                                  _store.bi(
+                                    'Phiếu Báo cáo Ngày · Đổ Xăng/Dầu & Kiểm tra Xe',
+                                    '運転日報・給油（ガソリン/軽油）・日常点検',
+                                    'Daily Report · Fuel (Gas/Diesel) & 16-Item Check',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriColors.text,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 5),
-                          for (final leg in sameDayLegs)
+                          const SizedBox(height: 6),
+                          if (todayReport != null) ...[
+                            Builder(
+                              builder: (_) {
+                                final gasL =
+                                    (todayReport['fuel_gasoline_liters']
+                                                as num?)
+                                            ?.toDouble() ??
+                                        0.0;
+                                final dieL =
+                                    (todayReport['fuel_diesel_liters'] as num?)
+                                            ?.toDouble() ??
+                                        0.0;
+                                final rOdo =
+                                    (todayReport['refuel_odo_km'] as num?)
+                                            ?.toInt() ??
+                                        0;
+                                final stName =
+                                    (todayReport['refuel_station'] ?? '')
+                                        .toString();
+                                final legCnt =
+                                    (todayReport['leg_count'] as num?)
+                                            ?.toInt() ??
+                                        1;
+                                final chkCnt =
+                                    (todayReport['checklist_passed_count']
+                                                as num?)
+                                            ?.toInt() ??
+                                        16;
+                                final fuelBadge = dieL > 0
+                                    ? '🛢️ Đã đổ Dầu DO: ${dieL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
+                                    : gasL > 0
+                                        ? '⛽ Đã đổ Xăng: ${gasL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
+                                        : (veh?.isDiesel == true
+                                            ? '🛢️ Xe máy Dầu DO — Chưa đổ nhiên liệu hôm nay'
+                                            : '⛽ Xe máy Xăng — Chưa đổ nhiên liệu hôm nay');
+                                return Container(
+                                  key: const ValueKey(
+                                    'box_drv_today_report_status',
+                                  ),
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF0FDF4),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: NoriColors.tealBorder,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '✅ Hôm nay: $legCnt chặng · ODO ${todayReport['odo_start_km'] ?? 0} → ${todayReport['odo_end_km'] ?? 0} (${todayReport['distance_km'] ?? 0} km) · KT xe $chkCnt/16 đạt',
+                                        style: const TextStyle(
+                                          fontSize: 11.6,
+                                          fontWeight: FontWeight.w800,
+                                          color: NoriColors.tealDark,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        fuelBadge,
+                                        style: TextStyle(
+                                          fontSize: 11.4,
+                                          fontWeight: FontWeight.w800,
+                                          color: dieL > 0
+                                              ? const Color(0xFF92400E)
+                                              : const Color(0xFF065F46),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ] else
                             Padding(
-                              padding: const EdgeInsets.only(bottom: 3),
+                              padding: const EdgeInsets.only(bottom: 8),
                               child: Text(
-                                '• ${leg.start}–${leg.end}: ${leg.bookingNo} ${leg.passenger} — ${leg.kmToday.toStringAsFixed(0)} km',
+                                _store.bi(
+                                  'Các chặng đã bấm Đón/Trả trên Lịch trình tự động đồng bộ vào phiếu này. Mở để ghi nhận đổ Xăng / Dầu DO và kiểm tra xe 16 mục.',
+                                  '予定画面で記録した乗降ODOは自動反映されます。給油（ガソリン/軽油）と日常点検16項目を確認・送信してください。',
+                                  'Pickup/Drop-off ODOs auto-sync into this sheet. Open to log Gasoline/Diesel refueling and 16-item vehicle check.',
+                                ),
                                 style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Color(0xFF1E3A8A),
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.8,
+                                  color: NoriColors.textSub,
+                                  height: 1.4,
                                 ),
                               ),
                             ),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 38,
+                            child: FilledButton.icon(
+                              key: const ValueKey(
+                                'btn_open_daily_working_report',
+                              ),
+                              onPressed: () {
+                                DailyWorkingReportSheet.show(
+                                  context,
+                                  store: _store,
+                                  vehicleId: veh?.id ?? bk.vehicleId,
+                                  plateNo: veh?.plate ?? bk.vehicleId,
+                                );
+                              },
+                              style: FilledButton.styleFrom(
+                                backgroundColor: NoriColors.teal,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.fact_check_outlined,
+                                size: 17,
+                              ),
+                              label: Text(
+                                _store.bi(
+                                  '📝 Mở Phiếu Báo cáo Ngày & Kiểm tra Xe (16 mục)',
+                                  '📝 運転日報・16項目点検シートを開く',
+                                  '📝 Open Daily Working Report & 16-Item Check',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -361,144 +578,338 @@ class ScrDrv005Mileage extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
 
-                    // 4. Personal Mileage & Completed Trip History (Strictly Logged-In Driver Only)
+                    // 4. Personal Mileage & Historical Daily Working Reports (Tap to Open Display-Only History Popup!)
                     NoriCard(
                       key: const ValueKey('crd_drv_mileage_history'),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            _store.bi(
-                              '📜 Lịch sử chuyến chạy & Km của tôi',
-                              '📜 マイ運行・GPS走行距離履歴',
-                              '📜 My Trip & GPS Mileage History',
-                            ),
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w800,
-                              color: NoriColors.text,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _store.bi(
+                                    '📜 Lịch sử chuyến chạy & Km của tôi',
+                                    '📜 マイ運行・運転日報履歴',
+                                    '📜 My Trip & Daily Report History',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 13.2,
+                                    fontWeight: FontWeight.w800,
+                                    color: NoriColors.text,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              SizedBox(
+                                height: 29,
+                                child: OutlinedButton.icon(
+                                  key: const ValueKey(
+                                    'btn_drv_open_report_history_popup',
+                                  ),
+                                  onPressed: () {
+                                    DailyReportHistoryViewerSheet.show(
+                                      context,
+                                      store: _store,
+                                      defaultVehicleId: veh?.id ?? bk.vehicleId,
+                                      defaultPlateNo:
+                                          veh?.plate ?? bk.vehicleId,
+                                    );
+                                  },
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: NoriColors.tealDark,
+                                    side: const BorderSide(
+                                      color: NoriColors.tealBorder,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.history_edu_outlined,
+                                    size: 14.5,
+                                  ),
+                                  label: Text(
+                                    _store.bi(
+                                      'DS Phiếu cũ',
+                                      '過去日報一覧',
+                                      'Past Reports',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 8),
-                          if (_store.driverMileageHistory.isEmpty &&
-                              _store.historyTripsForCurrentDriver.isEmpty)
-                            Text(
-                              _store.bi(
-                                'Chưa có dữ liệu lịch sử Km cho tài khoản của bạn.',
-                                'あなたのアカウントの走行距離履歴はまだありません。',
-                                'No mileage history recorded for your account yet.',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: NoriColors.textSub,
-                              ),
-                            )
-                          else ...[
-                            for (final log
-                                in _store.driverMileageHistory.take(8))
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 7),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: NoriColors.phoneBg,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: NoriColors.border),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            '📅 ${log.date} · 🚘 ${_store.vehicleById(log.vehicleId)?.plate ?? log.vehicleId}',
-                                            style: const TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w800,
-                                              color: NoriColors.text,
+                          Builder(
+                            builder: (_) {
+                              final mergedDates = <String>{
+                                for (final r in _store.dailyWorkingReportsHistory)
+                                  (r['report_date'] ?? '').toString(),
+                                for (final m in _store.driverMileageHistory)
+                                  m.date,
+                              }..removeWhere((s) => s.isEmpty);
+                              final sortedDates = mergedDates.toList()
+                                ..sort((a, b) => b.compareTo(a));
+
+                              if (sortedDates.isEmpty &&
+                                  _store.historyTripsForCurrentDriver.isEmpty) {
+                                return Text(
+                                  _store.bi(
+                                    'Chưa có dữ liệu lịch sử Km cho tài khoản của bạn.',
+                                    'あなたのアカウントの走行距離履歴はまだありません。',
+                                    'No mileage history recorded for your account yet.',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: NoriColors.textSub,
+                                  ),
+                                );
+                              }
+
+                              return Column(
+                                children: [
+                                  for (final dt in sortedDates.take(10))
+                                    Builder(
+                                      builder: (_) {
+                                        final rep =
+                                            _store.dailyWorkingReportForDate(dt);
+                                        final mLog = _store.driverMileageHistory
+                                            .where((m) => m.date == dt)
+                                            .firstOrNull;
+                                        final rowVehId =
+                                            (rep?['vehicle_id'] ??
+                                                    mLog?.vehicleId ??
+                                                    veh?.id ??
+                                                    bk.vehicleId)
+                                                .toString();
+                                        final rowPlate =
+                                            (rep?['plate_no'] ??
+                                                    _store
+                                                        .vehicleById(rowVehId)
+                                                        ?.plate ??
+                                                    rowVehId)
+                                                .toString();
+                                        final kmVal = rep != null &&
+                                                ((rep['distance_km'] as num?) ??
+                                                        0) >
+                                                    0
+                                            ? (rep['distance_km'] as num)
+                                                .toDouble()
+                                            : (mLog?.gpsKm ?? 0.0);
+                                        final rowLimit = mLog?.limitKm ?? limitKm;
+                                        final isPast = dt.compareTo(
+                                              NoriI18n.todayIso,
+                                            ) <
+                                            0;
+                                        final gasL = (rep?['fuel_gasoline_liters']
+                                                    as num?)
+                                                ?.toDouble() ??
+                                            0.0;
+                                        final dieL = (rep?['fuel_diesel_liters']
+                                                    as num?)
+                                                ?.toDouble() ??
+                                            0.0;
+                                        final legCnt =
+                                            (rep?['leg_count'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+                                        final os =
+                                            (rep?['odo_start_km'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+                                        final oe =
+                                            (rep?['odo_end_km'] as num?)
+                                                    ?.toInt() ??
+                                                0;
+
+                                        return Padding(
+                                          padding:
+                                              const EdgeInsets.only(bottom: 7),
+                                          child: InkWell(
+                                            key: ValueKey(
+                                              'row_drv_history_report_$dt',
+                                            ),
+                                            onTap: () {
+                                              DailyReportHistoryViewerSheet
+                                                  .show(
+                                                context,
+                                                store: _store,
+                                                defaultVehicleId: rowVehId,
+                                                defaultPlateNo: rowPlate,
+                                                initialDateIso: dt,
+                                              );
+                                            },
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 8.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: isPast
+                                                    ? NoriColors.phoneBg
+                                                    : const Color(0xFFF0FDF4),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: isPast
+                                                      ? NoriColors.border
+                                                      : NoriColors.tealBorder,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Text(
+                                                          '📅 $dt · 🚘 $rowPlate${legCnt > 0 ? ' · $legCnt chuyến' : ''}',
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                            color:
+                                                                NoriColors.text,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(
+                                                          height: 2,
+                                                        ),
+                                                        Text(
+                                                          '${os > 0 && oe > 0 ? 'ODO $os → $oe · ' : ''}${_store.bi('Định mức', '上限', 'Limit')}: $rowLimit km'
+                                                          '${dieL > 0 ? ' · 🛢️ Dầu ${dieL.toStringAsFixed(1)}L' : gasL > 0 ? ' · ⛽ Xăng ${gasL.toStringAsFixed(1)}L' : ''}',
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 11.1,
+                                                            color: NoriColors
+                                                                .textSub,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment.end,
+                                                    children: [
+                                                      Text(
+                                                        '${kmVal.toStringAsFixed(1)} km',
+                                                        style: const TextStyle(
+                                                          fontSize: 12.8,
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                          color: NoriColors
+                                                              .tealDark,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        _store.bi(
+                                                          '👁️ Xem phiếu',
+                                                          '👁️ 日報を見る',
+                                                          '👁️ View report',
+                                                        ),
+                                                        style: const TextStyle(
+                                                          fontSize: 10.6,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          color: NoriColors
+                                                              .primary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
                                             ),
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            '${_store.bi('Định mức', '上限', 'Limit')}: ${log.limitKm} km/ngày',
-                                            style: const TextStyle(
-                                              fontSize: 11.2,
-                                              color: NoriColors.textSub,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                        );
+                                      },
                                     ),
-                                    Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        Text(
-                                          '${log.gpsKm.toStringAsFixed(1)} km',
-                                          style: const TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w800,
-                                            color: NoriColors.tealDark,
-                                          ),
-                                        ),
-                                        if (log.gpsKm > log.limitKm)
-                                          Text(
-                                            '+${(log.gpsKm - log.limitKm).toStringAsFixed(1)} km',
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w700,
-                                              color: NoriColors.danger,
+                                  if (sortedDates.isEmpty)
+                                    for (final hTrip in _store
+                                        .historyTripsForCurrentDriver
+                                        .take(8))
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 7),
+                                        child: InkWell(
+                                          onTap: () {
+                                            DailyReportHistoryViewerSheet.show(
+                                              context,
+                                              store: _store,
+                                              defaultVehicleId: hTrip.vehicleId,
+                                              defaultPlateNo: _store
+                                                      .vehicleById(
+                                                        hTrip.vehicleId,
+                                                      )
+                                                      ?.plate ??
+                                                  hTrip.vehicleId,
+                                              initialDateIso: hTrip.date,
+                                            );
+                                          },
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 8,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: NoriColors.phoneBg,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: NoriColors.border,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    '${hTrip.date} · ${hTrip.bookingNo} · ${hTrip.passenger}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: NoriColors.text,
+                                                    ),
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${hTrip.effectiveKm.toStringAsFixed(1)} km',
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: NoriColors.tealDark,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            if (_store.driverMileageHistory.isEmpty)
-                              for (final hTrip
-                                  in _store.historyTripsForCurrentDriver
-                                      .take(8))
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 7),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: NoriColors.phoneBg,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border:
-                                        Border.all(color: NoriColors.border),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '${hTrip.date} · ${hTrip.bookingNo} · ${hTrip.passenger}',
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
-                                            color: NoriColors.text,
-                                          ),
                                         ),
                                       ),
-                                      Text(
-                                        '${hTrip.kmToday.toStringAsFixed(1)} km',
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w800,
-                                          color: NoriColors.tealDark,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                          ],
+                                ],
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),

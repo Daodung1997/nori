@@ -91,6 +91,20 @@
               {{ Math.round(v.speed_kmh) }} km/h
             </span>
             <span
+              v-if="v.gps_linkage_status === 'OBD_LIVE'"
+              class="px-1 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold"
+              :title="bi('Đang nhận sóng hộp đen GPS/OBD', '車載OBDリアルタイム接続中', 'Live OBD hardware telemetry')"
+            >
+              🟢 OBD
+            </span>
+            <span
+              v-if="vehicleTrafficDelayMin(v) > 0"
+              class="px-1.5 py-0.2 rounded bg-red-100 text-red-800 text-[10px] font-extrabold"
+              :title="bi('Cảnh báo chậm do ùn tắc giờ cao điểm', 'ピーク時渋滞による遅延予測', 'Peak-hour congestion delay')"
+            >
+              🚦 +{{ vehicleTrafficDelayMin(v) }}p
+            </span>
+            <span
               v-if="showTrafficHazards && vehicleHazardBadgeCount(v) > 0"
               class="w-4 h-4 rounded-full bg-red-100 text-red-700 inline-flex items-center justify-center text-[10px] font-extrabold"
               :title="bi('Lộ trình có điểm ùn tắc / ngập', 'ルート上に渋滞・冠水注意あり', 'Route has traffic/flood alert')"
@@ -181,6 +195,7 @@ defineProps<{
   pageEndIdx: number
   visiblePageNumbers: number[]
   vehicleHazardBadgeCount: (v: FleetVehicleMapItem) => number
+  vehicleTrafficDelayMin: (v: FleetVehicleMapItem) => number
   vehicleLiveStreetLabel: (v: FleetVehicleMapItem) => string
 }>()
 

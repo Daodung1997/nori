@@ -55,12 +55,12 @@ describe('NoriMasterSelect (30-item pagination, infinite scroll, search, clear, 
     await flushPromises()
 
     expect(fetchPage).toHaveBeenCalledTimes(1)
-    expect(fetchPage).toHaveBeenLastCalledWith({
+    expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({
       page: 1,
       perPage: 30,
       q: '',
       currentValue: ''
-    })
+    }))
     expect(wrapper.findAll('[data-testid^="sel_test_master_opt_"]').length).toBe(30)
     expect(wrapper.text()).toContain('Hiển thị 30/75')
 
@@ -74,12 +74,12 @@ describe('NoriMasterSelect (30-item pagination, infinite scroll, search, clear, 
     await flushPromises()
 
     expect(fetchPage).toHaveBeenCalledTimes(2)
-    expect(fetchPage).toHaveBeenLastCalledWith({
+    expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({
       page: 2,
       perPage: 30,
       q: '',
       currentValue: ''
-    })
+    }))
     expect(wrapper.findAll('[data-testid^="sel_test_master_opt_"]').length).toBe(60)
     expect(wrapper.text()).toContain('Hiển thị 60/75')
 
@@ -130,12 +130,12 @@ describe('NoriMasterSelect (30-item pagination, infinite scroll, search, clear, 
       vi.advanceTimersByTime(250)
       await flushPromises()
 
-      expect(fetchPage).toHaveBeenLastCalledWith({
+      expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({
         page: 1,
         perPage: 30,
         q: 'CORP-42',
         currentValue: ''
-      })
+      }))
       expect(wrapper.findAll('[data-testid^="sel_search_master_opt_"]').length).toBe(1)
 
       // Select item #42

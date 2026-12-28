@@ -59,6 +59,9 @@ class CalendarScheduleItem {
     this.linkedBookingId = '',
     this.linkedBookingNo = '',
     this.linkedTripStep = '',
+    this.actualPickupTime = '',
+    this.actualDropoffTime = '',
+    this.isReadOnlyDispatchedBooking = false,
   });
 
   final String id;
@@ -86,6 +89,9 @@ class CalendarScheduleItem {
   final String linkedBookingId;
   final String linkedBookingNo;
   final String linkedTripStep;
+  final String actualPickupTime;
+  final String actualDropoffTime;
+  final bool isReadOnlyDispatchedBooking;
 
   int get startHour {
     final p = startTime.split(':');
@@ -122,6 +128,14 @@ class CalendarScheduleItem {
       linkedBookingId: (json['linked_booking_id'] ?? '').toString(),
       linkedBookingNo: (json['linked_booking_no'] ?? '').toString(),
       linkedTripStep: (json['linked_trip_step'] ?? '').toString(),
+      actualPickupTime: (json['linked_actual_pickup_time'] ??
+              json['actual_pickup_time'] ??
+              '')
+          .toString(),
+      actualDropoffTime: (json['linked_actual_dropoff_time'] ??
+              json['actual_dropoff_time'] ??
+              '')
+          .toString(),
     );
   }
 }

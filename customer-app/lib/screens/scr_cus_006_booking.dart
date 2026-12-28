@@ -4,14 +4,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../models/booking.dart';
 import '../models/calendar_schedule_item.dart';
-import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
+import '../widgets/customer_schedule_composer_sheet.dart';
 import '../widgets/nori_app_header.dart';
-import '../widgets/nori_badge.dart';
 import '../widgets/nori_card.dart';
-import '../widgets/nori_map_picker_dialog.dart';
 import '../widgets/nori_mobile_web_overlays.dart';
 
 /// SCR_CUS_006 — Google Calendar-Style Personal Trip & Weekly Schedule Planner
@@ -29,40 +28,9 @@ class ScrCus006Booking extends StatefulWidget {
 class _ScrCus006BookingState extends State<ScrCus006Booking> {
   String _selectedDateIso = CustomerStore.resolveLiveTodayIso();
   bool _initializedFromStore = false;
-  String _viewMode = 'week'; // 'week' | 'day'
-
-  // Multi-day selection for batch weekly planning (Google Calendar recurring week style)
-  final Set<String> _selectedBatchDates = <String>{};
-  String? _editingId;
-
-  String _startTime = '08:00';
-  String _endTime = '11:30';
-  String _colorTag = 'BLUE';
-
-  final TextEditingController _titleCtrl = TextEditingController(
-    text: 'Đi làm việc tại KCN Thăng Long',
-  );
-  final TextEditingController _routeCtrl = TextEditingController(
-    text: 'Lotte Center -> KCN Thăng Long (Họp đối tác)',
-  );
-  late final TextEditingController _mapsUrlCtrl = TextEditingController(
-    text: NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
-      NoriRouteMapEngine.parseRouteStopsAndPurpose(
-        'Lotte Center -> KCN Thăng Long (Họp đối tác)',
-      ).stops,
-    ),
-  );
-  final TextEditingController _noteCtrl = TextEditingController();
+  String _viewMode = 'day'; // Default to current day hourly timeline ('day' | 'week')
+  bool _hasSavedOnce = false;
   final ScrollController _scrollCtrl = ScrollController();
-
-  bool _manualMapsPinned = false;
-  bool _geocodingMaps = false;
-  bool _saving = false;
-  Timer? _mapsGeocodeDebounce;
-  int _mapsGeocodeSeq = 0;
-
-  bool _routeTouched = false;
-  String? _validationError;
 
   @override
   void didChangeDependencies() {
@@ -73,9 +41,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       if (store.today.isNotEmpty) {
         _selectedDateIso = store.today;
       }
-      _selectedBatchDates
-        ..clear()
-        ..add(_selectedDateIso);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           unawaited(store.loadCalendarSchedules());
@@ -86,11 +51,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
 
   @override
   void dispose() {
-    _mapsGeocodeDebounce?.cancel();
-    _titleCtrl.dispose();
-    _routeCtrl.dispose();
-    _mapsUrlCtrl.dispose();
-    _noteCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -175,196 +135,124 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     }
   }
 
-  static bool _isAutoMapsUrl(String url) {
-    final clean = url.trim();
-    return clean.isEmpty ||
-        clean.startsWith('https://www.google.com/maps/dir/?api=1&') ||
-        clean.startsWith('https://www.google.com/maps/search/?api=1&');
-  }
-
-  void _syncMapsUrlFromRoute(
-    String rawRoute,
-    String branch, {
-    bool force = false,
-  }) {
-    if (!force && _manualMapsPinned && !_isAutoMapsUrl(_mapsUrlCtrl.text)) {
-      return;
-    }
-    final stops = NoriRouteMapEngine.parseRouteStopsAndPurpose(rawRoute).stops;
-    final instantUrl = stops.isNotEmpty
-        ? NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(stops, branch: branch)
-        : '';
-    _mapsUrlCtrl.text = instantUrl;
-
-    _mapsGeocodeDebounce?.cancel();
-    if (stops.isEmpty) {
-      setState(() => _geocodingMaps = false);
-      return;
-    }
-
-    final seq = ++_mapsGeocodeSeq;
-    setState(() => _geocodingMaps = true);
-    _mapsGeocodeDebounce = Timer(const Duration(milliseconds: 420), () async {
-      final refined = await NoriRouteMapEngine.buildMultiStopGoogleMapsUrlAsync(
-        rawRoute,
-        branch: branch,
-      );
-      if (!mounted || seq != _mapsGeocodeSeq) return;
-      setState(() {
-        _geocodingMaps = false;
-        if (force || !_manualMapsPinned || _isAutoMapsUrl(_mapsUrlCtrl.text)) {
-          _mapsUrlCtrl.text = refined;
-        }
-      });
-    });
-  }
-
   void _shiftWeek(int deltaWeeks) {
     final next = _parseIso(_selectedDateIso).add(Duration(days: deltaWeeks * 7));
     final iso = _fmtIso(next);
     setState(() {
       _selectedDateIso = iso;
-      if (_editingId == null) {
-        _selectedBatchDates
-          ..clear()
-          ..add(iso);
-      }
-      _validationError = null;
     });
   }
 
   void _selectDay(String dateIso) {
     setState(() {
       _selectedDateIso = dateIso;
-      if (_editingId == null) {
-        _selectedBatchDates
-          ..clear()
-          ..add(dateIso);
+    });
+  }
+
+  (String, String) _pickNextFreeWindow(CustomerStore store, String dateIso) {
+    const candidateWindows = <(String, String)>[
+      ('08:00', '10:00'),
+      ('09:00', '11:00'),
+      ('10:00', '12:00'),
+      ('11:30', '13:15'),
+      ('13:30', '15:30'),
+      ('14:00', '16:00'),
+      ('15:30', '17:30'),
+      ('16:00', '18:00'),
+      ('18:00', '20:00'),
+    ];
+    for (final win in candidateWindows) {
+      if (store.previewCalendarConflict(
+            dates: <String>[dateIso],
+            startTime: win.$1,
+            endTime: win.$2,
+          ) ==
+          null) {
+        return win;
       }
-      _validationError = null;
-    });
+    }
+    return const ('08:00', '10:00');
   }
 
-  void _selectWorkWeekMonToFri() {
-    final week = _activeWeekDays;
+  Future<void> _openNewScheduleSheet(
+    CustomerStore store, {
+    String? dateIso,
+    String? startTime,
+    String? endTime,
+  }) async {
+    final targetDate = dateIso ?? _selectedDateIso;
     setState(() {
-      _editingId = null;
-      _selectedBatchDates
-        ..clear()
-        ..addAll(week.take(5).map(_fmtIso));
-      _validationError = null;
+      _selectedDateIso = targetDate;
     });
+    final defaultWin = _hasSavedOnce
+        ? _pickNextFreeWindow(store, targetDate)
+        : const ('08:00', '11:30');
+    await CustomerScheduleComposerSheet.show(
+      context,
+      store: store,
+      initialDraft: CustomerScheduleDraft(
+        selectedDateIso: targetDate,
+        selectedBatchDates: <String>{targetDate},
+        startTime: startTime ?? defaultWin.$1,
+        endTime: endTime ?? defaultWin.$2,
+        title: _hasSavedOnce ? '' : 'Đi làm việc tại KCN Thăng Long',
+        routeText: _hasSavedOnce
+            ? ''
+            : 'Lotte Center -> KCN Thăng Long (Họp đối tác)',
+      ),
+      onSaved: (savedFirstDate) {
+        if (!mounted) return;
+        setState(() {
+          _hasSavedOnce = true;
+          _selectedDateIso = savedFirstDate;
+        });
+      },
+    );
   }
 
-  void _startEditItem(CalendarScheduleItem item) {
+  Future<void> _startEditItem(
+    CustomerStore store,
+    CalendarScheduleItem item,
+  ) async {
     setState(() {
-      _editingId = item.id;
       _selectedDateIso = item.scheduleDate;
-      _selectedBatchDates
-        ..clear()
-        ..add(item.scheduleDate);
-      _startTime = item.startTime;
-      _endTime = item.endTime;
-      _titleCtrl.text = item.title;
-      _routeCtrl.text = item.routeText;
-      _mapsUrlCtrl.text = item.mapsUrl;
-      _noteCtrl.text = item.note;
-      _colorTag = item.colorTag;
-      _validationError = null;
     });
-    _scrollToComposer();
+    await CustomerScheduleComposerSheet.show(
+      context,
+      store: store,
+      initialDraft: CustomerScheduleDraft(
+        selectedDateIso: item.scheduleDate,
+        selectedBatchDates: <String>{item.scheduleDate},
+        editingId: item.id,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        colorTag: item.colorTag,
+        title: item.title,
+        routeText: item.routeText,
+        mapsUrl: item.mapsUrl,
+        note: item.note,
+      ),
+      onSaved: (savedFirstDate) {
+        if (!mounted) return;
+        setState(() {
+          _hasSavedOnce = true;
+          _selectedDateIso = savedFirstDate;
+        });
+      },
+    );
   }
 
-  void _prefillHourSlot(String dateIso, int hour) {
+  void _prefillHourSlot(CustomerStore store, String dateIso, int hour) {
     final st = '${hour.toString().padLeft(2, '0')}:00';
     final endHour = (hour + 2).clamp(0, 23);
     final et = '${endHour.toString().padLeft(2, '0')}:00';
-    setState(() {
-      _editingId = null;
-      _selectedDateIso = dateIso;
-      _selectedBatchDates
-        ..clear()
-        ..add(dateIso);
-      _startTime = st;
-      _endTime = et;
-      _validationError = null;
-    });
-    _scrollToComposer();
-  }
-
-  void _scrollToComposer() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
-  Future<void> _pickTime({required bool isStart}) async {
-    final raw = isStart ? _startTime : _endTime;
-    final parts = raw.split(':');
-    final initial = TimeOfDay(
-      hour: int.tryParse(parts[0]) ?? 8,
-      minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0,
-    );
-    final picked = await showTimePicker(context: context, initialTime: initial);
-    if (picked != null && mounted) {
-      final formatted =
-          '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
-      setState(() {
-        if (isStart) {
-          _startTime = formatted;
-        } else {
-          _endTime = formatted;
-        }
-        _validationError = null;
-      });
-    }
-  }
-
-  String? _routeInlineError(CustomerStore store) {
-    if (!_routeTouched) return null;
-    final clean = _routeCtrl.text.trim();
-    if (clean.length < 3) {
-      return store.tr(
-        'Vui lòng nhập cụ thể điểm đón và điểm đến.',
-        '乗降場所を具体的に入力してください。',
-        'Please specify pickup and destination.',
-      );
-    }
-    return null;
-  }
-
-  Future<void> _openMapPicker(
-    CustomerStore store, {
-    String? slotKind,
-    int slotIndex = 0,
-  }) async {
-    await NoriMapPickerDialog.show(
-      context,
-      lang: store.lang,
-      branch: store.currentUser.branch,
-      initialRoute: _routeCtrl.text,
-      initialSlotKind: slotKind,
-      initialSlotIndex: slotIndex,
-      onRouteChanged: (nextRoute) {
-        if (!mounted) return;
-        setState(() {
-          _routeCtrl.text = nextRoute;
-          _routeTouched = true;
-          _manualMapsPinned = false;
-          _validationError = null;
-        });
-        _syncMapsUrlFromRoute(
-          nextRoute,
-          store.currentUser.branch,
-          force: true,
-        );
-      },
+    unawaited(
+      _openNewScheduleSheet(
+        store,
+        dateIso: dateIso,
+        startTime: st,
+        endTime: et,
+      ),
     );
   }
 
@@ -373,30 +261,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     final h = int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 0;
     final m = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 0;
     return h * 60 + m;
-  }
-
-  bool get _isTimeOrderValid =>
-      _hhmmToMinutes(_endTime) > _hhmmToMinutes(_startTime);
-
-  String _durationSummaryLabel(AppLang lang) {
-    final diff = _hhmmToMinutes(_endTime) - _hhmmToMinutes(_startTime);
-    if (diff <= 0) {
-      return bi(
-        lang,
-        '⚠️ Giờ kết thúc phải lớn hơn giờ bắt đầu',
-        '⚠️ 終了時刻は開始時刻より後に設定してください',
-        '⚠️ End time must be after start time',
-      );
-    }
-    final hrs = diff ~/ 60;
-    final mins = diff % 60;
-    if (hrs > 0 && mins > 0) {
-      return bi(lang, '⏱️ ${hrs}h ${mins}p', '⏱️ $hrs時間$mins分', '⏱️ ${hrs}h ${mins}m');
-    }
-    if (hrs > 0) {
-      return bi(lang, '⏱️ $hrs giờ', '⏱️ $hrs時間', '⏱️ ${hrs}h');
-    }
-    return bi(lang, '⏱️ $mins phút', '⏱️ $mins分', '⏱️ ${mins}m');
   }
 
   Future<void> _handleDeleteCalendarEvent(
@@ -494,60 +358,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     );
   }
 
-  Future<void> _handleSaveSchedule(CustomerStore store) async {
-    setState(() => _routeTouched = true);
-    if (!_isTimeOrderValid) {
-      setState(() {
-        _validationError = _durationSummaryLabel(store.lang);
-      });
-      return;
-    }
-    if (_routeInlineError(store) != null || _saving) return;
-
-    final normalizedRoute = _routeCtrl.text
-        .trim()
-        .replaceAll(RegExp(r'\s*(?:->|→)\s*\r?\n\s*'), ' -> ')
-        .replaceAll(RegExp(r'\s*\r?\n\s*(?:->|→)\s*'), ' -> ')
-        .replaceAll(RegExp(r'\s*\r?\n+\s*'), ' -> ');
-
-    final enteredMaps = _mapsUrlCtrl.text.trim();
-    final effectiveMapsUrl = enteredMaps.isNotEmpty
-        ? enteredMaps
-        : NoriRouteMapEngine.buildMultiStopGoogleMapsUrl(
-            NoriRouteMapEngine.parseRouteStopsAndPurpose(normalizedRoute).stops,
-            branch: store.currentUser.branch,
-          );
-
-    final targetDates = _editingId != null
-        ? <String>[_selectedDateIso]
-        : (_selectedBatchDates.isNotEmpty
-            ? (_selectedBatchDates.toList()..sort())
-            : <String>[_selectedDateIso]);
-
-    setState(() => _saving = true);
-    final outcome = await store.saveCalendarSchedules(
-      dates: targetDates,
-      startTime: _startTime,
-      endTime: _endTime,
-      title: _titleCtrl.text.trim(),
-      routeText: normalizedRoute,
-      mapsUrl: effectiveMapsUrl,
-      note: _noteCtrl.text.trim(),
-      colorTag: _colorTag,
-      editingId: _editingId,
-    );
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      if (!outcome.ok) {
-        _validationError = outcome.error;
-      } else {
-        _validationError = null;
-        _editingId = null;
-      }
-    });
-  }
-
   Future<void> _handleCopyPrevWeek(CustomerStore store) async {
     final curMon = _mondayOf(_parseIso(_selectedDateIso));
     final prevMon = curMon.subtract(const Duration(days: 7));
@@ -583,18 +393,6 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     final todayIso = store.today.isNotEmpty
         ? store.today
         : CustomerStore.resolveLiveTodayIso();
-    final previewDates = _editingId != null
-        ? <String>[_selectedDateIso]
-        : (_selectedBatchDates.isNotEmpty
-            ? (_selectedBatchDates.toList()..sort())
-            : <String>[_selectedDateIso]);
-    final liveConflictError = store.previewCalendarConflict(
-      dates: previewDates,
-      startTime: _startTime,
-      endTime: _endTime,
-      editingId: _editingId,
-    );
-    final effectiveConflictError = _validationError ?? liveConflictError;
 
     final monthHeader = bi(
       lang,
@@ -784,6 +582,17 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                 active: false,
                                 onTap: () => _handleCopyPrevWeek(store),
                               ),
+                              _MiniActionChip(
+                                key: const Key('btn_cal_quick_add_top'),
+                                label: bi(
+                                  lang,
+                                  '＋ Lên lịch mới',
+                                  '＋ 新規登録',
+                                  '＋ Add Trip',
+                                ),
+                                active: true,
+                                onTap: () => _openNewScheduleSheet(store),
+                              ),
                             ],
                           ),
                         ],
@@ -800,7 +609,8 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                   final iso = _fmtIso(dt);
                                   final isSelected = iso == _selectedDateIso;
                                   final isToday = iso == todayIso;
-                                  final dayItems = store.schedulesForDate(iso);
+                                  final dayItems =
+                                      store.personalTimelineItemsForDate(iso);
                                   return InkWell(
                                     key: Key('cal_day_chip_$iso'),
                                     onTap: () => _selectDay(iso),
@@ -913,639 +723,73 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                   ),
                 ),
 
-                // 4. Google Calendar Quick Multi-Day / Weekly Event Composer Card
+                // 4. Driver-Report-Style Trigger Card for "+ Lên lịch đi mới" Popup Sheet
                 NoriCard(
                   key: const Key('card_cal_event_composer'),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          Text(
-                            _editingId != null
-                                ? bi(
-                                    lang,
-                                    '✏️ Chỉnh sửa lịch đi ($_selectedDateIso)',
-                                    '✏️ 移動予定の編集 ($_selectedDateIso)',
-                                    '✏️ Edit Trip Schedule ($_selectedDateIso)',
-                                  )
-                                : bi(
-                                    lang,
-                                    '➕ Lên lịch đi mới (Chọn 1 ngày hoặc Cả tuần)',
-                                    '➕ 新しい予定を登録（1日または1週間まとめて登録）',
-                                    '➕ Add Trip Schedule (Single Day or Whole Week)',
-                                  ),
-                            style: const TextStyle(
-                              fontSize: 13.8,
-                              fontWeight: FontWeight.w800,
-                              color: NoriTheme.text,
-                            ),
-                          ),
-                          if (_editingId != null)
-                            InkWell(
-                              onTap: () => setState(() => _editingId = null),
-                              child: Text(
-                                bi(
-                                  lang,
-                                  '✕ Hủy sửa',
-                                  '✕ 編集解除',
-                                  '✕ Cancel Edit',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: NoriTheme.danger,
-                                ),
-                              ),
-                            )
-                          else
-                            InkWell(
-                              key: const Key('btn_cal_select_mon_fri'),
-                              onTap: _selectWorkWeekMonToFri,
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFEFF6FF),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(0xFFBFDBFE),
-                                  ),
-                                ),
-                                child: Text(
-                                  bi(
-                                    lang,
-                                    '⚡ Chọn cả tuần (T2–T6)',
-                                    '⚡ 平日(月〜金)を一括選択',
-                                    '⚡ Select Mon–Fri',
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF1D4ED8),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-
-                      // Multi-day Weekday Chips (Google Calendar recurring days in active week)
-                      if (_editingId == null) ...[
-                        Wrap(
-                          spacing: 5,
-                          runSpacing: 5,
-                          children: [
-                            for (final dt in weekDays)
-                              Builder(
-                                builder: (_) {
-                                  final iso = _fmtIso(dt);
-                                  final checked =
-                                      _selectedBatchDates.contains(iso);
-                                  final dayHasConflict = _isTimeOrderValid &&
-                                      store.previewCalendarConflict(
-                                            dates: <String>[iso],
-                                            startTime: _startTime,
-                                            endTime: _endTime,
-                                            editingId: _editingId,
-                                          ) !=
-                                          null;
-                                  return InkWell(
-                                    key: Key('chk_batch_day_$iso'),
-                                    onTap: () {
-                                      setState(() {
-                                        if (checked &&
-                                            _selectedBatchDates.length > 1) {
-                                          _selectedBatchDates.remove(iso);
-                                        } else {
-                                          _selectedBatchDates.add(iso);
-                                          _selectedDateIso = iso;
-                                        }
-                                        _validationError = null;
-                                      });
-                                    },
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: checked
-                                            ? (dayHasConflict
-                                                ? NoriTheme.danger
-                                                : NoriTheme.primary)
-                                            : (dayHasConflict
-                                                ? const Color(0xFFFFF1F2)
-                                                : const Color(0xFFF8FAFC)),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: checked
-                                              ? (dayHasConflict
-                                                  ? NoriTheme.danger
-                                                  : NoriTheme.primary)
-                                              : (dayHasConflict
-                                                  ? const Color(0xFFFDA4AF)
-                                                  : NoriTheme.border),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        '${dayHasConflict ? '⛔ ' : (checked ? '✓ ' : '')}${_weekdayShort(lang, dt.weekday)} ${dt.day}/${dt.month}',
-                                        style: TextStyle(
-                                          fontSize: 11.2,
-                                          fontWeight: FontWeight.w700,
-                                          color: checked
-                                              ? Colors.white
-                                              : (dayHasConflict
-                                                  ? NoriTheme.danger
-                                                  : NoriTheme.textBody),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-
-                      // Title & Google Calendar Color Dots
-                      NoriFieldLabel(
-                        label: bi(
-                          lang,
-                          'Tiêu đề lịch đi',
-                          '予定タイトル',
-                          'Schedule Title',
-                        ),
-                      ),
-                      TextField(
-                        key: const Key('inp_cal_title'),
-                        controller: _titleCtrl,
-                        maxLength: 100,
-                        style: const TextStyle(fontSize: 13.5),
-                        decoration: InputDecoration(
-                          counterText: '',
-                          hintText: bi(
-                            lang,
-                            'VD: Đi nhà máy KCN Thăng Long / Họp khách hàng...',
-                            '例: タンロン工場訪問・取引先打合せ...',
-                            'e.g. Thang Long Factory Visit / Client Meeting...',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Start & End Time
                       Row(
                         children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                NoriFieldLabel(
-                                  label: bi(
-                                    lang,
-                                    'Giờ xuất phát',
-                                    '出発時刻',
-                                    'Start Time',
-                                  ),
-                                  requiredField: true,
-                                ),
-                                InkWell(
-                                  key: const Key('inp_start_time'),
-                                  onTap: () => _pickTime(isStart: true),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: InputDecorator(
-                                    decoration: const InputDecoration(
-                                      suffixIcon:
-                                          Icon(Icons.access_time, size: 17),
-                                    ),
-                                    child: Text(
-                                      _startTime,
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                NoriFieldLabel(
-                                  label: bi(
-                                    lang,
-                                    'Giờ kết thúc',
-                                    '終了時刻',
-                                    'End Time',
-                                  ),
-                                  requiredField: true,
-                                ),
-                                InkWell(
-                                  key: const Key('inp_end_time'),
-                                  onTap: () => _pickTime(isStart: false),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: InputDecorator(
-                                    decoration: const InputDecoration(
-                                      suffixIcon:
-                                          Icon(Icons.access_time, size: 17),
-                                    ),
-                                    child: Text(
-                                      _endTime,
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-
-                      // Quick Time Presets + Color Tag Selector
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          for (final slot in [
-                            ('07:30', '11:30', '07:30–11:30'),
-                            ('11:30', '13:15', '11:30–13:15'),
-                            ('13:30', '17:30', '13:30–17:30'),
-                            ('08:00', '17:00', '08:00–17:00'),
-                          ])
-                            Builder(
-                              builder: (_) {
-                                final slotBusy = store.previewCalendarConflict(
-                                      dates: previewDates,
-                                      startTime: slot.$1,
-                                      endTime: slot.$2,
-                                      editingId: _editingId,
-                                    ) !=
-                                    null;
-                                final isSelectedSlot = _startTime == slot.$1 &&
-                                    _endTime == slot.$2;
-                                return InkWell(
-                                  onTap: () => setState(() {
-                                    _startTime = slot.$1;
-                                    _endTime = slot.$2;
-                                    _validationError = null;
-                                  }),
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 3.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: slotBusy
-                                          ? const Color(0xFFFFF1F2)
-                                          : (isSelectedSlot
-                                              ? const Color(0xFFEFF6FF)
-                                              : NoriTheme.pillBg),
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: slotBusy
-                                            ? const Color(0xFFFDA4AF)
-                                            : (isSelectedSlot
-                                                ? NoriTheme.primary
-                                                : NoriTheme.border),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      '${slotBusy ? '⛔' : '🕒'} ${slot.$3}',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: slotBusy
-                                            ? NoriTheme.danger
-                                            : (isSelectedSlot
-                                                ? NoriTheme.primary
-                                                : NoriTheme.textBody),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _isTimeOrderValid
-                                  ? const Color(0xFFECFDF5)
-                                  : const Color(0xFFFFF1F2),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: _isTimeOrderValid
-                                    ? const Color(0xFFA7F3D0)
-                                    : const Color(0xFFFECDD3),
-                              ),
-                            ),
-                            child: Text(
-                              _durationSummaryLabel(lang),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: _isTimeOrderValid
-                                    ? const Color(0xFF065F46)
-                                    : NoriTheme.danger,
-                              ),
-                            ),
-                          ),
-                          for (final cTag in [
-                            'BLUE',
-                            'EMERALD',
-                            'AMBER',
-                            'VIOLET',
-                            'ROSE',
-                          ])
-                            InkWell(
-                              onTap: () => setState(() => _colorTag = cTag),
-                              customBorder: const CircleBorder(),
-                              child: Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: _paletteFor(cTag).accent,
-                                  border: Border.all(
-                                    color: _colorTag == cTag
-                                        ? NoriTheme.text
-                                        : Colors.transparent,
-                                    width: 2.2,
-                                  ),
-                                ),
-                                child: _colorTag == cTag
-                                    ? const Icon(
-                                        Icons.check,
-                                        size: 13,
-                                        color: Colors.white,
-                                      )
-                                    : null,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Field 1: Route Pickup -> Stops -> Destination + Pick on Maps
-                      Row(
-                        children: [
+                          const Text('📅 ', style: TextStyle(fontSize: 16)),
                           Expanded(
                             child: Text(
-                              '${bi(lang, 'Đi những đâu (Điểm đón → Điểm đến)', '移動ルート（出発地 → 目的地）', 'Where to go (Pickup → Stops → Drop-off)')} *',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              bi(
+                                lang,
+                                '➕ Lên lịch đi mới (Chọn 1 ngày hoặc Cả tuần)',
+                                '➕ 新しい予定を登録（1日または1週間まとめて登録）',
+                                '➕ Add New Trip Schedule (Single Day or Whole Week)',
+                              ),
                               style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: NoriTheme.textBody,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          InkWell(
-                            key: const Key('btn_cus_pick_map'),
-                            onTap: () => _openMapPicker(store),
-                            borderRadius: BorderRadius.circular(7),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEFF6FF),
-                                borderRadius: BorderRadius.circular(7),
-                                border: Border.all(
-                                  color: const Color(0xFFBFDBFE),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.location_on_outlined,
-                                    size: 14,
-                                    color: Color(0xFF1D4ED8),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    bi(
-                                      lang,
-                                      'Chọn trên Maps',
-                                      'マップ選択',
-                                      'Pick on Map',
-                                    ),
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF1D4ED8),
-                                    ),
-                                  ),
-                                ],
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: NoriTheme.text,
                               ),
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      TextField(
-                        key: const Key('inp_pickup_drop'),
-                        controller: _routeCtrl,
-                        minLines: 3,
-                        maxLines: 5,
-                        maxLength: 255,
-                        keyboardType: TextInputType.multiline,
-                        style: const TextStyle(fontSize: 13.5, height: 1.4),
-                        onChanged: (val) {
-                          setState(() {
-                            _routeTouched = true;
-                            _validationError = null;
-                          });
-                          _syncMapsUrlFromRoute(val, store.currentUser.branch);
-                        },
-                        decoration: InputDecoration(
-                          counterText: '',
-                          errorText: _routeInlineError(store),
-                          hintText: bi(
-                            lang,
-                            'VD: Đào Tấn -> KCN Yên Phong -> KCN Thăng Long',
-                            '例: ダオタン -> イエンフォン -> タンロン工業団地',
-                            'e.g. Dao Tan -> Yen Phong IP -> Thang Long IP',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Field 2: Auto-synced Google Maps URL
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    bi(
-                                      lang,
-                                      '🗺️ Link Google Maps lộ trình',
-                                      '🗺️ Googleマップ経路URL',
-                                      '🗺️ Google Maps Route URL',
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: NoriTheme.textBody,
-                                    ),
-                                  ),
-                                ),
-                                if (_geocodingMaps) ...[
-                                  const SizedBox(width: 6),
-                                  const SizedBox(
-                                    width: 11,
-                                    height: 11,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.8,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          if (_mapsUrlCtrl.text.trim().startsWith('http'))
-                            InkWell(
-                              key: const Key('btn_cus_preview_maps'),
-                              onTap: () =>
-                                  openExternalUrl(_mapsUrlCtrl.text.trim()),
-                              child: Text(
-                                bi(lang, '↗ Xem Maps', '↗ 開く', '↗ Open'),
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF047857),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      TextField(
-                        key: const Key('inp_cus_maps_url'),
-                        controller: _mapsUrlCtrl,
-                        maxLength: 500,
-                        onChanged: (val) => setState(() {
-                          _manualMapsPinned = !_isAutoMapsUrl(val);
-                        }),
-                        style: const TextStyle(fontSize: 12),
-                        decoration: InputDecoration(
-                          counterText: '',
-                          hintText: bi(
-                            lang,
-                            'Tự động tạo từ lộ trình trên...',
-                            '上のルートから自動生成...',
-                            'Auto-generated from route above...',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      // Driver Note
-                      NoriFieldLabel(
-                        label: bi(
+                      Text(
+                        bi(
                           lang,
-                          'Ghi chú dặn Tài xế (Tùy chọn)',
-                          '担当運転手へのメモ（任意）',
-                          'Note for Assigned Driver (Optional)',
+                          'Chọn 1 ngày lẻ hoặc cả tuần (T2–T6), khung giờ phục vụ và lộ trình nhiều điểm đến để lưu trực tiếp vào Lịch cá nhân & đồng bộ sang Tài xế đảm nhận.',
+                          '1日または平日（月〜金）まとめて、時間帯と複数経由地ルートを入力してマイカレンダーへ即時登録・担当運転手へ連携します。',
+                          'Select a single day or Mon–Fri work week, time window, and multi-stop route to save directly to your Calendar and sync with your driver.',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 11.8,
+                          color: NoriTheme.textSub,
+                          height: 1.4,
                         ),
                       ),
-                      TextField(
-                        key: const Key('inp_cal_note'),
-                        controller: _noteCtrl,
-                        maxLength: 200,
-                        style: const TextStyle(fontSize: 13),
-                        decoration: InputDecoration(
-                          counterText: '',
-                          hintText: bi(
-                            lang,
-                            'VD: Đón tại sảnh B lúc 07:55, có 2 vali mẫu...',
-                            '例: Bロビー前で7:55待機をお願いします...',
-                            'e.g. Wait at Lobby B at 07:55...',
-                          ),
-                        ),
-                      ),
-
-                      if (effectiveConflictError != null) ...[
-                        const SizedBox(height: 10),
-                        NoriAlert(
-                          key: const Key('lbl_conflict_alert'),
-                          tone: NoriAlertTone.error,
-                          text: effectiveConflictError,
-                        ),
-                      ],
-
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 10),
                       SizedBox(
-                        height: 44,
-                        child: ElevatedButton(
-                          key: const Key('btn_submit_booking'),
-                          onPressed: (_saving ||
-                                  !_isTimeOrderValid ||
-                                  liveConflictError != null)
-                              ? null
-                              : () => _handleSaveSchedule(store),
-                          style: ElevatedButton.styleFrom(
+                        width: double.infinity,
+                        height: 40,
+                        child: FilledButton.icon(
+                          key: const Key('btn_open_schedule_composer'),
+                          onPressed: () => _openNewScheduleSheet(store),
+                          style: FilledButton.styleFrom(
                             backgroundColor: NoriTheme.primary,
                             foregroundColor: Colors.white,
-                            elevation: 0,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(9),
                             ),
                           ),
-                          child: Text(
-                            _editingId != null
-                                ? bi(
-                                    lang,
-                                    '💾 Cập nhật lịch đi',
-                                    '💾 予定を更新',
-                                    '💾 Update Schedule',
-                                  )
-                                : (_selectedBatchDates.length > 1
-                                    ? bi(
-                                        lang,
-                                        '📅 Lưu lịch cả ${_selectedBatchDates.length} ngày đã chọn',
-                                        '📅 選択した${_selectedBatchDates.length}日分の予定を保存',
-                                        '📅 Save Schedule for ${_selectedBatchDates.length} Days',
-                                      )
-                                    : bi(
-                                        lang,
-                                        '📅 Lưu vào Lịch của tôi',
-                                        '📅 マイカレンダーに保存',
-                                        '📅 Save to My Calendar',
-                                      )),
+                          icon: const Icon(
+                            Icons.add_circle_outline_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            bi(
+                              lang,
+                              '📝 Mở Phiếu Lên lịch đi mới (1 ngày / Cả tuần)',
+                              '📝 新規移動予定登録シートを開く',
+                              '📝 Open New Trip Schedule Sheet',
+                            ),
                             style: const TextStyle(
-                              fontSize: 14,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
@@ -1569,7 +813,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     bool isToday,
   ) {
     final iso = _fmtIso(dt);
-    final items = store.schedulesForDate(iso);
+    final items = store.personalTimelineItemsForDate(iso);
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -1595,7 +839,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                 ),
               ),
               InkWell(
-                onTap: () => _prefillHourSlot(iso, 8),
+                onTap: () => _prefillHourSlot(store, iso, 8),
                 borderRadius: BorderRadius.circular(6),
                 child: Padding(
                   padding:
@@ -1658,7 +902,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     AppLang lang,
     String dateIso,
   ) {
-    final items = store.schedulesForDate(dateIso);
+    final items = store.personalTimelineItemsForDate(dateIso);
     final busyBlocks = store.externalDriverBusySlotsForDate(dateIso);
     final dt = _parseIso(dateIso);
     final todayIso = store.today.isNotEmpty
@@ -1771,7 +1015,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                               key: Key('day_slot_tap_$hour'),
                               onTap: isOccupied
                                   ? null
-                                  : () => _prefillHourSlot(dateIso, hour),
+                                  : () => _prefillHourSlot(store, dateIso, hour),
                               child: Container(
                                 decoration: const BoxDecoration(
                                   border: Border(
@@ -2061,32 +1305,34 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                 ),
                               ),
                             ),
-                          InkWell(
-                            key: Key('btn_edit_cal_${ev.id}'),
-                            onTap: () => _startEditItem(ev),
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(
-                                Icons.edit_outlined,
-                                size: 15.5,
-                                color: pal.text,
+                          if (!ev.isReadOnlyDispatchedBooking) ...[
+                            InkWell(
+                              key: Key('btn_edit_cal_${ev.id}'),
+                              onTap: () => unawaited(_startEditItem(store, ev)),
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(
+                                  Icons.edit_outlined,
+                                  size: 15.5,
+                                  color: pal.text,
+                                ),
                               ),
                             ),
-                          ),
-                          InkWell(
-                            key: Key('btn_del_cal_${ev.id}'),
-                            onTap: () =>
-                                unawaited(_handleDeleteCalendarEvent(store, ev)),
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 3),
-                              child: Icon(
-                                Icons.delete_outline,
-                                size: 15.5,
-                                color: NoriTheme.danger,
+                            InkWell(
+                              key: Key('btn_del_cal_${ev.id}'),
+                              onTap: () =>
+                                  unawaited(_handleDeleteCalendarEvent(store, ev)),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 3),
+                                child: Icon(
+                                  Icons.delete_outline,
+                                  size: 15.5,
+                                  color: NoriTheme.danger,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       if (!isCompact) ...[
@@ -2180,6 +1426,11 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                             ),
                           ),
                         ],
+                        _buildCalendarActualOvertimeLine(
+                          lang,
+                          ev,
+                          resolved.linkedBooking,
+                        ),
                       ],
                     ],
                   ),
@@ -2381,30 +1632,32 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                         ),
                       ),
                     ),
-                  InkWell(
-                    key: Key('btn_edit_cal_${ev.id}'),
-                    onTap: () => _startEditItem(ev),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 5),
-                      child: Icon(
-                        Icons.edit_outlined,
-                        size: 16,
-                        color: pal.text,
+                  if (!ev.isReadOnlyDispatchedBooking) ...[
+                    InkWell(
+                      key: Key('btn_edit_cal_${ev.id}'),
+                      onTap: () => unawaited(_startEditItem(store, ev)),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 16,
+                          color: pal.text,
+                        ),
                       ),
                     ),
-                  ),
-                  InkWell(
-                    key: Key('btn_del_cal_${ev.id}'),
-                    onTap: () => unawaited(_handleDeleteCalendarEvent(store, ev)),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 4),
-                      child: Icon(
-                        Icons.delete_outline,
-                        size: 16,
-                        color: NoriTheme.danger,
+                    InkWell(
+                      key: Key('btn_del_cal_${ev.id}'),
+                      onTap: () => unawaited(_handleDeleteCalendarEvent(store, ev)),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 4),
+                        child: Icon(
+                          Icons.delete_outline,
+                          size: 16,
+                          color: NoriTheme.danger,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
               const SizedBox(height: 4),
@@ -2495,8 +1748,45 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                   ),
                 ),
               ],
+              _buildCalendarActualOvertimeLine(
+                lang,
+                ev,
+                resolved.linkedBooking,
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCalendarActualOvertimeLine(
+    AppLang lang,
+    CalendarScheduleItem ev,
+    Booking? linkedBk,
+  ) {
+    final pTime = (linkedBk?.actualPickupTime.trim().isNotEmpty == true)
+        ? linkedBk!.actualPickupTime.trim()
+        : ev.actualPickupTime.trim();
+    final dTime = (linkedBk?.actualDropoffTime.trim().isNotEmpty == true)
+        ? linkedBk!.actualDropoffTime.trim()
+        : ev.actualDropoffTime.trim();
+    if (pTime.isEmpty && dTime.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final pLbl = pTime.isNotEmpty ? Booking.shortHhMm(pTime) : '—';
+    final dLbl = dTime.isNotEmpty
+        ? Booking.shortHhMm(dTime)
+        : bi(lang, 'Đang đi…', '運行中…', 'In transit…');
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: Text(
+        '🟢 ${bi(lang, 'Thực tế:', '実績:', 'Actual:')} $pLbl → $dLbl',
+        style: const TextStyle(
+          fontSize: 10.6,
+          fontWeight: FontWeight.w800,
+          color: Color(0xFF065F46),
         ),
       ),
     );

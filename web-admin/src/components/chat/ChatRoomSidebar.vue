@@ -9,20 +9,20 @@
           {{ bi('Tất cả', 'すべて', 'All') }}
         </button>
         <button type="button" :class="{ active: curFilter === 'trip_group' }" @click="emit('set-filter', 'trip_group')">
-          {{ bi('Theo chuyến', '便グループ', 'Trips') }}
+          {{ bi('3 bên (KH·TX)', '3者グループ', '3-Party') }}
         </button>
         <button type="button" :class="{ active: curFilter === 'cus_admin' }" @click="emit('set-filter', 'cus_admin')">
-          {{ bi('Khách hàng', '顧客', 'Customers') }}
+          {{ bi('Admin · KH', '管理者・顧客', 'Admin · Cus') }}
         </button>
         <button type="button" :class="{ active: curFilter === 'drv_admin' }" @click="emit('set-filter', 'drv_admin')">
-          {{ bi('Tài xế', '運転手', 'Drivers') }}
+          {{ bi('Admin · TX', '管理者・運転手', 'Admin · Drv') }}
         </button>
       </div>
       <input
         :value="searchKw"
         class="input"
         data-testid="inp_search_chat"
-        :placeholder="bi('Tìm mã chuyến, khách hàng, tài xế...', '予約番号・顧客・運転手で検索...', 'Search trip, customer, driver...')"
+        :placeholder="bi('Tìm tài khoản khách hàng, tài xế, biển số...', '顧客アカウント・運転手・車番で検索...', 'Search customer account, driver, plate...')"
         maxlength="100"
         @input="onSearchChange"
       >
@@ -41,9 +41,9 @@
         @click="emit('select-room', r.id)"
       >
         <div class="flex items-center justify-between gap-1.5">
-          <span v-if="normRoomType(r.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Nhóm chuyến đi', '運行グループ', 'Trip Group') }}</span>
-          <span v-else-if="normRoomType(r.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Khách hàng', '顧客', 'Customer') }}</span>
-          <span v-else class="badge teal">🚘 {{ bi('Tài xế', '運転手', 'Driver') }}</span>
+          <span v-if="normRoomType(r.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Lái xe · Admin · KH', '運転手・管理者・顧客', 'Driver · Admin · Cus') }}</span>
+          <span v-else-if="normRoomType(r.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Admin · Khách hàng', '管理者・顧客', 'Admin · Customer') }}</span>
+          <span v-else class="badge teal">🚘 {{ bi('Admin · Lái xe', '管理者・運転手', 'Admin · Driver') }}</span>
           <div class="flex items-center gap-1.5">
             <span class="muted text-[11px]">{{ r.last_message_time || '' }}</span>
             <span

@@ -16,6 +16,7 @@
 | **06** | **[NOTIFICATIONS_EMAIL_AND_APP_RELEASE_LOGIC.md](./NOTIFICATIONS_EMAIL_AND_APP_RELEASE_LOGIC.md)** | **Thông báo Đa kênh, Email Đơn ngữ & Phát hành App:** Chuông Web Admin (nhắc trước 3 ngày), Cảnh báo sáng gom nhóm chống tràn màn hình, Thông báo đẩy vòng đời chuyến trên 2 App, 7 mẫu Email đơn ngữ kèm Outbox Fallback khi hết hạn mức SMTP, và quản lý phiên bản `APK`/`IPA` + DeployGate. |
 | **07** | **[BACKEND_DB_ARCHITECTURE.md](./BACKEND_DB_ARCHITECTURE.md)** | **Kiến trúc CSDL & Đối chiếu Spec gốc:** Sơ đồ quan hệ dữ liệu (ERD), kiến trúc kỹ thuật Rust + Axum + SQLx + PostgreSQL và bảng đối chiếu 53 tab đặc tả thiết kế ban đầu. |
 | **08** | **[MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md](./MAP_TRAFFIC_FLOOD_AND_COST_SPEC.md)** | **Cấu hình 3 Phương án Bản đồ, GPS Xe & Dự toán Chi phí (30–500 Xe):** Giải trình cơ chế lấy vị trí xe hiện tại, liên kết IMEI hộp đen trên từng xe, cấu hình 3 chế độ trên `/map-settings` (**Option 1: OSM + OSRM** · **Option 2: 100% Vietmap** · **Option 3: Vietmap + Google Giờ cao điểm**) và bảng dự toán TCO báo cáo khách hàng. |
+| **09** | **[MAP_MODES_WEB_APP_IMPLEMENTATION_PLAN.md](./MAP_MODES_WEB_APP_IMPLEMENTATION_PLAN.md)** | **Thiết kế & Kế hoạch Xử lý Hiển thị Bản đồ Đa chế độ (Web, 2 App & API Gateway):** Kiến trúc `Backend Map Gateway & Shared Cache`, ma trận thay đổi giao diện/luồng dữ liệu trên Web Admin, App Khách hàng, App Lái xe và Cron Cảnh báo sáng tương ứng với từng Mode 1 / 2 / 3. |
 
 ---
 

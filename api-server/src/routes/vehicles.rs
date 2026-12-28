@@ -83,6 +83,9 @@ pub struct VehicleItemDto {
     pub gps_sim_note: String,
     pub routing_profile: String,
     pub allow_toll_highway: bool,
+    pub fuel_type: String,
+    pub fuel_norm_l_per_100km: f64,
+    pub fuel_price_ex_vat_vnd: i64,
     pub last_gps_source: String,
     pub last_gps_at: String,
     pub gps_linkage_status: String,
@@ -301,6 +304,33 @@ async fn hydrate_vehicle_item(
         .try_get::<i64, _>("allow_toll_highway")
         .unwrap_or(1)
         != 0;
+    let raw_ft = r
+        .try_get::<String, _>("fuel_type")
+        .unwrap_or_else(|_| "GASOLINE".to_string());
+    let fuel_type = if raw_ft.trim().eq_ignore_ascii_case("DIESEL") {
+        "DIESEL".to_string()
+    } else {
+        "GASOLINE".to_string()
+    };
+    let default_norm = if seats >= 29 {
+        22.0
+    } else if seats >= 12 {
+        14.5
+    } else if seats <= 5 {
+        9.5
+    } else {
+        13.0
+    };
+    let raw_norm = r.try_get::<f64, _>("fuel_norm_l_per_100km").unwrap_or(0.0);
+    let fuel_norm_l_per_100km = if raw_norm > 0.0 { raw_norm } else { default_norm };
+    let raw_fprice = r.try_get::<i64, _>("fuel_price_ex_vat_vnd").unwrap_or(0);
+    let fuel_price_ex_vat_vnd = if raw_fprice > 0 {
+        raw_fprice
+    } else if fuel_type == "DIESEL" {
+        17850
+    } else {
+        20843
+    };
     let last_gps_source: String = r
         .try_get::<String, _>("last_gps_source")
         .unwrap_or_else(|_| "APP_GPS".to_string());
@@ -338,6 +368,9 @@ async fn hydrate_vehicle_item(
         gps_sim_note,
         routing_profile,
         allow_toll_highway,
+        fuel_type,
+        fuel_norm_l_per_100km,
+        fuel_price_ex_vat_vnd,
         last_gps_source,
         last_gps_at,
         gps_linkage_status,
@@ -717,6 +750,9 @@ pub struct UpsertVehicleReq {
     pub gps_sim_note: Option<String>,
     pub routing_profile: Option<String>,
     pub allow_toll_highway: Option<bool>,
+    pub fuel_type: Option<String>,
+    pub fuel_norm_l_per_100km: Option<f64>,
+    pub fuel_price_ex_vat_vnd: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -799,6 +835,34 @@ async fn create_vehicle(
     let routing_profile =
         normalize_routing_profile(req.routing_profile.as_deref(), req.seats, req.model_name.trim());
     let allow_toll: i64 = if req.allow_toll_highway.unwrap_or(true) { 1 } else { 0 };
+    let fuel_type = if req
+        .fuel_type
+        .as_deref()
+        .unwrap_or("GASOLINE")
+        .trim()
+        .eq_ignore_ascii_case("DIESEL")
+    {
+        "DIESEL".to_string()
+    } else {
+        "GASOLINE".to_string()
+    };
+    let default_norm = if req.seats >= 29 {
+        22.0
+    } else if req.seats >= 12 {
+        14.5
+    } else if req.seats <= 5 {
+        9.5
+    } else {
+        13.0
+    };
+    let fuel_norm = req
+        .fuel_norm_l_per_100km
+        .filter(|v| *v > 0.0)
+        .unwrap_or(default_norm);
+    let fuel_price = req
+        .fuel_price_ex_vat_vnd
+        .filter(|v| *v > 0)
+        .unwrap_or(if fuel_type == "DIESEL" { 17850 } else { 20843 });
     let id = crate::domain::compact_ids::next_compact_entity_id(&state.db, "vehicles", "V", 2).await?;
     let branch_id = resolve_branch_id(&state.db, Some(&req.branch_id)).await?;
 
@@ -806,9 +870,10 @@ async fn create_vehicle(
         "INSERT INTO vehicles (
             id, branch_id, plate_no, model_name, seats, min_license,
             color_vi, color_ja, color_en, current_odo_km, last_active_date, inspection_expiry_date,
-            gps_provider, gps_device_id, gps_sim_note, routing_profile, allow_toll_highway
+            gps_provider, gps_device_id, gps_sim_note, routing_profile, allow_toll_highway,
+            fuel_type, fuel_norm_l_per_100km, fuel_price_ex_vat_vnd
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&branch_id)
@@ -827,11 +892,17 @@ async fn create_vehicle(
     .bind(&gps_sim_note)
     .bind(&routing_profile)
     .bind(allow_toll)
+    .bind(&fuel_type)
+    .bind(fuel_norm)
+    .bind(fuel_price)
     .execute(&state.db)
     .await?;
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "billingReports".to_string(),
     });
 
     Ok(api_ok_msg(
@@ -844,7 +915,10 @@ async fn create_vehicle(
             "gps_provider": gps_provider,
             "gps_device_id": gps_device_id,
             "routing_profile": routing_profile,
-            "allow_toll_highway": allow_toll != 0
+            "allow_toll_highway": allow_toll != 0,
+            "fuel_type": fuel_type,
+            "fuel_norm_l_per_100km": fuel_norm,
+            "fuel_price_ex_vat_vnd": fuel_price
         }),
     ))
 }
@@ -883,7 +957,10 @@ async fn update_vehicle(
                 COALESCE(gps_device_id, '') AS gps_device_id,
                 COALESCE(gps_sim_note, '') AS gps_sim_note,
                 COALESCE(routing_profile, '') AS routing_profile,
-                COALESCE(allow_toll_highway, 1) AS allow_toll_highway
+                COALESCE(allow_toll_highway, 1) AS allow_toll_highway,
+                COALESCE(fuel_type, 'GASOLINE') AS fuel_type,
+                COALESCE(fuel_norm_l_per_100km, 13.0) AS fuel_norm_l_per_100km,
+                COALESCE(fuel_price_ex_vat_vnd, 20843) AS fuel_price_ex_vat_vnd
          FROM vehicles WHERE id = ? LIMIT 1",
     )
     .bind(&id)
@@ -949,12 +1026,35 @@ async fn update_vehicle(
         Some(b) => if b { 1 } else { 0 },
         None => existing_row.get::<i64, _>("allow_toll_highway"),
     };
+    let fuel_type = if let Some(ref ft) = req.fuel_type {
+        if ft.trim().eq_ignore_ascii_case("DIESEL") {
+            "DIESEL".to_string()
+        } else {
+            "GASOLINE".to_string()
+        }
+    } else {
+        let cur_ft = existing_row.get::<String, _>("fuel_type");
+        if cur_ft.trim().eq_ignore_ascii_case("DIESEL") {
+            "DIESEL".to_string()
+        } else {
+            "GASOLINE".to_string()
+        }
+    };
+    let fuel_norm = req
+        .fuel_norm_l_per_100km
+        .filter(|v| *v > 0.0)
+        .unwrap_or_else(|| existing_row.get::<f64, _>("fuel_norm_l_per_100km").max(1.0));
+    let fuel_price = req
+        .fuel_price_ex_vat_vnd
+        .filter(|v| *v >= 0)
+        .unwrap_or_else(|| existing_row.get::<i64, _>("fuel_price_ex_vat_vnd").max(0));
 
     crate::db::query(
         "UPDATE vehicles
          SET branch_id = ?, plate_no = ?, model_name = ?, seats = ?, min_license = ?,
              color_vi = ?, color_ja = ?, color_en = ?, current_odo_km = ?, inspection_expiry_date = ?,
              gps_provider = ?, gps_device_id = ?, gps_sim_note = ?, routing_profile = ?, allow_toll_highway = ?,
+             fuel_type = ?, fuel_norm_l_per_100km = ?, fuel_price_ex_vat_vnd = ?,
              last_gps_source = CASE WHEN ? = 'APP_ONLY' THEN 'APP_GPS' ELSE last_gps_source END
          WHERE id = ?",
     )
@@ -973,6 +1073,9 @@ async fn update_vehicle(
     .bind(&gps_sim_note)
     .bind(&routing_profile)
     .bind(allow_toll)
+    .bind(&fuel_type)
+    .bind(fuel_norm)
+    .bind(fuel_price)
     .bind(&gps_provider)
     .bind(&id)
     .execute(&state.db)
@@ -980,6 +1083,9 @@ async fn update_vehicle(
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "vehicles".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "billingReports".to_string(),
     });
 
     Ok(api_ok_msg("MSG-COM-S01", serde_json::json!({ "id": id })))

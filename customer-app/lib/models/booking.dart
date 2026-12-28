@@ -34,6 +34,12 @@ class Booking {
     this.limitKm = 100,
     this.status = 'confirmed',
     this.tripStep = 'waiting',
+    this.actualPickupTime = '',
+    this.actualDropoffTime = '',
+    this.actualPickupLocation = '',
+    this.actualDropoffLocation = '',
+    this.odoStartKm = 0,
+    this.odoEndKm = 0,
     this.fromCustomerRequest = false,
     this.userId = '',
     this.guestPhone = '',
@@ -71,9 +77,42 @@ class Booking {
   final int limitKm;
   final String status;
   final String tripStep;
+  final String actualPickupTime;
+  final String actualDropoffTime;
+  final String actualPickupLocation;
+  final String actualDropoffLocation;
+  final int odoStartKm;
+  final int odoEndKm;
   final bool fromCustomerRequest;
   final String userId;
   final String guestPhone;
+
+  static int? parseHhMmToMinutes(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return null;
+    final parts = clean.split(':');
+    if (parts.length < 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return h * 60 + m;
+  }
+
+  static String shortHhMm(String raw) {
+    final clean = raw.trim();
+    return clean.length >= 5 ? clean.substring(0, 5) : clean;
+  }
+
+  bool get hasActualPickup => parseHhMmToMinutes(actualPickupTime) != null;
+  bool get hasActualDropoff => parseHhMmToMinutes(actualDropoffTime) != null;
+  bool get hasAnyActualTime => hasActualPickup || hasActualDropoff;
+
+  double get effectiveKm =>
+      (odoEndKm >= odoStartKm && odoEndKm > 0 && odoStartKm > 0)
+          ? (odoEndKm - odoStartKm).toDouble()
+          : kmToday;
 
   String deptFor(AppLang lang) => bi(lang, deptVi, deptJa, deptEn);
   String routeFor(AppLang lang) => bi(lang, routeVi, routeJa, routeEn);
@@ -82,11 +121,18 @@ class Booking {
 
   Booking copyWith({
     String? status,
+    String? tripStep,
     bool? monthlyOff,
     bool? fromCustomerRequest,
     String? vehicleId,
     String? driverId,
     String? guestPhone,
+    String? actualPickupTime,
+    String? actualDropoffTime,
+    String? actualPickupLocation,
+    String? actualDropoffLocation,
+    int? odoStartKm,
+    int? odoEndKm,
   }) {
     return Booking(
       id: id,
@@ -120,7 +166,14 @@ class Booking {
       kmToday: kmToday,
       limitKm: limitKm,
       status: status ?? this.status,
-      tripStep: tripStep,
+      tripStep: tripStep ?? this.tripStep,
+      actualPickupTime: actualPickupTime ?? this.actualPickupTime,
+      actualDropoffTime: actualDropoffTime ?? this.actualDropoffTime,
+      actualPickupLocation: actualPickupLocation ?? this.actualPickupLocation,
+      actualDropoffLocation:
+          actualDropoffLocation ?? this.actualDropoffLocation,
+      odoStartKm: odoStartKm ?? this.odoStartKm,
+      odoEndKm: odoEndKm ?? this.odoEndKm,
       fromCustomerRequest: fromCustomerRequest ?? this.fromCustomerRequest,
       userId: userId,
       guestPhone: guestPhone ?? this.guestPhone,
@@ -162,6 +215,23 @@ class Booking {
       limitKm: (json['limitKm'] as num?)?.toInt() ?? 100,
       status: (json['status'] ?? 'confirmed').toString(),
       tripStep: (json['tripStep'] ?? 'waiting').toString(),
+      actualPickupTime:
+          (json['actualPickupTime'] ?? json['actual_pickup_time'] ?? '')
+              .toString(),
+      actualDropoffTime:
+          (json['actualDropoffTime'] ?? json['actual_dropoff_time'] ?? '')
+              .toString(),
+      actualPickupLocation:
+          (json['actualPickupLocation'] ?? json['actual_pickup_location'] ?? '')
+              .toString(),
+      actualDropoffLocation: (json['actualDropoffLocation'] ??
+              json['actual_dropoff_location'] ??
+              '')
+          .toString(),
+      odoStartKm:
+          ((json['odoStartKm'] ?? json['odo_start_km']) as num?)?.toInt() ?? 0,
+      odoEndKm:
+          ((json['odoEndKm'] ?? json['odo_end_km']) as num?)?.toInt() ?? 0,
       fromCustomerRequest: json['fromCustomerRequest'] == true,
       userId: (json['userId'] ?? json['requester_account_id'] ?? '').toString(),
       guestPhone: (json['guestPhone'] ?? json['guest_phone'] ?? '').toString(),
@@ -201,6 +271,12 @@ class Booking {
         'limitKm': limitKm,
         'status': status,
         'tripStep': tripStep,
+        'actualPickupTime': actualPickupTime,
+        'actualDropoffTime': actualDropoffTime,
+        'actualPickupLocation': actualPickupLocation,
+        'actualDropoffLocation': actualDropoffLocation,
+        'odoStartKm': odoStartKm,
+        'odoEndKm': odoEndKm,
         'fromCustomerRequest': fromCustomerRequest,
         'guestPhone': guestPhone,
       };

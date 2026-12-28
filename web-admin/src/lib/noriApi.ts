@@ -363,12 +363,20 @@ async function executeApiRequest<T>(
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
     body?: unknown
     timeoutMs?: number
+    signal?: AbortSignal
   },
   allowRefreshRetry: boolean
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const base = resolveApiBase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 45000)
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort()
+    } else {
+      options.signal.addEventListener('abort', () => controller.abort(), { once: true })
+    }
+  }
 
   const headers: Record<string, string> = {
     Accept: 'application/json'
@@ -403,7 +411,13 @@ async function executeApiRequest<T>(
     return { status: resp.status, envelope }
   } catch (err) {
     clearTimeout(timer)
-    apiOnlineRef.value = false
+    const isCallerAbort = Boolean(
+      options.signal?.aborted
+      || (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError' && options.signal?.aborted)
+    )
+    if (!isCallerAbort) {
+      apiOnlineRef.value = false
+    }
     throw err
   }
 }
@@ -415,6 +429,7 @@ export async function apiRequest<T>(
     body?: unknown
     timeoutMs?: number
     silent?: boolean
+    signal?: AbortSignal
   } = {}
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const isMutation = Boolean(options.method && options.method !== 'GET')

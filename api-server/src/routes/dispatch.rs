@@ -12,10 +12,10 @@ use uuid::Uuid;
 use crate::{
     auth_guard::AuthUser,
     domain::{
+        conflict_snapshot::DispatchConflictSnapshot,
         email_templates::send_and_log_email,
         validation::{
-            check_booking_conflicts, check_dispatch_conflicts,
-            check_dispatch_conflicts_for_customer, dates_between, detect_passenger_conflict,
+            check_booking_conflicts, dates_between, detect_passenger_conflict,
             ensure_driver_license, next_booking_no, parse_date, parse_hhmm, resolve_branch_id,
             validate_date_range, validate_within_contract, BookingConflictParams,
         },
@@ -1373,6 +1373,614 @@ async fn get_dispatch_matrix(
         })));
     }
 
+    if mode.eq_ignore_ascii_case("customer_account") || mode.eq_ignore_ascii_case("account") {
+        fn push_customer_account_matrix_filters<'a>(
+            qb: &mut QueryBuilder<'a, Postgres>,
+            branch_filter: Option<&'a str>,
+            search_kw: Option<&'a str>,
+            start_str: &'a str,
+            end_str: &'a str,
+        ) {
+            if let Some(br) = branch_filter {
+                qb.push(
+                    " AND (
+                        UPPER(COALESCE(br_a.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(COALESCE(a.branch_id, '')) = UPPER(")
+                .push_bind(br)
+                .push(
+                    ") OR EXISTS (
+                        SELECT 1 FROM bookings b_br
+                        LEFT JOIN branches br1 ON br1.id = b_br.branch_id
+                        WHERE (b_br.requester_account_id = a.id OR (c.id IS NOT NULL AND b_br.customer_profile_id = c.id))
+                          AND (UPPER(COALESCE(br1.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(b_br.branch_id) = UPPER(")
+                .push_bind(br)
+                .push(
+                    "))
+                    ) OR (c.id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM contracts ct_br
+                        LEFT JOIN vehicles v_br ON v_br.id = ct_br.paired_vehicle_id
+                        LEFT JOIN branches br3 ON br3.id = v_br.branch_id
+                        WHERE ct_br.customer_profile_id = c.id
+                          AND (UPPER(COALESCE(br3.code, '')) = UPPER(",
+                )
+                .push_bind(br)
+                .push(") OR UPPER(COALESCE(v_br.branch_id, '')) = UPPER(")
+                .push_bind(br)
+                .push(")))))");
+            }
+            if let Some(kw) = search_kw {
+                let pat = format!("%{}%", kw.to_lowercase());
+                qb.push(" AND (LOWER(a.full_name) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(a.id) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(a.phone, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(a.email, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(a.dept_vi, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(a.role) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.name, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.code, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.id, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(c.phone, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(
+                        " OR EXISTS (
+                            SELECT 1 FROM bookings b_kw
+                            LEFT JOIN vehicles v_kw ON v_kw.id = b_kw.vehicle_id
+                            LEFT JOIN driver_profiles dp_kw ON dp_kw.id = b_kw.driver_id
+                            LEFT JOIN accounts da_kw ON da_kw.id = dp_kw.account_id
+                            WHERE (b_kw.requester_account_id = a.id OR (c.id IS NOT NULL AND b_kw.customer_profile_id = c.id AND LOWER(b_kw.passenger_name) = LOWER(a.full_name)))
+                              AND b_kw.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                              AND NOT (b_kw.end_date < ",
+                    )
+                    .push_bind(start_str)
+                    .push(" OR b_kw.start_date > ")
+                    .push_bind(end_str)
+                    .push(") AND (LOWER(b_kw.booking_no) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(b_kw.passenger_name) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(v_kw.plate_no, '')) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(COALESCE(da_kw.full_name, '')) LIKE ")
+                    .push_bind(pat)
+                    .push(")))");
+            }
+        }
+
+        let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT COUNT(*)
+             FROM accounts a
+             LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
+             LEFT JOIN branches br_a ON br_a.id = a.branch_id
+             WHERE a.role IN ('R03', 'R04', 'R05')
+               AND UPPER(a.status) != 'LOCKED'",
+        );
+        push_customer_account_matrix_filters(
+            &mut count_qb,
+            branch_filter,
+            search_kw,
+            &start_str,
+            &end_str,
+        );
+        let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
+
+        let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
+            "SELECT a.id AS account_id,
+                    a.role AS account_role,
+                    a.status AS account_status,
+                    a.full_name,
+                    COALESCE(a.phone, '') AS phone,
+                    COALESCE(a.email, '') AS email,
+                    COALESCE(a.dept_vi, '') AS dept_vi,
+                    a.customer_profile_id,
+                    COALESCE(c.profile_type, 'INDIVIDUAL') AS profile_type,
+                    COALESCE(c.code, '') AS customer_code,
+                    COALESCE(c.name, a.full_name) AS customer_name,
+                    COALESCE(
+                        br_a.code,
+                        (SELECT br.code FROM contracts ct0
+                         JOIN vehicles v0 ON v0.id = ct0.paired_vehicle_id
+                         JOIN branches br ON br.id = v0.branch_id
+                         WHERE c.id IS NOT NULL AND ct0.customer_profile_id = c.id LIMIT 1),
+                        (SELECT br.code FROM bookings b0
+                         JOIN branches br ON br.id = b0.branch_id
+                         WHERE b0.requester_account_id = a.id OR (c.id IS NOT NULL AND b0.customer_profile_id = c.id)
+                         ORDER BY b0.start_date DESC LIMIT 1),
+                        'HN'
+                    ) AS branch_code,
+                    COUNT(*) OVER (PARTITION BY COALESCE(c.id, 'ORPHAN:' || a.id)) AS group_account_count,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(c.id, 'ORPHAN:' || a.id)
+                        ORDER BY
+                            CASE a.role WHEN 'R03' THEN 0 WHEN 'R04' THEN 1 ELSE 2 END ASC,
+                            CASE WHEN EXISTS (
+                                SELECT 1 FROM bookings b_acc
+                                WHERE b_acc.requester_account_id = a.id
+                                  AND b_acc.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                                  AND NOT (b_acc.end_date < ",
+        );
+        list_qb
+            .push_bind(&start_str)
+            .push(" OR b_acc.start_date > ")
+            .push_bind(&end_str)
+            .push(
+                ")
+                            ) THEN 0 ELSE 1 END ASC,
+                            CASE WHEN UPPER(a.status) = 'ACTIVE' THEN 0 ELSE 1 END ASC,
+                            LOWER(a.full_name) ASC,
+                            a.id ASC
+                    ) AS group_index
+             FROM accounts a
+             LEFT JOIN customer_profiles c ON c.id = a.customer_profile_id
+             LEFT JOIN branches br_a ON br_a.id = a.branch_id
+             WHERE a.role IN ('R03', 'R04', 'R05')
+               AND UPPER(a.status) != 'LOCKED'",
+            );
+        push_customer_account_matrix_filters(
+            &mut list_qb,
+            branch_filter,
+            search_kw,
+            &start_str,
+            &end_str,
+        );
+        // Strictly sort by Parent Customer Group keys FIRST so all accounts of the same customer
+        // always stack contiguously top-to-bottom, then order accounts within each customer group.
+        list_qb
+            .push(
+                " ORDER BY
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM bookings b_ord
+                        WHERE (
+                            (c.id IS NOT NULL AND b_ord.customer_profile_id = c.id)
+                            OR (c.id IS NULL AND b_ord.requester_account_id = a.id)
+                        )
+                          AND b_ord.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                          AND NOT (b_ord.end_date < ",
+            )
+            .push_bind(&start_str)
+            .push(" OR b_ord.start_date > ")
+            .push_bind(&end_str)
+            .push(
+                ")
+                    ) THEN 0 ELSE 1 END ASC,
+                    CASE
+                        WHEN UPPER(COALESCE(c.profile_type, '')) = 'CORP' THEN 0
+                        WHEN c.id IS NOT NULL THEN 1
+                        ELSE 2
+                    END ASC,
+                    group_account_count DESC,
+                    UPPER(COALESCE(c.code, '')) ASC,
+                    COALESCE(c.id, 'ORPHAN:' || a.id) ASC,
+                    group_index ASC
+                  LIMIT ",
+            )
+            .push_bind(per_page)
+            .push(" OFFSET ")
+            .push_bind(offset);
+
+        let accounts = list_qb.build().fetch_all(&state.db).await?;
+        let acc_ids: Vec<String> = accounts
+            .iter()
+            .map(|r| r.get::<String, _>("account_id"))
+            .collect();
+        let mut cus_ids: Vec<String> = accounts
+            .iter()
+            .filter_map(|r| r.get::<Option<String>, _>("customer_profile_id"))
+            .collect();
+        cus_ids.sort();
+        cus_ids.dedup();
+
+        let (colleague_rows, ct_rows, bk_rows) = if accounts.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            tokio::try_join!(
+                async {
+                    if cus_ids.is_empty() {
+                        Ok::<Vec<sqlx::postgres::PgRow>, sqlx::Error>(Vec::new())
+                    } else {
+                        sqlx::query(
+                            "SELECT id, customer_profile_id, LOWER(TRIM(full_name)) AS low_name
+                             FROM accounts
+                             WHERE customer_profile_id = ANY($1)
+                               AND role IN ('R03', 'R04', 'R05')
+                               AND UPPER(status) != 'LOCKED'",
+                        )
+                        .bind(&cus_ids)
+                        .fetch_all(&state.db)
+                        .await
+                    }
+                },
+                async {
+                    if cus_ids.is_empty() {
+                        Ok::<Vec<sqlx::postgres::PgRow>, sqlx::Error>(Vec::new())
+                    } else {
+                        sqlx::query(
+                            "SELECT ct.id, ct.customer_profile_id, ct.rental_model,
+                                    ct.paired_vehicle_id, ct.paired_driver_id,
+                                    v.plate_no AS paired_plate, da.full_name AS paired_driver,
+                                    COALESCE(
+                                        (SELECT ARRAY_AGG(caa.account_id)
+                                         FROM contract_assigned_accounts caa
+                                         WHERE caa.contract_id = ct.id),
+                                        ARRAY[]::text[]
+                                    ) AS assigned_accounts
+                             FROM contracts ct
+                             LEFT JOIN vehicles v ON v.id = ct.paired_vehicle_id
+                             LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+                             LEFT JOIN accounts da ON da.id = dp.account_id
+                             WHERE ct.customer_profile_id = ANY($1)
+                             ORDER BY CASE UPPER(ct.rental_model) WHEN 'FIXED' THEN 0 WHEN 'SHARED' THEN 1 ELSE 2 END, ct.id ASC",
+                        )
+                        .bind(&cus_ids)
+                        .fetch_all(&state.db)
+                        .await
+                    }
+                },
+                sqlx::query(
+                    "SELECT b.id, b.booking_no, b.customer_profile_id, b.requester_account_id,
+                            b.contract_id, b.passenger_name, b.rental_type, b.status,
+                            b.color_state, b.mail_sent, b.start_date, b.end_date,
+                            b.start_time, b.end_time, b.vehicle_id,
+                            v.plate_no, da.full_name AS driver_name
+                     FROM bookings b
+                     LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                     LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+                     LEFT JOIN accounts da ON da.id = dp.account_id
+                     LEFT JOIN branches br ON br.id = b.branch_id
+                     WHERE (b.requester_account_id = ANY($1) OR b.customer_profile_id = ANY($2))
+                       AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                       AND NOT (b.end_date < $3 OR b.start_date > $4)
+                       AND ($5::text IS NULL OR UPPER(COALESCE(br.code, '')) = UPPER($5) OR UPPER(b.branch_id) = UPPER($5))
+                     ORDER BY b.start_time ASC, b.booking_no ASC",
+                )
+                .bind(&acc_ids)
+                .bind(&cus_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .bind(branch_filter)
+                .fetch_all(&state.db),
+            )?
+        };
+
+        let mut all_contract_ids = Vec::new();
+        let mut all_fixed_veh_ids = Vec::new();
+        for ct in &ct_rows {
+            all_contract_ids.push(ct.get::<String, _>("id"));
+            if ct
+                .get::<String, _>("rental_model")
+                .eq_ignore_ascii_case("FIXED")
+            {
+                if let Some(vid) = ct.get::<Option<String>, _>("paired_vehicle_id") {
+                    all_fixed_veh_ids.push(vid);
+                }
+            }
+        }
+        for bk in &bk_rows {
+            if let Some(cid) = bk.get::<Option<String>, _>("contract_id") {
+                all_contract_ids.push(cid);
+            }
+            if bk
+                .get::<String, _>("rental_type")
+                .eq_ignore_ascii_case("FIXED")
+            {
+                if let Some(vid) = bk.get::<Option<String>, _>("vehicle_id") {
+                    all_fixed_veh_ids.push(vid);
+                }
+            }
+        }
+
+        let mo_rows = if all_contract_ids.is_empty() && all_fixed_veh_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT contract_id, vehicle_id, off_date
+                 FROM monthly_off_schedules
+                 WHERE off_date >= $1 AND off_date <= $2
+                   AND (contract_id = ANY($3) OR vehicle_id = ANY($4))",
+            )
+            .bind(&start_str)
+            .bind(&end_str)
+            .bind(&all_contract_ids)
+            .bind(&all_fixed_veh_ids)
+            .fetch_all(&state.db)
+            .await?
+        };
+
+        let mut rows_json = Vec::with_capacity(accounts.len());
+        for acc in accounts {
+            let aid: String = acc.get("account_id");
+            let role: String = acc.get("account_role");
+            let status_raw: String = acc.get("account_status");
+            let full_name: String = acc.get("full_name");
+            let acc_name_low = full_name.trim().to_lowercase();
+            let phone: String = acc.get("phone");
+            let email: String = acc.get("email");
+            let dept: String = acc.get("dept_vi");
+            let cpid_opt: Option<String> = acc.get("customer_profile_id");
+            let ptype_raw: String = acc.get("profile_type");
+            let ptype = if ptype_raw.eq_ignore_ascii_case("CORP") {
+                "corp"
+            } else {
+                "individual"
+            };
+            let ccode: String = acc.get("customer_code");
+            let cname: String = acc.get("customer_name");
+            let branch_code: String = acc
+                .get::<Option<String>, _>("branch_code")
+                .unwrap_or_else(|| "HN".to_string());
+            let group_account_count: i64 = acc.get("group_account_count");
+            let group_index: i64 = acc.get("group_index");
+            let group_key = cpid_opt
+                .clone()
+                .unwrap_or_else(|| format!("ORPHAN:{aid}"));
+
+            let other_colleague_names: std::collections::HashSet<String> = if ptype == "corp" {
+                if let Some(ref cpid) = cpid_opt {
+                    colleague_rows
+                        .iter()
+                        .filter(|r| {
+                            r.get::<Option<String>, _>("customer_profile_id").as_deref()
+                                == Some(cpid.as_str())
+                                && r.get::<String, _>("id") != aid
+                        })
+                        .map(|r| r.get::<String, _>("low_name"))
+                        .filter(|s| !s.is_empty() && *s != acc_name_low)
+                        .collect()
+                } else {
+                    std::collections::HashSet::new()
+                }
+            } else {
+                std::collections::HashSet::new()
+            };
+
+            let cus_cts: Vec<&sqlx::postgres::PgRow> = if let Some(ref cpid) = cpid_opt {
+                ct_rows
+                    .iter()
+                    .filter(|r| r.get::<String, _>("customer_profile_id") == *cpid)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let personal_cts: Vec<&sqlx::postgres::PgRow> = cus_cts
+                .iter()
+                .copied()
+                .filter(|r| {
+                    if ptype == "individual" {
+                        return true;
+                    }
+                    let assigned: Vec<String> = r.get("assigned_accounts");
+                    assigned.iter().any(|x| x == &aid)
+                })
+                .collect();
+
+            let shared_ct = cus_cts.iter().copied().find(|r| {
+                r.get::<String, _>("rental_model")
+                    .eq_ignore_ascii_case("SHARED")
+            });
+            let primary_personal_ct = personal_cts.first().copied();
+
+            let rental_model = if let Some(pct) = primary_personal_ct {
+                map_ui_rental_type(&pct.get::<String, _>("rental_model"))
+            } else if shared_ct.is_some() {
+                "shared".to_string()
+            } else if !cus_cts.is_empty() {
+                "spot".to_string()
+            } else {
+                "spot".to_string()
+            };
+
+            let paired_vehicle_id = primary_personal_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_vehicle_id"))
+                .unwrap_or_default();
+            let paired_driver_id = primary_personal_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_driver_id"))
+                .unwrap_or_default();
+            let paired_plate = primary_personal_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_plate"))
+                .unwrap_or_default();
+            let paired_driver = primary_personal_ct
+                .and_then(|r| r.get::<Option<String>, _>("paired_driver"))
+                .unwrap_or_default();
+
+            let personal_contract_ids: Vec<String> = personal_cts
+                .iter()
+                .map(|r| r.get::<String, _>("id"))
+                .collect();
+            let personal_fixed_vehs: Vec<String> = personal_cts
+                .iter()
+                .filter(|r| {
+                    r.get::<String, _>("rental_model")
+                        .eq_ignore_ascii_case("FIXED")
+                })
+                .filter_map(|r| r.get::<Option<String>, _>("paired_vehicle_id"))
+                .collect();
+
+            let group_trip_count = if let Some(ref cpid) = cpid_opt {
+                bk_rows
+                    .iter()
+                    .filter(|r| {
+                        r.get::<Option<String>, _>("customer_profile_id").as_deref()
+                            == Some(cpid.as_str())
+                    })
+                    .count()
+            } else {
+                bk_rows
+                    .iter()
+                    .filter(|r| {
+                        r.get::<Option<String>, _>("requester_account_id").as_deref()
+                            == Some(aid.as_str())
+                    })
+                    .count()
+            };
+
+            let acc_bks: Vec<&sqlx::postgres::PgRow> = bk_rows
+                .iter()
+                .filter(|bk| {
+                    let req_uid = bk
+                        .get::<Option<String>, _>("requester_account_id")
+                        .unwrap_or_default();
+                    let req_uid_trim = req_uid.trim();
+                    let bk_pax_low = bk
+                        .get::<String, _>("passenger_name")
+                        .trim()
+                        .to_lowercase();
+                    let is_other_colleague =
+                        !bk_pax_low.is_empty() && other_colleague_names.contains(&bk_pax_low);
+
+                    if !req_uid_trim.is_empty() {
+                        return req_uid_trim == aid && !is_other_colleague;
+                    }
+
+                    let same_cprof = cpid_opt.is_some()
+                        && bk.get::<Option<String>, _>("customer_profile_id") == cpid_opt;
+                    if !same_cprof || is_other_colleague {
+                        return false;
+                    }
+                    if ptype == "individual" {
+                        return true;
+                    }
+                    if !acc_name_low.is_empty() && bk_pax_low == acc_name_low {
+                        return true;
+                    }
+                    let bk_ct = bk
+                        .get::<Option<String>, _>("contract_id")
+                        .unwrap_or_default();
+                    !bk_ct.is_empty()
+                        && personal_contract_ids.contains(&bk_ct)
+                        && (bk_pax_low.is_empty()
+                            || (!acc_name_low.is_empty() && bk_pax_low.contains(&acc_name_low)))
+                })
+                .collect();
+
+            let mut cells = Vec::with_capacity(day_list.len());
+            for day in &day_list {
+                let is_acc_moff = mo_rows.iter().any(|mo| {
+                    if mo.get::<String, _>("off_date") != *day {
+                        return false;
+                    }
+                    let mo_cid: Option<String> = mo.get("contract_id");
+                    let mo_vid: String = mo.get("vehicle_id");
+                    mo_cid
+                        .as_ref()
+                        .is_some_and(|mc| personal_contract_ids.contains(mc))
+                        || personal_fixed_vehs.contains(&mo_vid)
+                });
+
+                let mut day_trips = Vec::new();
+                for bk in &acc_bks {
+                    let bs: String = bk.get("start_date");
+                    let be: String = bk.get("end_date");
+                    if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
+                        continue;
+                    }
+                    let rtype: String = bk.get("rental_type");
+                    let vid: Option<String> = bk.get("vehicle_id");
+                    if rtype.eq_ignore_ascii_case("FIXED") {
+                        let veh_is_off = vid.as_ref().is_some_and(|v_id| {
+                            mo_rows.iter().any(|mo| {
+                                mo.get::<String, _>("off_date") == *day
+                                    && mo.get::<String, _>("vehicle_id") == *v_id
+                            })
+                        });
+                        if veh_is_off {
+                            continue;
+                        }
+                    }
+                    day_trips.push(serde_json::json!({
+                        "id": bk.get::<String, _>("id"),
+                        "bookingNo": bk.get::<String, _>("booking_no"),
+                        "passenger": bk.get::<String, _>("passenger_name"),
+                        "type": map_ui_rental_type(&rtype),
+                        "status": bk.get::<String, _>("status").to_lowercase(),
+                        "colorState": bk.get::<String, _>("color_state").to_lowercase(),
+                        "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                        "start": bk.get::<String, _>("start_time"),
+                        "end": bk.get::<String, _>("end_time"),
+                        "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
+                        "vehiclePlate": bk.get::<Option<String>, _>("plate_no").unwrap_or_default(),
+                    }));
+                }
+
+                let cell_state = if let Some(first) = day_trips.first() {
+                    first["colorState"]
+                        .as_str()
+                        .unwrap_or("green")
+                        .to_uppercase()
+                } else if is_acc_moff {
+                    "MONTHLY_OFF".to_string()
+                } else {
+                    "EMPTY".to_string()
+                };
+
+                cells.push(serde_json::json!({
+                    "date": day,
+                    "state": cell_state,
+                    "trip_count": day_trips.len(),
+                    "has_multi_leg": day_trips.len() > 1,
+                    "monthlyOff": is_acc_moff,
+                    "trips": day_trips,
+                }));
+            }
+
+            rows_json.push(serde_json::json!({
+                "id": aid,
+                "account_id": aid,
+                "name": full_name,
+                "accountRole": role,
+                "accountStatus": status_raw.to_lowercase(),
+                "dept": dept,
+                "phone": phone,
+                "email": email,
+                "customerProfileId": cpid_opt,
+                "customer_id": cpid_opt,
+                "customer_name": cname,
+                "customerCode": ccode,
+                "customer_code": ccode,
+                "profileType": ptype,
+                "profile_type": ptype_raw,
+                "rentalModel": rental_model,
+                "branch": branch_code,
+                "pairedVehicleId": paired_vehicle_id,
+                "pairedDriverId": paired_driver_id,
+                "pairedPlate": paired_plate,
+                "pairedDriver": paired_driver,
+                "monthTripCount": acc_bks.len(),
+                "groupKey": group_key,
+                "groupAccountCount": group_account_count,
+                "groupIndex": group_index,
+                "groupTripCount": group_trip_count,
+                "cells": cells,
+            }));
+        }
+
+        return Ok(api_ok(serde_json::json!({
+            "mode": "customer_account",
+            "from_date": start_str,
+            "to_date": end_str,
+            "dates": day_list,
+            "kpi": kpi,
+            "rows": rows_json,
+            "items": rows_json,
+            "total": total,
+            "page": page,
+            "per_page": per_page
+        })));
+    }
+
     if mode.eq_ignore_ascii_case("driver") {
         let mut count_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT COUNT(*)
@@ -1916,75 +2524,31 @@ async fn find_available_vehicles(
     }
     qb.push(" ORDER BY v.id ASC, d.id ASC) sub ORDER BY REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC");
 
-    let vehicles = qb.build().fetch_all(&state.db).await?;
+    let (vehicles, conflict_snap) = tokio::try_join!(
+        async {
+            qb.build()
+                .fetch_all(&state.db)
+                .await
+                .map_err(ApiError::from)
+        },
+        DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, None),
+    )?;
     let mut available = Vec::new();
 
     for v in vehicles {
         let vid: String = v.get("id");
-        if check_dispatch_conflicts(&state.db, Some(&vid), None, sd, ed, st, et, None)
-            .await
-            .is_ok()
+        if conflict_snap
+            .check_resource_conflict(Some(&vid), None, None)
+            .is_none()
         {
-            let moff_cnt: i64 = crate::db::query_scalar(
-                "SELECT COUNT(*) FROM monthly_off_schedules
-                 WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
-            )
-            .bind(&vid)
-            .bind(sd)
-            .bind(ed)
-            .fetch_one(&state.db)
-            .await?;
-
-            let fixed_ct: Option<String> = crate::db::query_scalar(
-                "SELECT id FROM contracts WHERE paired_vehicle_id = ? AND rental_model = 'FIXED' LIMIT 1",
-            )
-            .bind(&vid)
-            .fetch_optional(&state.db)
-            .await?;
-
+            let has_moff = conflict_snap.vehicle_has_monthly_off(&vid);
+            let has_fixed_ct = conflict_snap.vehicle_has_any_fixed_contract(&vid);
             let paired_driver_id: Option<String> = v.get("paired_driver_id");
-            let drv_on_leave = if let Some(ref did) = paired_driver_id {
-                let cnt: i64 = crate::db::query_scalar(
-                    "SELECT COUNT(*) FROM driver_leave_periods
-                     WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
-                )
-                .bind(did)
-                .bind(sd)
-                .bind(ed)
-                .fetch_one(&state.db)
-                .await?;
-                cnt > 0
-            } else {
-                false
-            };
-
-            let same_day_trips: Vec<serde_json::Value> = crate::db::query(
-                "SELECT id, booking_no, start_time, end_time, rental_type, start_date
-                 FROM bookings
-                 WHERE vehicle_id = ?
-                   AND status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
-                   AND NOT (end_date < ? OR start_date > ?)
-                 ORDER BY start_time ASC",
-            )
-            .bind(&vid)
-            .bind(sd)
-            .bind(ed)
-            .fetch_all(&state.db)
-            .await?
-            .into_iter()
-            .filter(|bk| {
-                let rtype: String = bk.get("rental_type");
-                !(rtype == "FIXED" && moff_cnt > 0)
-            })
-            .map(|bk| {
-                serde_json::json!({
-                    "id": bk.get::<String, _>("id"),
-                    "booking_no": bk.get::<String, _>("booking_no"),
-                    "start": bk.get::<String, _>("start_time"),
-                    "end": bk.get::<String, _>("end_time"),
-                })
-            })
-            .collect();
+            let drv_on_leave = paired_driver_id
+                .as_deref()
+                .map(|did| conflict_snap.driver_has_any_leave_in_window(did))
+                .unwrap_or(false);
+            let same_day_trips = conflict_snap.vehicle_same_day_trips(&vid);
 
             let langs_csv = v
                 .get::<Option<String>, _>("paired_driver_langs")
@@ -1995,9 +2559,9 @@ async fn find_available_vehicles(
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            let source = if moff_cnt > 0 {
+            let source = if has_moff {
                 "MONTHLY_OFF_POOL"
-            } else if fixed_ct.is_none() && same_day_trips.is_empty() {
+            } else if !has_fixed_ct && same_day_trips.is_empty() {
                 "FREE_FLEET"
             } else {
                 "FREE_TIME_SLOT"
@@ -2019,7 +2583,7 @@ async fn find_available_vehicles(
                 "paired_driver_license": v.get::<Option<String>, _>("paired_driver_license"),
                 "paired_driver_langs": paired_langs,
                 "drv_on_leave": drv_on_leave,
-                "has_mo_pool": moff_cnt > 0,
+                "has_mo_pool": has_moff,
                 "same_day_trips": same_day_trips,
                 "availability_source": source
             }));
@@ -2161,60 +2725,71 @@ async fn get_dispatch_form_options(
     })
     .collect();
 
-    let driver_rows = crate::db::query(
-        "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
-                a.full_name, br.code AS branch_code, v.plate_no AS default_plate
-         FROM driver_profiles d
-         JOIN accounts a ON a.id = d.account_id
-         LEFT JOIN branches br ON br.id = d.branch_id
-         LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
-         WHERE a.status = 'ACTIVE'
-         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
     let valid_window = ed >= sd
         && match (parse_hhmm(st), parse_hhmm(et)) {
             (Ok(s), Ok(e)) => e > s,
             _ => false,
         };
+    let (driver_rows, vehicle_rows, conflict_snap_opt) = tokio::try_join!(
+        async {
+            crate::db::query(
+                "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
+                        a.full_name, br.code AS branch_code, v.plate_no AS default_plate
+                 FROM driver_profiles d
+                 JOIN accounts a ON a.id = d.account_id
+                 LEFT JOIN branches br ON br.id = d.branch_id
+                 LEFT JOIN vehicles v ON v.id = d.default_vehicle_id
+                 WHERE a.status = 'ACTIVE'
+                 ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC",
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            crate::db::query(
+                "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
+                 FROM vehicles v
+                 JOIN branches br ON br.id = v.branch_id
+                 WHERE br.status = 'ACTIVE'
+                 ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC",
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            if valid_window {
+                DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
+                    .await
+                    .map(Some)
+            } else if ed >= sd {
+                DispatchConflictSnapshot::load(&state.db, sd, ed, "00:00", "23:59", excl)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+    )?;
+
     let mut available_drivers = Vec::new();
     for dr in driver_rows {
         let did: String = dr.get("id");
         let is_included = inc_drv == Some(did.as_str());
-        let leave_cnt: i64 = if ed >= sd && !valid_window {
-            crate::db::query_scalar(
-                "SELECT COUNT(*) FROM driver_leave_periods
-                 WHERE driver_id = ? AND session = 'ALL' AND NOT (to_date < ? OR from_date > ?)",
-            )
-            .bind(&did)
-            .bind(sd)
-            .bind(ed)
-            .fetch_one(&state.db)
-            .await?
-        } else {
-            0
-        };
-        if leave_cnt > 0 && !is_included {
-            continue;
+        if !valid_window && ed >= sd {
+            let has_all_leave = conflict_snap_opt
+                .as_ref()
+                .map(|s| s.driver_has_any_leave_in_window(&did))
+                .unwrap_or(false);
+            if has_all_leave && !is_included {
+                continue;
+            }
         }
         let conflict_detail = if valid_window {
-            check_dispatch_conflicts_for_customer(
-                &state.db,
-                None,
-                Some(&did),
-                q.customer_profile_id.as_deref(),
-                None,
-                sd,
-                ed,
-                st,
-                et,
-                excl,
-            )
-            .await
-            .err()
-            .and_then(|e| e.detail)
+            conflict_snap_opt.as_ref().and_then(|s| {
+                s.check_resource_conflict(None, Some(&did), q.customer_profile_id.as_deref())
+            })
         } else {
             None
         };
@@ -2238,36 +2813,14 @@ async fn get_dispatch_form_options(
         }));
     }
 
-    let vehicle_rows = crate::db::query(
-        "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code
-         FROM vehicles v
-         JOIN branches br ON br.id = v.branch_id
-         WHERE br.status = 'ACTIVE'
-         ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
     let mut available_vehicles = Vec::new();
     for vr in vehicle_rows {
         let vid: String = vr.get("id");
         let is_included = inc_veh == Some(vid.as_str());
         let conflict_detail = if valid_window {
-            check_dispatch_conflicts_for_customer(
-                &state.db,
-                Some(&vid),
-                None,
-                q.customer_profile_id.as_deref(),
-                None,
-                sd,
-                ed,
-                st,
-                et,
-                excl,
-            )
-            .await
-            .err()
-            .and_then(|e| e.detail)
+            conflict_snap_opt.as_ref().and_then(|s| {
+                s.check_resource_conflict(Some(&vid), None, q.customer_profile_id.as_deref())
+            })
         } else {
             None
         };
@@ -2275,19 +2828,10 @@ async fn get_dispatch_form_options(
         if !ok && !is_included {
             continue;
         }
-        let moff_cnt: i64 = if ed >= sd {
-            crate::db::query_scalar(
-                "SELECT COUNT(*) FROM monthly_off_schedules
-                 WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
-            )
-            .bind(&vid)
-            .bind(sd)
-            .bind(ed)
-            .fetch_one(&state.db)
-            .await?
-        } else {
-            0
-        };
+        let has_moff = conflict_snap_opt
+            .as_ref()
+            .map(|s| s.vehicle_has_monthly_off(&vid))
+            .unwrap_or(false);
         available_vehicles.push(serde_json::json!({
             "id": vid,
             "plate": vr.get::<String, _>("plate_no"),
@@ -2295,7 +2839,7 @@ async fn get_dispatch_form_options(
             "seats": vr.get::<i64, _>("seats"),
             "minLicense": vr.get::<String, _>("min_license"),
             "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
-            "hasMonthlyOff": moff_cnt > 0,
+            "hasMonthlyOff": has_moff,
             "hasConflict": !ok,
             "conflictReason": conflict_detail.unwrap_or_default(),
         }));
@@ -2635,70 +3179,77 @@ async fn get_dispatch_select_options(
                        OR LOWER(COALESCE(v.plate_no, '')) LIKE ?
                        OR LOWER(COALESCE(br.code, '')) LIKE ?)
             ";
-            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
-                .bind(inc_drv)
-                .bind(&kw)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .fetch_one(&state.db)
-                .await?;
 
-            let rows = crate::db::query(&format!(
+            let rows_sql = format!(
                 "SELECT d.id, d.license_class, d.spoken_langs_csv, d.default_vehicle_id,
-                        a.full_name, a.phone, br.code AS branch_code, v.plate_no AS default_plate
+                        a.full_name, a.phone, br.code AS branch_code, v.plate_no AS default_plate,
+                        COUNT(*) OVER() AS total_count
                  {}
                  ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC
                  LIMIT ? OFFSET ?",
                 where_sql
-            ))
-            .bind(inc_drv)
-            .bind(&kw)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(per_page)
-            .bind(offset)
-            .fetch_all(&state.db)
-            .await?;
+            );
 
-            let mut items = Vec::with_capacity(rows.len());
-            for dr in rows {
+            let (rows, conflict_snap_opt) = tokio::try_join!(
+                async {
+                    crate::db::query(&rows_sql)
+                        .bind(inc_drv)
+                        .bind(&kw)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(per_page)
+                        .bind(offset)
+                        .fetch_all(&state.db)
+                        .await
+                        .map_err(ApiError::from)
+                },
+                async {
+                    if valid_window {
+                        DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
+                            .await
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
+            )?;
+
+            let total: i64 = if let Some(first) = rows.first() {
+                first.get("total_count")
+            } else if offset == 0 {
+                0
+            } else {
+                crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                    .bind(inc_drv)
+                    .bind(&kw)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .fetch_one(&state.db)
+                    .await?
+            };
+
+            let map_drv_row = |dr: sqlx::postgres::PgRow| -> serde_json::Value {
                 let did: String = dr.get("id");
-                let conflict_detail = if valid_window {
-                    check_dispatch_conflicts_for_customer(
-                        &state.db,
-                        None,
-                        Some(&did),
-                        opt_cprof,
-                        None,
-                        sd,
-                        ed,
-                        st,
-                        et,
-                        excl,
-                    )
-                    .await
-                    .err()
-                    .and_then(|e| e.detail)
-                } else {
-                    None
-                };
+                let conflict_detail = conflict_snap_opt.as_ref().and_then(|snap| {
+                    snap.check_resource_conflict(None, Some(&did), opt_cprof)
+                });
                 let csv: String = dr.get("spoken_langs_csv");
                 let langs: Vec<String> = csv
                     .split(',')
                     .map(|s| s.trim().to_uppercase())
                     .filter(|s| !s.is_empty())
                     .collect();
-                items.push(serde_json::json!({
+                serde_json::json!({
                     "id": did,
                     "name": dr.get::<String, _>("full_name"),
                     "phone": dr.get::<String, _>("phone"),
@@ -2709,9 +3260,10 @@ async fn get_dispatch_select_options(
                     "defaultPlate": dr.get::<Option<String>, _>("default_plate").unwrap_or_default(),
                     "hasConflict": conflict_detail.is_some(),
                     "conflictReason": conflict_detail.unwrap_or_default(),
-                }));
-            }
+                })
+            };
 
+            let items: Vec<serde_json::Value> = rows.into_iter().map(&map_drv_row).collect();
             let mut pinned: Option<serde_json::Value> = None;
             if let Some(ev) = ensure_val {
                 if !items
@@ -2731,44 +3283,7 @@ async fn get_dispatch_select_options(
                     .fetch_optional(&state.db)
                     .await?
                     {
-                        let did: String = dr.get("id");
-                        let conflict_detail = if valid_window {
-                            check_dispatch_conflicts_for_customer(
-                                &state.db,
-                                None,
-                                Some(&did),
-                                opt_cprof,
-                                None,
-                                sd,
-                                ed,
-                                st,
-                                et,
-                                excl,
-                            )
-                            .await
-                            .err()
-                            .and_then(|e| e.detail)
-                        } else {
-                            None
-                        };
-                        let csv: String = dr.get("spoken_langs_csv");
-                        let langs: Vec<String> = csv
-                            .split(',')
-                            .map(|s| s.trim().to_uppercase())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        pinned = Some(serde_json::json!({
-                            "id": did,
-                            "name": dr.get::<String, _>("full_name"),
-                            "phone": dr.get::<String, _>("phone"),
-                            "license": dr.get::<String, _>("license_class"),
-                            "langs": langs,
-                            "branch": dr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
-                            "defaultVeh": dr.get::<Option<String>, _>("default_vehicle_id").unwrap_or_default(),
-                            "defaultPlate": dr.get::<Option<String>, _>("default_plate").unwrap_or_default(),
-                            "hasConflict": conflict_detail.is_some(),
-                            "conflictReason": conflict_detail.unwrap_or_default(),
-                        }));
+                        pinned = Some(map_drv_row(dr));
                     }
                 }
             }
@@ -2804,77 +3319,83 @@ async fn get_dispatch_select_options(
                        OR LOWER(v.min_license) LIKE ?
                        OR LOWER(br.code) LIKE ?)
             ";
-            let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
-                .bind(inc_veh)
-                .bind(&kw)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .bind(&kw_like)
-                .fetch_one(&state.db)
-                .await?;
 
-            let today_iso = state.active_today_iso().await;
-            let rows = crate::db::query(&format!(
+            let rows_sql = format!(
                 "SELECT v.id, v.plate_no, v.model_name, v.seats, v.min_license, br.code AS branch_code,
-                        COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date
+                        COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date,
+                        COUNT(*) OVER() AS total_count
                  {}
                  ORDER BY REPLACE(v.created_at, 'T', ' ') DESC, LENGTH(v.id) DESC, v.id DESC
                  LIMIT ? OFFSET ?",
                 where_sql
-            ))
-            .bind(inc_veh)
-            .bind(&kw)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(&kw_like)
-            .bind(per_page)
-            .bind(offset)
-            .fetch_all(&state.db)
-            .await?;
+            );
 
-            let mut items = Vec::with_capacity(rows.len());
-            for vr in rows {
+            let (rows, conflict_snap_opt, active_today_iso) = tokio::try_join!(
+                async {
+                    crate::db::query(&rows_sql)
+                        .bind(inc_veh)
+                        .bind(&kw)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(&kw_like)
+                        .bind(per_page)
+                        .bind(offset)
+                        .fetch_all(&state.db)
+                        .await
+                        .map_err(ApiError::from)
+                },
+                async {
+                    if valid_window {
+                        DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
+                            .await
+                            .map(Some)
+                    } else if ed >= sd {
+                        DispatchConflictSnapshot::load(&state.db, sd, ed, "00:00", "23:59", excl)
+                            .await
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                },
+                async { Ok(state.active_today_iso().await) }
+            )?;
+
+            let total: i64 = if let Some(first) = rows.first() {
+                first.get("total_count")
+            } else if offset == 0 {
+                0
+            } else {
+                crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+                    .bind(inc_veh)
+                    .bind(&kw)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .bind(&kw_like)
+                    .fetch_one(&state.db)
+                    .await?
+            };
+
+            let map_veh_row = |vr: sqlx::postgres::PgRow| -> serde_json::Value {
                 let vid: String = vr.get("id");
                 let insp_exp: String = vr.get("inspection_expiry_date");
                 let (insp_days_left, insp_status) =
-                    crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
+                    crate::routes::vehicles::compute_inspection_status(&insp_exp, &active_today_iso);
                 let conflict_detail = if valid_window {
-                    check_dispatch_conflicts_for_customer(
-                        &state.db,
-                        Some(&vid),
-                        None,
-                        opt_cprof,
-                        None,
-                        sd,
-                        ed,
-                        st,
-                        et,
-                        excl,
-                    )
-                    .await
-                    .err()
-                    .and_then(|e| e.detail)
+                    conflict_snap_opt.as_ref().and_then(|snap| {
+                        snap.check_resource_conflict(Some(&vid), None, opt_cprof)
+                    })
                 } else {
                     None
                 };
-                let moff_cnt: i64 = if ed >= sd {
-                    crate::db::query_scalar(
-                        "SELECT COUNT(*) FROM monthly_off_schedules
-                         WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
-                    )
-                    .bind(&vid)
-                    .bind(sd)
-                    .bind(ed)
-                    .fetch_one(&state.db)
-                    .await?
-                } else {
-                    0
-                };
-                items.push(serde_json::json!({
+                let has_moff = conflict_snap_opt
+                    .as_ref()
+                    .map(|snap| snap.vehicle_has_monthly_off(&vid))
+                    .unwrap_or(false);
+                serde_json::json!({
                     "id": vid,
                     "plate": vr.get::<String, _>("plate_no"),
                     "model": vr.get::<String, _>("model_name"),
@@ -2884,12 +3405,13 @@ async fn get_dispatch_select_options(
                     "inspectionExpiryDate": insp_exp,
                     "inspectionDaysLeft": insp_days_left,
                     "inspectionStatus": insp_status,
-                    "hasMonthlyOff": moff_cnt > 0,
+                    "hasMonthlyOff": has_moff,
                     "hasConflict": conflict_detail.is_some(),
                     "conflictReason": conflict_detail.unwrap_or_default(),
-                }));
-            }
+                })
+            };
 
+            let items: Vec<serde_json::Value> = rows.into_iter().map(&map_veh_row).collect();
             let mut pinned: Option<serde_json::Value> = None;
             if let Some(ev) = ensure_val {
                 if !items
@@ -2907,56 +3429,7 @@ async fn get_dispatch_select_options(
                     .fetch_optional(&state.db)
                     .await?
                     {
-                        let vid: String = vr.get("id");
-                        let insp_exp: String = vr.get("inspection_expiry_date");
-                        let (insp_days_left, insp_status) =
-                            crate::routes::vehicles::compute_inspection_status(&insp_exp, &today_iso);
-                        let conflict_detail = if valid_window {
-                            check_dispatch_conflicts_for_customer(
-                                &state.db,
-                                Some(&vid),
-                                None,
-                                opt_cprof,
-                                None,
-                                sd,
-                                ed,
-                                st,
-                                et,
-                                excl,
-                            )
-                            .await
-                            .err()
-                            .and_then(|e| e.detail)
-                        } else {
-                            None
-                        };
-                        let moff_cnt: i64 = if ed >= sd {
-                            crate::db::query_scalar(
-                                "SELECT COUNT(*) FROM monthly_off_schedules
-                                 WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
-                            )
-                            .bind(&vid)
-                            .bind(sd)
-                            .bind(ed)
-                            .fetch_one(&state.db)
-                            .await?
-                        } else {
-                            0
-                        };
-                        pinned = Some(serde_json::json!({
-                            "id": vid,
-                            "plate": vr.get::<String, _>("plate_no"),
-                            "model": vr.get::<String, _>("model_name"),
-                            "seats": vr.get::<i64, _>("seats"),
-                            "minLicense": vr.get::<String, _>("min_license"),
-                            "branch": vr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
-                            "inspectionExpiryDate": insp_exp,
-                            "inspectionDaysLeft": insp_days_left,
-                            "inspectionStatus": insp_status,
-                            "hasMonthlyOff": moff_cnt > 0,
-                            "hasConflict": conflict_detail.is_some(),
-                            "conflictReason": conflict_detail.unwrap_or_default(),
-                        }));
+                        pinned = Some(map_veh_row(vr));
                     }
                 }
             }
@@ -3118,82 +3591,17 @@ async fn ensure_trip_chat_room(
     vehicle_id: Option<&str>,
     is_bu: bool,
 ) -> Result<(), ApiError> {
-    let existing: Option<String> = crate::db::query_scalar(
-        "SELECT id FROM chat_rooms WHERE booking_id = ? AND room_type = 'TRIP_GROUP' LIMIT 1",
+    let _ = booking_no;
+    let _ = crate::routes::chat::upsert_three_party_chat_room(
+        &state.db,
+        Some(booking_id),
+        requester_account_id,
+        passenger_name,
+        driver_id,
+        vehicle_id,
+        is_bu,
     )
-    .bind(booking_id)
-    .fetch_optional(&state.db)
     .await?;
-
-    let drv_name: String = if let Some(did) = driver_id {
-        crate::db::query_scalar(
-            "SELECT a.full_name FROM driver_profiles d JOIN accounts a ON a.id = d.account_id WHERE d.id = ?",
-        )
-        .bind(did)
-        .fetch_optional(&state.db)
-        .await?
-        .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let plate: String = if let Some(vid) = vehicle_id {
-        crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
-            .bind(vid)
-            .fetch_optional(&state.db)
-            .await?
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    if let Some(rm_id) = existing {
-        crate::db::query(
-            "UPDATE chat_rooms
-             SET customer_account_id = ?, customer_label = ?, driver_id = ?, driver_label = ?, plate_no_label = ?, is_substitute_bu = ?
-             WHERE id = ?",
-        )
-        .bind(requester_account_id)
-        .bind(passenger_name)
-        .bind(driver_id)
-        .bind(&drv_name)
-        .bind(&plate)
-        .bind(if is_bu { 1 } else { 0 })
-        .bind(&rm_id)
-        .execute(&state.db)
-        .await?;
-    } else {
-        let rm_id = format!(
-            "ROOM-TRIP-{}",
-            booking_id.strip_prefix("BK-").unwrap_or(booking_id)
-        );
-        crate::db::query(
-            "INSERT INTO chat_rooms (
-                id, room_type, booking_id, customer_account_id, driver_id,
-                customer_label, driver_label, booking_no_label, plate_no_label, is_substitute_bu
-             ) VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO UPDATE SET
-                booking_id = EXCLUDED.booking_id,
-                customer_account_id = EXCLUDED.customer_account_id,
-                driver_id = EXCLUDED.driver_id,
-                customer_label = EXCLUDED.customer_label,
-                driver_label = EXCLUDED.driver_label,
-                booking_no_label = EXCLUDED.booking_no_label,
-                plate_no_label = EXCLUDED.plate_no_label,
-                is_substitute_bu = EXCLUDED.is_substitute_bu",
-        )
-        .bind(&rm_id)
-        .bind(booking_id)
-        .bind(requester_account_id)
-        .bind(driver_id)
-        .bind(passenger_name)
-        .bind(&drv_name)
-        .bind(booking_no)
-        .bind(&plate)
-        .bind(if is_bu { 1 } else { 0 })
-        .execute(&state.db)
-        .await?;
-    }
 
     Ok(())
 }
@@ -5167,6 +5575,12 @@ async fn get_driver_today_trips(
 pub struct AdvanceStepReq {
     pub next_step: String, // PICKUP | ONBOARD | DONE
     pub gps_service_km: Option<f64>,
+    pub odo_km: Option<i64>,
+    pub actual_time: Option<String>,
+    pub location_text: Option<String>,
+    pub parking_toll_fee_vnd: Option<i64>,
+    pub acv_airport_fee_vnd: Option<i64>,
+    pub vetc_ex_vat_vnd: Option<i64>,
 }
 
 fn step_order(step: &str) -> i32 {
@@ -5192,7 +5606,11 @@ async fn advance_driver_trip_step(
     let row = crate::db::query(
         "SELECT b.booking_no, b.passenger_name, b.trip_step, b.driver_id, b.vehicle_id,
                 b.contract_id, b.customer_profile_id, b.start_date, b.gps_service_km,
-                COALESCE(v.plate_no, '') AS plate_no
+                b.route_vi,
+                COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                COALESCE(v.plate_no, '') AS plate_no,
+                COALESCE(v.current_odo_km, 0) AS veh_odo_km
          FROM bookings b
          LEFT JOIN vehicles v ON v.id = b.vehicle_id
          WHERE b.id = ?",
@@ -5212,20 +5630,156 @@ async fn advance_driver_trip_step(
     let cur_ord = step_order(&cur_step);
     let next_ord = step_order(&target_step);
 
+    // Enforce strict sequential 1-step forward progression:
+    // WAITING (0) -> PICKUP (1) -> ONBOARD (2) -> DONE (3)
     if next_ord != cur_ord + 1 {
         return Err(ApiError::bad_request("MSG-DRV-E01"));
     }
 
-    let km_val = req
+    let route_vi: String = row.get("route_vi");
+    let route_stops: Vec<&str> = route_vi
+        .split('→')
+        .flat_map(|s| s.split("->"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let default_pickup_loc = route_stops.first().copied().unwrap_or("Điểm đón khách");
+    let default_dropoff_loc = if route_stops.len() >= 2 {
+        route_stops.last().copied().unwrap_or("Điểm kết thúc")
+    } else {
+        route_vi.trim()
+    };
+
+    let vn_now_hhmm = (chrono::Utc::now() + chrono::Duration::hours(7))
+        .format("%H:%M")
+        .to_string();
+    let resolved_time = req
+        .actual_time
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&vn_now_hhmm)
+        .to_string();
+
+    let prev_odo_start: i64 = row.get("odo_start_km");
+    let veh_odo: i64 = row.get("veh_odo_km");
+    let mut km_val = req
         .gps_service_km
         .unwrap_or_else(|| row.get::<f64, _>("gps_service_km"));
 
-    crate::db::query("UPDATE bookings SET trip_step = ?, gps_service_km = ? WHERE id = ?")
+    if target_step == "ONBOARD" {
+        let pickup_odo = req.odo_km.unwrap_or(0).max(0);
+        let eff_pickup_odo = if pickup_odo > 0 {
+            pickup_odo
+        } else if prev_odo_start > 0 {
+            prev_odo_start
+        } else {
+            veh_odo
+        };
+        let pickup_loc = req
+            .location_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_pickup_loc);
+
+        crate::db::query(
+            "UPDATE bookings
+             SET trip_step = ?, gps_service_km = ?,
+                 actual_pickup_time = ?, actual_pickup_location = ?, odo_start_km = ?
+             WHERE id = ?",
+        )
         .bind(&target_step)
         .bind(km_val)
+        .bind(&resolved_time)
+        .bind(pickup_loc)
+        .bind(eff_pickup_odo)
         .bind(&booking_id)
         .execute(&state.db)
         .await?;
+
+        if eff_pickup_odo > 0 {
+            if let Some(vid) = row.get::<Option<String>, _>("vehicle_id") {
+                let _ = crate::db::query(
+                    "UPDATE vehicles SET current_odo_km = GREATEST(current_odo_km, ?) WHERE id = ?",
+                )
+                .bind(eff_pickup_odo)
+                .bind(&vid)
+                .execute(&state.db)
+                .await;
+            }
+        }
+    } else if target_step == "DONE" {
+        let start_odo = if prev_odo_start > 0 { prev_odo_start } else { veh_odo };
+        let raw_end_odo = req.odo_km.unwrap_or(0).max(0);
+        if raw_end_odo > 0 && start_odo > 0 && raw_end_odo < start_odo {
+            return Err(ApiError::bad_request("MSG-DRV-E01"));
+        }
+        let eff_end_odo = if raw_end_odo > 0 {
+            raw_end_odo
+        } else if start_odo > 0 && km_val > 0.0 {
+            start_odo + (km_val.round() as i64)
+        } else {
+            0
+        };
+        if eff_end_odo > 0 && start_odo > 0 && eff_end_odo >= start_odo {
+            km_val = (eff_end_odo - start_odo) as f64;
+        }
+        let dropoff_loc = req
+            .location_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_dropoff_loc);
+        let p_fee = req.parking_toll_fee_vnd.unwrap_or(0).max(0);
+        let a_fee = req.acv_airport_fee_vnd.unwrap_or(0).max(0);
+        let v_fee = req.vetc_ex_vat_vnd.unwrap_or(0).max(0);
+
+        crate::db::query(
+            "UPDATE bookings
+             SET trip_step = ?, gps_service_km = ?,
+                 odo_start_km = CASE WHEN COALESCE(odo_start_km, 0) > 0 THEN odo_start_km ELSE ? END,
+                 odo_end_km = ?, actual_dropoff_time = ?, actual_dropoff_location = ?,
+                 parking_toll_fee_vnd = CASE WHEN ? > 0 THEN ? ELSE COALESCE(parking_toll_fee_vnd, 0) END,
+                 acv_airport_fee_vnd = CASE WHEN ? > 0 THEN ? ELSE COALESCE(acv_airport_fee_vnd, 0) END,
+                 vetc_ex_vat_vnd = CASE WHEN ? > 0 THEN ? ELSE COALESCE(vetc_ex_vat_vnd, 0) END
+             WHERE id = ?",
+        )
+        .bind(&target_step)
+        .bind(km_val)
+        .bind(start_odo)
+        .bind(eff_end_odo)
+        .bind(&resolved_time)
+        .bind(dropoff_loc)
+        .bind(p_fee)
+        .bind(p_fee)
+        .bind(a_fee)
+        .bind(a_fee)
+        .bind(v_fee)
+        .bind(v_fee)
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await?;
+
+        if eff_end_odo > 0 {
+            if let Some(vid) = row.get::<Option<String>, _>("vehicle_id") {
+                let _ = crate::db::query(
+                    "UPDATE vehicles SET current_odo_km = GREATEST(current_odo_km, ?) WHERE id = ?",
+                )
+                .bind(eff_end_odo)
+                .bind(&vid)
+                .execute(&state.db)
+                .await;
+            }
+        }
+    } else {
+        crate::db::query("UPDATE bookings SET trip_step = ?, gps_service_km = ? WHERE id = ?")
+            .bind(&target_step)
+            .bind(km_val)
+            .bind(&booking_id)
+            .execute(&state.db)
+            .await?;
+    }
 
     let mut msg_code = "MSG-DRV-S01";
     let mut daily_total_km = km_val;
@@ -5292,16 +5846,34 @@ async fn advance_driver_trip_step(
         }
     }
 
+    if matches!(target_step.as_str(), "ONBOARD" | "DONE") {
+        if let Some(vid) = row.get::<Option<String>, _>("vehicle_id") {
+            let sdate: String = row.get("start_date");
+            let _ = crate::routes::billing_reports::sync_vehicle_day_report_from_bookings(
+                &state.db,
+                &vid,
+                &sdate,
+                &driver_id,
+            )
+            .await;
+        }
+    }
+
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    if matches!(target_step.as_str(), "ONBOARD" | "DONE") {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "billingReports".to_string(),
+        });
+    }
     if target_step == "DONE" {
         let _ = state.ws_tx.send(WsEvent::StateSynced {
             collection: "mileageLogs".to_string(),
         });
     }
 
-    if matches!(target_step.as_str(), "PICKUP" | "DONE") {
+    if matches!(target_step.as_str(), "PICKUP" | "ONBOARD" | "DONE") {
         let bno: String = row.get("booking_no");
         let pname: String = row.get("passenger_name");
         let plate: String = row.get("plate_no");
@@ -5330,6 +5902,18 @@ async fn advance_driver_trip_step(
                     format!("{} · GPS distance {:.1} km", pname, km_val),
                     "/dispatch",
                     format!("STEP_DONE:{}", booking_id),
+                )
+            } else if target_step == "ONBOARD" {
+                (
+                    "TRIP_STATUS",
+                    format!("🟢 Khách {} đã lên xe #{} ({})", pname, bno, plate),
+                    format!("🟢 {}様が乗車しました #{}（{}）", pname, bno, plate),
+                    format!("🟢 Passenger {} on board #{} ({})", pname, bno, plate),
+                    format!("Đã xác nhận đón khách & ghi nhận ODO bắt đầu chuyến #{}", bno),
+                    format!("乗車確認および開始ODOを記録しました（#{}）", bno),
+                    format!("Confirmed pickup & recorded start ODO (#{})", bno),
+                    "/dispatch",
+                    format!("STEP_ONBOARD:{}", booking_id),
                 )
             } else {
                 (
@@ -5824,6 +6408,12 @@ pub struct FleetVehicleMapDto {
     pub idle_days: i64,
     pub fleet_state: String,
     pub gps_source: String,
+    pub gps_provider: String,
+    pub gps_device_id: String,
+    pub gps_linkage_status: String,
+    pub last_gps_at: String,
+    pub routing_profile: String,
+    pub allow_toll_highway: bool,
     pub lat: f64,
     pub lng: f64,
     pub speed_kmh: f64,
@@ -6718,7 +7308,38 @@ async fn get_dispatch_fleet_map(
             .map(ToString::to_string)
             .collect();
 
-        let gps_source = if has_custom_telemetry {
+        let gps_provider = crate::routes::vehicles::normalize_gps_provider(
+            vr.try_get::<String, _>("gps_provider").ok().as_deref(),
+        );
+        let gps_device_id: String = vr
+            .try_get::<String, _>("gps_device_id")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let last_gps_src_db: String = vr
+            .try_get::<String, _>("last_gps_source")
+            .unwrap_or_else(|_| "APP_GPS".to_string());
+        let last_gps_at: String = vr.try_get::<String, _>("last_gps_at").unwrap_or_default();
+        let gps_linkage_status = crate::routes::vehicles::compute_gps_linkage_status(
+            &gps_provider,
+            &gps_device_id,
+            &last_gps_src_db,
+        )
+        .to_string();
+        let seats_val: i64 = vr.get("seats");
+        let raw_rp: String = vr.try_get::<String, _>("routing_profile").unwrap_or_default();
+        let routing_profile = if raw_rp.trim().is_empty()
+            || (raw_rp == "CAR_SUV_MPV" && (seats_val <= 5 || seats_val >= 12))
+        {
+            crate::routes::vehicles::suggested_routing_profile(seats_val, &model).to_string()
+        } else {
+            crate::routes::vehicles::normalize_routing_profile(Some(&raw_rp), seats_val, &model)
+        };
+        let allow_toll_highway = vr.try_get::<i64, _>("allow_toll_highway").unwrap_or(1) != 0;
+
+        let gps_source = if gps_linkage_status == "OBD_LIVE" {
+            "OBD_BLACKBOX".to_string()
+        } else if has_custom_telemetry {
             "DEVICE_GPS".to_string()
         } else {
             "ROUTE_SCHEDULE_SYNC".to_string()
@@ -6728,7 +7349,7 @@ async fn get_dispatch_fleet_map(
             vehicle_id: vid,
             plate_no: plate,
             model_name: model,
-            seats: vr.get("seats"),
+            seats: seats_val,
             min_license: vr.get("min_license"),
             color_vi: vr.get("color_vi"),
             color_ja: vr.get("color_ja"),
@@ -6741,6 +7362,12 @@ async fn get_dispatch_fleet_map(
             idle_days: vr.get("idle_days"),
             fleet_state,
             gps_source,
+            gps_provider,
+            gps_device_id,
+            gps_linkage_status,
+            last_gps_at,
+            routing_profile,
+            allow_toll_highway,
             lat,
             lng,
             speed_kmh,
@@ -6832,10 +7459,15 @@ async fn get_dispatch_fleet_map(
         })
         .collect();
 
+    let map_engine_cfg = crate::routes::map_engine::load_public_client_config(&state.db)
+        .await
+        .ok();
+
     Ok(api_ok(serde_json::json!({
         "date": target_date,
         "kpi": kpi,
         "summary": summary,
+        "map_engine": map_engine_cfg,
         "vehicles": filtered_vehicles,
         "overdue_trips": overdue_trips,
     })))

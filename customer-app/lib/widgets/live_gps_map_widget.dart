@@ -86,7 +86,20 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
   @override
   void initState() {
     super.initState();
+    NoriRouteMapEngine.mapModeNotifier.addListener(_onMapModeChanged);
     _syncStopsAndLoadRoute(resetCamera: true);
+  }
+
+  @override
+  void dispose() {
+    NoriRouteMapEngine.mapModeNotifier.removeListener(_onMapModeChanged);
+    super.dispose();
+  }
+
+  void _onMapModeChanged() {
+    if (!mounted) return;
+    _syncStopsAndLoadRoute(resetCamera: false);
+    setState(() {});
   }
 
   @override
@@ -586,8 +599,16 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                                     _serviceRoute.points.map(project).toList(),
                                 traveledOffsets: traveledOffsets,
                                 activeOffsets: activeOffsets,
-                                primaryColor: const Color(0xFF2563EB),
-                                casingColor: const Color(0xFF1E3A8A),
+                                primaryColor: _serviceRoute.isTrafficJam
+                                    ? const Color(0xFFDC2626)
+                                    : (_serviceRoute.isSlowTraffic
+                                        ? const Color(0xFFD97706)
+                                        : const Color(0xFF2563EB)),
+                                casingColor: _serviceRoute.isTrafficJam
+                                    ? const Color(0xFF7F1D1D)
+                                    : (_serviceRoute.isSlowTraffic
+                                        ? const Color(0xFF78350F)
+                                        : const Color(0xFF1E3A8A)),
                               ),
                             ),
                           ),
@@ -809,7 +830,11 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                                     vertical: 3.5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF1D4ED8),
+                                    color: _serviceRoute.isTrafficJam
+                                        ? const Color(0xFFDC2626)
+                                        : (_serviceRoute.isSlowTraffic
+                                            ? const Color(0xFFD97706)
+                                            : const Color(0xFF1D4ED8)),
                                     borderRadius: BorderRadius.circular(10),
                                     border: Border.all(
                                       color: Colors.white,
@@ -824,7 +849,7 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                                     ],
                                   ),
                                   child: Text(
-                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit ✓',
+                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit${_serviceRoute.congestionDelayMinutes > 0 ? ' · 🚦+${_serviceRoute.congestionDelayMinutes}$unit' : ''} ✓',
                                     style: const TextStyle(
                                       fontSize: 9.8,
                                       fontWeight: FontWeight.w800,
@@ -962,6 +987,54 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                 ),
               ),
 
+              // Top-left Active Map Mode Pill (shown when Option 2 / Option 3 is active)
+              if (NoriRouteMapEngine.mapModeNotifier.value.isCommercialMode)
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: IgnorePointer(
+                    child: Container(
+                      key: const Key('badge_cus_active_map_mode'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: NoriRouteMapEngine
+                                .mapModeNotifier.value.trafficAwareActive
+                            ? const Color(0xFFFEF3C7).withValues(alpha: 0.96)
+                            : const Color(0xFFEFF6FF).withValues(alpha: 0.96),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: NoriRouteMapEngine
+                                  .mapModeNotifier.value.trafficAwareActive
+                              ? const Color(0xFFF59E0B)
+                              : const Color(0xFF3B82F6),
+                        ),
+                      ),
+                      child: Text(
+                        NoriRouteMapEngine
+                            .mapModeNotifier.value
+                            .badgeForLangCode(
+                              switch (lang) {
+                                AppLang.ja => 'ja',
+                                AppLang.en => 'en',
+                                AppLang.vi => 'vi',
+                              },
+                            ),
+                        style: TextStyle(
+                          fontSize: 9.2,
+                          fontWeight: FontWeight.w800,
+                          color: NoriRouteMapEngine
+                                  .mapModeNotifier.value.trafficAwareActive
+                              ? const Color(0xFF92400E)
+                              : const Color(0xFF1E3A8A),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
               // Map attribution subtle badge
               Positioned(
                 right: 8,
@@ -974,9 +1047,9 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                       color: Colors.white.withValues(alpha: 0.84),
                       borderRadius: BorderRadius.circular(4),
                     ),
-                    child: const Text(
-                      '© OpenStreetMap · Valhalla · OSRM',
-                      style: TextStyle(
+                    child: Text(
+                      NoriRouteMapEngine.mapModeNotifier.value.attribution,
+                      style: const TextStyle(
                         fontSize: 8.5,
                         color: Color(0xFF475569),
                         fontWeight: FontWeight.w600,
@@ -1298,15 +1371,17 @@ class _LiveGpsMapWidgetState extends State<LiveGpsMapWidget> {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      '$badgeTitle · ${opt.distanceKm.toStringAsFixed(1)} km (~${opt.durationMinutes}${bi(lang, 'p', '分', 'm')})',
+                                      '$badgeTitle · ${opt.distanceKm.toStringAsFixed(1)} km (~${opt.durationMinutes}${bi(lang, 'p', '分', 'm')})${opt.congestionDelayMinutes > 0 ? ' 🚦+${opt.congestionDelayMinutes}${bi(lang, 'p', '分', 'm')}' : ''}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w800,
-                                        color: selected
-                                            ? const Color(0xFF1D4ED8)
-                                            : const Color(0xFF334155),
+                                        color: opt.isTrafficJam
+                                            ? const Color(0xFFDC2626)
+                                            : (selected
+                                                ? const Color(0xFF1D4ED8)
+                                                : const Color(0xFF334155)),
                                       ),
                                     ),
                                   ),
@@ -1549,6 +1624,8 @@ class _SlippyTileLayer extends StatelessWidget {
         ((topLeftWy + viewportHeight) / 256.0).floor().clamp(0, maxTile);
 
     final tileHeaders = mapTileHttpHeaders;
+    final tileTag =
+        NoriRouteMapEngine.mapModeNotifier.value.useVietmapTiles ? 'vm' : 'osm';
     final tiles = <Widget>[];
     for (var tx = minTx; tx <= maxTx; tx++) {
       final wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
@@ -1556,15 +1633,15 @@ class _SlippyTileLayer extends StatelessWidget {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
         final primaryOsmUrl =
-            'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+            NoriRouteMapEngine.buildStreetTileUrl(zoom, wrappedTx, ty);
         final fallbackOsmDeUrl =
-            'https://a.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
+            'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 
         tiles.add(
           Positioned(
-            key: ValueKey('osm_tile_${zoom}_${wrappedTx}_$ty'),
+            key: ValueKey('${tileTag}_tile_${zoom}_${wrappedTx}_$ty'),
             left: left,
             top: top,
             width: 256.5,

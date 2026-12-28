@@ -409,7 +409,9 @@
           :class="mapTileStyle === 'osm' ? 'bg-[#1D4ED8] text-white shadow-xs' : 'text-slate-700 hover:bg-slate-100'"
           @click.stop="emit('update:mapTileStyle', 'osm')"
         >
-          {{ bi('Đường phố OSM', '標準マップ', 'OSM Street') }}
+          {{ mapClientConfig.use_vietmap_tiles
+            ? bi('Bản đồ Vietmap', 'Vietmap地図', 'Vietmap Street')
+            : bi('Đường phố OSM', '標準マップ', 'OSM Street') }}
         </button>
         <button
           type="button"
@@ -506,8 +508,11 @@
         <span class="text-red-300 font-bold">◯ {{ bi('Tắc', '渋滞', 'Jam') }}</span>
         <span class="text-sky-300 font-bold">◯ {{ bi('Ngập', '冠水', 'Flood') }}</span>
       </div>
-      <div class="px-2 py-0.5 rounded bg-white/85 text-[9.5px] font-semibold text-slate-600">
-        © OpenStreetMap · OSRM Street Routing
+      <div
+        class="px-2 py-0.5 rounded bg-white/85 text-[9.5px] font-semibold text-slate-600"
+        data-testid="lbl_fleet_map_attribution"
+      >
+        {{ mapClientConfig.attribution || '© OpenStreetMap · OSRM Street Routing' }}
       </div>
     </div>
   </div>
@@ -531,6 +536,7 @@ import {
   hazardFillRgba,
   hazardStrokeHex
 } from '~/composables/fleetMapHelpers'
+import type { MapEngineClientConfig } from '~/composables/useMapEngineClient'
 import { useNori } from '~/composables/useNori'
 import type { RoadHazardZone } from '~/lib/roadRoutingAndHazards'
 import type {
@@ -552,6 +558,7 @@ import type {
 const props = defineProps<{
   setMapBoxRef: (el: HTMLElement | null) => void
   isFullscreen: boolean
+  mapClientConfig: MapEngineClientConfig
   addingHazardPinMode: boolean
   viewportW: number
   viewportH: number

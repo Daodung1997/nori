@@ -192,6 +192,7 @@ import DispatchTabsAndFilterBar from '~/components/dispatch/DispatchTabsAndFilte
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import {
   synthesizeAvailVehiclesMatrixFallback,
+  synthesizeCustomerAccountMatrixFallback,
   synthesizeCustomerMatrixFallback
 } from '~/composables/useDispatchFallbacks'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
@@ -389,7 +390,7 @@ async function fetchSingleMatrixScope(
   reqPerPage: number
 ): Promise<{ dates: string[], rows: MatrixRowDto[], total: number, kpi?: DispatchKpi }> {
   const ym = (filterDate.value || TODAY).slice(0, 7)
-  const apiMode = kind === 'mat_veh' ? 'vehicle' : kind === 'mat_drv' ? 'driver' : 'customer'
+  const apiMode = ({ mat_veh: 'vehicle', mat_drv: 'driver', mat_cus: 'customer', mat_acc: 'customer_account' } as const)[kind]
   const qs = buildQuery({
     mode: apiMode,
     from_date: `${ym}-01`,
@@ -408,8 +409,9 @@ async function fetchSingleMatrixScope(
     total: number
   }>(`/dispatch/matrix${qs}`)
   if (status === 200 && envelope.ok && envelope.data) {
-    if (kind === 'mat_cus' && envelope.data.mode && envelope.data.mode !== 'customer') {
-      const fb = await synthesizeCustomerMatrixFallback({
+    if ((kind === 'mat_cus' || kind === 'mat_acc') && envelope.data.mode && envelope.data.mode !== apiMode) {
+      const fbFn = kind === 'mat_acc' ? synthesizeCustomerAccountMatrixFallback : synthesizeCustomerMatrixFallback
+      const fb = await fbFn({
         fromDate: `${ym}-01`,
         days: 30,
         branchFilter: filterBranch.value,
@@ -419,7 +421,7 @@ async function fetchSingleMatrixScope(
       })
       return {
         dates: fb.dates,
-        rows: fb.rows.map(r => ({ ...r, rowKind: 'mat_cus' })),
+        rows: fb.rows.map(r => ({ ...r, rowKind: kind })),
         total: fb.total,
         kpi: envelope.data.kpi
       }
@@ -925,7 +927,7 @@ watch([page, pageSize], () => {
 
 onMounted(() => {
   const v = String(route.query.view || '')
-  if (v === 'mat_veh' || v === 'mat_drv' || v === 'mat_cus') {
+  if (v === 'mat_veh' || v === 'mat_drv' || v === 'mat_cus' || v === 'mat_acc') {
     curView.value = 'matrix'
     matrixScope.value = v
   } else if (v === 'matrix') {

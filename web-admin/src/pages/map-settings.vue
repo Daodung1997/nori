@@ -449,14 +449,33 @@
         </div>
       </div>
 
-      <label class="inline-flex items-center gap-2 text-[12.5px] font-semibold text-slate-700 cursor-pointer select-none">
-        <input v-model="form.auto_fallback_osm" type="checkbox" class="w-4 h-4 accent-blue-600">
-        <span>{{ bi(
-          'Tự động Fallback về OSM + OSRM miễn phí khi chưa điền API Key hoặc khi hết hạn mức (Đảm bảo hệ thống hoạt động 24/7 không gián đoạn).',
-          'APIキー未入力またはクォータ超過時は自動的に無料OSM + OSRMへフォールバック（24時間無停止保証）。',
-          'Automatically fall back to free OSM + OSRM when API keys are blank or quota-limited (24/7 zero-downtime guarantee).'
-        ) }}</span>
-      </label>
+      <div class="space-y-2">
+        <label class="inline-flex items-center gap-2 text-[12.5px] font-semibold text-slate-700 cursor-pointer select-none">
+          <input v-model="form.auto_fallback_osm" type="checkbox" class="w-4 h-4 accent-blue-600">
+          <span>{{ bi(
+            'Tự động Fallback về OSM + OSRM miễn phí khi chưa điền API Key hoặc khi hết hạn mức (Đảm bảo hệ thống hoạt động 24/7 không gián đoạn).',
+            'APIキー未入力またはクォータ超過時は自動的に無料OSM + OSRMへフォールバック（24時間無停止保証）。',
+            'Automatically fall back to free OSM + OSRM when API keys are blank or quota-limited (24/7 zero-downtime guarantee).'
+          ) }}</span>
+        </label>
+
+        <label
+          v-if="form.engine_mode === 'HYBRID_VIETMAP_GOOGLE_PEAK'"
+          class="flex items-center gap-2 text-[12.5px] font-semibold text-indigo-800 bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 cursor-pointer select-none"
+        >
+          <input
+            v-model="form.demo_peak_traffic_simulation"
+            type="checkbox"
+            class="w-4 h-4 accent-indigo-600"
+            data-testid="chk_demo_peak_sim"
+          >
+          <span>🧪 {{ bi(
+            'Chế độ Demo Khách hàng: Mô phỏng trực quan Kẹt xe Giờ cao điểm (+phút trễ & đường Polyline màu Đỏ/Cam trên Web + 2 App) ngay cả khi chưa nhập Google API Key.',
+            '顧客デモモード：Google APIキー未入力時でもピーク渋滞遅延（＋分・赤/橙ルート線）をWebと両アプリで視覚シミュレーション表示します。',
+            'Customer Demo Mode: Visually simulate rush-hour traffic jam delays (+min & Red/Amber polylines on Web & Mobile Apps) when Google API Key is unset.'
+          ) }}</span>
+        </label>
+      </div>
 
       <!-- Live Probe Diagnostic Output -->
       <div
@@ -577,8 +596,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Activity, Coins, Compass, KeyRound, Loader2, Navigation, Save } from 'lucide-vue-next'
+import { ensureMapEngineClientConfigLoaded } from '~/composables/useMapEngineClient'
 import { useNori } from '~/composables/useNori'
 import { apiRequest } from '~/lib/noriApi'
+import { clearClientRoadRouteCaches } from '~/lib/roadRoutingAndHazards'
 
 type MapEngineMode = 'LEGACY_OSM_OSRM' | 'PURE_VIETMAP' | 'HYBRID_VIETMAP_GOOGLE_PEAK'
 
@@ -591,6 +612,7 @@ interface MapEngineSettingsDto {
   morning_scan_window_minutes: number
   morning_scan_min_move_meters: number
   auto_fallback_osm: boolean
+  demo_peak_traffic_simulation?: boolean
   has_vietmap_key: boolean
   has_google_maps_key: boolean
   vietmap_api_key_masked: string
@@ -639,6 +661,7 @@ const form = reactive({
   morning_scan_window_minutes: 90,
   morning_scan_min_move_meters: 200,
   auto_fallback_osm: true,
+  demo_peak_traffic_simulation: false,
   vietmap_api_key: '',
   google_maps_api_key: ''
 })
@@ -729,6 +752,7 @@ function applyDto(dto: MapEngineSettingsDto): void {
   form.morning_scan_window_minutes = dto.morning_scan_window_minutes
   form.morning_scan_min_move_meters = dto.morning_scan_min_move_meters
   form.auto_fallback_osm = dto.auto_fallback_osm
+  form.demo_peak_traffic_simulation = Boolean(dto.demo_peak_traffic_simulation)
   hasVietmapKey.value = dto.has_vietmap_key
   hasGoogleKey.value = dto.has_google_maps_key
   vietmapMasked.value = dto.vietmap_api_key_masked
@@ -765,7 +789,8 @@ async function saveConfig(): Promise<void> {
       route_cache_ttl_minutes: form.route_cache_ttl_minutes,
       morning_scan_window_minutes: form.morning_scan_window_minutes,
       morning_scan_min_move_meters: form.morning_scan_min_move_meters,
-      auto_fallback_osm: form.auto_fallback_osm
+      auto_fallback_osm: form.auto_fallback_osm,
+      demo_peak_traffic_simulation: form.demo_peak_traffic_simulation
     }
     if (form.vietmap_api_key.trim()) payload.vietmap_api_key = form.vietmap_api_key.trim()
     if (form.google_maps_api_key.trim()) payload.google_maps_api_key = form.google_maps_api_key.trim()
@@ -776,6 +801,8 @@ async function saveConfig(): Promise<void> {
     })
     if (status === 200 && envelope.ok && envelope.data) {
       applyDto(envelope.data)
+      clearClientRoadRouteCaches()
+      await ensureMapEngineClientConfigLoaded(true)
       toast('MSG-COM-S01', 'Success')
     } else {
       toast(envelope.code || 'MSG-COM-E01', 'Error')

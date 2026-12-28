@@ -115,16 +115,6 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
     _scrollToBottom();
   }
 
-  String _stepStatusTag(TripStep step) {
-    if (step == TripStep.onboard || step == TripStep.pickup) {
-      return _store.bi(' (Đang chạy)', '（運行中）', ' (Active)');
-    }
-    if (step == TripStep.done) {
-      return _store.bi(' (Hoàn thành)', '（完了）', ' (Done)');
-    }
-    return '';
-  }
-
   static const List<_DrvQuickPromptDef> _driverQuickPrompts = [
     // 0. Giao tiếp trực tiếp trên xe (In-Car Voice Conversation)
     _DrvQuickPromptDef(
@@ -463,16 +453,16 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
               titleEn: 'NORI Dispatch Desk',
             ),
     );
-    final chatTrips = _store.driverChatEligibleTrips;
-    final selectedTrip = chatTrips.isNotEmpty
-        ? chatTrips.firstWhere(
-            (t) => _store.resolveRoomIdForBooking(t.id) == activeRoomId,
-            orElse: () => chatTrips.first,
+    final threePartyGroups = _store.driverThreePartyGroups;
+    final selectedGroup = threePartyGroups.isNotEmpty
+        ? threePartyGroups.firstWhere(
+            (g) => g.roomId == activeRoomId,
+            orElse: () => threePartyGroups.first,
           )
-        : _store.activeBooking;
-    final selectedTripRoomId = chatTrips.isNotEmpty
-        ? _store.resolveRoomIdForBooking(selectedTrip.id)
-        : (_store.driverTripGroupRooms.isNotEmpty
+        : null;
+    final selectedTrip = selectedGroup?.sampleBooking ?? _store.activeBooking;
+    final selectedTripRoomId = selectedGroup?.roomId ??
+        (_store.driverTripGroupRooms.isNotEmpty
             ? _store.driverTripGroupRooms.first.id
             : '');
     final effectiveRoomId = isAdminRoom ? adminRoomId : selectedTripRoomId;
@@ -494,13 +484,14 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
       }
       _scrollToBottom();
     }
-    final passengerName = !isAdminRoom && chatTrips.isNotEmpty
-        ? selectedTrip.passenger
+    final passengerName = !isAdminRoom && selectedGroup != null
+        ? selectedGroup.customerName
         : _passengerNameForRoom(effectiveRoomId);
+    final _ = activeRoom;
 
     final headerTitle = isAdminRoom
-        ? _store.bi('Điều hành NORI', 'NORI配車デスク', 'NORI Dispatch Desk')
-        : '${chatTrips.isNotEmpty ? selectedTrip.bookingNo : activeRoom.bookingNo} · $passengerName & ${_store.bi('Admin', '管理者', 'Admin')}';
+        ? '🛡️ ${_store.bi('Admin Điều phối', 'NORI管理者', 'NORI Admin')} ⇄ TX ${_store.currentDriver.name}'
+        : '👥 KH $passengerName · TX ${_store.currentDriver.name} · ${_store.bi('Admin', '管理者', 'Admin')}';
 
     return Column(
       children: [
@@ -557,14 +548,14 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                           key: const ValueKey('tab_drv_chat_trip_group'),
                           label: hasTripGroup
                               ? _store.bi(
-                                  '👥 Chuyến đi (3 bên)',
-                                  '👥 運行グループ',
-                                  '👥 Trip Chat (3-Way)',
+                                  '👥 Khách · Lái xe · Admin',
+                                  '👥 顧客・運転手・管理者',
+                                  '👥 Customer · Driver · Admin',
                                 )
                               : _store.bi(
-                                  '🔒 Chuyến đi (3 bên)',
-                                  '🔒 運行グループ（未割当）',
-                                  '🔒 Trip Chat (Locked)',
+                                  '🔒 Khách · Lái xe · Admin',
+                                  '🔒 3者グループ（未割当）',
+                                  '🔒 3-Party (Locked)',
                                 ),
                           isActive: !isAdminRoom && hasTripGroup,
                           isLocked: !hasTripGroup,
@@ -574,10 +565,8 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                               return;
                             }
                             if (isAdminRoom) {
-                              final fallbackRoom = chatTrips.isNotEmpty
-                                  ? _store.resolveRoomIdForBooking(
-                                      chatTrips.first.id,
-                                    )
+                              final fallbackRoom = threePartyGroups.isNotEmpty
+                                  ? threePartyGroups.first.roomId
                                   : _store.driverTripGroupRooms.first.id;
                               _store.selectChatRoom(fallbackRoom);
                               _scrollToBottom();
@@ -588,9 +577,9 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                         _SegmentTabButton(
                           key: const ValueKey('tab_drv_chat_admin'),
                           label: _store.bi(
-                            '🛡️ Điều phối (Admin)',
-                            '🛡️ 配車デスク',
-                            '🛡️ Dispatch Desk',
+                            '🛡️ Admin · Lái xe',
+                            '🛡️ 管理者・運転手 (1-1)',
+                            '🛡️ Admin · Driver',
                           ),
                           isActive: isAdminRoom,
                           onTap: () {
@@ -640,12 +629,40 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                       ),
                     ),
                   ],
-                  if (!isAdminRoom && chatTrips.length >= 2) ...[
+                  if (!isAdminRoom &&
+                      threePartyGroups.length == 1 &&
+                      selectedGroup != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const ValueKey('bar_drv_single_3p_group'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: NoriColors.tealLight,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: NoriColors.tealBorder),
+                      ),
+                      child: Text(
+                        '👥 ${_store.bi('Nhóm 3 bên:', '3者グループ:', '3-Party Group:')} KH ${selectedGroup.customerName} · TX ${_store.currentDriver.name} · Admin',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: NoriColors.tealDark,
+                        ),
+                      ),
+                    ),
+                  ] else if (!isAdminRoom &&
+                      threePartyGroups.length >= 2 &&
+                      selectedGroup != null) ...[
                     const SizedBox(height: 8),
                     Row(
                       children: [
                         Text(
-                          _store.bi('Chuyến:', '対象便:', 'Trip:'),
+                          _store.bi('Nhóm 3 bên:', '3者グループ:', '3-Party:'),
                           style: const TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
@@ -656,30 +673,41 @@ class _ScrDrv006ChatState extends State<ScrDrv006Chat> {
                         Expanded(
                           child: DropdownButtonFormField<String>(
                             key: const ValueKey('sel_drv_chat_trip'),
-                            initialValue: selectedTrip.id,
+                            initialValue: threePartyGroups
+                                    .any((g) => g.roomId == selectedGroup.roomId)
+                                ? selectedGroup.roomId
+                                : threePartyGroups.first.roomId,
                             isDense: true,
                             isExpanded: true,
-                            items: chatTrips.map((t) {
+                            items: threePartyGroups.map((g) {
+                              final unread =
+                                  _store.unreadCountForRoom(g.roomId);
+                              final unreadSuffix =
+                                  unread > 0 ? ' ($unread mới)' : '';
                               final lbl =
-                                  '${t.bookingNo} · ${t.start} ${t.passenger}${_stepStatusTag(t.tripStep)}';
+                                  'KH ${g.customerName} · TX ${_store.currentDriver.name} · Admin$unreadSuffix';
                               return DropdownMenuItem<String>(
-                                value: t.id,
+                                value: g.roomId,
                                 child: Text(
                                   lbl,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               );
                             }).toList(),
-                            onChanged: (bkId) {
-                              if (bkId != null) {
-                                _store.selectBooking(bkId);
-                                _store.selectChatRoom(
-                                  _store.resolveRoomIdForBooking(bkId),
-                                );
+                            onChanged: (rmId) {
+                              if (rmId != null) {
+                                for (final g in threePartyGroups) {
+                                  if (g.roomId == rmId &&
+                                      g.sampleBooking != null) {
+                                    _store.selectBooking(g.sampleBooking!.id);
+                                    break;
+                                  }
+                                }
+                                _store.selectChatRoom(rmId);
                                 _scrollToBottom();
                               }
                             },

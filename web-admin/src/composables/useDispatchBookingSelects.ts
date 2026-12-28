@@ -66,7 +66,8 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
     page: p,
     perPage,
     q,
-    currentValue
+    currentValue,
+    signal
   }: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
     const qs = buildQuery({
       kind: 'customer',
@@ -79,7 +80,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       items: DispatchCustomerSelectItemDto[]
       total: number
       pinned?: DispatchCustomerSelectItemDto | null
-    }>(`/dispatch/select-options${qs}`)
+    }>(`/dispatch/select-options${qs}`, { signal })
     if (status === 200 && envelope.ok && envelope.data) {
       return {
         items: (envelope.data.items || []).map(mapDispatchCustomerOption),
@@ -111,7 +112,8 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
     page: p,
     perPage,
     q,
-    currentValue
+    currentValue,
+    signal
   }: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
     const pid = ctx.activeDispatchCusProfileId.value
     if (!pid) return { items: [], total: 0 }
@@ -127,7 +129,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       items: Array<FormMemberOption & { email?: string }>
       total: number
       pinned?: (FormMemberOption & { email?: string }) | null
-    }>(`/dispatch/select-options${qs}`)
+    }>(`/dispatch/select-options${qs}`, { signal })
     if (status === 200 && envelope.ok && envelope.data) {
       return {
         items: (envelope.data.items || []).map(mapDispatchMemberOption),
@@ -173,7 +175,8 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
     page: p,
     perPage,
     q,
-    currentValue
+    currentValue,
+    signal
   }: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
     const win = ctx.getWindowParams()
     const qs = buildQuery({
@@ -194,7 +197,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       items: Array<FormDriverOption & { phone?: string }>
       total: number
       pinned?: (FormDriverOption & { phone?: string }) | null
-    }>(`/dispatch/select-options${qs}`)
+    }>(`/dispatch/select-options${qs}`, { signal })
     if (status === 200 && envelope.ok && envelope.data) {
       return {
         items: (envelope.data.items || []).map(mapDispatchDriverOption),
@@ -262,7 +265,8 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
     page: p,
     perPage,
     q,
-    currentValue
+    currentValue,
+    signal
   }: MasterSelectFetchParams): Promise<MasterSelectPageResult> {
     const win = ctx.getWindowParams()
     const qs = buildQuery({
@@ -283,7 +287,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       items: FormVehicleOption[]
       total: number
       pinned?: FormVehicleOption | null
-    }>(`/dispatch/select-options${qs}`)
+    }>(`/dispatch/select-options${qs}`, { signal })
     if (status === 200 && envelope.ok && envelope.data) {
       return {
         items: (envelope.data.items || []).map(mapDispatchVehicleOption),

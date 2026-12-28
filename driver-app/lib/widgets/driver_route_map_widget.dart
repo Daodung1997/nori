@@ -77,7 +77,20 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
   @override
   void initState() {
     super.initState();
+    NoriRouteMapEngine.mapModeNotifier.addListener(_onMapModeChanged);
     _syncStopsAndLoadRoute(resetCamera: true);
+  }
+
+  @override
+  void dispose() {
+    NoriRouteMapEngine.mapModeNotifier.removeListener(_onMapModeChanged);
+    super.dispose();
+  }
+
+  void _onMapModeChanged() {
+    if (!mounted) return;
+    _syncStopsAndLoadRoute(resetCamera: false);
+    setState(() {});
   }
 
   @override
@@ -143,12 +156,15 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
       });
     }
 
-    final approachFuture = NoriRouteMapEngine.fetchDrivingRoute([
-      _stops.approachStart,
-      _stops.pickup,
-    ]);
-    final optionsFuture =
-        NoriRouteMapEngine.fetchDrivingRouteOptions(_stops.serviceWaypoints);
+    final vehId = widget.booking.vehicleId.trim();
+    final approachFuture = NoriRouteMapEngine.fetchDrivingRoute(
+      [_stops.approachStart, _stops.pickup],
+      vehicleId: vehId.isNotEmpty ? vehId : null,
+    );
+    final optionsFuture = NoriRouteMapEngine.fetchDrivingRouteOptions(
+      _stops.serviceWaypoints,
+      vehicleId: vehId.isNotEmpty ? vehId : null,
+    );
     final approachRes = await approachFuture;
     final optionsRes = await optionsFuture;
     if (!mounted || _routeKey != expectedKey) return;
@@ -623,6 +639,16 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                 activeOffsets: activeOffsets,
                                 isCompleted:
                                     widget.booking.tripStep == TripStep.done,
+                                primaryColor: _serviceRoute.isTrafficJam
+                                    ? const Color(0xFFDC2626)
+                                    : (_serviceRoute.isSlowTraffic
+                                        ? const Color(0xFFD97706)
+                                        : const Color(0xFF0D9488)),
+                                casingColor: _serviceRoute.isTrafficJam
+                                    ? const Color(0xFF7F1D1D)
+                                    : (_serviceRoute.isSlowTraffic
+                                        ? const Color(0xFF78350F)
+                                        : const Color(0xFF115E59)),
                               ),
                             ),
                           ),
@@ -841,7 +867,11 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                     vertical: 3.5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: NoriColors.tealDark,
+                                    color: _serviceRoute.isTrafficJam
+                                        ? const Color(0xFFDC2626)
+                                        : (_serviceRoute.isSlowTraffic
+                                            ? const Color(0xFFD97706)
+                                            : NoriColors.tealDark),
                                     borderRadius: BorderRadius.circular(10),
                                     border: Border.all(
                                       color: Colors.white,
@@ -856,7 +886,7 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                     ],
                                   ),
                                   child: Text(
-                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit ✓',
+                                    '$selIcon ${_serviceRoute.distanceKm.toStringAsFixed(1)}km · ~${_serviceRoute.durationMinutes}$unit${_serviceRoute.congestionDelayMinutes > 0 ? ' · 🚦+${_serviceRoute.congestionDelayMinutes}$unit' : ''} ✓',
                                     style: const TextStyle(
                                       fontSize: 9.8,
                                       fontWeight: FontWeight.w800,
@@ -977,6 +1007,52 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                   ),
                 ),
               ),
+              if (NoriRouteMapEngine.mapModeNotifier.value.isCommercialMode)
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: IgnorePointer(
+                    child: Container(
+                      key: const ValueKey('badge_drv_active_map_mode'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: NoriRouteMapEngine
+                                .mapModeNotifier.value.trafficAwareActive
+                            ? const Color(0xFFFEF3C7).withValues(alpha: 0.96)
+                            : const Color(0xFFF0FDFA).withValues(alpha: 0.96),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: NoriRouteMapEngine
+                                  .mapModeNotifier.value.trafficAwareActive
+                              ? const Color(0xFFF59E0B)
+                              : NoriColors.teal,
+                        ),
+                      ),
+                      child: Text(
+                        NoriRouteMapEngine
+                            .mapModeNotifier.value
+                            .badgeForLangCode(
+                              switch (widget.lang) {
+                                AppLang.ja => 'ja',
+                                AppLang.en => 'en',
+                                AppLang.vi => 'vi',
+                              },
+                            ),
+                        style: TextStyle(
+                          fontSize: 9.2,
+                          fontWeight: FontWeight.w800,
+                          color: NoriRouteMapEngine
+                                  .mapModeNotifier.value.trafficAwareActive
+                              ? const Color(0xFF92400E)
+                              : NoriColors.tealDark,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Positioned(
                 right: 8,
                 bottom: 46,
@@ -988,9 +1064,9 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                       color: Colors.white.withValues(alpha: 0.84),
                       borderRadius: BorderRadius.circular(4),
                     ),
-                    child: const Text(
-                      '© OpenStreetMap · Valhalla · OSRM',
-                      style: TextStyle(
+                    child: Text(
+                      NoriRouteMapEngine.mapModeNotifier.value.attribution,
+                      style: const TextStyle(
                         fontSize: 8.5,
                         color: Color(0xFF475569),
                         fontWeight: FontWeight.w600,
@@ -1264,15 +1340,17 @@ class _DriverRouteMapWidgetState extends State<DriverRouteMapWidget> {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      '$badgeTitle · ${opt.distanceKm.toStringAsFixed(1)} km (~${opt.durationMinutes}${_bi('p', '分', 'm')})',
+                                      '$badgeTitle · ${opt.distanceKm.toStringAsFixed(1)} km (~${opt.durationMinutes}${_bi('p', '分', 'm')})${opt.congestionDelayMinutes > 0 ? ' 🚦+${opt.congestionDelayMinutes}${_bi('p', '分', 'm')}' : ''}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w800,
-                                        color: selected
-                                            ? NoriColors.tealDark
-                                            : const Color(0xFF334155),
+                                        color: opt.isTrafficJam
+                                            ? const Color(0xFFDC2626)
+                                            : (selected
+                                                ? NoriColors.tealDark
+                                                : const Color(0xFF334155)),
                                       ),
                                     ),
                                   ),
@@ -1548,6 +1626,8 @@ class _DriverSlippyTileLayer extends StatelessWidget {
         ((topLeftWy + viewportHeight) / 256.0).floor().clamp(0, maxTile);
 
     final tileHeaders = mapTileHttpHeaders;
+    final tileTag =
+        NoriRouteMapEngine.mapModeNotifier.value.useVietmapTiles ? 'vm' : 'osm';
     final tiles = <Widget>[];
     for (var tx = minTx; tx <= maxTx; tx++) {
       final wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
@@ -1555,15 +1635,15 @@ class _DriverSlippyTileLayer extends StatelessWidget {
         final left = tx * 256.0 - topLeftWx;
         final top = ty * 256.0 - topLeftWy;
         final primaryOsmUrl =
-            'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+            NoriRouteMapEngine.buildStreetTileUrl(zoom, wrappedTx, ty);
         final fallbackOsmDeUrl =
-            'https://a.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
+            'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriUrl =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 
         tiles.add(
           Positioned(
-            key: ValueKey('drv_osm_tile_${zoom}_${wrappedTx}_$ty'),
+            key: ValueKey('drv_${tileTag}_tile_${zoom}_${wrappedTx}_$ty'),
             left: left,
             top: top,
             width: 256.5,
@@ -1630,6 +1710,8 @@ class _DriverRoutePolylinePainter extends CustomPainter {
     required this.traveledOffsets,
     required this.activeOffsets,
     required this.isCompleted,
+    this.primaryColor = const Color(0xFF0D9488),
+    this.casingColor = const Color(0xFF115E59),
   });
 
   final List<Offset> alternateOffsets;
@@ -1638,6 +1720,8 @@ class _DriverRoutePolylinePainter extends CustomPainter {
   final List<Offset> traveledOffsets;
   final List<Offset> activeOffsets;
   final bool isCompleted;
+  final Color primaryColor;
+  final Color casingColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1702,7 +1786,7 @@ class _DriverRoutePolylinePainter extends CustomPainter {
       canvas.drawPath(
         selBase,
         Paint()
-          ..color = const Color(0xFF0D9488).withValues(alpha: 0.40)
+          ..color = primaryColor.withValues(alpha: 0.40)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 5.0
           ..strokeCap = StrokeCap.round
@@ -1726,7 +1810,7 @@ class _DriverRoutePolylinePainter extends CustomPainter {
         canvas.drawPath(
           tPath,
           Paint()
-            ..color = const Color(0xFF0D9488).withValues(alpha: 0.52)
+            ..color = primaryColor.withValues(alpha: 0.52)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 5.2
             ..strokeCap = StrokeCap.round
@@ -1740,7 +1824,7 @@ class _DriverRoutePolylinePainter extends CustomPainter {
       canvas.drawPath(
         aPath,
         Paint()
-          ..color = const Color(0xFF115E59)
+          ..color = casingColor
           ..style = PaintingStyle.stroke
           ..strokeWidth = 7.5
           ..strokeCap = StrokeCap.round
@@ -1749,7 +1833,7 @@ class _DriverRoutePolylinePainter extends CustomPainter {
       canvas.drawPath(
         aPath,
         Paint()
-          ..color = const Color(0xFF0D9488)
+          ..color = primaryColor
           ..style = PaintingStyle.stroke
           ..strokeWidth = 4.6
           ..strokeCap = StrokeCap.round

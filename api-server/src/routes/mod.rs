@@ -14,6 +14,7 @@ use crate::{
 
 pub mod app_versions;
 pub mod auth;
+pub mod billing_reports;
 pub mod bootstrap;
 pub mod branches;
 pub mod calendar;
@@ -45,6 +46,7 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(notifications::router())
         .merge(operations::router())
         .merge(map_engine::router())
+        .merge(billing_reports::router())
         .merge(app_versions::router())
 }
 

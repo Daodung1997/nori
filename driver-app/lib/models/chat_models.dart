@@ -12,7 +12,10 @@ class ChatRoom {
     this.subJa = '',
     this.subEn = '',
     this.bookingId = '',
+    this.customerAccountId = '',
+    this.driverId = '',
     this.customerLabel = '',
+    this.plateNoLabel = '',
     this.unreadDrv = 0,
   });
 
@@ -26,7 +29,10 @@ class ChatRoom {
   final String subJa;
   final String subEn;
   final String bookingId;
+  final String customerAccountId;
+  final String driverId;
   final String customerLabel;
+  final String plateNoLabel;
   final int unreadDrv;
 
   String title(AppLang lang) => NoriI18n.tr(lang, titleVi, titleJa, titleEn);
@@ -44,7 +50,13 @@ class ChatRoom {
       subJa: json['sub_ja'] as String? ?? '',
       subEn: json['sub_en'] as String? ?? '',
       bookingId: (json['bookingId'] ?? json['booking_id'] ?? '').toString(),
+      customerAccountId:
+          (json['customerAccountId'] ?? json['customer_account_id'] ?? '')
+              .toString(),
+      driverId: (json['driverId'] ?? json['driver_id'] ?? '').toString(),
       customerLabel: (json['customerLabel'] ?? json['customer_label'] ?? '').toString(),
+      plateNoLabel:
+          (json['plateNoLabel'] ?? json['plate_no_label'] ?? '').toString(),
       unreadDrv: (json['unreadDrv'] as num?)?.toInt() ??
           (json['unread_count'] as num?)?.toInt() ??
           0,

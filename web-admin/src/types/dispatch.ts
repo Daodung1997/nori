@@ -1,6 +1,6 @@
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 
-export type MatrixEntityKind = 'mat_veh' | 'mat_drv' | 'mat_cus'
+export type MatrixEntityKind = 'mat_veh' | 'mat_drv' | 'mat_cus' | 'mat_acc'
 export type MatrixScopeOption = 'all' | MatrixEntityKind
 export type AvailTargetOption = 'veh' | 'drv'
 
@@ -122,10 +122,20 @@ export interface MatrixRowDto {
   minLicense?: string
   idleDays?: number
   name?: string
+  customerProfileId?: string | null
+  customer_id?: string | null
   customer_name?: string
   customerCode?: string
   profileType?: 'corp' | 'individual' | string
   rentalModel?: 'fixed' | 'shared' | 'spot' | string
+  accountRole?: 'R03' | 'R04' | 'R05' | string
+  accountStatus?: string
+  dept?: string
+  email?: string
+  groupKey?: string
+  groupAccountCount?: number
+  groupIndex?: number
+  groupTripCount?: number
   phone?: string
   pairedVehicleId?: string | null
   pairedDriverId?: string | null

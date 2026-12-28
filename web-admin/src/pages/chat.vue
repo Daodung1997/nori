@@ -41,9 +41,9 @@
             </button>
             <div v-if="activeRoom" class="min-w-0" data-testid="lbl_admin_chat_head">
               <div class="flex items-center gap-2 flex-wrap">
-                <span v-if="normRoomType(activeRoom.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Nhóm chuyến đi', '運行グループ', 'Trip Group') }}</span>
-                <span v-else-if="normRoomType(activeRoom.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Khách hàng', '顧客', 'Customer') }}</span>
-                <span v-else class="badge teal">🚘 {{ bi('Tài xế', '運転手', 'Driver') }}</span>
+                <span v-if="normRoomType(activeRoom.room_type) === 'trip_group'" class="badge info">👥 {{ bi('Lái xe · Admin · KH (3 bên)', '運転手・管理者・顧客 (3者)', 'Driver · Admin · Customer (3-Party)') }}</span>
+                <span v-else-if="normRoomType(activeRoom.room_type) === 'cus_admin'" class="badge !bg-[#EEF2FF] !text-[#3730A3]">👤 {{ bi('Admin · Khách hàng (1-1)', '管理者・顧客 (1-1)', 'Admin · Customer (1-1)') }}</span>
+                <span v-else class="badge teal">🚘 {{ bi('Admin · Lái xe (1-1)', '管理者・運転手 (1-1)', 'Admin · Driver (1-1)') }}</span>
                 <b class="text-[14px] sm:text-[15px] truncate">{{ tri(activeRoom, 'title') || activeRoom.perspective_title }}</b>
               </div>
               <div class="muted text-xs mt-0.5 truncate">{{ tri(activeRoom, 'sub') }}</div>

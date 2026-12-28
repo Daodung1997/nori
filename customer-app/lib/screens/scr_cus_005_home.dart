@@ -13,6 +13,7 @@ import '../widgets/monthly_off_dialog.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
 import '../widgets/nori_card.dart';
+import '../widgets/trip_time_overtime_strip.dart';
 
 class ScrCus005Home extends StatelessWidget {
   const ScrCus005Home({super.key});
@@ -108,10 +109,8 @@ class ScrCus005Home extends StatelessWidget {
     final store = CustomerStoreScope.of(context);
     final lang = store.lang;
     final hasTripToday = store.hasTodayTrip;
-    final todayTrips = store.todayAllTrips;
     final booking = store.activeHomeBooking;
-    final otherTodayTrips =
-        todayTrips.where((t) => t.id != booking.id).toList();
+    final otherTodayTrips = store.todayUpcomingOtherTrips;
     final scenarioBookings = store.homeScenarioBookings;
     final contract = store.contractById(booking.cusId);
     final driver = store.driverById(booking.driverId);
@@ -941,6 +940,14 @@ class ScrCus005Home extends StatelessWidget {
                                           color: NoriTheme.textBody,
                                         ),
                                       ),
+                                      if (item.hasAnyActualTime || item.odoStartKm > 0) ...[
+                                        const SizedBox(height: 5),
+                                        TripTimeOvertimeStrip(
+                                          lang: lang,
+                                          booking: item,
+                                          compact: true,
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -1152,6 +1159,13 @@ class _TodayDriverCard extends StatelessWidget {
                     color: NoriTheme.textSub,
                   ),
                 ),
+                if (!isStandby) ...[
+                  const SizedBox(height: 6),
+                  TripTimeOvertimeStrip(
+                    lang: lang,
+                    booking: booking,
+                  ),
+                ],
                 const SizedBox(height: 7),
                 Row(
                   children: [

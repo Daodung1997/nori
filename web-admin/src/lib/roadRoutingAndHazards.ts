@@ -1,3 +1,9 @@
+import {
+  gatewayComputeRoute,
+  isCommercialMapModeActive,
+  mapEngineClientState
+} from '~/composables/useMapEngineClient'
+
 export type HazardKind = 'congestion' | 'flood' | 'roadwork'
 
 export interface RoadHazardZone {
@@ -24,13 +30,15 @@ export interface RealRoadRouteResult {
   points: Array<[number, number]>
   distanceKm: number
   durationMin: number
+  congestionDelayMin?: number
+  trafficLevel?: string
   roadNames: string[]
   viaSummary: string
   altPoints: Array<[number, number]>
   altDistanceKm: number
   altDurationMin: number
   altViaSummary: string
-  engine: 'OSRM' | 'FOSSGIS' | 'Valhalla' | 'Fallback'
+  engine: 'OSRM' | 'FOSSGIS' | 'Valhalla' | 'Vietmap' | 'GoogleTraffic' | 'DemoPeakTraffic' | 'Fallback'
 }
 
 export interface RouteHazardSegment {
@@ -649,21 +657,85 @@ export function getCachedRoadRoute(pLat: number, pLng: number, dLat: number, dLn
   return null
 }
 
+export function clearClientRoadRouteCaches(): void {
+  memoryRouteCache.clear()
+  inflightRoutePromises.clear()
+  if (typeof window !== 'undefined') {
+    try {
+      const toRemove: string[] = []
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const k = window.sessionStorage.key(i)
+        if (k && k.startsWith(ROUTE_SESSION_PREFIX)) toRemove.push(k)
+      }
+      for (const k of toRemove) window.sessionStorage.removeItem(k)
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
 export async function fetchRealRoadRoute(
   pLat: number,
   pLng: number,
   dLat: number,
   dLng: number,
-  fallbackCorridor?: Array<[number, number]>
+  fallbackCorridor?: Array<[number, number]>,
+  vehicleId?: string
 ): Promise<RealRoadRouteResult> {
-  const cached = getCachedRoadRoute(pLat, pLng, dLat, dLng)
+  const modeCacheTag = `${mapEngineClientState.engine_mode}:${mapEngineClientState.revision}`
+  const cached = !isCommercialMapModeActive() ? getCachedRoadRoute(pLat, pLng, dLat, dLng) : memoryRouteCache.get(`${modeCacheTag}:${routeCacheKey(pLat, pLng, dLat, dLng)}`)
   if (cached) return cached
 
-  const key = routeCacheKey(pLat, pLng, dLat, dLng)
+  const baseKey = routeCacheKey(pLat, pLng, dLat, dLng)
+  const key = isCommercialMapModeActive() ? `${modeCacheTag}:${baseKey}` : baseKey
   const existing = inflightRoutePromises.get(key)
   if (existing) return existing
 
   const promise = (async (): Promise<RealRoadRouteResult> => {
+    // Mode 2 (100% Vietmap) & Mode 3 (Vietmap + Google Peak): query Rust Map Gateway first (shared 5-min cache)
+    if (isCommercialMapModeActive()) {
+      const gwPlan = await gatewayComputeRoute(
+        [{ lat: pLat, lng: pLng }, { lat: dLat, lng: dLng }],
+        vehicleId
+      )
+      if (gwPlan && gwPlan.primary.polyline.length >= 2) {
+        const pOpt = gwPlan.primary
+        const altOpt = gwPlan.alternative
+        const synthAlt = altOpt && altOpt.polyline.length >= 2
+          ? {
+              points: altOpt.polyline,
+              distanceKm: altOpt.distance_km,
+              durationMin: altOpt.traffic_duration_minutes,
+              viaSummary: altOpt.via_summary
+            }
+          : buildFallbackSecondaryCorridor(pOpt.polyline)
+        const engineLabel: RealRoadRouteResult['engine'] = gwPlan.provider_used.includes('GOOGLE')
+          ? 'GoogleTraffic'
+          : gwPlan.provider_used.includes('DEMO')
+            ? 'DemoPeakTraffic'
+            : gwPlan.provider_used.includes('VIETMAP')
+              ? 'Vietmap'
+              : 'OSRM'
+        const builtGw: RealRoadRouteResult = {
+          key: baseKey,
+          points: pOpt.polyline,
+          distanceKm: pOpt.distance_km,
+          durationMin: pOpt.traffic_duration_minutes,
+          congestionDelayMin: pOpt.congestion_delay_minutes,
+          trafficLevel: pOpt.traffic_level,
+          roadNames: pOpt.via_summary.split('·').map(s => s.trim()).filter(Boolean),
+          viaSummary: pOpt.via_summary,
+          altPoints: synthAlt.points,
+          altDistanceKm: synthAlt.distanceKm,
+          altDurationMin: synthAlt.durationMin,
+          altViaSummary: synthAlt.viaSummary,
+          engine: engineLabel
+        }
+        memoryRouteCache.set(key, builtGw)
+        return builtGw
+      }
+    }
+
     const directPath = `${pLng.toFixed(5)},${pLat.toFixed(5)};${dLng.toFixed(5)},${dLat.toFixed(5)}`
 
     // Query OSRM / FOSSGIS first for uniform speed scale; fall back to Valhalla only when OSRM is unavailable

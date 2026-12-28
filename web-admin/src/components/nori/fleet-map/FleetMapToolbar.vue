@@ -23,6 +23,17 @@
     </button>
 
     <div class="ml-auto flex flex-wrap items-center gap-1.5">
+      <!-- Active Map Engine Mode Badge (Links to /map-settings) -->
+      <NuxtLink
+        to="/map-settings"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition !no-underline shadow-2xs"
+        :class="mapModeBadgeClass"
+        :title="bi('Bấm để mở Cấu hình Bản đồ & Định tuyến (/map-settings)', 'クリックして地図・ルートエンジン設定を開く', 'Click to configure Map & Routing Engine (/map-settings)')"
+        data-testid="badge_active_map_mode"
+      >
+        <span>{{ tri(mapClientConfig, 'mode_badge') }}</span>
+      </NuxtLink>
+
       <!-- Live Vehicle Movement Toggle (Ride-Hailing Smooth Motion) -->
       <label
         class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold cursor-pointer select-none px-2.5 py-1 rounded-lg border transition"
@@ -144,6 +155,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import {
   AlertTriangle,
   ClockAlert,
@@ -151,13 +163,15 @@ import {
   Minimize2,
   RefreshCw
 } from 'lucide-vue-next'
+import type { MapEngineClientConfig } from '~/composables/useMapEngineClient'
 import { useNori } from '~/composables/useNori'
 import type { FleetFilterChip } from '~/types/fleetMap'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     isFullscreen: boolean
     filterChips: FleetFilterChip[]
+    mapClientConfig: MapEngineClientConfig
     activeStateFilter: string
     liveMotionEnabled: boolean
     showSelectedRoute: boolean
@@ -185,5 +199,17 @@ const emit = defineEmits<{
   toggleFullscreen: []
 }>()
 
-const { bi } = useNori()
+const { bi, tri } = useNori()
+
+const mapModeBadgeClass = computed(() => {
+  if (props.mapClientConfig.engine_mode === 'HYBRID_VIETMAP_GOOGLE_PEAK') {
+    return props.mapClientConfig.traffic_aware_active
+      ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+      : 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+  }
+  if (props.mapClientConfig.engine_mode === 'PURE_VIETMAP') {
+    return 'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100'
+  }
+  return 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+})
 </script>

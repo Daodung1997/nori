@@ -1,3 +1,11 @@
+import {
+  gatewayComputeRoute,
+  gatewayReversePlace,
+  gatewaySearchPlaces,
+  isCommercialMapModeActive,
+  mapEngineClientState
+} from '~/composables/useMapEngineClient'
+
 export interface PlaceSuggestionItem {
   name: string
   subtitle: string
@@ -283,43 +291,60 @@ export async function searchVietnamPlaceSuggestions(
   }
 
   const live: PlaceSuggestionItem[] = []
-  try {
-    const qParam = encodeURIComponent(`${clean}, Việt Nam`)
-    const resp = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=vn&addressdetails=1&limit=5&accept-language=vi&q=${qParam}`,
-      {
-        headers: { Accept: 'application/json' },
-        signal
-      }
-    )
-    if (resp.ok) {
-      const rows = (await resp.json()) as unknown
-      if (Array.isArray(rows)) {
-        for (const r of rows) {
-          const item = r as NominatimItem
-          const lat = Number.parseFloat(item.lat ?? '')
-          const lng = Number.parseFloat(item.lon ?? '')
-          const display = (item.display_name ?? '').trim()
-          if (!display || !isVietnamCoord(lat, lng)) continue
-          const parts = display
-            .split(',')
-            .map(s => s.trim())
-            .filter(s => s.length > 0 && s.toLowerCase() !== 'việt nam')
-          const name = parts.slice(0, 2).join(', ') || clean
-          const subtitle = parts.slice(2, 5).join(', ') || display
-          cacheResolvedCoordinate(name, lat, lng)
-          live.push({
-            name,
-            subtitle,
-            lat,
-            lng,
-            isLiveGeocode: true
-          })
+  if (mapEngineClientState.use_vietmap_places) {
+    const gwPlaces = await gatewaySearchPlaces(clean, limit, signal)
+    for (const gp of gwPlaces) {
+      if (!isVietnamCoord(gp.lat, gp.lng)) continue
+      cacheResolvedCoordinate(gp.name, gp.lat, gp.lng)
+      live.push({
+        name: gp.name,
+        subtitle: gp.subtitle,
+        lat: gp.lat,
+        lng: gp.lng,
+        isLiveGeocode: true
+      })
+    }
+  }
+
+  if (!live.length) {
+    try {
+      const qParam = encodeURIComponent(`${clean}, Việt Nam`)
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=vn&addressdetails=1&limit=5&accept-language=vi&q=${qParam}`,
+        {
+          headers: { Accept: 'application/json' },
+          signal
+        }
+      )
+      if (resp.ok) {
+        const rows = (await resp.json()) as unknown
+        if (Array.isArray(rows)) {
+          for (const r of rows) {
+            const item = r as NominatimItem
+            const lat = Number.parseFloat(item.lat ?? '')
+            const lng = Number.parseFloat(item.lon ?? '')
+            const display = (item.display_name ?? '').trim()
+            if (!display || !isVietnamCoord(lat, lng)) continue
+            const parts = display
+              .split(',')
+              .map(s => s.trim())
+              .filter(s => s.length > 0 && s.toLowerCase() !== 'việt nam')
+            const name = parts.slice(0, 2).join(', ') || clean
+            const subtitle = parts.slice(2, 5).join(', ') || display
+            cacheResolvedCoordinate(name, lat, lng)
+            live.push({
+              name,
+              subtitle,
+              lat,
+              lng,
+              isLiveGeocode: true
+            })
+          }
         }
       }
+    } catch {
+      // Graceful fallback to local catalog if offline or aborted
     }
-  } catch {
-    // Graceful fallback to local catalog if offline or aborted
   }
 
   const merged = [...local]
@@ -472,6 +497,21 @@ export async function reverseGeocodeVietnam(
   signal?: AbortSignal
 ): Promise<ReverseGeocodeResult> {
   const nearest = findNearestCatalogPlace(lat, lng, 0.0014)
+  if (mapEngineClientState.use_vietmap_places) {
+    const gwRev = await gatewayReversePlace(lat, lng, lang, signal)
+    if (gwRev?.label) {
+      const cleanGw = sanitizeStopLabelForRoute(gwRev.label)
+      if (cleanGw) {
+        cacheResolvedCoordinate(cleanGw, lat, lng)
+        return {
+          label: cleanGw,
+          fullAddress: gwRev.full_address || cleanGw,
+          lat,
+          lng
+        }
+      }
+    }
+  }
   if (typeof fetch !== 'undefined') {
     try {
       const acceptLang = lang === 'ja' ? 'ja,vi,en' : lang === 'en' ? 'en,vi' : 'vi,en'
@@ -692,9 +732,29 @@ export async function fetchMultiStopCarRoadRoute(
     }
   }
 
-  const cacheKey = valid.map(p => `${p.lng.toFixed(4)},${p.lat.toFixed(4)}`).join(';')
+  const modeTag = `${mapEngineClientState.engine_mode}:${mapEngineClientState.revision}`
+  const cacheKey = `${modeTag}:` + valid.map(p => `${p.lng.toFixed(4)},${p.lat.toFixed(4)}`).join(';')
   const cached = carRouteCache.get(cacheKey)
   if (cached) return cached
+
+  if (isCommercialMapModeActive()) {
+    const gwPlan = await gatewayComputeRoute(valid)
+    if (gwPlan && gwPlan.primary.polyline.length >= 2) {
+      const pts = gwPlan.primary.polyline
+        .map(c => ({ lat: Number(c[0]), lng: Number(c[1]) }))
+        .filter(p => isVietnamCoord(p.lat, p.lng))
+      if (pts.length >= 2) {
+        const builtGw: CarDrivingRouteResult = {
+          points: pts,
+          distanceKm: gwPlan.primary.distance_km,
+          durationMin: gwPlan.primary.traffic_duration_minutes,
+          isRealRoad: true
+        }
+        carRouteCache.set(cacheKey, builtGw)
+        return builtGw
+      }
+    }
+  }
 
   if (typeof fetch !== 'undefined') {
     const coordPath = valid.map(p => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(';')

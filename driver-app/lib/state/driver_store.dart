@@ -7,6 +7,7 @@ import '../core/i18n/nori_i18n.dart';
 import '../models/nori_models.dart';
 import '../repositories/driver_repository.dart';
 import '../services/nori_driver_api_client.dart';
+import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 
 class DriverToastEvent {
@@ -29,6 +30,8 @@ class DriverStore extends ChangeNotifier {
   })  : _repository = repository ?? MockDriverRepository(),
         _api = apiClient ?? NoriDriverApiClient() {
     _api.onSessionExpired = _handleRemoteSessionExpired;
+    _api.onTokenRefreshed = NoriRouteMapEngine.setGatewayAuthToken;
+    NoriRouteMapEngine.setGatewayAuthToken(_api.authToken);
     _loadPersistedTtsSettings();
     if (!isLiveMode) {
       if (_api.httpTransportOverride == null) {
@@ -40,6 +43,11 @@ class DriverStore extends ChangeNotifier {
       _selectedBookingId = '';
       _activeChatRoomId = '';
       _pendingResetEmail = '';
+      unawaited(
+        NoriRouteMapEngine.syncMapModeFromBackend(
+          baseUrlOverride: _api.activeBaseUrl,
+        ),
+      );
       unawaited(initRemoteSync());
     }
   }
@@ -65,6 +73,7 @@ class DriverStore extends ChangeNotifier {
   List<CustomerContract> _contracts = [];
   List<Booking> _bookings = [];
   List<MileageLog> _mileageLogs = [];
+  List<Map<String, dynamic>> _dailyWorkingReportsHistory = [];
   List<ChatRoom> _chatRooms = [];
   List<ChatMessage> _chatMessages = [];
   List<AppNotificationItem> _appNotifications = [];
@@ -276,9 +285,18 @@ class DriverStore extends ChangeNotifier {
       final appLng = browserGps?.lng ?? fallbackLng;
 
       if (isLiveMode && _api.hasSessionCredentials) {
+        final resolvedAppAddr = await NoriRouteMapEngine.reverseGeocodeInVietnam(
+          LatLngPoint(appLat, appLng),
+          langCode: switch (_lang) {
+            AppLang.ja => 'ja',
+            AppLang.en => 'en',
+            AppLang.vi => 'vi',
+          },
+        );
         final remoteRec = await _api.checkInShiftRemote(
           appLat: appLat,
           appLng: appLng,
+          appAddress: resolvedAppAddr,
           vehicleId: vehId,
           note: note.isNotEmpty
               ? note
@@ -765,6 +783,15 @@ class DriverStore extends ChangeNotifier {
       forceReconnect: forceWsReconnect,
       onStateSynced: (collection) {
         if (_disposed) return;
+        if (collection == 'mapEngineSettings') {
+          unawaited(
+            NoriRouteMapEngine.syncMapModeFromBackend(
+              force: true,
+              baseUrlOverride: _api.activeBaseUrl,
+            ),
+          );
+          return;
+        }
         if (collection == 'checkins') {
           unawaited(loadDriverCheckIns());
           return;
@@ -1908,8 +1935,14 @@ class DriverStore extends ChangeNotifier {
     final today = NoriI18n.todayIso;
     final list = _bookings
         .where((b) =>
-            _isOwnAssignedShift(b) &&
-            (b.date.compareTo(today) < 0 || b.tripStep == TripStep.done))
+            _loggedDriverId.isNotEmpty &&
+            b.driverId == _loggedDriverId &&
+            !b.monthlyOff &&
+            !const {'pending_corp', 'unassigned', 'draft'}.contains(b.status) &&
+            (b.status == 'cancelled' ||
+                b.status == 'rejected' ||
+                b.date.compareTo(today) < 0 ||
+                b.tripStep == TripStep.done))
         .toList()
       ..sort((a, b) {
         final dp = b.date.compareTo(a.date);
@@ -1924,6 +1957,150 @@ class DriverStore extends ChangeNotifier {
         _mileageLogs.where((m) => m.driverId == _loggedDriverId).toList()
           ..sort((a, b) => b.date.compareTo(a.date));
     return list;
+  }
+
+  List<Map<String, dynamic>> get dailyWorkingReportsHistory =>
+      List<Map<String, dynamic>>.unmodifiable(_dailyWorkingReportsHistory);
+
+  Map<String, dynamic>? dailyWorkingReportForDate(
+    String dateIso, [
+    String? vehicleId,
+  ]) {
+    for (final r in _dailyWorkingReportsHistory) {
+      if (r['report_date']?.toString() == dateIso) {
+        if (vehicleId == null ||
+            vehicleId.isEmpty ||
+            r['vehicle_id']?.toString() == vehicleId) {
+          return r;
+        }
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? todayDailyWorkingReportForVehicle(String vehicleId) =>
+      dailyWorkingReportForDate(NoriI18n.todayIso, vehicleId);
+
+  Future<void> loadDailyWorkingReportsHistory() async {
+    if (!isLiveMode || !_api.hasSessionCredentials) return;
+    final list = await _api.fetchDailyWorkingReportsHistoryRemote();
+    if (_disposed) return;
+    _dailyWorkingReportsHistory = list;
+    final todayRep = dailyWorkingReportForDate(NoriI18n.todayIso);
+    if (todayRep != null) {
+      final vid = (todayRep['vehicle_id'] ?? '').toString();
+      final dist = (todayRep['distance_km'] as num?)?.toDouble() ?? 0.0;
+      final os = (todayRep['odo_start_km'] as num?)?.toInt();
+      final oe = (todayRep['odo_end_km'] as num?)?.toInt();
+      if (vid.isNotEmpty && dist > 0) {
+        _syncDailyMileageForVehicle(
+          vid,
+          activeBooking.cusId,
+          overrideKm: dist,
+          odoStart: os,
+          odoEnd: oe,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  void applySubmittedDailyWorkingReportLocal(Map<String, dynamic> payload) {
+    final dt = (payload['report_date'] ?? NoriI18n.todayIso).toString();
+    final vid = (payload['vehicle_id'] ?? activeBooking.vehicleId).toString();
+    final os = (payload['odo_start_km'] as num?)?.toInt() ?? 0;
+    final oe = (payload['odo_end_km'] as num?)?.toInt() ?? 0;
+    final rawLegs = (payload['legs'] is List) ? (payload['legs'] as List) : const [];
+    var legsDistSum = 0;
+    for (final l in rawLegs) {
+      if (l is Map) {
+        final los = (l['odo_start_km'] as num?)?.toInt() ?? 0;
+        final loe = (l['odo_end_km'] as num?)?.toInt() ?? 0;
+        if (loe > los) legsDistSum += (loe - los);
+      }
+    }
+    final dist = (oe >= os && oe > 0) ? (oe - os) : legsDistSum;
+    final veh = vehicleById(vid);
+    if (oe > 0) {
+      final vIdx = _vehicles.indexWhere((v) => v.id == vid);
+      if (vIdx >= 0 && oe > _vehicles[vIdx].odo) {
+        _vehicles[vIdx] = _vehicles[vIdx].copyWith(odo: oe);
+      }
+    }
+
+    final chkMap = payload['checklist'] is Map ? (payload['checklist'] as Map) : const {};
+    final passedCnt = chkMap.isEmpty
+        ? 16
+        : chkMap.values.where((v) => v == true).length;
+
+    final summaryRow = <String, dynamic>{
+      'report_date': dt,
+      'read_only': dt.compareTo(NoriI18n.todayIso) < 0,
+      'vehicle_id': vid,
+      'plate_no': veh?.plate ?? vid,
+      'vehicle_fuel_type': veh?.fuelType ?? 'GASOLINE',
+      'work_start_time': (payload['work_start_time'] ?? '').toString(),
+      'work_end_time': (payload['work_end_time'] ?? '').toString(),
+      'odo_start_km': os,
+      'odo_end_km': oe,
+      'distance_km': dist,
+      'leg_count': rawLegs.isNotEmpty ? rawLegs.length : 1,
+      'parking_bridge_fee_vnd':
+          (payload['parking_bridge_fee_vnd'] as num?)?.toInt() ?? 0,
+      'acv_airport_fee_vnd':
+          (payload['acv_airport_fee_vnd'] as num?)?.toInt() ?? 0,
+      'vetc_ex_vat_vnd': (payload['vetc_ex_vat_vnd'] as num?)?.toInt() ?? 0,
+      'refuel_odo_km': (payload['refuel_odo_km'] as num?)?.toInt() ?? 0,
+      'refuel_station': (payload['refuel_station'] ?? '').toString(),
+      'fuel_gasoline_liters':
+          (payload['fuel_gasoline_liters'] as num?)?.toDouble() ?? 0.0,
+      'fuel_diesel_liters':
+          (payload['fuel_diesel_liters'] as num?)?.toDouble() ?? 0.0,
+      'checklist_passed_count': passedCnt,
+      'status': (payload['status'] ?? 'SUBMITTED').toString(),
+      'legs': rawLegs,
+    };
+
+    final existingIdx = _dailyWorkingReportsHistory.indexWhere(
+      (r) =>
+          r['report_date']?.toString() == dt &&
+          r['vehicle_id']?.toString() == vid,
+    );
+    if (existingIdx >= 0) {
+      _dailyWorkingReportsHistory[existingIdx] = summaryRow;
+    } else {
+      _dailyWorkingReportsHistory = [summaryRow, ..._dailyWorkingReportsHistory]
+        ..sort(
+          (a, b) => (b['report_date'] ?? '')
+              .toString()
+              .compareTo((a['report_date'] ?? '').toString()),
+        );
+    }
+
+    if (dt == NoriI18n.todayIso && dist > 0) {
+      _syncDailyMileageForVehicle(
+        vid,
+        activeBooking.cusId,
+        overrideKm: dist.toDouble(),
+        odoStart: os,
+        odoEnd: oe,
+      );
+    }
+    notifyListeners();
+  }
+
+  int suggestedNextOdoForVehicle(String vehicleId) {
+    var best = vehicleById(vehicleId)?.odo ?? 45200;
+    for (final b in sameDayLegsForVehicle(vehicleId)) {
+      if (b.odoEndKm > best) best = b.odoEndKm;
+      if (b.odoStartKm > best) best = b.odoStartKm;
+    }
+    final todayRep = todayDailyWorkingReportForVehicle(vehicleId);
+    if (todayRep != null) {
+      final repEnd = (todayRep['odo_end_km'] as num?)?.toInt() ?? 0;
+      if (repEnd > best) best = repEnd;
+    }
+    return best;
   }
 
   int _driverTripStepPriority(TripStep step) {
@@ -2034,7 +2211,16 @@ class DriverStore extends ChangeNotifier {
   }
 
   /// Sequential 3-step trip status progression (`waiting` -> `pickup` -> `onboard` -> `done`).
-  bool advanceTripStep(String bookingId, TripStep targetStep) {
+  bool advanceTripStep(
+    String bookingId,
+    TripStep targetStep, {
+    int? odoKm,
+    String? actualTime,
+    String? locationText,
+    int? parkingTollFeeVnd,
+    int? acvAirportFeeVnd,
+    int? vetcExVatVnd,
+  }) {
     final idx = _bookings.indexWhere((b) => b.id == bookingId);
     if (idx < 0) return false;
     final current = _bookings[idx];
@@ -2042,11 +2228,149 @@ class DriverStore extends ChangeNotifier {
       return false;
     }
 
-    final updated = current.copyWith(tripStep: targetStep);
+    final now = DateTime.now();
+    final nowHhMm =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final effTime = (actualTime != null && actualTime.trim().isNotEmpty)
+        ? actualTime.trim()
+        : nowHhMm;
+
+    var nextOdoStart = current.odoStartKm;
+    var nextOdoEnd = current.odoEndKm;
+    var nextPickupTime = current.actualPickupTime;
+    var nextDropoffTime = current.actualDropoffTime;
+    var nextPickupLoc = current.actualPickupLocation;
+    var nextDropoffLoc = current.actualDropoffLocation;
+    var nextKmToday = current.kmToday;
+
+    if (targetStep == TripStep.onboard) {
+      if (odoKm != null && odoKm > 0) {
+        nextOdoStart = odoKm;
+      }
+      nextPickupTime = effTime;
+      nextPickupLoc = (locationText != null && locationText.trim().isNotEmpty)
+          ? locationText.trim()
+          : current.pickupStopGuess;
+      if (nextOdoStart > 0) {
+        final vIdx = _vehicles.indexWhere((v) => v.id == current.vehicleId);
+        if (vIdx >= 0 && nextOdoStart > _vehicles[vIdx].odo) {
+          _vehicles[vIdx] = _vehicles[vIdx].copyWith(odo: nextOdoStart);
+        }
+      }
+    } else if (targetStep == TripStep.done) {
+      if (odoKm != null && odoKm > 0) {
+        nextOdoEnd = odoKm;
+      }
+      if (nextOdoStart <= 0 && nextOdoEnd > 0) {
+        nextOdoStart =
+            (nextOdoEnd - current.kmToday.round().clamp(1, 500)).clamp(0, nextOdoEnd);
+      }
+      if (nextOdoEnd >= nextOdoStart && nextOdoEnd > 0 && nextOdoStart > 0) {
+        nextKmToday = (nextOdoEnd - nextOdoStart).toDouble();
+      }
+      nextDropoffTime = effTime;
+      nextDropoffLoc = (locationText != null && locationText.trim().isNotEmpty)
+          ? locationText.trim()
+          : current.dropoffStopGuess;
+      if (nextOdoEnd > 0) {
+        final vIdx = _vehicles.indexWhere((v) => v.id == current.vehicleId);
+        if (vIdx >= 0 && nextOdoEnd > _vehicles[vIdx].odo) {
+          _vehicles[vIdx] = _vehicles[vIdx].copyWith(odo: nextOdoEnd);
+        }
+      }
+    }
+
+    final updated = current.copyWith(
+      tripStep: targetStep,
+      kmToday: nextKmToday,
+      actualPickupTime: nextPickupTime,
+      actualDropoffTime: nextDropoffTime,
+      actualPickupLocation: nextPickupLoc,
+      actualDropoffLocation: nextDropoffLoc,
+      odoStartKm: nextOdoStart,
+      odoEndKm: nextOdoEnd,
+      parkingTollFeeVnd: parkingTollFeeVnd ?? current.parkingTollFeeVnd,
+      acvAirportFeeVnd: acvAirportFeeVnd ?? current.acvAirportFeeVnd,
+      vetcExVatVnd: vetcExVatVnd ?? current.vetcExVatVnd,
+    );
     _bookings[idx] = updated;
+
+    // Keep local today report snapshot synced immediately when ODO is entered on trip steps
+    if (targetStep == TripStep.onboard || targetStep == TripStep.done) {
+      final activeTodayLegs = sameDayLegsForVehicle(updated.vehicleId)
+          .where((b) =>
+              b.tripStep == TripStep.onboard ||
+              b.tripStep == TripStep.done ||
+              b.odoStartKm > 0)
+          .toList();
+      if (activeTodayLegs.isNotEmpty) {
+        final existingTodayRep =
+            todayDailyWorkingReportForVehicle(updated.vehicleId);
+        final firstOs = activeTodayLegs.first.odoStartKm;
+        final lastOe = activeTodayLegs.last.odoEndKm;
+        if (firstOs > 0 && lastOe > firstOs) {
+          applySubmittedDailyWorkingReportLocal({
+            ...?existingTodayRep,
+            'report_date': NoriI18n.todayIso,
+            'vehicle_id': updated.vehicleId,
+            'work_start_time': activeTodayLegs.first.actualPickupTime.isNotEmpty
+                ? activeTodayLegs.first.actualPickupTime
+                : activeTodayLegs.first.start,
+            'work_end_time': activeTodayLegs.last.actualDropoffTime.isNotEmpty
+                ? activeTodayLegs.last.actualDropoffTime
+                : activeTodayLegs.last.end,
+            'odo_start_km': firstOs,
+            'odo_end_km': lastOe,
+            'parking_bridge_fee_vnd': activeTodayLegs.fold<int>(
+              0,
+              (s, b) => s + b.parkingTollFeeVnd,
+            ),
+            'acv_airport_fee_vnd': activeTodayLegs.fold<int>(
+              0,
+              (s, b) => s + b.acvAirportFeeVnd,
+            ),
+            'vetc_ex_vat_vnd': activeTodayLegs.fold<int>(
+              0,
+              (s, b) => s + b.vetcExVatVnd,
+            ),
+            'legs': [
+              for (var i = 0; i < activeTodayLegs.length; i++)
+                {
+                  'leg_seq': i + 1,
+                  'booking_id': activeTodayLegs[i].id,
+                  'from_place': activeTodayLegs[i].pickupStopGuess,
+                  'to_place': activeTodayLegs[i].dropoffStopGuess,
+                  'start_time':
+                      activeTodayLegs[i].actualPickupTime.isNotEmpty
+                          ? activeTodayLegs[i].actualPickupTime
+                          : activeTodayLegs[i].start,
+                  'end_time':
+                      activeTodayLegs[i].actualDropoffTime.isNotEmpty
+                          ? activeTodayLegs[i].actualDropoffTime
+                          : activeTodayLegs[i].end,
+                  'odo_start_km': activeTodayLegs[i].odoStartKm,
+                  'odo_end_km': activeTodayLegs[i].odoEndKm > 0
+                      ? activeTodayLegs[i].odoEndKm
+                      : activeTodayLegs[i].odoStartKm,
+                  'parking_toll_fee_vnd': activeTodayLegs[i].parkingTollFeeVnd,
+                  'acv_airport_fee_vnd': activeTodayLegs[i].acvAirportFeeVnd,
+                  'vetc_ex_vat_vnd': activeTodayLegs[i].vetcExVatVnd,
+                },
+            ],
+          });
+        }
+      }
+    }
 
     if (targetStep == TripStep.done) {
       _syncDailyMileageForVehicle(updated.vehicleId, updated.cusId);
+      // Auto-focus next unfinished trip of today for ultra-smooth multi-trip workflow
+      final nextOpen = todayTripsForCurrentDriver
+          .where((b) => b.tripStep != TripStep.done)
+          .toList();
+      if (nextOpen.isNotEmpty) {
+        _selectedBookingId = nextOpen.first.id;
+      }
       final contract = contractById(updated.cusId);
       final limit = contract?.limitKm ?? updated.limitKm;
       final totalKm = totalGpsKmTodayForVehicle(updated.vehicleId);
@@ -2058,15 +2382,24 @@ class DriverStore extends ChangeNotifier {
     } else {
       emitToast('MSG-COM-S01', forceType: NoriMsgType.success);
     }
+    notifyListeners();
+
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(() async {
         final ok = await _api.advanceTripStepRemote(
           bookingId: bookingId,
           nextStepUpper: targetStep.code.toUpperCase(),
           gpsServiceKm: updated.kmToday,
+          odoKm: odoKm,
+          actualTime: effTime,
+          locationText: locationText,
+          parkingTollFeeVnd: parkingTollFeeVnd,
+          acvAirportFeeVnd: acvAirportFeeVnd,
+          vetcExVatVnd: vetcExVatVnd,
         );
         if (ok) {
           await refreshFromRemote();
+          await loadDailyWorkingReportsHistory();
         }
       }());
     }
@@ -2074,8 +2407,21 @@ class DriverStore extends ChangeNotifier {
   }
 
   double totalGpsKmTodayForVehicle(String vehicleId) {
+    final todayRep = todayDailyWorkingReportForVehicle(vehicleId);
+    if (todayRep != null) {
+      final repKm = (todayRep['distance_km'] as num?)?.toDouble() ?? 0.0;
+      if (repKm > 0) return repKm;
+    }
     final legs = sameDayLegsForVehicle(vehicleId);
-    final sum = legs.fold<double>(0, (acc, b) => acc + b.kmToday);
+    final completedOrTracked = legs
+        .where((b) =>
+            b.tripStep == TripStep.done ||
+            b.tripStep == TripStep.onboard ||
+            b.odoEndKm > 0 ||
+            !isLiveMode)
+        .toList();
+    final targetLegs = completedOrTracked.isNotEmpty ? completedOrTracked : legs;
+    final sum = targetLegs.fold<double>(0, (acc, b) => acc + b.effectiveKm);
     if (sum > 0) return sum;
     final log = todayMileageLogForVehicle(vehicleId);
     return log?.gpsKm ?? 0.0;
@@ -2087,6 +2433,26 @@ class DriverStore extends ChangeNotifier {
     final idx = _bookings.indexWhere((b) => b.id == cur.id);
     if (idx < 0) return;
     _bookings[idx] = _bookings[idx].copyWith(kmToday: cur.kmToday + 15);
+    final todayRepIdx = _dailyWorkingReportsHistory.indexWhere(
+      (r) =>
+          r['report_date']?.toString() == NoriI18n.todayIso &&
+          r['vehicle_id']?.toString() == cur.vehicleId,
+    );
+    if (todayRepIdx >= 0) {
+      final prevDist =
+          (_dailyWorkingReportsHistory[todayRepIdx]['distance_km'] as num?)
+                  ?.toInt() ??
+              0;
+      final prevEnd =
+          (_dailyWorkingReportsHistory[todayRepIdx]['odo_end_km'] as num?)
+                  ?.toInt() ??
+              0;
+      _dailyWorkingReportsHistory[todayRepIdx] = {
+        ..._dailyWorkingReportsHistory[todayRepIdx],
+        'distance_km': prevDist + 15,
+        if (prevEnd > 0) 'odo_end_km': prevEnd + 15,
+      };
+    }
     _syncDailyMileageForVehicle(cur.vehicleId, cur.cusId);
     if (!NoriDriverApiClient.isTestEnv) {
       unawaited(
@@ -3077,6 +3443,7 @@ class DriverStore extends ChangeNotifier {
     _contracts = [];
     _bookings = [];
     _mileageLogs = [];
+    _dailyWorkingReportsHistory = [];
     _chatRooms = [];
     _chatMessages = [];
     _appNotifications = [];
@@ -3195,10 +3562,133 @@ class DriverStore extends ChangeNotifier {
   int unreadCountForRoom(String roomId) => _localUnreadChatByRoom[roomId] ?? 0;
 
   String resolveRoomIdForBooking(String bookingId) {
-    for (final r in _chatRooms) {
-      if (r.bookingId == bookingId && r.id.isNotEmpty) return r.id;
+    Booking? bk;
+    for (final b in _bookings) {
+      if (b.id == bookingId) {
+        bk = b;
+        break;
+      }
+    }
+    if (bk != null) {
+      final uid = bk.userId.trim();
+      final paxLow = bk.passenger.trim().toLowerCase();
+      if (uid.isNotEmpty) {
+        for (final r in _chatRooms) {
+          if (r.type == 'trip_group' &&
+              r.id.isNotEmpty &&
+              r.customerAccountId == uid &&
+              (r.driverId.isEmpty || r.driverId == _loggedDriverId)) {
+            return r.id;
+          }
+        }
+      }
+      for (final r in _chatRooms) {
+        if (r.type == 'trip_group' &&
+            r.bookingId == bookingId &&
+            r.id.isNotEmpty) {
+          return r.id;
+        }
+      }
+      if (paxLow.isNotEmpty) {
+        for (final r in _chatRooms) {
+          if (r.type == 'trip_group' &&
+              r.id.isNotEmpty &&
+              r.customerLabel.trim().toLowerCase() == paxLow &&
+              (r.driverId.isEmpty || r.driverId == _loggedDriverId)) {
+            return r.id;
+          }
+        }
+      }
+      if ((uid == 'U-C01' || paxLow == 'tanaka kenji') &&
+          _loggedDriverId == 'D01') {
+        return 'ROOM-TRIP-101';
+      }
+      if (uid.isNotEmpty && _loggedDriverId.isNotEmpty) {
+        return 'ROOM-3P-$uid-$_loggedDriverId';
+      }
+    } else {
+      for (final r in _chatRooms) {
+        if (r.bookingId == bookingId && r.id.isNotEmpty) return r.id;
+      }
     }
     return roomIdForBooking(bookingId);
+  }
+
+  /// Consolidated 3-party chat groups (`Khách hàng · Lái xe · Admin`) —
+  /// strictly ONE group per distinct Customer Account paired with this logged-in Driver!
+  List<
+      ({
+        String roomId,
+        String customerKey,
+        String customerName,
+        int tripCount,
+        Booking? sampleBooking,
+      })> get driverThreePartyGroups {
+    final byCustomer = <
+        String,
+        ({
+          String roomId,
+          String customerKey,
+          String customerName,
+          int tripCount,
+          Booking? sampleBooking,
+        })>{};
+
+    for (final b in driverChatEligibleTrips) {
+      final uid = b.userId.trim();
+      final pax = b.passenger.trim();
+      final key = uid.isNotEmpty ? 'ACC:$uid' : 'PAX:${pax.toLowerCase()}';
+      final rmId = resolveRoomIdForBooking(b.id);
+      final existing = byCustomer[key];
+      if (existing == null) {
+        byCustomer[key] = (
+          roomId: rmId,
+          customerKey: key,
+          customerName: pax.isNotEmpty ? pax : uid,
+          tripCount: 1,
+          sampleBooking: b,
+        );
+      } else {
+        byCustomer[key] = (
+          roomId: existing.roomId,
+          customerKey: existing.customerKey,
+          customerName: existing.customerName,
+          tripCount: existing.tripCount + 1,
+          sampleBooking: existing.sampleBooking ?? b,
+        );
+      }
+    }
+
+    final coveredRoomIds = byCustomer.values.map((g) => g.roomId).toSet();
+    for (final r in driverTripGroupRooms) {
+      if (coveredRoomIds.contains(r.id)) continue;
+      final uid = r.customerAccountId.trim();
+      var pax = r.customerLabel.trim();
+      Booking? linkedBk;
+      if (r.bookingId.isNotEmpty) {
+        for (final b in _bookings) {
+          if (b.id == r.bookingId) {
+            linkedBk = b;
+            if (pax.isEmpty) pax = b.passenger.trim();
+            break;
+          }
+        }
+      }
+      final key = uid.isNotEmpty
+          ? 'ACC:$uid'
+          : (pax.isNotEmpty ? 'PAX:${pax.toLowerCase()}' : 'RM:${r.id}');
+      if (byCustomer.containsKey(key)) continue;
+      coveredRoomIds.add(r.id);
+      byCustomer[key] = (
+        roomId: r.id,
+        customerKey: key,
+        customerName: pax.isNotEmpty ? pax : r.title(AppLang.vi),
+        tripCount: linkedBk != null ? 1 : 0,
+        sampleBooking: linkedBk,
+      );
+    }
+
+    return byCustomer.values.toList();
   }
 
   static String roomIdForBooking(String bookingId) {

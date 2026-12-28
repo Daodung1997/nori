@@ -95,7 +95,7 @@
 
       <!-- Bottom-right attribution -->
       <div class="pointer-events-none absolute right-2 bottom-1.5 rounded bg-white/85 px-1.5 py-0.5 text-[10px] text-slate-600">
-        {{ mapMode === 'sat' ? '© Esri World Imagery · OpenStreetMap' : '© OpenStreetMap Contributors' }}
+        {{ mapMode === 'sat' ? '© Esri World Imagery · OpenStreetMap' : (mapEngineClientState.attribution || '© OpenStreetMap Contributors') }}
       </div>
     </div>
 
@@ -119,6 +119,7 @@
 import type { ComponentPublicInstance } from 'vue'
 import { Crosshair, Loader2, Maximize2, Minus, Plus } from 'lucide-vue-next'
 import type { MapPickerMode } from '~/composables/mapPickerCanvasRenderer'
+import { mapEngineClientState } from '~/composables/useMapEngineClient'
 import type { CarDrivingRouteResult } from '~/lib/multiStopRoute'
 
 const props = defineProps<{

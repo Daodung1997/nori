@@ -610,6 +610,12 @@ class NoriDriverApiClient {
     required String bookingId,
     required String nextStepUpper,
     required double gpsServiceKm,
+    int? odoKm,
+    String? actualTime,
+    String? locationText,
+    int? parkingTollFeeVnd,
+    int? acvAirportFeeVnd,
+    int? vetcExVatVnd,
   }) async {
     markLocalMutation();
     if (hasSessionCredentials) {
@@ -619,6 +625,17 @@ class NoriDriverApiClient {
         body: {
           'next_step': nextStepUpper,
           'gps_service_km': gpsServiceKm,
+          if (odoKm != null && odoKm > 0) 'odo_km': odoKm,
+          if (actualTime != null && actualTime.trim().isNotEmpty)
+            'actual_time': actualTime.trim(),
+          if (locationText != null && locationText.trim().isNotEmpty)
+            'location_text': locationText.trim(),
+          if (parkingTollFeeVnd != null && parkingTollFeeVnd > 0)
+            'parking_toll_fee_vnd': parkingTollFeeVnd,
+          if (acvAirportFeeVnd != null && acvAirportFeeVnd > 0)
+            'acv_airport_fee_vnd': acvAirportFeeVnd,
+          if (vetcExVatVnd != null && vetcExVatVnd > 0)
+            'vetc_ex_vat_vnd': vetcExVatVnd,
         },
       );
       return res.ok;
@@ -750,6 +767,45 @@ class NoriDriverApiClient {
       return (todayCheckIn: todayRec, history: history);
     }
     return null;
+  }
+
+  Future<Map<String, dynamic>?> fetchDailyWorkingReportRemote({
+    required String dateIso,
+    required String vehicleId,
+  }) async {
+    if (!hasSessionCredentials || vehicleId.isEmpty) return null;
+    final res = await requestJson(
+      '/driver/daily-working-report?date=${Uri.encodeQueryComponent(dateIso)}&vehicle_id=${Uri.encodeQueryComponent(vehicleId)}',
+    );
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
+  Future<bool> submitDailyWorkingReportRemote(
+    Map<String, dynamic> payload,
+  ) async {
+    if (!hasSessionCredentials) return false;
+    markLocalMutation();
+    final res = await requestJson(
+      '/driver/daily-working-report',
+      method: 'POST',
+      body: payload,
+    );
+    return res.ok;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchDailyWorkingReportsHistoryRemote() async {
+    if (!hasSessionCredentials) return const [];
+    final res = await requestJson('/driver/daily-working-reports/history');
+    if (res.ok && res.data != null && res.data!['items'] is List) {
+      return (res.data!['items'] as List)
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    }
+    return const [];
   }
 
   Future<Map<String, dynamic>?> sendChatMessageRemote({

@@ -127,6 +127,7 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
   @override
   void initState() {
     super.initState();
+    NoriRouteMapEngine.mapModeNotifier.addListener(_onMapModeChanged);
     _routeText = widget.initialRoute;
     final hub = NoriRouteMapEngine.branchHubPoint(widget.branch);
     _pickedPoint = hub;
@@ -216,8 +217,15 @@ class _NoriMapPickerDialogState extends State<NoriMapPickerDialog> {
     }
   }
 
+  void _onMapModeChanged() {
+    if (!mounted) return;
+    setState(() {});
+    unawaited(_refreshCarDrivingRoute());
+  }
+
   @override
   void dispose() {
+    NoriRouteMapEngine.mapModeNotifier.removeListener(_onMapModeChanged);
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -1607,6 +1615,8 @@ class _PickerSlippyTiles extends StatelessWidget {
         ((topLeftWy + viewportHeight) / 256.0).floor().clamp(0, maxTile);
 
     final tileHeaders = mapTileHttpHeaders;
+    final tileTag =
+        NoriRouteMapEngine.mapModeNotifier.value.useVietmapTiles ? 'vm' : 'osm';
     final tiles = <Widget>[];
     for (var tx = minTx; tx <= maxTx; tx++) {
       final wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1);
@@ -1616,17 +1626,17 @@ class _PickerSlippyTiles extends StatelessWidget {
 
         final primaryUrl = satellite
             ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$zoom/$ty/$wrappedTx'
-            : 'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+            : NoriRouteMapEngine.buildStreetTileUrl(zoom, wrappedTx, ty);
         final fallbackUrl = satellite
             ? 'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png'
-            : 'https://a.tile.openstreetmap.fr/hot/$zoom/$wrappedTx/$ty.png';
+            : 'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
         final fallbackEsriStreet =
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$zoom/$ty/$wrappedTx';
 
         tiles.add(
           Positioned(
             key: ValueKey(
-              'picker_tile_${satellite ? 'sat' : 'str'}_${zoom}_${wrappedTx}_$ty',
+              'picker_tile_${satellite ? 'sat' : tileTag}_${zoom}_${wrappedTx}_$ty',
             ),
             left: left,
             top: top,

@@ -158,6 +158,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
         ("U-AP02", "R03", None, "0907778888", "huy.tran@sakura-vn.co.jp", "Trần Quốc Huy", Some("BR-01"), Some("CP-01"), "", "Phó phòng Hành chính", "総務課長", "Deputy General Affairs Manager", "vi", "ACTIVE"),
         ("U-C01", "R04", None, "0901234567", "tanaka@sakura-vn.co.jp", "Tanaka Kenji", Some("BR-01"), Some("CP-01"), "", "Ban Giám đốc", "経営企画室", "Executive Office", "ja", "ACTIVE"),
         ("U-C02", "R04", None, "0905556677", "nam.nguyen@sakura-vn.co.jp", "Nguyễn Hoàng Nam", Some("BR-01"), Some("CP-01"), "", "Phòng Kinh doanh", "営業部", "Sales Department", "vi", "ACTIVE"),
+        ("U-TRANG01", "R04", None, "0905112233", "trang.le@sakura-vn.co.jp", "Lê Thu Trang", Some("BR-01"), Some("CP-01"), "", "Phòng Kỹ thuật", "技術部", "Engineering Department", "vi", "ACTIVE"),
         ("U-C03", "R04", None, "0906667777", "sato@keihin-vn.co.jp", "Sato Hiroshi", Some("BR-01"), Some("CP-02"), "", "Giám đốc Nhà máy", "工場長", "Factory Director", "ja", "ACTIVE"),
         ("U-C04", "R03", None, "0905554444", "yamada@fjf-hp.co.jp", "Yamada Ken", Some("BR-02"), Some("CP-03"), "", "Quản lý Vận hành", "運行管理者", "Operations Manager", "ja", "ACTIVE"),
         ("U-P01", "R04", None, "0977112233", "khoi.do@sakura-vn.co.jp", "Đỗ Minh Khôi", Some("BR-01"), Some("CP-01"), "", "Phòng Kỹ thuật", "技術部", "Engineering Department", "vi", "PENDING"),
@@ -294,7 +295,7 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
         ("BK-105", "BK-2612-0003", "BR-01", Some("C01"), Some("CP-01"), None, "SPOT", "Mr. Arino", "0901234599", "arino.vip@sakura-jp.co.jp", "ja", "2026-12-07", "2026-12-07", "13:30", "16:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 0, 66.0),
         ("BK-102", "BK-2612-0001", "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", "Nguyễn Hoàng Nam", "0905556677", "nam.nguyen@sakura-vn.co.jp", "vi", "2026-12-07", "2026-12-07", "08:30", "11:00", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "DONE", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 34.0),
         ("BK-103", "CT-2612-0002", "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", "Sato Hiroshi", "0906667777", "sato@keihin-vn.co.jp", "ja", "2026-12-07", "2026-12-07", "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
-        ("BK-104", "BK-2612-0002", "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", "Lê Thu Trang", "0901234567", "tanaka@sakura-vn.co.jp", "vi", "2026-12-07", "2026-12-07", "14:00", "16:30", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
+        ("BK-104", "BK-2612-0002", "BR-01", Some("C02"), Some("CP-01"), Some("U-TRANG01"), "SHARED", "Lê Thu Trang", "0905112233", "trang.le@sakura-vn.co.jp", "vi", "2026-12-07", "2026-12-07", "14:00", "16:30", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
         ("BK-106", "BK-2612-0004", "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", "Đoàn FJF (3 khách)", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-07", "2026-12-07", "13:00", "18:00", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "✈️ VN311 · 13:45 · Bảng đón: ARAI / MURAKAMI / TANIGUCHI", "Nội Bài T2 → Khách sạn AVANI Hải Phòng", "ノイバイ空港 → AVANIハイフォンホテル", "Noi Bai T2 → AVANI Hai Phong Hotel", "https://maps.google.com/?q=AVANI+Hai+Phong+Harbour+View", 1, 118.0),
         ("BK-107", "CT-2612-0003", "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", "2026-12-08", "2026-12-09", "08:00", "17:00", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "", 1, 0.0),
         ("BK-108", "CT-2612-0004", "BR-03", Some("C04"), Some("CP-03"), None, "FIXED", "Trường Quốc tế Nhật Bản", "0905554444", "yamada@fjf-hp.co.jp", "ja", "2026-12-08", "2026-12-08", "07:00", "16:30", 29, Some("D07"), Some("V07"), "GREEN", "CONFIRMED", "WAITING", "INVOICE", 0, "", "Tuyến K — Mỹ Đình ↔ Trường Quốc tế Nhật Bản", "Kルート — ミーディン ↔ 日本人学校", "Route K — My Dinh ↔ Japanese International School", "", 1, 0.0),
@@ -355,16 +356,16 @@ pub async fn seed_demo_data_if_empty(pool: &PgPool) -> Result<(), ApiError> {
     crate::db::query(
         "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
          VALUES
-         ('ROOM-TRIP-101', 'TRIP_GROUP', 'BK-101', 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', 'CT-2612-0001', '29LD-321.10',
-          'CT-2612-0001 · Tanaka Kenji & Nguyễn Văn Hùng', 'CT-2612-0001 · 田中健二様 & グエン・バン・フン', 'CT-2612-0001 · Tanaka Kenji & Nguyen Van Hung',
-          '07/12 · 29LD-321.10 · Hà Nội', '12/07 · 29LD-321.10 · ハノイ', '07/12 · 29LD-321.10 · Hanoi', 0),
-         ('ROOM-TRIP-105', 'TRIP_GROUP', 'BK-105', 'U-C01', 'D01', 'Mr. Arino', 'Nguyễn Văn Hùng', 'BK-2612-0003', '29LD-321.10',
-          'BK-2612-0003 · Mr. Arino & Nguyễn Văn Hùng', 'BK-2612-0003 · Mr. Arino & グエン・バン・フン', 'BK-2612-0003 · Mr. Arino & Nguyen Van Hung',
-          '07/12 · 13:30 · Sân bay Nội Bài T2', '12/07 · 13:30 · ノイバイ空港T2', '07/12 · 13:30 · Noi Bai Airport T2', 0),
-         ('ROOM-CUS-ADMIN', 'CUS_ADMIN', 'BK-101', 'U-C01', NULL, 'Tanaka Kenji', '', 'CT-2612-0001', '29LD-321.10',
+         ('ROOM-TRIP-101', 'TRIP_GROUP', 'BK-101', 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', '', '29LD-321.10',
+          'Tanaka Kenji · TX Nguyễn Văn Hùng · Admin', '田中健二様 · 運転手 グエン・バン・フン · Admin', 'Tanaka Kenji · Driver Nguyen Van Hung · Admin',
+          'Nhóm 3 bên · Xe 29LD-321.10', '3者グループ · 車両 29LD-321.10', '3-Party Group · Vehicle 29LD-321.10', 0),
+         ('ROOM-TRIP-105', 'TRIP_GROUP', 'BK-105', NULL, 'D01', 'Mr. Arino', 'Nguyễn Văn Hùng', '', '29LD-321.10',
+          'Mr. Arino · TX Nguyễn Văn Hùng · Admin', 'Mr. Arino · 運転手 グエン・バン・フン · Admin', 'Mr. Arino · Driver Nguyen Van Hung · Admin',
+          'Nhóm 3 bên · Xe 29LD-321.10', '3者グループ · 車両 29LD-321.10', '3-Party Group · Vehicle 29LD-321.10', 0),
+         ('ROOM-CUS-ADMIN', 'CUS_ADMIN', 'BK-101', 'U-C01', NULL, 'Tanaka Kenji', '', '', '29LD-321.10',
           'Tanaka Kenji (Sakura VN)', '田中健二様（Sakura VN）', 'Tanaka Kenji (Sakura VN)',
           'Sakura Electronics VN', 'Sakura Electronics VN', 'Sakura Electronics VN', 0),
-         ('ROOM-DRV-ADMIN', 'DRV_ADMIN', 'BK-101', NULL, 'D01', '', 'Nguyễn Văn Hùng', 'CT-2612-0001', '29LD-321.10',
+         ('ROOM-DRV-ADMIN', 'DRV_ADMIN', 'BK-101', NULL, 'D01', '', 'Nguyễn Văn Hùng', '', '29LD-321.10',
           'Nguyễn Văn Hùng (29LD-321.10)', 'グエン・バン・フン（29LD-321.10）', 'Nguyen Van Hung (29LD-321.10)',
           'Hà Nội · Bằng B2', 'ハノイ · 免許 B2', 'Hanoi · License B2', 0)
          ON CONFLICT (id) DO UPDATE SET

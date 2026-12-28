@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nori_customer/core/i18n/nori_i18n.dart';
 import 'package:nori_customer/main.dart';
+import 'package:nori_customer/models/models.dart';
+import 'package:nori_customer/repositories/customer_repository.dart';
 import 'package:nori_customer/services/nori_api_client.dart';
 import 'package:nori_customer/services/nori_route_map_engine.dart';
 import 'package:nori_customer/services/nori_transport.dart';
@@ -820,4 +822,543 @@ void main() {
       expect(find.byKey(const Key('btn_cus_speak_input')), findsNothing);
     },
   );
+
+  test(
+    'NoriRouteMapEngine 3-Option Map Mode switching updates tile proxy URLs, badges, and traffic jam classification',
+    () {
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'LEGACY_OSM_OSRM',
+        'use_vietmap_tiles': false,
+        'use_vietmap_places': false,
+        'traffic_aware_active': false,
+        'demo_peak_traffic_simulation': false,
+      });
+      expect(
+        NoriRouteMapEngine.buildStreetTileUrl(12, 3251, 1803),
+        'https://tile.openstreetmap.de/12/3251/1803.png',
+      );
+      expect(NoriRouteMapEngine.mapModeNotifier.value.isCommercialMode, isFalse);
+
+      final prevRev = NoriRouteMapEngine.mapModeNotifier.value.revision;
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'HYBRID_VIETMAP_GOOGLE_PEAK',
+        'use_vietmap_tiles': true,
+        'use_vietmap_places': true,
+        'traffic_aware_active': true,
+        'demo_peak_traffic_simulation': true,
+        'mode_badge_vi': '🚦 Cao điểm · Google Traffic',
+        'attribution': '© Vietmap · Google Maps Traffic',
+      });
+      expect(
+        NoriRouteMapEngine.mapModeNotifier.value.revision,
+        greaterThan(prevRev),
+      );
+      expect(NoriRouteMapEngine.mapModeNotifier.value.isCommercialMode, isTrue);
+      expect(
+        NoriRouteMapEngine.buildStreetTileUrl(12, 3251, 1803),
+        contains('/map-engine/tiles/12/3251/1803.png'),
+      );
+
+      const jamGeom = DrivingRouteGeometry(
+        points: [LatLngPoint(21.03, 105.81), LatLngPoint(21.11, 105.78)],
+        distanceKm: 14.2,
+        durationMinutes: 36,
+        fromOsrm: true,
+        congestionDelayMinutes: 14,
+        trafficLevel: 'TRAFFIC_JAM',
+      );
+      expect(jamGeom.isTrafficJam, isTrue);
+      expect(jamGeom.isSlowTraffic, isFalse);
+
+      const slowGeom = DrivingRouteGeometry(
+        points: [LatLngPoint(21.03, 105.81), LatLngPoint(21.11, 105.78)],
+        distanceKm: 14.2,
+        durationMinutes: 27,
+        fromOsrm: true,
+        congestionDelayMinutes: 7,
+        trafficLevel: 'SLOW',
+      );
+      expect(slowGeom.isTrafficJam, isFalse);
+      expect(slowGeom.isSlowTraffic, isTrue);
+
+      // Reset to Option 1 defaults
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'LEGACY_OSM_OSRM',
+        'use_vietmap_tiles': false,
+        'use_vietmap_places': false,
+        'traffic_aware_active': false,
+        'demo_peak_traffic_simulation': false,
+      });
+    },
+  );
+
+  testWidgets(
+    'Strict per-individual trip & mileage isolation across same-company SAKURA-VN accounts (Tanaka U-C01, Hoàng Nam U-C02, Lê Thu Trang U-C05, and R03 Manager Phạm Thu Hà U-AP01)',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      final innerCtx = tester.element(find.byType(Scaffold));
+      final store = CustomerStoreScope.of(innerCtx);
+
+      // 1. Tanaka Kenji (U-C01, R04): never sees Lê Thu Trang or Nguyễn Hoàng Nam on Today, Chat, Approvals, or Personal History
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(
+        store.todayAllTrips.any((b) => b.passenger.contains('Lê Thu Trang')),
+        isFalse,
+      );
+      expect(
+        store.todayAllTrips.any((b) => b.passenger.contains('Hoàng Nam')),
+        isFalse,
+      );
+      store.navigate(CustomerScreenId.scrCus008);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('crd_corp_trip_approval_BK-104')),
+        findsNothing,
+      );
+
+      // 2. Nguyễn Hoàng Nam (U-C02, R04): only sees his own BK-102 (34 km) and 0 dedicated C01 Camry logs
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(store.loginWithCredentials('0905556677', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(store.todayAllTrips.map((b) => b.id).toList(), ['BK-102']);
+      expect(store.personalMileageLogsForMonth('2026-12'), isEmpty);
+
+      store.navigate(CustomerScreenId.scrCus007);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('lbl_cus_hist_total_km')), findsOneWidget);
+      expect(find.text('34 km'), findsWidgets);
+      expect(
+        find.byKey(const Key('crd_personal_hist_trip_BK-102')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('crd_personal_hist_trip_BK-101')),
+        findsNothing,
+      );
+
+      // 3. Lê Thu Trang (U-C05, R04): independent account sees only her own BK-104 request (0 completed km)
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(store.loginWithCredentials('0905112233', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(
+        store.todayAllTrips.any((b) => b.passenger.contains('Tanaka')),
+        isFalse,
+      );
+      expect(store.mySubmittedBookingRequests.map((b) => b.id), ['BK-104']);
+
+      store.navigate(CustomerScreenId.scrCus007);
+      await tester.pumpAndSettle();
+      expect(find.text('0 km'), findsOneWidget);
+
+      // 4. Phạm Thu Hà (U-AP01, R03 Corporate Manager):
+      //    - Today tab has 0 personal trips (colleague trips do NOT appear on Manager's Today tab!)
+      //    - Approve tab (`SCR_CUS_008`) shows Lê Thu Trang's BK-104 for approval!
+      store.signOut();
+      await tester.pumpAndSettle();
+      expect(store.loginWithCredentials('0908889999', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(store.hasTodayTrip, isFalse);
+
+      store.navigate(CustomerScreenId.scrCus008);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('crd_corp_trip_approval_BK-104')),
+        findsOneWidget,
+      );
+
+      // Manager SCR_CUS_007 defaults to Personal (0 km) and can toggle to Company Contract view
+      store.navigate(CustomerScreenId.scrCus007);
+      await tester.pumpAndSettle();
+      expect(find.text('0 km'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('btn_hist_scope_corp')));
+      await tester.pumpAndSettle();
+      expect(find.text('0 km'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Customer App: Tab 1 prioritizes active trip & hides completed trips from upcoming; Tab 2 defaults to Day view, renders own bookings in Blue (not Red busy), resets form after save, and evaluates Overtime',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(430, 1280);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final baseSnap = MockCustomerRepository().loadInitialData();
+      final customBookings = <Booking>[
+        const Booking(
+          id: 'BK-DONE-01',
+          bookingNo: 'CT-261207-01',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '08:00',
+          end: '09:00',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Myrcella Đào Tấn → KCN Thăng Long',
+          routeJa: 'ダオタン → タンロン工業団地',
+          routeEn: 'Dao Tan → Thang Long IP',
+          status: 'confirmed',
+          tripStep: 'done',
+          kmToday: 24,
+          odoStartKm: 45200,
+          odoEndKm: 45224,
+          actualPickupTime: '08:02',
+          actualDropoffTime: '08:54',
+        ),
+        const Booking(
+          id: 'BK-DONE-02',
+          bookingNo: 'CT-261207-11',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '10:00',
+          end: '11:15',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'KCN Thăng Long → Sân bay Nội Bài T2',
+          routeJa: 'タンロン → ノイバイ空港',
+          routeEn: 'Thang Long IP → Noi Bai T2',
+          status: 'confirmed',
+          tripStep: 'done',
+          kmToday: 22,
+          odoStartKm: 45224,
+          odoEndKm: 45246,
+          actualPickupTime: '09:45',
+          actualDropoffTime: '11:45',
+        ),
+        const Booking(
+          id: 'BK-CUR-03',
+          bookingNo: 'CT-261207-12',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '14:00',
+          end: '15:15',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Sân bay Nội Bài T2 → Lotte Center Đào Tấn',
+          routeJa: 'ノイバイ空港 → ロッテセンター',
+          routeEn: 'Noi Bai T2 → Lotte Center',
+          status: 'confirmed',
+          tripStep: 'pickup',
+          kmToday: 28,
+        ),
+        const Booking(
+          id: 'BK-NEXT-04',
+          bookingNo: 'CT-261207-13',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '16:00',
+          end: '18:00',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Lotte Center → KCN Thăng Long (Họp đối tác)',
+          routeJa: 'ロッテセンター → タンロン工業団地',
+          routeEn: 'Lotte Center → Thang Long IP',
+          status: 'confirmed',
+          tripStep: 'waiting',
+          kmToday: 0,
+        ),
+        // External busy booking of another passenger on the SAME driver D01
+        const Booking(
+          id: 'BK-EXT-99',
+          bookingNo: 'BK-261207-99',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '19:30',
+          end: '20:30',
+          cusId: 'C02',
+          userId: 'U-C02',
+          passenger: 'Nguyễn Hoàng Nam',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Kim Mã → Sân bay Nội Bài',
+          status: 'confirmed',
+          tripStep: 'waiting',
+        ),
+      ];
+
+      final customRepo = _FixedSnapshotRepo(
+        CustomerDataSnapshot(
+          today: baseSnap.today,
+          vehicles: baseSnap.vehicles,
+          drivers: baseSnap.drivers,
+          companyProfiles: baseSnap.companyProfiles,
+          users: baseSnap.users,
+          contracts: baseSnap.contracts,
+          bookings: customBookings,
+          monthlyOffPool: const <MonthlyOffItem>[],
+          memberRequests: baseSnap.memberRequests,
+          mileageLogs: const <MileageLog>[],
+          chatRooms: baseSnap.chatRooms,
+          chatMessages: baseSnap.chatMessages,
+          subReminders: const <SubReminder>[],
+        ),
+      );
+
+      // 1. Verify Recorded ODO & Actual Pickup/Drop-off timestamps on BK-DONE-02 (no per-trip OT calculation)
+      final recTrip = customBookings[1];
+      expect(recTrip.effectiveKm, 22);
+      expect(recTrip.actualPickupTime, '09:45');
+      expect(recTrip.actualDropoffTime, '11:45');
+
+      await tester.pumpWidget(NoriCustomerApp(repository: customRepo));
+      await tester.pumpAndSettle();
+      final store = CustomerStoreScope.of(tester.element(find.byType(Scaffold)));
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+
+      // 2. Tab 1 Hôm nay:
+      //    - Auto-opens active current trip BK-CUR-03 (14:00-15:15, pickup), NOT old completed 08:00 trip!
+      //    - "Các chuyến tiếp theo trong ngày" ONLY lists BK-NEXT-04 (16:00-18:00), excluding BK-DONE-01 & BK-DONE-02!
+      expect(store.activeHomeBooking.id, 'BK-CUR-03');
+      expect(
+        store.todayUpcomingOtherTrips.any((b) => b.id == 'BK-DONE-01'),
+        isFalse,
+      );
+      expect(
+        store.todayUpcomingOtherTrips.any((b) => b.id == 'BK-DONE-02'),
+        isFalse,
+      );
+      expect(
+        store.todayUpcomingOtherTrips.any((b) => b.id == 'BK-NEXT-04'),
+        isTrue,
+      );
+
+      // 3. Tab 2 Lịch trình (SCR_CUS_006):
+      //    - Defaults directly to Day hourly timeline (`cal_day_hourly_timeline`) on current day!
+      //    - Tanaka's own bookings (CT-261207-01, CT-261207-11, CT-261207-12, CT-261207-13) render as personal Blue cards, NOT red busy slots!
+      //    - External passenger's trip (BK-261207-99) DOES render as an external busy slot!
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('cal_day_hourly_timeline')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('cal_week_agenda_view')), findsNothing);
+
+      final personalDayItems = store.personalTimelineItemsForDate('2026-12-07');
+      bool hasBkNo(String bno) => personalDayItems.any(
+            (s) =>
+                s.linkedBookingNo == bno ||
+                store.resolveCalendarScheduleStatus(s).linkedBooking?.bookingNo ==
+                    bno,
+          );
+      expect(hasBkNo('CT-261207-01'), isTrue);
+      expect(hasBkNo('CT-261207-11'), isTrue);
+      expect(hasBkNo('CT-261207-12'), isTrue);
+      expect(hasBkNo('BK-261207-99'), isFalse);
+
+      final extBusy = store.externalDriverBusySlotsForDate('2026-12-07');
+      expect(extBusy.any((s) => s.bookingNo == 'CT-261207-01'), isFalse);
+      expect(extBusy.any((s) => s.bookingNo == 'CT-261207-11'), isFalse);
+      expect(extBusy.any((s) => s.bookingNo == 'CT-261207-12'), isFalse);
+      expect(extBusy.any((s) => s.bookingNo == 'BK-261207-99'), isTrue);
+
+      // 4. Open '+ Lên lịch đi mới' popup sheet -> create a new schedule in free window -> sheet closes & reopening resets ALL fields cleanly!
+      await tester.tap(find.byKey(const Key('btn_cal_quick_add_top')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('sheet_cus_schedule_composer')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('inp_cal_title')),
+        'Ăn trưa khách VIP',
+      );
+      await tester.enterText(
+        find.byKey(const Key('inp_pickup_drop')),
+        'KCN Thăng Long -> Khách sạn Daewoo',
+      );
+      await tester.enterText(
+        find.byKey(const Key('inp_cal_note')),
+        'Đón cổng chính',
+      );
+      final freeChip = find.textContaining('11:30–13:15');
+      await tester.ensureVisible(freeChip);
+      await tester.tap(freeChip);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('btn_submit_booking'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      // Sheet closes automatically on save; reopening '+ Lên lịch đi mới' has ALL form text fields reset to empty!
+      expect(
+        find.byKey(const Key('sheet_cus_schedule_composer')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const Key('btn_cal_quick_add_top')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('inp_cal_title'))).controller?.text,
+        isEmpty,
+      );
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('inp_pickup_drop'))).controller?.text,
+        isEmpty,
+      );
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('inp_cus_maps_url'))).controller?.text,
+        isEmpty,
+      );
+      expect(
+        tester.widget<TextField>(find.byKey(const Key('inp_cal_note'))).controller?.text,
+        isEmpty,
+      );
+      await tester.tap(find.byKey(const Key('btn_close_schedule_composer')));
+      await tester.pumpAndSettle();
+
+      // 5. History screen (SCR_CUS_007) displays Recorded Actual times & ODO without per-trip Overtime badges!
+      store.navigate(CustomerScreenId.scrCus007);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('lbl_cus_hist_total_ot')), findsNothing);
+      expect(
+        find.byKey(const Key('badge_cus_trip_ot_BK-DONE-02')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('box_cus_trip_time_ot_BK-DONE-02')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('09:45 → 11:45 · ODO 45224→45246 (22 km)'),
+        findsOneWidget,
+      );
+
+      // 6. Chat screen (SCR_CUS_009):
+      //    4+ trips of Tanaka (U-C01) all with Driver D01 collapse into ONLY 1 3-party group (no dropdown clutter!)
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+      expect(store.customerThreePartyGroups.length, 1);
+      expect(store.customerThreePartyGroups.single.driverId, 'D01');
+      expect(
+        find.byKey(const Key('bar_cus_single_3p_group')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('sel_cus_chat_trip')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'SCR_CUS_009 consolidates multiple trips across 2 drivers into ONLY 2 3-party options for the logged-in account (ignoring other company colleagues)',
+    (WidgetTester tester) async {
+      final baseSnap = MockCustomerRepository().loadInitialData();
+      final multiDriverBookings = <Booking>[
+        for (var i = 0; i < 3; i++)
+          Booking(
+            id: 'BK-D01-$i',
+            bookingNo: 'CT-261207-0$i',
+            date: '2026-12-07',
+            endDate: '2026-12-07',
+            start: '0${8 + i}:00',
+            end: '0${9 + i}:00',
+            cusId: 'C01',
+            userId: 'U-C01',
+            passenger: 'Tanaka Kenji',
+            vehicleId: 'V01',
+            driverId: 'D01',
+            status: 'confirmed',
+          ),
+        for (var j = 0; j < 2; j++)
+          Booking(
+            id: 'BK-D02-$j',
+            bookingNo: 'BK-261207-2$j',
+            date: '2026-12-07',
+            endDate: '2026-12-07',
+            start: '${14 + j * 2}:00',
+            end: '${15 + j * 2}:00',
+            cusId: 'C02',
+            userId: 'U-C01',
+            passenger: 'Tanaka Kenji',
+            vehicleId: 'V02',
+            driverId: 'D02',
+            status: 'confirmed',
+          ),
+        // Colleague in same company CP-01 (Lê Thu Trang / U-C02) with Driver D03 -> MUST NOT appear in Tanaka's chat!
+        const Booking(
+          id: 'BK-COLLEAGUE-D03',
+          bookingNo: 'BK-261207-99',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '10:00',
+          end: '12:00',
+          cusId: 'C02',
+          userId: 'U-C02',
+          passenger: 'Lê Thu Trang',
+          vehicleId: 'V03',
+          driverId: 'D03',
+          status: 'confirmed',
+        ),
+      ];
+
+      final repo = _FixedSnapshotRepo(
+        CustomerDataSnapshot(
+          today: baseSnap.today,
+          vehicles: baseSnap.vehicles,
+          drivers: baseSnap.drivers,
+          companyProfiles: baseSnap.companyProfiles,
+          users: baseSnap.users,
+          contracts: baseSnap.contracts,
+          bookings: multiDriverBookings,
+          monthlyOffPool: const <MonthlyOffItem>[],
+          memberRequests: baseSnap.memberRequests,
+          mileageLogs: const <MileageLog>[],
+          chatRooms: baseSnap.chatRooms,
+          chatMessages: baseSnap.chatMessages,
+          subReminders: const <SubReminder>[],
+        ),
+      );
+
+      await tester.pumpWidget(NoriCustomerApp(repository: repo));
+      await tester.pumpAndSettle();
+      final store = CustomerStoreScope.of(tester.element(find.byType(Scaffold)));
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus009);
+      await tester.pumpAndSettle();
+
+      // 5 trips of Tanaka across 2 drivers (D01, D02) -> ONLY 2 options! D03 of colleague U-C02 is excluded!
+      final groups = store.customerThreePartyGroups;
+      expect(groups.length, 2);
+      expect(groups.map((g) => g.driverId).toSet(), equals({'D01', 'D02'}));
+      expect(find.byKey(const Key('sel_cus_chat_trip')), findsOneWidget);
+    },
+  );
+}
+
+class _FixedSnapshotRepo extends CustomerRepository {
+  _FixedSnapshotRepo(this._snap);
+  final CustomerDataSnapshot _snap;
+
+  @override
+  CustomerDataSnapshot loadInitialData() => _snap;
+
+  @override
+  CustomerDataSnapshot resetDemoData() => _snap;
 }

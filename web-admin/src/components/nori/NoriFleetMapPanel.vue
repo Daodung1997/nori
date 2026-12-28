@@ -21,6 +21,7 @@
     <FleetMapToolbar
       :is-fullscreen="isFullscreen"
       :filter-chips="filterChips"
+      :map-client-config="mapClientConfig"
       :active-state-filter="activeStateFilter"
       :live-motion-enabled="liveMotionEnabled"
       :show-selected-route="showSelectedRoute"
@@ -66,6 +67,7 @@
         :page-end-idx="pageEndIdx"
         :visible-page-numbers="visiblePageNumbers"
         :vehicle-hazard-badge-count="vehicleHazardBadgeCount"
+        :vehicle-traffic-delay-min="vehicleTrafficDelayMin"
         :vehicle-live-street-label="vehicleLiveStreetLabel"
         @reset-filter="selectStateFilter('')"
         @hover-vehicle="hoveredVehicleId = $event"
@@ -85,6 +87,7 @@
         <FleetMapCanvas
           :set-map-box-ref="setMapBoxRef"
           :is-fullscreen="isFullscreen"
+          :map-client-config="mapClientConfig"
           :adding-hazard-pin-mode="addingHazardPinMode"
           :viewport-w="viewportW"
           :viewport-h="viewportH"
@@ -247,6 +250,7 @@ const {
   selectedHazardSegmentsSvg,
   selectedEndpointsPx,
   filterChips,
+  mapClientConfig,
   setMapBoxRef,
   inViewport,
   isPlateTooltipVisible,
@@ -258,6 +262,7 @@ const {
   setFleetPageSize,
   onTileError,
   vehicleHazardBadgeCount,
+  vehicleTrafficDelayMin,
   vehicleLiveStreetLabel,
   selectStateFilter,
   setZoom,

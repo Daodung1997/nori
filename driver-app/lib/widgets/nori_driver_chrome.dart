@@ -43,7 +43,7 @@ class NoriDriverHeader extends StatelessWidget {
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10.5),
           child: Row(
             children: [
               if (showLogoMark) ...[
@@ -79,8 +79,8 @@ class NoriDriverHeader extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: Color(0xE6FFFFFF),
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
+                          fontSize: 10.8,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     Text(
@@ -97,38 +97,38 @@ class NoriDriverHeader extends StatelessWidget {
                 ),
               ),
               if (trailing != null) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 trailing!,
               ],
               if (!store.isAuthScreen) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 NoriDriverNotifBell(store: store),
               ],
               if (showLangDropdown) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 NoriLangDropdownPill(store: store, compact: true),
               ],
               if (showSettingsButton) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 InkWell(
                   key: const ValueKey('btn_drv_header_settings'),
                   onTap: () => store.navigateTo('SCR_DRV_007'),
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
                     height: store.seniorUiMode ? 38 : 32,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: store.seniorUiMode ? 12 : 10,
-                    ),
+                    width: store.seniorUiMode ? 38 : 32,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: const Color(0x2EFFFFFF),
                       borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '⚙️',
-                      style: TextStyle(
-                        fontSize: store.seniorUiMode ? 17 : 15,
+                      border: Border.all(
+                        color: const Color(0x40FFFFFF),
                       ),
+                    ),
+                    child: Icon(
+                      Icons.settings_rounded,
+                      color: Colors.white,
+                      size: store.seniorUiMode ? 20 : 17.5,
                     ),
                   ),
                 ),

@@ -89,6 +89,43 @@
               {{ Math.round(selectedSnappedPose.progressRatio * 100) }}%
             </span>
           </div>
+          <div
+            class="flex flex-wrap items-center gap-1 pt-1"
+            data-testid="box_vehicle_gps_and_routing_badges"
+          >
+            <span
+              v-if="selectedVehicle.gps_linkage_status === 'OBD_LIVE'"
+              class="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold"
+            >
+              🟢 {{ bi('Hộp đen Live', '車載OBDオンライン', 'OBD Live') }} ({{ selectedVehicle.gps_provider || 'OBD' }})
+            </span>
+            <span
+              v-else-if="selectedVehicle.gps_linkage_status === 'OBD_STALE'"
+              class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold"
+            >
+              🟠 {{ bi('Hộp đen chờ sóng', '車載OBD待機', 'OBD Standby') }} ({{ selectedVehicle.gps_provider || 'OBD' }})
+            </span>
+            <span
+              v-else
+              class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-semibold"
+            >
+              📱 {{ bi('GPS App Tài xế', 'アプリGPS', 'Driver App GPS') }}
+            </span>
+
+            <span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+              🚗 {{ formatRoutingProfileShort(selectedVehicle.routing_profile) }}
+            </span>
+            <span
+              class="px-1.5 py-0.5 rounded border text-[10px] font-semibold"
+              :class="selectedVehicle.allow_toll_highway !== false
+                ? 'bg-sky-50 border-sky-200 text-sky-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'"
+            >
+              {{ selectedVehicle.allow_toll_highway !== false
+                ? bi('🛣️ Có ETC', '🛣️ 高速ETC可', '🛣️ Toll/ETC OK')
+                : bi('🚫 Tránh trạm phí', '🚫 有料回避', '🚫 Avoid Tolls') }}
+            </span>
+          </div>
         </div>
 
         <!-- Today GPS Km Progress Bar -->
@@ -180,14 +217,23 @@
 
       <!-- COL 2 (5/12): Active Trip & Real Road-Network Routing Info -->
       <div class="lg:col-span-5 bg-white rounded-lg border border-slate-200/90 p-3 space-y-2">
-        <div class="text-[11.5px] font-extrabold text-slate-700 uppercase tracking-wide flex items-center justify-between">
+        <div class="text-[11.5px] font-extrabold text-slate-700 uppercase tracking-wide flex items-center justify-between gap-1.5 flex-wrap">
           <span>🛣️ {{ bi('Thông tin Lộ trình Xe Đang Chọn', '選択中車両の運行ルート詳細', 'Selected Vehicle Route Details') }}</span>
-          <span
-            v-if="selectedResolvedRoute"
-            class="px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 text-[10px] font-bold"
-          >
-            {{ selectedResolvedRoute.engine }} Street
-          </span>
+          <div class="flex items-center gap-1">
+            <span
+              v-if="(selectedResolvedRoute?.congestionDelayMin ?? 0) > 0"
+              class="px-1.5 py-0.2 rounded bg-red-100 text-red-800 border border-red-200 text-[10px] font-extrabold normal-case"
+              data-testid="badge_inspector_peak_delay"
+            >
+              🚦 +{{ selectedResolvedRoute?.congestionDelayMin }}{{ bi('p kẹt xe', '分渋滞', 'm jam') }}
+            </span>
+            <span
+              v-if="selectedResolvedRoute"
+              class="px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 text-[10px] font-bold normal-case"
+            >
+              {{ selectedResolvedRoute.engine }}
+            </span>
+          </div>
         </div>
 
         <template v-if="selectedVehicle.active_booking">
@@ -415,5 +461,18 @@ function stateLabel(st: string): string {
 
 function overdueKindLabel(kind: string, endDate: string): string {
   return formatOverdueKindLabel(kind, endDate, bi)
+}
+
+function formatRoutingProfileShort(profile?: string): string {
+  switch (profile) {
+    case 'CAR_LOW_SEDAN':
+      return bi('Sedan gầm thấp', '低床セダン', 'Low Sedan')
+    case 'MINIBUS_16':
+      return bi('Minibus 16c', '16席ミニバス', '16-Seat Minibus')
+    case 'COACH_29_45':
+      return bi('Coach 29–45c', '大型バス', '29-45 Coach')
+    default:
+      return bi('SUV / MPV 7c', 'SUV/MPV 7席', 'SUV / MPV')
+  }
 }
 </script>

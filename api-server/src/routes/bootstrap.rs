@@ -117,13 +117,15 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                     COALESCE(NULLIF(a_req.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                     COALESCE(a_req.dept_vi, '') AS dept_name,
                     COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+                    COALESCE(cbt.overtime_hourly_rate_vnd, 94000) AS ct_ot_rate_vnd,
                     (SELECT COUNT(*) FROM monthly_off_schedules mo
                      WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
              FROM bookings b
              LEFT JOIN contracts ct ON ct.id = b.contract_id
+             LEFT JOIN contract_billing_terms cbt ON cbt.contract_id = b.contract_id
              LEFT JOIN accounts a_req ON a_req.id = b.requester_account_id
              LEFT JOIN customer_profiles cp_req ON cp_req.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
-             WHERE b.status != 'CANCELLED'
+             WHERE (b.status != 'CANCELLED' OR b.start_date >= TO_CHAR((CURRENT_DATE - INTERVAL '30 days'), 'YYYY-MM-DD'))
              ORDER BY
                CASE
                  WHEN ? BETWEEN b.start_date AND b.end_date THEN 0
@@ -314,6 +316,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "color_vi": r.get::<String, _>("color_vi"),
             "color_ja": r.get::<String, _>("color_ja"),
             "color_en": r.get::<String, _>("color_en"),
+            "fuelType": r.try_get::<String, _>("fuel_type").unwrap_or_else(|_| "GASOLINE".to_string()),
             "gpsLat": r.get::<f64, _>("gps_lat"),
             "gpsLng": r.get::<f64, _>("gps_lng"),
             "gpsSpeedKmh": r.get::<f64, _>("gps_speed_kmh"),
@@ -591,8 +594,18 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,
             "kmToday": r.get::<f64, _>("gps_service_km"),
             "limitKm": r.get::<i64, _>("ct_limit_km"),
+            "overtimeRateVnd": r.try_get::<i64, _>("ct_ot_rate_vnd").unwrap_or(94000),
             "status": r.get::<String, _>("status").to_lowercase(),
             "tripStep": r.get::<String, _>("trip_step").to_lowercase(),
+            "actualPickupTime": r.try_get::<String, _>("actual_pickup_time").unwrap_or_default(),
+            "actualDropoffTime": r.try_get::<String, _>("actual_dropoff_time").unwrap_or_default(),
+            "actualPickupLocation": r.try_get::<String, _>("actual_pickup_location").unwrap_or_default(),
+            "actualDropoffLocation": r.try_get::<String, _>("actual_dropoff_location").unwrap_or_default(),
+            "odoStartKm": r.try_get::<i64, _>("odo_start_km").unwrap_or(0),
+            "odoEndKm": r.try_get::<i64, _>("odo_end_km").unwrap_or(0),
+            "parkingTollFeeVnd": r.try_get::<i64, _>("parking_toll_fee_vnd").unwrap_or(0),
+            "acvAirportFeeVnd": r.try_get::<i64, _>("acv_airport_fee_vnd").unwrap_or(0),
+            "vetcExVatVnd": r.try_get::<i64, _>("vetc_ex_vat_vnd").unwrap_or(0),
             "fromCustomerRequest": r.get::<i64, _>("from_customer_request") != 0,
         }));
     }
@@ -1033,12 +1046,23 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
             keep
         });
     }
+    let mut curr_acc_name_low = String::new();
+    let mut other_colleague_names = std::collections::HashSet::new();
     if let Some(arr) = obj.get_mut("users").and_then(Value::as_array_mut) {
         arr.retain(|u| {
-            u["id"].as_str() == Some(acc_id)
-                || (claims.role != "R05"
-                    && !cprof.is_empty()
-                    && u["cusProfileId"].as_str() == Some(cprof))
+            let uid = u["id"].as_str().unwrap_or("");
+            let uname_low = u["name"].as_str().unwrap_or("").trim().to_lowercase();
+            if uid == acc_id {
+                curr_acc_name_low = uname_low;
+                return true;
+            }
+            let same_corp = claims.role != "R05"
+                && !cprof.is_empty()
+                && u["cusProfileId"].as_str() == Some(cprof);
+            if same_corp && !uname_low.is_empty() {
+                other_colleague_names.insert(uname_low);
+            }
+            same_corp
         });
     }
     let mut own_contract_ids = std::collections::HashSet::new();
@@ -1064,32 +1088,54 @@ fn filter_snapshot_for_claims(mut snap: Value, claims: &crate::auth_guard::Claim
         }
     }
     // Strict per-account schedule privacy within the same company:
-    // Each user in a company ONLY sees bookings requested by themselves (or unassigned bookings on their personally assigned contract).
+    // - Operational trips belong ONLY to `acc_id` (and must not carry another colleague's registered name).
+    // - Corporate Manager (`R03`) additionally receives `pending_corp` requests of their company strictly for Tab Duyệt.
     let mut own_booking_ids = std::collections::HashSet::new();
     if let Some(arr) = obj.get_mut("bookings").and_then(Value::as_array_mut) {
         arr.retain(|b| {
             let b_user = b["userId"].as_str().unwrap_or("").trim();
             let b_ct = b["cusId"].as_str().unwrap_or("").trim();
-            let keep = if !b_user.is_empty() {
-                b_user == acc_id
+            let b_pax_low = b["passenger"].as_str().unwrap_or("").trim().to_lowercase();
+            let is_other_colleague = !b_pax_low.is_empty() && other_colleague_names.contains(&b_pax_low);
+
+            let is_own_personal = if !b_user.is_empty() {
+                b_user == acc_id && !is_other_colleague
             } else {
-                !b_ct.is_empty() && personal_assigned_contract_ids.contains(b_ct)
+                !b_ct.is_empty()
+                    && personal_assigned_contract_ids.contains(b_ct)
+                    && !is_other_colleague
+                    && (b_pax_low.is_empty()
+                        || (!curr_acc_name_low.is_empty() && b_pax_low.contains(&curr_acc_name_low)))
             };
-            if keep {
+            if is_own_personal {
                 if let Some(bid) = b["id"].as_str() {
                     own_booking_ids.insert(bid.to_string());
                 }
+                return true;
             }
-            keep
+            let is_r03_approval_item = claims.role == "R03"
+                && b["status"].as_str() == Some("pending_corp")
+                && !cprof.is_empty()
+                && (b["cusProfileId"].as_str() == Some(cprof)
+                    || (!b_ct.is_empty() && own_contract_ids.contains(b_ct)));
+            is_r03_approval_item
         });
     }
     if let Some(arr) = obj.get_mut("mileageLogs").and_then(Value::as_array_mut) {
         arr.retain(|m| {
-            (!cprof.is_empty() && m["cusProfileId"].as_str() == Some(cprof))
-                || m["cusId"]
+            if claims.role == "R03" || claims.role == "R05" {
+                (!cprof.is_empty() && m["cusProfileId"].as_str() == Some(cprof))
+                    || m["cusId"]
+                        .as_str()
+                        .map(|cid| !cid.is_empty() && own_contract_ids.contains(cid))
+                        .unwrap_or(false)
+            } else {
+                // Corporate staff R04 ONLY receives settlement logs of contracts personally assigned to them
+                m["cusId"]
                     .as_str()
-                    .map(|cid| !cid.is_empty() && own_contract_ids.contains(cid))
+                    .map(|cid| !cid.is_empty() && personal_assigned_contract_ids.contains(cid))
                     .unwrap_or(false)
+            }
         });
     }
     if let Some(arr) = obj.get_mut("monthlyOffPool").and_then(Value::as_array_mut) {
@@ -1360,13 +1406,15 @@ async fn build_mobile_screen_sync_payload(
                         COALESCE(NULLIF(a.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+                        COALESCE(cbt.overtime_hourly_rate_vnd, 94000) AS ct_ot_rate_vnd,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
                          WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
                  FROM bookings b
                  LEFT JOIN accounts a ON a.id = b.requester_account_id
                  LEFT JOIN contracts ct ON ct.id = b.contract_id
+                 LEFT JOIN contract_billing_terms cbt ON cbt.contract_id = b.contract_id
                  LEFT JOIN customer_profiles cp ON cp.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
-                 WHERE b.status != 'CANCELLED' AND b.driver_id = ?
+                 WHERE (b.status != 'CANCELLED' OR b.start_date >= TO_CHAR((CURRENT_DATE - INTERVAL '30 days'), 'YYYY-MM-DD')) AND b.driver_id = ?
                  ORDER BY
                    CASE WHEN ? BETWEEN b.start_date AND b.end_date THEN 0 WHEN b.start_date > ? THEN 1 ELSE 2 END ASC,
                    CASE WHEN b.start_date > ? THEN b.start_date END ASC,
@@ -1385,20 +1433,41 @@ async fn build_mobile_screen_sync_payload(
                         COALESCE(NULLIF(a.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                         COALESCE(a.dept_vi, '') AS dept_name,
                         COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
+                        COALESCE(cbt.overtime_hourly_rate_vnd, 94000) AS ct_ot_rate_vnd,
                         (SELECT COUNT(*) FROM monthly_off_schedules mo
                          WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
                  FROM bookings b
                  LEFT JOIN accounts a ON a.id = b.requester_account_id
                  LEFT JOIN contracts ct ON ct.id = b.contract_id
+                 LEFT JOIN contract_billing_terms cbt ON cbt.contract_id = b.contract_id
                  LEFT JOIN customer_profiles cp ON cp.id = COALESCE(b.customer_profile_id, ct.customer_profile_id)
-                 WHERE b.status != 'CANCELLED'
+                 WHERE (b.status != 'CANCELLED' OR b.start_date >= TO_CHAR((CURRENT_DATE - INTERVAL '30 days'), 'YYYY-MM-DD'))
                    AND (
-                       b.requester_account_id = ?
+                       (
+                           b.requester_account_id = ?
+                           AND NOT EXISTS (
+                               SELECT 1 FROM accounts a_other
+                               WHERE a_other.id != ?
+                                 AND COALESCE(a_other.customer_profile_id, '') != ''
+                                 AND a_other.customer_profile_id = COALESCE(b.customer_profile_id, ct.customer_profile_id, '')
+                                 AND LOWER(TRIM(a_other.full_name)) = LOWER(TRIM(b.passenger_name))
+                           )
+                       )
                        OR (
                            COALESCE(b.requester_account_id, '') = ''
                            AND b.contract_id IN (
                                SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
                            )
+                           AND (
+                               COALESCE(TRIM(b.passenger_name), '') = ''
+                               OR LOWER(TRIM(b.passenger_name)) = LOWER(TRIM(COALESCE((SELECT full_name FROM accounts WHERE id = ? LIMIT 1), '')))
+                           )
+                       )
+                       OR (
+                           ? = 'R03'
+                           AND b.status = 'PENDING_CORP'
+                           AND ? != ''
+                           AND COALESCE(b.customer_profile_id, ct.customer_profile_id, '') = ?
                        )
                    )
                  ORDER BY
@@ -1408,6 +1477,11 @@ async fn build_mobile_screen_sync_payload(
             )
             .bind(acc_id)
             .bind(acc_id)
+            .bind(acc_id)
+            .bind(acc_id)
+            .bind(role)
+            .bind(cprof)
+            .bind(cprof)
             .bind(&today_iso)
             .bind(&today_iso)
             .bind(&today_iso)
@@ -1510,8 +1584,18 @@ async fn build_mobile_screen_sync_payload(
                 "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,
                 "kmToday": r.get::<f64, _>("gps_service_km"),
                 "limitKm": r.get::<i64, _>("ct_limit_km"),
+                "overtimeRateVnd": r.try_get::<i64, _>("ct_ot_rate_vnd").unwrap_or(94000),
                 "status": r.get::<String, _>("status").to_lowercase(),
                 "tripStep": r.get::<String, _>("trip_step").to_lowercase(),
+                "actualPickupTime": r.try_get::<String, _>("actual_pickup_time").unwrap_or_default(),
+                "actualDropoffTime": r.try_get::<String, _>("actual_dropoff_time").unwrap_or_default(),
+                "actualPickupLocation": r.try_get::<String, _>("actual_pickup_location").unwrap_or_default(),
+                "actualDropoffLocation": r.try_get::<String, _>("actual_dropoff_location").unwrap_or_default(),
+                "odoStartKm": r.try_get::<i64, _>("odo_start_km").unwrap_or(0),
+                "odoEndKm": r.try_get::<i64, _>("odo_end_km").unwrap_or(0),
+                "parkingTollFeeVnd": r.try_get::<i64, _>("parking_toll_fee_vnd").unwrap_or(0),
+                "acvAirportFeeVnd": r.try_get::<i64, _>("acv_airport_fee_vnd").unwrap_or(0),
+                "vetcExVatVnd": r.try_get::<i64, _>("vetc_ex_vat_vnd").unwrap_or(0),
                 "fromCustomerRequest": r.get::<i64, _>("from_customer_request") != 0,
             }));
         }
@@ -1613,6 +1697,7 @@ async fn build_mobile_screen_sync_payload(
                 "color_vi": r.get::<String, _>("color_vi"),
                 "color_ja": r.get::<String, _>("color_ja"),
                 "color_en": r.get::<String, _>("color_en"),
+                "fuelType": r.try_get::<String, _>("fuel_type").unwrap_or_else(|_| "GASOLINE".to_string()),
                 "gpsLat": r.get::<f64, _>("gps_lat"),
                 "gpsLng": r.get::<f64, _>("gps_lng"),
                 "gpsSpeedKmh": r.get::<f64, _>("gps_speed_kmh"),
@@ -1843,7 +1928,7 @@ async fn build_mobile_screen_sync_payload(
         payload.insert("contracts".to_string(), json!(contracts));
     }
 
-    // 5. Mileage Logs (SQL-scoped strictly to driver_id or customer_profile_id)
+    // 5. Mileage Logs (SQL-scoped strictly to driver_id, R03/R05 profile, or R04 personally assigned contracts)
     if cols.contains("mileageLogs") {
         let ml_rows = if is_drv {
             crate::db::query(
@@ -1855,7 +1940,7 @@ async fn build_mobile_screen_sync_payload(
             .bind(&today_iso)
             .fetch_all(&state.db)
             .await?
-        } else {
+        } else if role == "R03" || role == "R05" {
             crate::db::query(
                 "SELECT m.* FROM daily_mileage_settlements m
                  LEFT JOIN contracts ct ON ct.id = m.contract_id
@@ -1864,6 +1949,18 @@ async fn build_mobile_screen_sync_payload(
             )
             .bind(cprof)
             .bind(cprof)
+            .bind(&today_iso)
+            .fetch_all(&state.db)
+            .await?
+        } else {
+            crate::db::query(
+                "SELECT m.* FROM daily_mileage_settlements m
+                 WHERE m.contract_id IN (
+                     SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
+                 )
+                 ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC",
+            )
+            .bind(acc_id)
             .bind(&today_iso)
             .fetch_all(&state.db)
             .await?
@@ -2086,26 +2183,9 @@ async fn build_mobile_screen_sync_payload(
             crate::db::query(
                 "SELECT r.* FROM chat_rooms r
                  WHERE r.room_type != 'DRV_ADMIN'
-                   AND (
-                       r.customer_account_id = ?
-                       OR r.booking_id IN (
-                           SELECT b.id FROM bookings b
-                           WHERE b.status != 'CANCELLED'
-                             AND (
-                                 b.requester_account_id = ?
-                                 OR (
-                                     COALESCE(b.requester_account_id, '') = ''
-                                     AND b.contract_id IN (
-                                         SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
-                                     )
-                                 )
-                             )
-                       )
-                   )
+                   AND r.customer_account_id = ?
                  ORDER BY r.updated_at DESC, r.id ASC",
             )
-            .bind(acc_id)
-            .bind(acc_id)
             .bind(acc_id)
             .fetch_all(&state.db)
             .await?
@@ -2208,30 +2288,13 @@ async fn build_mobile_screen_sync_payload(
                      LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
                      LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
                      WHERE r.room_type != 'DRV_ADMIN'
-                       AND (
-                           r.customer_account_id = ?
-                           OR r.booking_id IN (
-                               SELECT b.id FROM bookings b
-                               WHERE b.status != 'CANCELLED'
-                                 AND (
-                                     b.requester_account_id = ?
-                                     OR (
-                                         COALESCE(b.requester_account_id, '') = ''
-                                         AND b.contract_id IN (
-                                             SELECT contract_id FROM contract_assigned_accounts WHERE account_id = ?
-                                         )
-                                     )
-                                 )
-                           )
-                       )
+                       AND r.customer_account_id = ?
                      ORDER BY CASE
                                 WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN m.created_at::timestamptz
                                 WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (m.created_at || 'Z')::timestamptz
                                 ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
                               END ASC, m.id ASC",
                 )
-                .bind(acc_id)
-                .bind(acc_id)
                 .bind(acc_id)
                 .fetch_all(&state.db)
                 .await?

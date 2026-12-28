@@ -228,20 +228,20 @@
         </div>
 
         <div class="field">
-          <label>{{ bi('Định mức Km / ngày', '基本距離上限 (km)', 'Daily Km Limit') }}</label>
+          <label>{{ bi('Định mức Km / ngày', '1日あたり基本距離上限 (km)', 'Daily Km Limit') }}</label>
           <input
             v-model.number="form.limitKm"
             type="number"
             class="input"
             :class="{ invalid: Boolean(err('limitKm')) }"
             data-testid="inp_limit_km"
-            @input="touch('limitKm')"
+            @input="onDailyLimitInput(); touch('limitKm')"
             @blur="touch('limitKm')"
           >
           <div v-if="err('limitKm')" class="field-error">{{ err('limitKm') }}</div>
         </div>
         <div class="field">
-          <label>{{ bi('Đơn giá vượt Km (₫/km)', '超過単価 (₫/km)', 'Excess Km Rate (VND/km)') }}</label>
+          <label>{{ bi('Đơn giá vượt Km (₫/km)', '超過距離単価 (₫/km)', 'Excess Km Rate (VND/km)') }}</label>
           <input
             v-model.number="form.overRate"
             type="number"
@@ -253,6 +253,147 @@
           >
           <div v-if="err('overRate')" class="field-error">{{ err('overRate') }}</div>
         </div>
+
+        <template v-if="!isSpot">
+          <div class="field full rounded-xl border border-blue-200/90 bg-slate-50/90 p-3.5 space-y-3" data-testid="sec_contract_billing_rules">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+              <div class="font-extrabold text-[13.5px] text-[#1E3A8A]">
+                🧾 {{ bi(
+                  'Quy tắc Tính Overtime, Định mức Km Tháng & Đơn giá Thanh toán (Áp dụng cho Báo cáo ROP)',
+                  '残業計算・月間距離枠・請求精算ルール（ROP請求書へ自動連携）',
+                  'Overtime Window, Monthly Km Quota & Billing Rates (Auto-applied to ROP Statements)'
+                ) }}
+              </div>
+              <span class="badge info text-[11px]">
+                ⏱️ OT: {{ form.fixedStart }}–{{ form.fixedEnd }} · {{ (form.overtimeHourlyRate || 0).toLocaleString() }} ₫/h
+              </span>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <div class="flex items-center justify-between gap-1 mb-1">
+                  <label class="!mb-0">{{ bi('Định mức Km / tháng (Tính bảng kê & Nhiên liệu)', '月間基本距離上限 (km)', 'Monthly Km Quota (ROP & Fuel)') }}</label>
+                  <button
+                    type="button"
+                    class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                    @click="syncMonthlyFromDaily"
+                  >
+                    = {{ form.limitKm }} × {{ standardWorkingDays }}d
+                  </button>
+                </div>
+                <input
+                  v-model.number="form.monthlyLimitKm"
+                  type="number"
+                  min="1"
+                  class="input font-bold"
+                  data-testid="inp_monthly_limit_km"
+                  @input="monthlyKmManuallyEdited = true"
+                >
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Giá thuê xe cố định / tháng (₫)', '月極基本料金 (VND)', 'Base Monthly Rental Fee (VND)') }}</label>
+                <input
+                  v-model.number="form.baseMonthlyFee"
+                  type="number"
+                  min="0"
+                  step="100000"
+                  class="input font-bold"
+                  data-testid="inp_base_monthly_fee"
+                >
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Đơn giá Overtime ngoài giờ cố định (₫/giờ)', '残業単価 (VND/時間)', 'Overtime Hourly Rate (VND/hr)') }}</label>
+                <input
+                  v-model.number="form.overtimeHourlyRate"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  class="input font-bold"
+                  data-testid="inp_overtime_hourly_rate"
+                >
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Số Hợp đồng / Số CCA trên Giấy YCTT', '契約番号 / CCA番号', 'Contract / CCA No. on Payment Request') }}</label>
+                <input
+                  v-model="form.ccaNo"
+                  class="input font-mono"
+                  data-testid="inp_contract_cca_no"
+                  :placeholder="bi('VD: M30-25', '例: M30-25', 'e.g. M30-25')"
+                  maxlength="40"
+                >
+              </div>
+
+              <div class="field">
+                <div class="flex items-center justify-between gap-1 mb-1">
+                  <label class="!mb-0">{{ bi('Kỳ chốt bảng kê hàng tháng (Từ ngày → Đến ngày)', '月次締め期間 (開始日 → 終了日)', 'Monthly Cutoff Period (Start → End Day)') }}</label>
+                  <div class="flex items-center gap-1">
+                    <button
+                      type="button"
+                      class="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700 text-[10px] font-bold cursor-pointer"
+                      @click="form.cutoffStartDay = 1; form.cutoffEndDay = 31"
+                    >
+                      01→31
+                    </button>
+                    <button
+                      type="button"
+                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-800 text-[10px] font-bold cursor-pointer"
+                      @click="form.cutoffStartDay = 24; form.cutoffEndDay = 23"
+                    >
+                      24→23
+                    </button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <input v-model.number="form.cutoffStartDay" type="number" min="1" max="28" class="input" data-testid="inp_cutoff_start_day">
+                  <input v-model.number="form.cutoffEndDay" type="number" min="1" max="31" class="input" data-testid="inp_cutoff_end_day">
+                </div>
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Khung giờ chuẩn Chủ nhật & Ngày lễ (Từ – Đến)', '日曜・祝日の標準時間', 'Sunday & Holiday Standard Hours') }}</label>
+                <div class="grid grid-cols-2 gap-2">
+                  <input v-model="form.weekendStart" class="input font-mono" placeholder="08:00" data-testid="inp_weekend_start">
+                  <input v-model="form.weekendEnd" class="input font-mono" placeholder="17:00" data-testid="inp_weekend_end">
+                </div>
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Phụ phí chạy Chủ nhật / Chạy bù (₫/ngày)', '日曜運行単価 (VND/日)', 'Sunday / Sub Day Rate (VND/day)') }}</label>
+                <input v-model.number="form.sundayRate" type="number" min="0" step="10000" class="input">
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Phụ phí chạy Ngày Lễ Quốc gia (₫/ngày)', '祝日運行単価 (VND/日)', 'National Holiday Rate (VND/day)') }}</label>
+                <input v-model.number="form.nationalHolidayRate" type="number" min="0" step="10000" class="input">
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Phụ phí Lưu đêm công tác (₫/đêm)', '宿泊手当単価 (VND/泊)', 'Overnight Allowance (VND/night)') }}</label>
+                <input v-model.number="form.overnightRate" type="number" min="0" step="10000" class="input">
+              </div>
+
+              <div class="field">
+                <label>{{ bi('Thuế suất VAT (%)', 'VAT税率 (%)', 'VAT Rate (%)') }}</label>
+                <select v-model.number="form.vatPercent" class="input" data-testid="sel_contract_vat">
+                  <option :value="8">8%</option>
+                  <option :value="10">10%</option>
+                  <option :value="0">0% (EPE)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="text-[11.5px] text-slate-600 pt-1">
+              💡 {{ bi(
+                'Định mức nhiên liệu (Norm L/100km) và Đơn giá xăng/dầu trước thuế được lấy trực tiếp từ Master Xe gắn với hợp đồng này.',
+                '燃費基準 (Norm L/100km) と税抜燃料単価は、割当車両マスタから自動取得されます。',
+                'Fuel consumption Norm (L/100km) and ex-VAT fuel unit price are automatically sourced from the paired Vehicle Master.'
+              ) }}
+            </div>
+          </div>
+        </template>
 
         <div class="field full">
           <label>{{ bi('Ghi chú hợp đồng', '契約備考', 'Contract Notes') }}</label>
@@ -362,7 +503,20 @@ interface LoadedContractDto {
   approver_account_id?: string | null
   paired_driver_id?: string | null
   daily_km_limit: number
+  monthly_km_limit?: number
   excess_km_rate_vnd: number
+  cca_no?: string
+  cutoff_start_day?: number
+  cutoff_end_day?: number
+  base_monthly_fee_vnd?: number
+  overtime_hourly_rate_vnd?: number
+  weekend_start_time?: string
+  weekend_end_time?: string
+  sunday_holiday_extra_km?: number
+  sunday_sub_day_rate_vnd?: number
+  national_holiday_rate_vnd?: number
+  overnight_rate_vnd?: number
+  vat_percent?: number
   contract_note: string
   assigned_account_ids: string[]
 }
@@ -403,9 +557,39 @@ const form = reactive({
   pairDriver: '',
   assignedUserIds: [] as string[],
   limitKm: 100,
+  monthlyLimitKm: 2200,
   overRate: 15000,
+  ccaNo: '',
+  cutoffStartDay: 1,
+  cutoffEndDay: 31,
+  baseMonthlyFee: 34500000,
+  overtimeHourlyRate: 94000,
+  weekendStart: '08:00',
+  weekendEnd: '17:00',
+  sundayRate: 1470000,
+  nationalHolidayRate: 1920000,
+  overnightRate: 520000,
+  vatPercent: 8,
   contractNote: ''
 })
+
+const monthlyKmManuallyEdited = ref(false)
+const standardWorkingDays = computed(() => {
+  if (form.weekdays.includes('sun')) return 30
+  if (form.weekdays.includes('sat')) return 26
+  return 22
+})
+
+function onDailyLimitInput(): void {
+  if (!monthlyKmManuallyEdited.value) {
+    form.monthlyLimitKm = Math.max(1, (Number(form.limitKm) || 100) * standardWorkingDays.value)
+  }
+}
+
+function syncMonthlyFromDaily(): void {
+  form.monthlyLimitKm = Math.max(1, (Number(form.limitKm) || 100) * standardWorkingDays.value)
+  monthlyKmManuallyEdited.value = false
+}
 
 const pageTitle = computed(() => {
   if (editId.value) {
@@ -551,7 +735,22 @@ async function initForm(): Promise<void> {
         form.model = c.model
         form.sharedDept = c.target_dept || ''
         form.limitKm = c.daily_km_limit
+        form.monthlyLimitKm = c.monthly_km_limit && c.monthly_km_limit > 0
+          ? c.monthly_km_limit
+          : (c.daily_km_limit * (c.operating_weekdays?.includes('sat') ? 26 : 22))
+        monthlyKmManuallyEdited.value = true
         form.overRate = c.excess_km_rate_vnd
+        form.ccaNo = cloneId.value ? '' : (c.cca_no || '')
+        form.cutoffStartDay = c.cutoff_start_day || 1
+        form.cutoffEndDay = c.cutoff_end_day || 31
+        form.baseMonthlyFee = c.base_monthly_fee_vnd ?? 34500000
+        form.overtimeHourlyRate = c.overtime_hourly_rate_vnd ?? 94000
+        form.weekendStart = c.weekend_start_time || '08:00'
+        form.weekendEnd = c.weekend_end_time || '17:00'
+        form.sundayRate = c.sunday_sub_day_rate_vnd ?? 1470000
+        form.nationalHolidayRate = c.national_holiday_rate_vnd ?? 1920000
+        form.overnightRate = c.overnight_rate_vnd ?? 520000
+        form.vatPercent = c.vat_percent ?? 8
         form.approverId = c.approver_account_id || ''
         form.pairDriver = c.paired_driver_id || ''
         form.assignedUserIds = [...(c.assigned_account_ids || [])]
@@ -710,8 +909,21 @@ async function saveContract(): Promise<void> {
         approver_account_id: form.model === 'shared' ? (form.approverId || undefined) : undefined,
         paired_driver_id: form.model === 'spot' ? undefined : (form.pairDriver || undefined),
         paired_vehicle_id: pairedVehId || undefined,
+        km_calc_mode: form.model === 'spot' ? 'DAILY' : 'MONTHLY_POOL',
         daily_km_limit: Number(form.limitKm) || 100,
+        monthly_km_limit: Number(form.monthlyLimitKm) || ((Number(form.limitKm) || 100) * standardWorkingDays.value),
         excess_km_rate_vnd: Number(form.overRate) || 15000,
+        cca_no: form.ccaNo.trim() || undefined,
+        cutoff_start_day: Number(form.cutoffStartDay) || 1,
+        cutoff_end_day: Number(form.cutoffEndDay) || 31,
+        base_monthly_fee_vnd: Math.max(0, Number(form.baseMonthlyFee) || 0),
+        overtime_hourly_rate_vnd: Math.max(0, Number(form.overtimeHourlyRate) || 0),
+        weekend_start_time: form.weekendStart || '08:00',
+        weekend_end_time: form.weekendEnd || '17:00',
+        sunday_sub_day_rate_vnd: Math.max(0, Number(form.sundayRate) || 0),
+        national_holiday_rate_vnd: Math.max(0, Number(form.nationalHolidayRate) || 0),
+        overnight_rate_vnd: Math.max(0, Number(form.overnightRate) || 0),
+        vat_percent: Number(form.vatPercent) >= 0 ? Number(form.vatPercent) : 8,
         contract_note: form.contractNote.trim(),
         assigned_account_ids: form.model === 'shared' ? [] : [...form.assignedUserIds]
       }

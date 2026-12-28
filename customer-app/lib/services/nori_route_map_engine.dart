@@ -1,7 +1,52 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
+
 import 'nori_transport.dart';
+
+class NoriMapModeConfig {
+  const NoriMapModeConfig({
+    this.engineMode = 'LEGACY_OSM_OSRM',
+    this.gpsSourceMode = 'APP_DEVICE_GPS',
+    this.isPeakHourNowVn = false,
+    this.useVietmapTiles = false,
+    this.useVietmapPlaces = false,
+    this.demoPeakTrafficSimulation = false,
+    this.trafficAwareActive = false,
+    this.modeBadgeVi = '🟢 Option 1: OSM + OSRM',
+    this.modeBadgeJa = '🟢 Option 1: OSM + OSRM',
+    this.modeBadgeEn = '🟢 Option 1: OSM + OSRM',
+    this.attribution = '© OpenStreetMap · Valhalla · OSRM',
+    this.loaded = false,
+    this.revision = 0,
+  });
+
+  final String engineMode;
+  final String gpsSourceMode;
+  final bool isPeakHourNowVn;
+  final bool useVietmapTiles;
+  final bool useVietmapPlaces;
+  final bool demoPeakTrafficSimulation;
+  final bool trafficAwareActive;
+  final String modeBadgeVi;
+  final String modeBadgeJa;
+  final String modeBadgeEn;
+  final String attribution;
+  final bool loaded;
+  final int revision;
+
+  bool get isCommercialMode =>
+      engineMode == 'PURE_VIETMAP' ||
+      engineMode == 'HYBRID_VIETMAP_GOOGLE_PEAK';
+
+  String badgeForLangCode(String code) {
+    if (code == 'ja') return modeBadgeJa;
+    if (code == 'en') return modeBadgeEn;
+    return modeBadgeVi;
+  }
+}
 
 class LatLngPoint {
   const LatLngPoint(this.lat, this.lng);
@@ -216,6 +261,8 @@ class DrivingRouteGeometry {
     this.viaSummary = '',
     this.engineSource = 'NORI Corridor',
     this.isOptimal = true,
+    this.congestionDelayMinutes = 0,
+    this.trafficLevel = 'NORMAL',
   });
 
   final List<LatLngPoint> points;
@@ -225,6 +272,15 @@ class DrivingRouteGeometry {
   final String viaSummary;
   final String engineSource;
   final bool isOptimal;
+  final int congestionDelayMinutes;
+  final String trafficLevel;
+
+  bool get isTrafficJam =>
+      trafficLevel == 'TRAFFIC_JAM' || congestionDelayMinutes >= 12;
+
+  bool get isSlowTraffic =>
+      !isTrafficJam &&
+      (trafficLevel == 'SLOW' || congestionDelayMinutes >= 5);
 
   LatLngPoint? get corridorAnchorPoint {
     if (points.length < 2) return null;
@@ -237,6 +293,8 @@ class DrivingRouteGeometry {
     bool? isOptimal,
     String? viaSummary,
     String? engineSource,
+    int? congestionDelayMinutes,
+    String? trafficLevel,
   }) {
     return DrivingRouteGeometry(
       points: points,
@@ -246,6 +304,9 @@ class DrivingRouteGeometry {
       viaSummary: viaSummary ?? this.viaSummary,
       engineSource: engineSource ?? this.engineSource,
       isOptimal: isOptimal ?? this.isOptimal,
+      congestionDelayMinutes:
+          congestionDelayMinutes ?? this.congestionDelayMinutes,
+      trafficLevel: trafficLevel ?? this.trafficLevel,
     );
   }
 }
@@ -268,6 +329,141 @@ class NoriRouteMapEngine {
   static final Map<String, DrivingRouteGeometry> _osrmCache = {};
   static final Map<String, List<DrivingRouteGeometry>> _routeOptionsCache = {};
   static final Map<String, LatLngPoint> _geocodeCache = {};
+
+  static final ValueNotifier<NoriMapModeConfig> mapModeNotifier =
+      ValueNotifier<NoriMapModeConfig>(const NoriMapModeConfig());
+  static String? _customGatewayBaseUrl;
+  static String? _gatewayAuthToken;
+  static Future<void>? _inflightModeSync;
+
+  static void setGatewayAuthToken(String? token) {
+    _gatewayAuthToken = token;
+  }
+
+  static Map<String, String> _buildGatewayHeaders({bool jsonBody = false}) {
+    final tok = (_gatewayAuthToken != null && _gatewayAuthToken!.isNotEmpty)
+        ? _gatewayAuthToken
+        : (isFlutterTestEnv ? null : readLocalKV('nori_cus_auth_token'));
+    return <String, String>{
+      'Accept': 'application/json',
+      if (jsonBody) 'Content-Type': 'application/json',
+      if (tok != null && tok.isNotEmpty) 'Authorization': 'Bearer $tok',
+      if (mapTileHttpHeaders != null &&
+          mapTileHttpHeaders!['User-Agent'] != null)
+        'User-Agent': mapTileHttpHeaders!['User-Agent']!,
+    };
+  }
+
+  static String get gatewayBaseUrl => resolveWebAwareBaseUrl(
+        _customGatewayBaseUrl ??
+            const String.fromEnvironment('NORI_API_BASE', defaultValue: ''),
+      );
+
+  static String buildStreetTileUrl(int zoom, int wrappedTx, int ty) {
+    if (mapModeNotifier.value.useVietmapTiles) {
+      return '$gatewayBaseUrl/map-engine/tiles/$zoom/$wrappedTx/$ty.png';
+    }
+    return 'https://tile.openstreetmap.de/$zoom/$wrappedTx/$ty.png';
+  }
+
+  static void applyMapModeJson(Map<String, dynamic> data) {
+    final cur = mapModeNotifier.value;
+    final nextEngine =
+        (data['engine_mode'] ?? cur.engineMode).toString().trim();
+    final nextGpsMode =
+        (data['gps_source_mode'] ?? cur.gpsSourceMode).toString().trim();
+    final nextPeakNow = data['is_peak_hour_now_vn'] is bool
+        ? data['is_peak_hour_now_vn'] as bool
+        : cur.isPeakHourNowVn;
+    final nextVmTiles = data['use_vietmap_tiles'] is bool
+        ? data['use_vietmap_tiles'] as bool
+        : cur.useVietmapTiles;
+    final nextVmPlaces = data['use_vietmap_places'] is bool
+        ? data['use_vietmap_places'] as bool
+        : cur.useVietmapPlaces;
+    final nextDemoSim = data['demo_peak_traffic_simulation'] is bool
+        ? data['demo_peak_traffic_simulation'] as bool
+        : cur.demoPeakTrafficSimulation;
+    final nextTrafficActive = data['traffic_aware_active'] is bool
+        ? data['traffic_aware_active'] as bool
+        : cur.trafficAwareActive;
+    final nextBadgeVi =
+        (data['mode_badge_vi'] ?? cur.modeBadgeVi).toString().trim();
+    final nextBadgeJa =
+        (data['mode_badge_ja'] ?? cur.modeBadgeJa).toString().trim();
+    final nextBadgeEn =
+        (data['mode_badge_en'] ?? cur.modeBadgeEn).toString().trim();
+    final nextAttr =
+        (data['attribution'] ?? cur.attribution).toString().trim();
+
+    final changed = cur.engineMode != nextEngine ||
+        cur.useVietmapTiles != nextVmTiles ||
+        cur.useVietmapPlaces != nextVmPlaces ||
+        cur.trafficAwareActive != nextTrafficActive ||
+        cur.demoPeakTrafficSimulation != nextDemoSim;
+
+    if (changed) {
+      _osrmCache.clear();
+      _routeOptionsCache.clear();
+    }
+
+    mapModeNotifier.value = NoriMapModeConfig(
+      engineMode: nextEngine.isNotEmpty ? nextEngine : cur.engineMode,
+      gpsSourceMode: nextGpsMode.isNotEmpty ? nextGpsMode : cur.gpsSourceMode,
+      isPeakHourNowVn: nextPeakNow,
+      useVietmapTiles: nextVmTiles,
+      useVietmapPlaces: nextVmPlaces,
+      demoPeakTrafficSimulation: nextDemoSim,
+      trafficAwareActive: nextTrafficActive,
+      modeBadgeVi: nextBadgeVi.isNotEmpty ? nextBadgeVi : cur.modeBadgeVi,
+      modeBadgeJa: nextBadgeJa.isNotEmpty ? nextBadgeJa : cur.modeBadgeJa,
+      modeBadgeEn: nextBadgeEn.isNotEmpty ? nextBadgeEn : cur.modeBadgeEn,
+      attribution: nextAttr.isNotEmpty ? nextAttr : cur.attribution,
+      loaded: true,
+      revision: changed ? cur.revision + 1 : cur.revision,
+    );
+  }
+
+  static Future<void> syncMapModeFromBackend({
+    bool force = false,
+    String? baseUrlOverride,
+  }) async {
+    if (isFlutterTestEnv) return;
+    if (baseUrlOverride != null && baseUrlOverride.trim().isNotEmpty) {
+      _customGatewayBaseUrl = baseUrlOverride.trim();
+    }
+    if (mapModeNotifier.value.loaded && !force) return;
+    if (_inflightModeSync != null && !force) {
+      return _inflightModeSync!;
+    }
+    final fut = () async {
+      try {
+        final uri = Uri.parse('$gatewayBaseUrl/map-engine/client-config');
+        final resp = await transportHttpRequest(
+          method: 'GET',
+          uri: uri,
+          headers: const <String, String>{'Accept': 'application/json'},
+          timeout: const Duration(milliseconds: 3500),
+        );
+        if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map &&
+              decoded['ok'] == true &&
+              decoded['data'] is Map) {
+            applyMapModeJson(
+              Map<String, dynamic>.from(decoded['data'] as Map),
+            );
+          }
+        }
+      } catch (_) {
+        // Keep safe Option 1 defaults if offline
+      } finally {
+        _inflightModeSync = null;
+      }
+    }();
+    _inflightModeSync = fut;
+    return fut;
+  }
 
   static void cachePlaceCoordinate(String label, LatLngPoint point) {
     final key = _stripVi(label).trim();
@@ -758,12 +954,44 @@ class NoriRouteMapEngine {
   }) async {
     final nearest = findNearestLandmark(pt, maxDistanceKm: 0.16);
     if (!isFlutterTestEnv) {
+      await syncMapModeFromBackend();
       final reqHeaders = <String, String>{
         'Accept': 'application/json',
         if (mapTileHttpHeaders != null &&
             mapTileHttpHeaders!['User-Agent'] != null)
           'User-Agent': mapTileHttpHeaders!['User-Agent']!,
       };
+      if (mapModeNotifier.value.useVietmapPlaces) {
+        try {
+          final gwUrl =
+              '$gatewayBaseUrl/map-engine/places/reverse?lat=${pt.lat.toStringAsFixed(6)}&lng=${pt.lng.toStringAsFixed(6)}&lang=${Uri.encodeQueryComponent(langCode)}';
+          final gwResp = await transportHttpRequest(
+            method: 'GET',
+            uri: Uri.parse(gwUrl),
+            headers: _buildGatewayHeaders(),
+            timeout: const Duration(milliseconds: 3500),
+          );
+          if (gwResp.statusCode == 200 && gwResp.body.isNotEmpty) {
+            final gwJson = jsonDecode(gwResp.body);
+            if (gwJson is Map &&
+                gwJson['ok'] == true &&
+                gwJson['data'] is Map) {
+              final d = gwJson['data'] as Map;
+              final rawLabel = (d['label'] ?? '').toString().trim();
+              final cleanGw = sanitizeStopLabelForRoute(rawLabel);
+              if (cleanGw.isNotEmpty) {
+                cachePlaceCoordinate(cleanGw, pt);
+                final fullAddr = (d['full_address'] ?? '').toString().trim();
+                return (
+                  label: cleanGw,
+                  fullAddress: fullAddr.isNotEmpty ? fullAddr : cleanGw,
+                  point: pt,
+                );
+              }
+            }
+          }
+        } catch (_) {}
+      }
       final acceptLang = langCode == 'ja'
           ? 'ja,vi,en'
           : (langCode == 'en' ? 'en,vi' : 'vi,en');
@@ -1063,53 +1291,102 @@ class NoriRouteMapEngine {
     };
 
     final liveResults = <PlaceSuggestion>[];
+    await syncMapModeFromBackend();
 
-    // 1. Try OpenStreetMap Nominatim strictly within Vietnam (`countrycodes=vn`)
-    try {
-      final qParam = Uri.encodeQueryComponent('$clean, Việt Nam');
-      final nomUrl =
-          'https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=vn&addressdetails=1&limit=5&accept-language=vi&q=$qParam';
-      final resp = await transportHttpRequest(
-        method: 'GET',
-        uri: Uri.parse(nomUrl),
-        headers: reqHeaders,
-        timeout: const Duration(milliseconds: 3500),
-      );
-      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
-        final decoded = jsonDecode(resp.body);
-        if (decoded is List) {
-          for (final item in decoded) {
-            if (item is! Map) continue;
-            final lat = double.tryParse(item['lat']?.toString() ?? '');
-            final lng = double.tryParse(item['lon']?.toString() ?? '');
-            final display = (item['display_name'] ?? '').toString().trim();
-            if (lat == null ||
-                lng == null ||
-                display.isEmpty ||
-                !_isVietnamCoord(lat, lng)) {
-              continue;
+    if (mapModeNotifier.value.useVietmapPlaces) {
+      try {
+        final gwUrl =
+            '$gatewayBaseUrl/map-engine/places/search?q=${Uri.encodeQueryComponent(clean)}&limit=$limit';
+        final gwResp = await transportHttpRequest(
+          method: 'GET',
+          uri: Uri.parse(gwUrl),
+          headers: _buildGatewayHeaders(),
+          timeout: const Duration(milliseconds: 3500),
+        );
+        if (gwResp.statusCode == 200 && gwResp.body.isNotEmpty) {
+          final gwJson = jsonDecode(gwResp.body);
+          if (gwJson is Map &&
+              gwJson['ok'] == true &&
+              gwJson['data'] is Map &&
+              (gwJson['data'] as Map)['items'] is List) {
+            for (final item in (gwJson['data'] as Map)['items'] as List) {
+              if (item is! Map) continue;
+              final lat = (item['lat'] as num?)?.toDouble();
+              final lng = (item['lng'] as num?)?.toDouble();
+              final name = (item['name'] ?? '').toString().trim();
+              if (lat == null ||
+                  lng == null ||
+                  name.isEmpty ||
+                  !_isVietnamCoord(lat, lng)) {
+                continue;
+              }
+              final subtitle =
+                  (item['subtitle'] ?? 'Việt Nam').toString().trim();
+              final pt = LatLngPoint(lat, lng);
+              cachePlaceCoordinate(name, pt);
+              liveResults.add(
+                PlaceSuggestion(
+                  name: name,
+                  subtitle: subtitle,
+                  point: pt,
+                  isLiveGeocode: true,
+                ),
+              );
             }
-            final parts = display
-                .split(',')
-                .map((s) => s.trim())
-                .where((s) => s.isNotEmpty && s.toLowerCase() != 'việt nam')
-                .toList();
-            final title = parts.take(2).join(', ');
-            final sub = parts.length > 2 ? parts.skip(2).take(3).join(', ') : display;
-            final pt = LatLngPoint(lat, lng);
-            cachePlaceCoordinate(title, pt);
-            liveResults.add(
-              PlaceSuggestion(
-                name: title.isNotEmpty ? title : clean,
-                subtitle: sub,
-                point: pt,
-                isLiveGeocode: true,
-              ),
-            );
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
+
+    // 1. Try OpenStreetMap Nominatim strictly within Vietnam (`countrycodes=vn`)
+    if (liveResults.isEmpty) {
+      try {
+        final qParam = Uri.encodeQueryComponent('$clean, Việt Nam');
+        final nomUrl =
+            'https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=vn&addressdetails=1&limit=5&accept-language=vi&q=$qParam';
+        final resp = await transportHttpRequest(
+          method: 'GET',
+          uri: Uri.parse(nomUrl),
+          headers: reqHeaders,
+          timeout: const Duration(milliseconds: 3500),
+        );
+        if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is List) {
+            for (final item in decoded) {
+              if (item is! Map) continue;
+              final lat = double.tryParse(item['lat']?.toString() ?? '');
+              final lng = double.tryParse(item['lon']?.toString() ?? '');
+              final display = (item['display_name'] ?? '').toString().trim();
+              if (lat == null ||
+                  lng == null ||
+                  display.isEmpty ||
+                  !_isVietnamCoord(lat, lng)) {
+                continue;
+              }
+              final parts = display
+                  .split(',')
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty && s.toLowerCase() != 'việt nam')
+                  .toList();
+              final title = parts.take(2).join(', ');
+              final sub =
+                  parts.length > 2 ? parts.skip(2).take(3).join(', ') : display;
+              final pt = LatLngPoint(lat, lng);
+              cachePlaceCoordinate(title, pt);
+              liveResults.add(
+                PlaceSuggestion(
+                  name: title.isNotEmpty ? title : clean,
+                  subtitle: sub,
+                  point: pt,
+                  isLiveGeocode: true,
+                ),
+              );
+            }
+          }
+        }
+      } catch (_) {}
+    }
 
     // 2. Fallback to Photon Komoot OSM search biased to branch hub if Nominatim had 0 results
     if (liveResults.isEmpty) {
@@ -2092,13 +2369,106 @@ class NoriRouteMapEngine {
     );
   }
 
-  /// Queries OSRM / FOSSGIS (with Valhalla fallback only if OSRM is unreachable),
+  static DrivingRouteGeometry? _parseGatewayRouteOption(
+    Map<dynamic, dynamic>? rawOpt, {
+    required String providerUsed,
+    required bool isOptimal,
+  }) {
+    if (rawOpt == null || rawOpt['polyline'] is! List) return null;
+    final pts = <LatLngPoint>[];
+    for (final pair in rawOpt['polyline'] as List) {
+      if (pair is List && pair.length >= 2) {
+        final lat = (pair[0] as num?)?.toDouble();
+        final lng = (pair[1] as num?)?.toDouble();
+        if (lat != null && lng != null && _isVietnamCoord(lat, lng)) {
+          pts.add(LatLngPoint(lat, lng));
+        }
+      }
+    }
+    if (pts.length < 2) return null;
+    final distKm =
+        math.max(0.3, _round1((rawOpt['distance_km'] as num?)?.toDouble() ?? 1.0));
+    final durMin = math.max(
+      2,
+      (rawOpt['traffic_duration_minutes'] as num?)?.toInt() ?? 5,
+    );
+    final delayMin = math.max(
+      0,
+      (rawOpt['congestion_delay_minutes'] as num?)?.toInt() ?? 0,
+    );
+    final level = (rawOpt['traffic_level'] ?? 'NORMAL').toString().trim();
+    final via = (rawOpt['via_summary'] ?? '').toString().trim();
+    return DrivingRouteGeometry(
+      points: pts,
+      distanceKm: distKm,
+      durationMinutes: durMin,
+      fromOsrm: true,
+      viaSummary: via,
+      engineSource: providerUsed,
+      isOptimal: isOptimal,
+      congestionDelayMinutes: delayMin,
+      trafficLevel: level.isNotEmpty ? level : 'NORMAL',
+    );
+  }
+
+  static Future<List<DrivingRouteGeometry>?> _queryGatewayRouteOptions(
+    List<LatLngPoint> stops, {
+    String? vehicleId,
+  }) async {
+    try {
+      final resp = await transportHttpRequest(
+        method: 'POST',
+        uri: Uri.parse('$gatewayBaseUrl/map-engine/route'),
+        headers: _buildGatewayHeaders(jsonBody: true),
+        body: jsonEncode(<String, dynamic>{
+          'stops': [
+            for (final s in stops) <String, double>{'lat': s.lat, 'lng': s.lng},
+          ],
+          if (vehicleId != null && vehicleId.trim().isNotEmpty)
+            'vehicle_id': vehicleId.trim(),
+        }),
+        timeout: const Duration(milliseconds: 5500),
+      );
+      if (resp.statusCode == 200 && resp.body.isNotEmpty) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map &&
+            decoded['ok'] == true &&
+            decoded['data'] is Map) {
+          final data = decoded['data'] as Map;
+          final provider =
+              (data['provider_used'] ?? 'VIETMAP').toString().trim();
+          final opt1 = _parseGatewayRouteOption(
+            data['primary'] is Map ? data['primary'] as Map : null,
+            providerUsed: provider,
+            isOptimal: true,
+          );
+          if (opt1 != null) {
+            final parsedAlt = _parseGatewayRouteOption(
+              data['alternative'] is Map ? data['alternative'] as Map : null,
+              providerUsed: provider,
+              isOptimal: false,
+            );
+            final opt2 = parsedAlt ??
+                _normalizeRouteMetrics(
+                  buildSecondaryFallbackGeometry(stops),
+                  speedReference: opt1,
+                ).copyWith(isOptimal: false);
+            return <DrivingRouteGeometry>[opt1, opt2];
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Queries Rust Map Gateway first in Mode 2 / Mode 3, then OSRM / FOSSGIS (with Valhalla fallback),
   /// calibrates realistic Vietnam driving times, and returns 2 genuinely distinct corridors:
   /// - Index 0: Optimal / Fastest route (`isOptimal: true`)
   /// - Index 1: Distinct Alternative corridor (`isOptimal: false`)
   static Future<List<DrivingRouteGeometry>> fetchDrivingRouteOptions(
-    List<LatLngPoint> stops,
-  ) async {
+    List<LatLngPoint> stops, {
+    String? vehicleId,
+  }) async {
     final fallbackOptions = buildFallbackRouteOptions(stops)
         .map((g) => _normalizeRouteMetrics(g))
         .toList();
@@ -2106,11 +2476,29 @@ class NoriRouteMapEngine {
       return fallbackOptions;
     }
 
-    final key = stops
+    await syncMapModeFromBackend();
+    final modeCfg = mapModeNotifier.value;
+    final rawCoordKey = stops
         .map((p) => '${p.lng.toStringAsFixed(5)},${p.lat.toStringAsFixed(5)}')
         .join(';');
-    final cached = _routeOptionsCache[key];
+    final cacheKey =
+        '${modeCfg.engineMode}:${modeCfg.revision}:${vehicleId ?? ''}:$rawCoordKey';
+    final cached = _routeOptionsCache[cacheKey];
     if (cached != null && cached.isNotEmpty) return cached;
+
+    if (modeCfg.isCommercialMode) {
+      final gwPair = await _queryGatewayRouteOptions(
+        stops,
+        vehicleId: vehicleId,
+      );
+      if (gwPair != null && gwPair.isNotEmpty) {
+        _routeOptionsCache[cacheKey] = gwPair;
+        _osrmCache[cacheKey] = gwPair.first;
+        return gwPair;
+      }
+    }
+
+    final key = rawCoordKey;
 
     final reqHeaders = <String, String>{
       'Accept': 'application/json',
@@ -2240,24 +2628,42 @@ class NoriRouteMapEngine {
       pair = [opt1, opt2];
     }
 
-    _routeOptionsCache[key] = pair;
-    _osrmCache[key] = pair.first;
+    _routeOptionsCache[cacheKey] = pair;
+    _osrmCache[cacheKey] = pair.first;
     return pair;
   }
 
   static Future<DrivingRouteGeometry> fetchDrivingRoute(
-    List<LatLngPoint> stops,
-  ) async {
+    List<LatLngPoint> stops, {
+    String? vehicleId,
+  }) async {
     final fallback = buildFallbackGeometry(stops);
     if (stops.length < 2 || isFlutterTestEnv) {
       return fallback;
     }
 
-    final key = stops
+    await syncMapModeFromBackend();
+    final modeCfg = mapModeNotifier.value;
+    final rawCoordKey = stops
         .map((p) => '${p.lng.toStringAsFixed(5)},${p.lat.toStringAsFixed(5)}')
         .join(';');
-    final cached = _osrmCache[key];
+    final cacheKey =
+        '${modeCfg.engineMode}:${modeCfg.revision}:${vehicleId ?? ''}:$rawCoordKey';
+    final cached = _osrmCache[cacheKey];
     if (cached != null) return cached;
+
+    if (modeCfg.isCommercialMode) {
+      final gwPair = await _queryGatewayRouteOptions(
+        stops,
+        vehicleId: vehicleId,
+      );
+      if (gwPair != null && gwPair.isNotEmpty) {
+        _osrmCache[cacheKey] = gwPair.first;
+        return gwPair.first;
+      }
+    }
+
+    final key = rawCoordKey;
 
     final osrmEndpoints = <String>[
       'https://router.project-osrm.org/route/v1/driving/$key?overview=full&geometries=geojson',
@@ -2305,7 +2711,7 @@ class NoriRouteMapEngine {
                     durationMinutes: math.max(1, (durS / 60.0).round()),
                     fromOsrm: true,
                   );
-                  _osrmCache[key] = result;
+                  _osrmCache[cacheKey] = result;
                   return result;
                 }
               }

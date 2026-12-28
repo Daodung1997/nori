@@ -87,113 +87,264 @@
           <tr v-if="!matrixRows.length">
             <td colspan="31" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
           </tr>
-          <tr v-for="row in matrixRows" :key="rowUid(row)">
-            <td class="sticky left-0 z-10 !bg-white">
-              <div class="flex items-start justify-between gap-1.5">
-                <div class="min-w-0 flex-1">
-                  <template v-if="rowKindOf(row) === 'mat_veh'">
-                    <div class="flex items-center gap-1 flex-wrap">
-                      <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[9.5px] font-extrabold">
-                        🚘 {{ bi('XE', '車両', 'VEH') }}
-                      </span>
-                      <b>{{ row.plate }}</b>
-                      <span class="badge text-[10px]">{{ row.branch }}</span>
-                    </div>
-                    <div class="muted text-[11px] mt-0.5">
-                      {{ row.model }} (≥{{ row.minLicense }})
-                      <template v-if="row.paired_driver_name"> · 👤 {{ row.paired_driver_name }}</template>
-                    </div>
-                  </template>
-
-                  <template v-else-if="rowKindOf(row) === 'mat_drv'">
-                    <div class="flex items-center gap-1 flex-wrap">
-                      <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 text-[9.5px] font-extrabold">
-                        👤 {{ bi('TÀI XẾ', '運転手', 'DRV') }}
-                      </span>
-                      <b>{{ row.name }}</b>
-                      <span class="badge info text-[10px]">{{ row.license }}</span>
-                    </div>
-                    <div class="mt-0.5 flex gap-1 flex-wrap">
-                      <span v-for="lg in (row.langs || [])" :key="lg" class="badge teal text-[10px]">{{ lg }}</span>
-                      <span
-                        v-if="row.checked_in_today"
-                        class="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
-                      >
-                        ✅ {{ row.checkin_time_today }}
-                      </span>
-                      <span
-                        v-else
-                        class="inline-flex items-center px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-extrabold animate-pulse"
-                      >
-                        🚨 {{ bi('Chưa Check-in', '未出勤', 'No Check-in') }}
-                      </span>
-                    </div>
-                    <div class="muted text-[11px] mt-0.5">
-                      {{ row.branch }} · {{ row.default_plate || bi('Dự phòng', '予備', 'Backup') }}
-                    </div>
-                  </template>
-
-                  <template v-else>
-                    <div class="flex items-center gap-1 flex-wrap leading-snug">
-                      <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold">
-                        🏢 {{ bi('KHÁCH', '顧客', 'CUS') }}
-                      </span>
-                      <b>{{ row.customer_name || row.name }}</b>
-                    </div>
-                    <div class="mt-0.5 flex gap-1 flex-wrap items-center">
-                      <span v-if="row.customerCode" class="badge info text-[10px]">{{ row.customerCode }}</span>
-                      <span class="badge text-[10px]" :class="row.profileType === 'corp' ? 'teal' : ''">
-                        {{ row.profileType === 'corp' ? bi('🏢 DN', '🏢 法人', '🏢 Corp') : bi('👤 Cá nhân', '👤 個人', '👤 Indiv') }}
-                      </span>
-                      <span v-if="row.branch" class="badge text-[10px]">{{ row.branch }}</span>
-                      <span
-                        v-if="row.rentalModel === 'fixed' || row.rentalModel === 'shared'"
-                        class="badge text-[10px]"
-                        :class="row.rentalModel === 'fixed' ? 'ok' : 'teal'"
-                      >
-                        {{ row.rentalModel === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : bi('Xe chung', '部署共有', 'Shared') }}
-                      </span>
-                    </div>
-                    <div class="muted text-[11px] mt-0.5">
-                      <template v-if="row.pairedPlate || row.pairedDriver">
-                        🚘 {{ [row.pairedPlate, row.pairedDriver].filter(Boolean).join(' · ') }}
-                      </template>
-                      <template v-else-if="row.phone">
-                        📞 {{ row.phone }}
-                      </template>
-                      <template v-else>
-                        {{ bi(`${row.monthTripCount || 0} chuyến trong kỳ`, `期間内 ${row.monthTripCount || 0} 便`, `${row.monthTripCount || 0} trip(s) in period`) }}
-                      </template>
-                    </div>
-                  </template>
-                </div>
-
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary !h-6 !px-2 !text-[10.5px] shrink-0"
-                  :data-testid="`btn_matrix_quick_disp_${rowKindOf(row)}_${row.id}`"
-                  :title="bi('Mở form điều phối cho dòng này', 'この対象で新規配車', 'New dispatch for this row')"
-                  @click="quickDispatchRowOnDate(row, filterDate || TODAY)"
-                >
-                  ＋
-                </button>
-              </div>
-            </td>
-
-            <td
-              v-for="(cell, dayIdx) in row.cells"
-              :key="cell.date"
-              class="text-[11px] align-top !p-1.5 transition-colors select-none"
-              :class="[
-                isCellSelected(rowUid(row), dayIdx)
-                  ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300 cursor-pointer'
-                  : matrixCellClass(row, cell),
-                isDaySelectable(row, dayIdx) ? 'cursor-pointer hover:opacity-95' : 'cursor-not-allowed'
-              ]"
-              :data-testid="`cell_mat_${rowKindOf(row)}_${row.id}_${cell.date}`"
-              @mousedown.prevent="onCellMouseDown($event, row, dayIdx)"
-              @mouseenter="onCellMouseEnter(row, dayIdx)"
+          <template v-for="(row, rowIdx) in matrixRows" :key="rowUid(row)">
+            <!-- Parent Customer Group Header Row (stacks accounts of the same customer contiguously underneath) -->
+            <tr
+              v-if="isNewCustomerAccountGroup(rowIdx, row)"
+              :data-testid="`row_mat_cus_group_${customerGroupKey(row)}`"
             >
+              <td
+                class="sticky left-0 z-10 border-t-2 border-b !py-1.5 !px-2.5"
+                :class="row.profileType === 'corp'
+                  ? '!bg-indigo-50 border-t-indigo-300 border-b-indigo-200 border-l-4 border-l-indigo-600'
+                  : '!bg-teal-50 border-t-teal-300 border-b-teal-200 border-l-4 border-l-teal-600'"
+              >
+                <div class="flex items-start justify-between gap-1.5">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1 flex-wrap leading-snug">
+                      <span
+                        v-if="row.customerCode"
+                        class="px-1.5 py-0.2 rounded text-white text-[10px] font-extrabold"
+                        :class="row.profileType === 'corp' ? 'bg-indigo-600' : 'bg-teal-600'"
+                      >
+                        {{ row.profileType === 'corp' ? '🏢' : '👤' }} {{ row.customerCode }}
+                      </span>
+                      <b class="text-[12px] text-slate-900">{{ row.customer_name || row.name }}</b>
+                    </div>
+                    <div class="mt-0.5 flex items-center gap-1 flex-wrap">
+                      <span
+                        class="px-1.5 py-0.2 rounded bg-white border text-[10px] font-extrabold"
+                        :class="row.profileType === 'corp'
+                          ? 'border-indigo-200 text-indigo-800'
+                          : 'border-teal-200 text-teal-800'"
+                      >
+                        👥 {{ row.groupAccountCount || groupRowsOnPage(customerGroupKey(row)).length }} {{ bi('tài khoản', 'アカウント', 'accounts') }}
+                      </span>
+                      <span v-if="row.branch" class="badge text-[9.5px]">{{ row.branch }}</span>
+                      <span
+                        v-if="(row.groupTripCount || 0) > 0"
+                        class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold"
+                      >
+                        📅 {{ row.groupTripCount }} {{ bi('chuyến/kỳ', '便/期間', 'trips') }}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    v-if="row.customerProfileId || row.customer_id"
+                    type="button"
+                    class="btn btn-sm !h-5 !px-1.5 !text-[10px] !bg-white shrink-0"
+                    :data-testid="`btn_matrix_group_disp_${customerGroupKey(row)}`"
+                    :title="bi('Mở form điều xe theo Khách hàng này', 'この顧客で新規配車', 'New dispatch for this customer')"
+                    @click="quickDispatchCustomerGroupOnDate(row, filterDate || TODAY)"
+                  >
+                    ＋ {{ bi('KH', '顧客', 'Cus') }}
+                  </button>
+                </div>
+              </td>
+              <td
+                v-for="(day, gDayIdx) in matrixDays"
+                :key="`grp-${customerGroupKey(row)}-${day.iso}`"
+                class="text-center align-middle !py-1 !px-1 border-t-2 border-b select-none"
+                :class="[
+                  row.profileType === 'corp'
+                    ? 'border-t-indigo-300 border-b-indigo-200'
+                    : 'border-t-teal-300 border-b-teal-200',
+                  day.iso === filterDate
+                    ? '!bg-blue-100/80'
+                    : (row.profileType === 'corp' ? '!bg-indigo-50/55' : '!bg-teal-50/55')
+                ]"
+              >
+                <span
+                  v-if="groupDayTripCount(customerGroupKey(row), gDayIdx) > 0"
+                  class="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-extrabold"
+                  :class="row.profileType === 'corp'
+                    ? 'bg-indigo-100 text-indigo-800'
+                    : 'bg-teal-100 text-teal-800'"
+                >
+                  {{ groupDayTripCount(customerGroupKey(row), gDayIdx) }} {{ bi('chuyến', '便', 'tr') }}
+                </span>
+                <span v-else class="text-[10px] text-slate-300">·</span>
+              </td>
+            </tr>
+
+            <tr :data-testid="`row_mat_${rowKindOf(row)}_${row.id}`">
+              <td
+                class="sticky left-0 z-10 !bg-white"
+                :class="[
+                  rowKindOf(row) === 'mat_acc'
+                    ? (row.profileType === 'corp'
+                      ? 'border-l-4 border-l-indigo-500 !pl-2.5'
+                      : 'border-l-4 border-l-teal-500 !pl-2.5')
+                    : '',
+                  isLastInCustomerAccountGroup(rowIdx, row) ? 'border-b-2 border-b-slate-300' : ''
+                ]"
+              >
+                <div class="flex items-start justify-between gap-1.5">
+                  <div class="min-w-0 flex-1">
+                    <template v-if="rowKindOf(row) === 'mat_veh'">
+                      <div class="flex items-center gap-1 flex-wrap">
+                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[9.5px] font-extrabold">
+                          🚘 {{ bi('XE', '車両', 'VEH') }}
+                        </span>
+                        <b>{{ row.plate }}</b>
+                        <span class="badge text-[10px]">{{ row.branch }}</span>
+                      </div>
+                      <div class="muted text-[11px] mt-0.5">
+                        {{ row.model }} (≥{{ row.minLicense }})
+                        <template v-if="row.paired_driver_name"> · 👤 {{ row.paired_driver_name }}</template>
+                      </div>
+                    </template>
+
+                    <template v-else-if="rowKindOf(row) === 'mat_drv'">
+                      <div class="flex items-center gap-1 flex-wrap">
+                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 text-[9.5px] font-extrabold">
+                          👤 {{ bi('TÀI XẾ', '運転手', 'DRV') }}
+                        </span>
+                        <b>{{ row.name }}</b>
+                        <span class="badge info text-[10px]">{{ row.license }}</span>
+                      </div>
+                      <div class="mt-0.5 flex gap-1 flex-wrap">
+                        <span v-for="lg in (row.langs || [])" :key="lg" class="badge teal text-[10px]">{{ lg }}</span>
+                        <span
+                          v-if="row.checked_in_today"
+                          class="inline-flex items-center px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                        >
+                          ✅ {{ row.checkin_time_today }}
+                        </span>
+                        <span
+                          v-else
+                          class="inline-flex items-center px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10px] font-extrabold animate-pulse"
+                        >
+                          🚨 {{ bi('Chưa Check-in', '未出勤', 'No Check-in') }}
+                        </span>
+                      </div>
+                      <div class="muted text-[11px] mt-0.5">
+                        {{ row.branch }} · {{ row.default_plate || bi('Dự phòng', '予備', 'Backup') }}
+                      </div>
+                    </template>
+
+                    <template v-else-if="rowKindOf(row) === 'mat_acc'">
+                      <div class="flex items-center gap-1 flex-wrap leading-snug">
+                        <span
+                          class="font-mono text-[11px] font-extrabold"
+                          :class="row.profileType === 'corp' ? 'text-indigo-400' : 'text-teal-400'"
+                        >
+                          {{ isLastInCustomerAccountGroup(rowIdx, row) ? '└' : '├' }}
+                        </span>
+                        <b>{{ row.name }}</b>
+                        <span
+                          class="px-1.5 py-0.2 rounded text-[9.5px] font-extrabold"
+                          :class="row.accountRole === 'R03'
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : row.accountRole === 'R04'
+                              ? 'bg-sky-100 text-sky-900'
+                              : 'bg-teal-100 text-teal-900'"
+                        >
+                          {{ accountRoleLabel(row.accountRole) }}
+                        </span>
+                        <span
+                          v-if="row.accountStatus === 'pending'"
+                          class="badge warn text-[9.5px]"
+                        >
+                          {{ bi('Chờ duyệt', '承認待ち', 'Pending') }}
+                        </span>
+                      </div>
+                      <div class="mt-0.5 flex gap-1 flex-wrap items-center pl-3">
+                        <span v-if="row.dept" class="badge text-[10px]">{{ row.dept }}</span>
+                        <span
+                          v-if="row.rentalModel === 'fixed'"
+                          class="badge ok text-[9.5px]"
+                        >
+                          {{ bi('Xe cố định', '月極専属', 'Dedicated') }}
+                        </span>
+                        <span
+                          v-else-if="row.rentalModel === 'shared'"
+                          class="badge teal text-[9.5px]"
+                        >
+                          {{ bi('Xe chung', '部署共有', 'Shared') }}
+                        </span>
+                        <span
+                          v-if="(row.monthTripCount || 0) > 0"
+                          class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9.5px] font-bold"
+                        >
+                          {{ row.monthTripCount }} {{ bi('chuyến', '便', 'trips') }}
+                        </span>
+                      </div>
+                      <div class="muted text-[10.5px] mt-0.5 pl-3 truncate">
+                        <template v-if="row.pairedPlate || row.pairedDriver">
+                          🚘 {{ [row.pairedPlate, row.pairedDriver].filter(Boolean).join(' · ') }}
+                        </template>
+                        <template v-else-if="row.phone">
+                          📞 {{ row.phone }}<template v-if="row.customerCode"> · {{ row.customerCode }}</template>
+                        </template>
+                        <template v-else>
+                          {{ row.email || row.id }}
+                        </template>
+                      </div>
+                    </template>
+
+                    <template v-else>
+                      <div class="flex items-center gap-1 flex-wrap leading-snug">
+                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold">
+                          🏢 {{ bi('KHÁCH', '顧客', 'CUS') }}
+                        </span>
+                        <b>{{ row.customer_name || row.name }}</b>
+                      </div>
+                      <div class="mt-0.5 flex gap-1 flex-wrap items-center">
+                        <span v-if="row.customerCode" class="badge info text-[10px]">{{ row.customerCode }}</span>
+                        <span class="badge text-[10px]" :class="row.profileType === 'corp' ? 'teal' : ''">
+                          {{ row.profileType === 'corp' ? bi('🏢 DN', '🏢 法人', '🏢 Corp') : bi('👤 Cá nhân', '👤 個人', '👤 Indiv') }}
+                        </span>
+                        <span v-if="row.branch" class="badge text-[10px]">{{ row.branch }}</span>
+                        <span
+                          v-if="row.rentalModel === 'fixed' || row.rentalModel === 'shared'"
+                          class="badge text-[10px]"
+                          :class="row.rentalModel === 'fixed' ? 'ok' : 'teal'"
+                        >
+                          {{ row.rentalModel === 'fixed' ? bi('Xe cố định', '月極専属', 'Dedicated') : bi('Xe chung', '部署共有', 'Shared') }}
+                        </span>
+                      </div>
+                      <div class="muted text-[11px] mt-0.5">
+                        <template v-if="row.pairedPlate || row.pairedDriver">
+                          🚘 {{ [row.pairedPlate, row.pairedDriver].filter(Boolean).join(' · ') }}
+                        </template>
+                        <template v-else-if="row.phone">
+                          📞 {{ row.phone }}
+                        </template>
+                        <template v-else>
+                          {{ bi(`${row.monthTripCount || 0} chuyến trong kỳ`, `期間内 ${row.monthTripCount || 0} 便`, `${row.monthTripCount || 0} trip(s) in period`) }}
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary !h-6 !px-2 !text-[10.5px] shrink-0"
+                    :data-testid="`btn_matrix_quick_disp_${rowKindOf(row)}_${row.id}`"
+                    :title="bi('Mở form điều phối cho dòng này', 'この対象で新規配車', 'New dispatch for this row')"
+                    @click="quickDispatchRowOnDate(row, filterDate || TODAY)"
+                  >
+                    ＋
+                  </button>
+                </div>
+              </td>
+
+              <td
+                v-for="(cell, dayIdx) in row.cells"
+                :key="cell.date"
+                class="text-[11px] align-top !p-1.5 transition-colors select-none"
+                :class="[
+                  isCellSelected(rowUid(row), dayIdx)
+                    ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300 cursor-pointer'
+                    : matrixCellClass(row, cell),
+                  isDaySelectable(row, dayIdx) ? 'cursor-pointer hover:opacity-95' : 'cursor-not-allowed',
+                  isLastInCustomerAccountGroup(rowIdx, row) ? 'border-b-2 border-b-slate-300' : ''
+                ]"
+                :data-testid="`cell_mat_${rowKindOf(row)}_${row.id}_${cell.date}`"
+                @mousedown.prevent="onCellMouseDown($event, row, dayIdx)"
+                @mouseenter="onCellMouseEnter(row, dayIdx)"
+              >
               <template v-if="isCellSelected(rowUid(row), dayIdx)">
                 <div class="font-extrabold text-[10.5px] text-white">
                   ✓ {{ shortDate(cell.date) }}
@@ -276,7 +427,7 @@
                     🚨 {{ bi('Chưa CI', '未出勤', 'No CI') }}
                   </span>
                 </div>
-                <div v-if="rowKindOf(row) === 'mat_cus' && cell.monthlyOff" class="mt-0.5 text-[9.5px] font-bold text-[#0F766E]">
+                <div v-if="(rowKindOf(row) === 'mat_cus' || rowKindOf(row) === 'mat_acc') && cell.monthlyOff" class="mt-0.5 text-[9.5px] font-bold text-[#0F766E]">
                   🏖️ {{ bi('Xe cố định nghỉ', '専属運休', 'Fixed car off') }}
                 </div>
               </template>
@@ -289,7 +440,8 @@
                 <div class="muted text-center">—</div>
               </template>
             </td>
-          </tr>
+            </tr>
+          </template>
         </tbody>
       </table>
     </NoriDispatchTableScroll>
@@ -327,6 +479,7 @@ const scopeHeaderTitle = computed(() => {
   if (props.scope === 'mat_veh') return bi('🚘 Lưới 30 ngày · Theo Xe', '🚘 30日表 · 車両別', '🚘 30-Day Grid · By Vehicle')
   if (props.scope === 'mat_drv') return bi('👤 Lưới 30 ngày · Theo Tài xế', '👤 30日表 · 運転手別', '👤 30-Day Grid · By Driver')
   if (props.scope === 'mat_cus') return bi('🏢 Lưới 30 ngày · Theo Khách hàng', '🏢 30日表 · 顧客別', '🏢 30-Day Grid · By Customer')
+  if (props.scope === 'mat_acc') return bi('👥 Lưới 30 ngày · Theo Tài khoản Khách hàng (Gom nhóm theo Khách hàng)', '👥 30日表 · 顧客アカウント別（顧客単位グループ）', '👥 30-Day Grid · By Customer Account (Grouped by Customer)')
   return bi('🌐 Lưới 30 ngày · Tất cả (Xe · Tài xế · Khách hàng)', '🌐 30日表 · すべて（車両・運転手・顧客）', '🌐 30-Day Grid · All (Vehicles · Drivers · Customers)')
 })
 
@@ -334,6 +487,7 @@ const stickyColumnHeader = computed(() => {
   if (props.scope === 'mat_veh') return bi('🚘 Xe', '🚘 車両', '🚘 Vehicle')
   if (props.scope === 'mat_drv') return bi('👤 Tài xế', '👤 運転手', '👤 Driver')
   if (props.scope === 'mat_cus') return bi('🏢 Khách hàng', '🏢 顧客', '🏢 Customer')
+  if (props.scope === 'mat_acc') return bi('👥 Tài khoản KH (Theo KH)', '👥 顧客アカウント（顧客順）', '👥 Customer Account (Grouped)')
   return bi('🌐 Đối tượng (Xe / TX / KH)', '🌐 対象（車両・運転手・顧客）', '🌐 Entity (Veh / Drv / Cus)')
 })
 
@@ -346,10 +500,54 @@ function rowUid(row: MatrixRowDto): string {
   return `${rowKindOf(row)}:${row.id}`
 }
 
+function customerGroupKey(row: MatrixRowDto): string {
+  return row.groupKey || row.customerProfileId || row.customer_id || row.customerCode || `ACC:${row.id}`
+}
+
+function isNewCustomerAccountGroup(idx: number, row: MatrixRowDto): boolean {
+  if (rowKindOf(row) !== 'mat_acc') return false
+  if (idx === 0) return true
+  const prev = props.matrixRows[idx - 1]
+  if (!prev || rowKindOf(prev) !== 'mat_acc') return true
+  return customerGroupKey(prev) !== customerGroupKey(row)
+}
+
+function isLastInCustomerAccountGroup(idx: number, row: MatrixRowDto): boolean {
+  if (rowKindOf(row) !== 'mat_acc') return false
+  const next = props.matrixRows[idx + 1]
+  if (!next || rowKindOf(next) !== 'mat_acc') return true
+  return customerGroupKey(next) !== customerGroupKey(row)
+}
+
+function groupRowsOnPage(groupKey: string): MatrixRowDto[] {
+  return props.matrixRows.filter(r => rowKindOf(r) === 'mat_acc' && customerGroupKey(r) === groupKey)
+}
+
+function groupDayTripCount(groupKey: string, dayIdx: number): number {
+  const seen = new Set<string>()
+  for (const r of props.matrixRows) {
+    if (rowKindOf(r) !== 'mat_acc' || customerGroupKey(r) !== groupKey) continue
+    const trips = r.cells[dayIdx]?.trips || []
+    for (const bk of trips) {
+      seen.add(bk.id || `${r.id}:${bk.bookingNo}`)
+    }
+  }
+  return seen.size
+}
+
+function accountRoleLabel(role?: string): string {
+  const r = (role || '').toUpperCase()
+  if (r === 'R03') return bi('👔 Quản lý', '👔 管理者', '👔 Manager')
+  if (r === 'R04') return bi('👤 Nhân viên', '👤 社員', '👤 Staff')
+  if (r === 'R05') return bi('👤 Cá nhân', '👤 個人', '👤 Indiv')
+  return r || 'KH'
+}
+
 function rowDisplayLabel(row: MatrixRowDto): string {
   const kind = rowKindOf(row)
   if (kind === 'mat_veh') return `🚘 ${row.plate || row.id}`
   if (kind === 'mat_drv') return `👤 ${row.name || row.id}`
+  if (kind === 'mat_acc') return `👤 ${row.name || row.id}${row.customerCode ? ` (${row.customerCode})` : ''}`
   return `🏢 ${row.customer_name || row.name || row.id}`
 }
 
@@ -375,6 +573,21 @@ function buildPrefillForRow(row: MatrixRowDto, startDate: string, endDate: strin
       vehicleId: row.defaultVehicleId || row.default_vehicle_id || ''
     }
   }
+  if (kind === 'mat_acc') {
+    const cpid = row.customerProfileId || row.customer_id || ''
+    return {
+      startDate,
+      endDate,
+      startTime: '08:00',
+      endTime: '17:00',
+      cusSelect: cpid ? `PROF:${cpid}` : 'WALKIN',
+      userId: row.id,
+      passenger: row.name || '',
+      guestPhone: row.phone || '',
+      vehicleId: row.pairedVehicleId || '',
+      driverId: row.pairedDriverId || ''
+    }
+  }
   return {
     startDate,
     endDate,
@@ -385,6 +598,20 @@ function buildPrefillForRow(row: MatrixRowDto, startDate: string, endDate: strin
     vehicleId: row.pairedVehicleId || '',
     driverId: row.pairedDriverId || ''
   }
+}
+
+function quickDispatchCustomerGroupOnDate(row: MatrixRowDto, isoDate: string): void {
+  const cpid = row.customerProfileId || row.customer_id || ''
+  if (!cpid) return
+  clearRangeSelection()
+  emit('dispatchRange', {
+    startDate: isoDate,
+    endDate: isoDate,
+    startTime: '08:00',
+    endTime: '17:00',
+    cusSelect: `PROF:${cpid}`,
+    passenger: row.profileType === 'individual' ? (row.customer_name || row.name || '') : ''
+  })
 }
 
 function quickDispatchRowOnDate(row: MatrixRowDto, isoDate: string): void {

@@ -11,6 +11,9 @@ import 'package:nori_driver/services/nori_driver_api_client.dart';
 import 'package:nori_driver/services/nori_route_map_engine.dart';
 import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
+import 'package:nori_driver/widgets/driver_today_multi_trip_strip.dart';
+import 'package:nori_driver/widgets/driver_trip_time_overtime_strip.dart';
+import 'package:nori_driver/widgets/trip_step_odo_prompt_sheet.dart';
 
 void main() {
   group('DriverStore Auth, OTP Password Reset & Settings Workflows', () {
@@ -1124,6 +1127,511 @@ void main() {
         '車内のエアコンの温度はいかがでしょうか？',
       );
 
+      store.dispose();
+    },
+  );
+
+  test(
+    'Driver NoriRouteMapEngine 3-Option Map Mode switching updates tile proxy URLs and traffic congestion flags',
+    () {
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'LEGACY_OSM_OSRM',
+        'use_vietmap_tiles': false,
+        'use_vietmap_places': false,
+        'traffic_aware_active': false,
+        'demo_peak_traffic_simulation': false,
+      });
+      expect(
+        NoriRouteMapEngine.buildStreetTileUrl(12, 3251, 1803),
+        'https://tile.openstreetmap.de/12/3251/1803.png',
+      );
+
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'PURE_VIETMAP',
+        'use_vietmap_tiles': true,
+        'use_vietmap_places': true,
+        'traffic_aware_active': false,
+        'demo_peak_traffic_simulation': false,
+        'mode_badge_vi': '🗺️ Option 2: 100% Vietmap',
+      });
+      expect(NoriRouteMapEngine.mapModeNotifier.value.isCommercialMode, isTrue);
+      expect(
+        NoriRouteMapEngine.buildStreetTileUrl(12, 3251, 1803),
+        contains('/map-engine/tiles/12/3251/1803.png'),
+      );
+
+      const jamGeom = DrivingRouteGeometry(
+        points: [LatLngPoint(21.03, 105.81), LatLngPoint(21.11, 105.78)],
+        distanceKm: 15.0,
+        durationMinutes: 38,
+        fromOsrm: true,
+        congestionDelayMinutes: 15,
+        trafficLevel: 'TRAFFIC_JAM',
+      );
+      expect(jamGeom.isTrafficJam, isTrue);
+
+      NoriRouteMapEngine.applyMapModeJson({
+        'engine_mode': 'LEGACY_OSM_OSRM',
+        'use_vietmap_tiles': false,
+        'use_vietmap_places': false,
+        'traffic_aware_active': false,
+        'demo_peak_traffic_simulation': false,
+      });
+    },
+  );
+
+  testWidgets(
+    'SCR_DRV_005 Daily Working Report sheet opens, chains per-leg ODO, displays 16-item vehicle inspection checklist, and submits report',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 932));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+      store.navigateTo('SCR_DRV_005');
+      await tester.pumpAndSettle();
+
+      final openBtn = find.byKey(const ValueKey('btn_open_daily_working_report'));
+      await tester.scrollUntilVisible(
+        openBtn,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(openBtn, findsOneWidget);
+
+      await tester.tap(openBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('sheet_drv_daily_working_report')),
+        findsOneWidget,
+      );
+
+      // Verify 3 fees (Parking/Toll, ACV Airport, VETC ex-VAT) are attached per trip leg and auto-summed
+      expect(
+        find.byKey(const ValueKey('inp_drv_leg_parking_0')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('inp_drv_leg_acv_0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('inp_drv_leg_vetc_0')), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_leg_parking_0')),
+        '20000',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_leg_acv_0')),
+        '15000',
+      );
+      await tester.pumpAndSettle();
+
+      // Add a chained trip leg and enter VETC on the second/new leg
+      final addLegBtn = find.byKey(const ValueKey('btn_drv_add_report_leg'));
+      expect(addLegBtn, findsOneWidget);
+      await tester.tap(addLegBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_leg_vetc_1')),
+        '32407',
+      );
+      await tester.pumpAndSettle();
+
+      final summaryWidget = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('lbl_drv_legs_fee_summary')),
+          matching: find.byType(Text),
+        ),
+      );
+      expect(summaryWidget.data, contains('20000'));
+      expect(summaryWidget.data, contains('15000'));
+      expect(summaryWidget.data, contains('32407'));
+
+      // Verify explicit Gasoline vs Diesel toggle on Fuel Refueling section
+      final dieselBtn = find.byKey(const ValueKey('btn_drv_fuel_diesel'));
+      await tester.ensureVisible(dieselBtn);
+      await tester.tap(dieselBtn);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_fuel_liters')),
+        '44.5',
+      );
+      await tester.pumpAndSettle();
+
+      // Verify submit button is reachable and submits cleanly, updating SCR_DRV_005 total km immediately
+      final submitBtn =
+          find.byKey(const ValueKey('btn_drv_submit_daily_working_report'));
+      expect(submitBtn, findsOneWidget);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      // Sheet closes on successful submit and SCR_DRV_005 displays updated status & Diesel badge
+      expect(
+        find.byKey(const ValueKey('sheet_drv_daily_working_report')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('box_drv_today_report_status')),
+        findsOneWidget,
+      );
+
+      // Verify past-date report opens strictly in Read-Only mode (no Add Leg button, read-only banner shown)
+      store.applySubmittedDailyWorkingReportLocal({
+        'report_date': '2025-12-01',
+        'vehicle_id': 'V01',
+        'odo_start_km': 44100,
+        'odo_end_km': 44178,
+        'fuel_gasoline_liters': 35.0,
+        'legs': [
+          {
+            'leg_seq': 1,
+            'from_place': 'Đào Tấn',
+            'to_place': 'KCN Thăng Long',
+            'start_time': '08:00',
+            'end_time': '17:00',
+            'odo_start_km': 44100,
+            'odo_end_km': 44178,
+          },
+        ],
+      });
+      await tester.pumpAndSettle();
+
+      // Dismiss toast snackbar so bottom history list is completely uncovered
+      final innerScaffoldCtx = tester.element(find.byType(Scaffold).first);
+      ScaffoldMessenger.maybeOf(innerScaffoldCtx)?.clearSnackBars();
+      await tester.pumpAndSettle();
+
+      final pastRow =
+          find.byKey(const ValueKey('row_drv_history_report_2025-12-01'));
+      await tester.scrollUntilVisible(
+        pastRow,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(pastRow);
+      await tester.pumpAndSettle();
+      await tester.tap(pastRow);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('sheet_drv_report_history_viewer')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('lbl_drv_report_readonly_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('list_drv_history_report_dates')),
+        findsOneWidget,
+      );
+      // Strictly display-only: ZERO editable TextField widgets inside the history viewer popup
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('sheet_drv_report_history_viewer')),
+          matching: find.byType(TextField),
+        ),
+        findsNothing,
+      );
+
+      // Tapping close button on display-only past report popup closes cleanly
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_close_report_history_bottom')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('sheet_drv_report_history_viewer')),
+        findsNothing,
+      );
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'SCR_DRV_004 omits top multi-trip strip and uses sequential 3-step bar (1. Đang đón -> 2. Khách trên xe + ODO -> 3. Hoàn thành + ODO)',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = DriverStore();
+      store.navigateTo('SCR_DRV_004');
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      // Header displays clean driver name; redundant top multi-trip strip & extra CTA buttons are absent
+      expect(find.text('Nguyễn Văn Hùng'), findsOneWidget);
+      expect(find.byKey(const ValueKey('bar_drv_identity')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('strip_drv_today_multi_trips')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_drv_cta_pickup_odo')),
+        findsNothing,
+      );
+
+      // Select BK-105 (initially TripStep.waiting) via bottom schedule list
+      final bk105Row = find.byKey(const ValueKey('trip_item_BK-105'));
+      await tester.ensureVisible(bk105Row);
+      await tester.tap(bk105Row);
+      await tester.pumpAndSettle();
+      expect(store.activeBooking.id, 'BK-105');
+      expect(store.activeBooking.tripStep, TripStep.waiting);
+
+      // Step 1: Tap '1. Đang đón' -> transitions WAITING -> PICKUP
+      final step1Btn = find.byKey(const ValueKey('btn_step_pickup'));
+      await tester.ensureVisible(step1Btn);
+      await tester.tap(step1Btn);
+      await tester.pumpAndSettle();
+      expect(
+        store.bookings.firstWhere((b) => b.id == 'BK-105').tripStep,
+        TripStep.pickup,
+      );
+
+      // Step 2: Tap '2. Khách trên xe' -> opens ODO & pickup time sheet -> transitions PICKUP -> ONBOARD
+      final step2Btn = find.byKey(const ValueKey('btn_step_onboard'));
+      await tester.ensureVisible(step2Btn);
+      await tester.tap(step2Btn);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('sheet_drv_trip_step_odo')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_step_odo')),
+        '46000',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_confirm_step_odo')),
+      );
+      await tester.pumpAndSettle();
+
+      final afterPickup = store.bookings.firstWhere((b) => b.id == 'BK-105');
+      expect(afterPickup.tripStep, TripStep.onboard);
+      expect(afterPickup.odoStartKm, 46000);
+      expect(afterPickup.actualPickupTime.isNotEmpty, isTrue);
+
+      // Step 3: Tap '3. Hoàn thành' -> opens ODO & drop-off time sheet -> transitions ONBOARD -> DONE
+      final step3Btn = find.byKey(const ValueKey('btn_step_done'));
+      await tester.ensureVisible(step3Btn);
+      await tester.tap(step3Btn);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('inp_drv_step_odo')),
+        '46038',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_confirm_step_odo')),
+      );
+      await tester.pumpAndSettle();
+
+      final afterDone = store.bookings.firstWhere((b) => b.id == 'BK-105');
+      expect(afterDone.tripStep, TripStep.done);
+      expect(afterDone.odoEndKm, 46038);
+      expect(afterDone.effectiveKm, 38);
+      expect(afterDone.actualDropoffTime.isNotEmpty, isTrue);
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'DriverTodayMultiTripStrip fits <=3 trips on 1 row and activates horizontal scrolling with arrows & scrollbar when >3 trips',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = DriverStore();
+      Booking mkTrip(String id, String st, String et, TripStep step) => Booking(
+            id: id,
+            bookingNo: id,
+            date: '2026-12-07',
+            endDate: '2026-12-07',
+            start: st,
+            end: et,
+            cusId: 'C01',
+            passenger: 'Tanaka Kenji',
+            vehicleId: 'V01',
+            driverId: 'D01',
+            kmToday: 22,
+            tripStep: step,
+          );
+
+      final fiveTrips = [
+        mkTrip('T1', '08:00', '09:00', TripStep.done),
+        mkTrip('T2', '10:00', '11:00', TripStep.done),
+        mkTrip('T3', '13:00', '14:00', TripStep.pickup),
+        mkTrip('T4', '15:00', '16:00', TripStep.waiting),
+        mkTrip('T5', '17:00', '18:00', TripStep.waiting),
+      ];
+
+      // 1) 3 trips -> 1-row fit, NO horizontal scroll container
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(14),
+              child: DriverTodayMultiTripStrip(
+                store: store,
+                todayTrips: fiveTrips.take(3).toList(),
+                activeBookingId: 'T3',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('scroll_drv_today_multi_trips')),
+        findsNothing,
+      );
+      final strip3Rect = tester
+          .getRect(find.byKey(const ValueKey('strip_drv_today_multi_trips')));
+      for (final id in const ['T1', 'T2', 'T3']) {
+        final r = tester.getRect(find.byKey(ValueKey('pill_drv_trip_$id')));
+        expect(r.right <= strip3Rect.right, isTrue);
+      }
+
+      // 2) 5 trips (> 3) -> activates horizontal scroll strip + next/prev arrow buttons
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(14),
+              child: DriverTodayMultiTripStrip(
+                store: store,
+                todayTrips: fiveTrips,
+                activeBookingId: 'T1',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollFinder =
+          find.byKey(const ValueKey('scroll_drv_today_multi_trips'));
+      expect(scrollFinder, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('btn_drv_trips_scroll_next')),
+        findsOneWidget,
+      );
+
+      final scrollableState = tester.state<ScrollableState>(
+        find.descendant(of: scrollFinder, matching: find.byType(Scrollable)),
+      );
+      expect(scrollableState.position.pixels, 0);
+
+      // Tap '>' arrow button -> scrolls horizontally right so T5 comes into view
+      await tester.tap(find.byKey(const ValueKey('btn_drv_trips_scroll_next')));
+      await tester.pumpAndSettle();
+      expect(scrollableState.position.pixels, greaterThan(0));
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'Driver App Scheduled vs Actual Time + ODO strip and TripStepOdoPromptSheet record ODO & timestamps without per-trip Overtime calculation',
+    (WidgetTester tester) async {
+      final store = DriverStore();
+      await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+
+      const recordedDoneTrip = Booking(
+        id: 'BK-DRV-REC-1',
+        bookingNo: 'CT-261228-11',
+        date: '2026-12-28',
+        endDate: '2026-12-28',
+        start: '10:00',
+        end: '11:15',
+        cusId: 'C01',
+        passenger: 'Tanaka Kenji',
+        vehicleId: 'V01',
+        driverId: 'D01',
+        tripStep: TripStep.done,
+        odoStartKm: 45224,
+        odoEndKm: 45246,
+        actualPickupTime: '10:00',
+        actualDropoffTime: '11:45',
+      );
+      expect(recordedDoneTrip.effectiveKm, 22);
+      expect(recordedDoneTrip.hasActualPickup, isTrue);
+      expect(recordedDoneTrip.hasActualDropoff, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                DriverTripTimeOvertimeStrip(
+                  lang: AppLang.vi,
+                  booking: recordedDoneTrip,
+                ),
+                Expanded(
+                  child: TripStepOdoPromptSheet(
+                    store: store,
+                    booking: const Booking(
+                      id: 'BK-DRV-REC-2',
+                      bookingNo: 'CT-261228-12',
+                      date: '2026-12-28',
+                      endDate: '2026-12-28',
+                      start: '14:00',
+                      end: '15:15',
+                      cusId: 'C01',
+                      passenger: 'Tanaka Kenji',
+                      vehicleId: 'V01',
+                      driverId: 'D01',
+                      tripStep: TripStep.onboard,
+                      odoStartKm: 45246,
+                      actualPickupTime: '14:00',
+                    ),
+                    targetStep: TripStep.done,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('box_drv_trip_time_ot_BK-DRV-REC-1')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('10:00 → 11:45 · ODO 45224→45246 (22 km)'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('badge_drv_trip_ot_BK-DRV-REC-1')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('box_drv_step_overtime_preview')),
+        findsNothing,
+      );
+
+      store.dispose();
+    },
+  );
+
+  test(
+    'Driver App SCR_DRV_006 consolidates multiple trips of the same customer account into 1 single 3-party chat group',
+    () {
+      final store = DriverStore();
+      // Default demo data for D01 has Tanaka Kenji (multiple trips) + Mr. Arino -> collapses strictly by unique customer!
+      final groupsBefore = store.driverThreePartyGroups;
+      expect(groupsBefore.length, 2);
+
+      // Even if Tanaka Kenji (U-C01) books 3 more trips today with D01, all resolve to ROOM-TRIP-101 and group count stays 2!
+      for (final b in store.bookings) {
+        if (b.passenger == 'Tanaka Kenji' && b.driverId == 'D01') {
+          expect(store.resolveRoomIdForBooking(b.id), 'ROOM-TRIP-101');
+        }
+      }
       store.dispose();
     },
   );

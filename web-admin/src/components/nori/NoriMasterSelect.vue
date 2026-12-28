@@ -217,6 +217,7 @@ export interface MasterSelectFetchParams {
   perPage: number
   q: string
   currentValue: string
+  signal?: AbortSignal
 }
 
 const props = withDefaults(defineProps<{
@@ -277,6 +278,8 @@ const hasLoadedOnce = ref(false)
 const optionCache = ref<Record<string, MasterSelectOption>>({})
 
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let fetchKeyDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let pageAbortController: AbortController | null = null
 let activeRequestSeq = 0
 
 function cacheOption(opt: MasterSelectOption | null | undefined): void {
@@ -384,6 +387,13 @@ const hasMore = computed(() => items.value.length < totalCount.value)
 
 async function loadPage(page: number, append: boolean): Promise<void> {
   const seq = ++activeRequestSeq
+  if (!append && pageAbortController) {
+    pageAbortController.abort()
+  }
+  const controller = new AbortController()
+  if (!append) {
+    pageAbortController = controller
+  }
   if (append) {
     loadingMore.value = true
   } else {
@@ -395,7 +405,8 @@ async function loadPage(page: number, append: boolean): Promise<void> {
       page,
       perPage: props.pageSize,
       q: searchQuery.value.trim(),
-      currentValue: props.modelValue
+      currentValue: props.modelValue,
+      signal: controller.signal
     })
     if (seq !== activeRequestSeq) return
 
@@ -426,6 +437,9 @@ async function loadPage(page: number, append: boolean): Promise<void> {
     totalCount.value = Math.max(res.total, items.value.length)
     hasLoadedOnce.value = true
   } catch {
+    if (seq !== activeRequestSeq || controller.signal.aborted) {
+      return
+    }
     if (!append) {
       items.value = []
       totalCount.value = 0
@@ -620,13 +634,19 @@ watch(
   () => props.fetchKey,
   () => {
     hasLoadedOnce.value = false
-    if (isOpen.value) {
-      void loadPage(1, false)
-    } else if (props.modelValue && props.modelValue !== props.clearValue) {
-      optionCache.value = {}
-      if (props.initialOption) cacheOption(props.initialOption)
-      void ensureSelectedHydrated(props.modelValue)
+    if (fetchKeyDebounceTimer) {
+      clearTimeout(fetchKeyDebounceTimer)
     }
+    fetchKeyDebounceTimer = setTimeout(() => {
+      fetchKeyDebounceTimer = null
+      if (isOpen.value) {
+        void loadPage(1, false)
+      } else if (props.modelValue && props.modelValue !== props.clearValue) {
+        optionCache.value = {}
+        if (props.initialOption) cacheOption(props.initialOption)
+        void ensureSelectedHydrated(props.modelValue)
+      }
+    }, 150)
   }
 )
 
@@ -642,6 +662,12 @@ onBeforeUnmount(() => {
   }
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer)
+  }
+  if (fetchKeyDebounceTimer) {
+    clearTimeout(fetchKeyDebounceTimer)
+  }
+  if (pageAbortController) {
+    pageAbortController.abort()
   }
 })
 

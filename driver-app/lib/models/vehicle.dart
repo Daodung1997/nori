@@ -49,6 +49,7 @@ class Vehicle {
     this.colorVi = '',
     this.colorJa = '',
     this.colorEn = '',
+    this.fuelType = 'GASOLINE',
     this.gpsLat,
     this.gpsLng,
     this.gpsSpeedKmh,
@@ -67,9 +68,12 @@ class Vehicle {
   final String colorVi;
   final String colorJa;
   final String colorEn;
+  final String fuelType;
   final double? gpsLat;
   final double? gpsLng;
   final double? gpsSpeedKmh;
+
+  bool get isDiesel => fuelType.trim().toUpperCase() == 'DIESEL';
 
   String color(AppLang lang) => NoriI18n.tr(lang, colorVi, colorJa, colorEn);
 
@@ -95,6 +99,7 @@ class Vehicle {
       colorVi: colorVi,
       colorJa: colorJa,
       colorEn: colorEn,
+      fuelType: fuelType,
       gpsLat: gpsLat ?? this.gpsLat,
       gpsLng: gpsLng ?? this.gpsLng,
       gpsSpeedKmh: gpsSpeedKmh ?? this.gpsSpeedKmh,
@@ -118,6 +123,7 @@ class Vehicle {
       colorVi: json['color_vi'] as String? ?? '',
       colorJa: json['color_ja'] as String? ?? '',
       colorEn: json['color_en'] as String? ?? '',
+      fuelType: json['fuelType'] as String? ?? 'GASOLINE',
       gpsLat: (json['gpsLat'] as num?)?.toDouble(),
       gpsLng: (json['gpsLng'] as num?)?.toDouble(),
       gpsSpeedKmh: (json['gpsSpeedKmh'] as num?)?.toDouble(),
@@ -138,6 +144,7 @@ class Vehicle {
         'color_vi': colorVi,
         'color_ja': colorJa,
         'color_en': colorEn,
+        'fuelType': fuelType,
         if (gpsLat != null) 'gpsLat': gpsLat,
         if (gpsLng != null) 'gpsLng': gpsLng,
         if (gpsSpeedKmh != null) 'gpsSpeedKmh': gpsSpeedKmh,

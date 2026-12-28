@@ -132,6 +132,14 @@
           <span>{{ bi('📏 Đối soát Km', '📏 距離精算', '📏 Excess Km') }}</span>
         </NuxtLink>
 
+        <NuxtLink
+          to="/billing-reports"
+          data-testid="nav_billing_reports"
+          :class="{ active: activeSection === 'billing-reports' }"
+        >
+          <span>{{ bi('🧾 Báo cáo & Thanh toán', '🧾 稼働報告・請求書', '🧾 Activity & Billing') }}</span>
+        </NuxtLink>
+
         <NuxtLink to="/chat" :class="{ active: activeSection === 'chat' }">
           <span>{{ bi('💬 Chat', '💬 チャット', '💬 Chat') }}</span>
           <span
@@ -337,6 +345,10 @@
               <span>📏</span>
               <span>{{ bi('Đối soát Km GPS', '距離精算', 'Excess Km Settlement') }}</span>
             </NuxtLink>
+            <NuxtLink to="/billing-reports" class="nr-drawer-link" :class="{ active: activeSection === 'billing-reports' }" @click="closeAll">
+              <span>🧾</span>
+              <span>{{ bi('Báo cáo Hoạt động Xe & Thanh toán', '車両稼働報告・請求書出力', 'Vehicle Activity & Billing Reports') }}</span>
+            </NuxtLink>
             <NuxtLink to="/chat" class="nr-drawer-link" :class="{ active: activeSection === 'chat' }" @click="closeAll">
               <span>💬</span>
               <span class="flex-1">{{ bi('Trung tâm Tin nhắn', 'チャット', 'Message Center') }}</span>
@@ -511,6 +523,8 @@ const currentSectionLabel = computed(() => {
       return bi('📧 Email & SMTP', '📧 メール・SMTP', '📧 Email & SMTP')
     case 'mileage':
       return bi('📏 Đối soát Km', '📏 距離精算', '📏 Mileage')
+    case 'billing-reports':
+      return bi('🧾 Báo cáo & Thanh toán', '🧾 稼働報告・請求書', '🧾 Activity & Billing')
     case 'chat':
       return bi('💬 Tin nhắn', '💬 チャット', '💬 Chat')
     case 'settings':

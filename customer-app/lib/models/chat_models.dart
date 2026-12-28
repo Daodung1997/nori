@@ -13,7 +13,9 @@ class ChatRoom {
     required this.subEn,
     this.bookingId = '',
     this.customerAccountId = '',
+    this.driverId = '',
     this.driverLabel = '',
+    this.plateNoLabel = '',
     this.unreadCus = 0,
   });
 
@@ -28,7 +30,9 @@ class ChatRoom {
   final String subEn;
   final String bookingId;
   final String customerAccountId;
+  final String driverId;
   final String driverLabel;
+  final String plateNoLabel;
   final int unreadCus;
 
   String titleFor(AppLang lang) => bi(lang, titleVi, titleJa, titleEn);
@@ -47,7 +51,9 @@ class ChatRoom {
       subEn: (json['sub_en'] ?? '').toString(),
       bookingId: (json['bookingId'] ?? json['booking_id'] ?? '').toString(),
       customerAccountId: (json['customerAccountId'] ?? json['customer_account_id'] ?? '').toString(),
+      driverId: (json['driverId'] ?? json['driver_id'] ?? '').toString(),
       driverLabel: (json['driverLabel'] ?? json['driver_label'] ?? '').toString(),
+      plateNoLabel: (json['plateNoLabel'] ?? json['plate_no_label'] ?? '').toString(),
       unreadCus: (json['unreadCus'] as num?)?.toInt() ??
           (json['unread_count'] as num?)?.toInt() ??
           0,

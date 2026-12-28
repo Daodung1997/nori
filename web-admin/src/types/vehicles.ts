@@ -57,6 +57,9 @@ export interface VehicleRowDto {
   gps_sim_note?: string
   routing_profile?: VehicleRoutingProfile | string
   allow_toll_highway?: boolean
+  fuel_type?: 'GASOLINE' | 'DIESEL' | string
+  fuel_norm_l_per_100km?: number
+  fuel_price_ex_vat_vnd?: number
   last_gps_source?: string
   last_gps_at?: string
   gps_linkage_status?: GpsLinkageStatus | string

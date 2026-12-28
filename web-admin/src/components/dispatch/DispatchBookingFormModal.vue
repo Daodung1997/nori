@@ -494,6 +494,9 @@ async function loadFormOptions(): Promise<void> {
       for (const v of envelope.data.available_vehicles) nextVehCache[v.id] = v
       selectedVehicleCache.value = nextVehCache
 
+      if (form.cusSelect.startsWith('PROF:') && !selectedProfileCache.value[form.cusSelect.slice(5)]) {
+        await resolveDispatchCustomerOption(form.cusSelect)
+      }
       if (form.driverId && !envelope.data.available_drivers.some(d => d.id === form.driverId)) {
         await resolveDispatchDriverOption(form.driverId)
       }

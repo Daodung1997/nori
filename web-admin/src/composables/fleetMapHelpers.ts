@@ -1,4 +1,8 @@
 import {
+  buildGatewayTileUrl,
+  mapEngineClientState
+} from '~/composables/useMapEngineClient'
+import {
   computeVehicleRoadProgress,
   evaluateDualRouteOptions,
   haversineKm,
@@ -105,6 +109,9 @@ export function tileUrlForStyle(style: MapTileStyle, z: number, wx: number, y: n
   if (style === 'bright') {
     return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${wx}`
   }
+  if (mapEngineClientState.use_vietmap_tiles) {
+    return buildGatewayTileUrl(z, wx, y)
+  }
   return `https://tile.openstreetmap.org/${z}/${wx}/${y}.png`
 }
 
@@ -128,11 +135,12 @@ export function computeVisibleSlippyTiles(
   const maxTy = Math.max(0, Math.min(maxTile, Math.floor((topLeftWy + viewportH) / 256)))
 
   const list: FleetVisibleTile[] = []
+  const providerKey = style === 'osm' && mapEngineClientState.use_vietmap_tiles ? 'vm' : 'std'
   for (let tx = minTx; tx <= maxTx; tx++) {
     const wrappedTx = ((tx % (maxTile + 1)) + (maxTile + 1)) % (maxTile + 1)
     for (let ty = minTy; ty <= maxTy; ty++) {
       list.push({
-        key: `${style}_${z}_${tx}_${ty}`,
+        key: `${style}_${providerKey}_${z}_${tx}_${ty}`,
         url: tileUrlForStyle(style, z, wrappedTx, ty),
         left: tx * 256 - topLeftWx,
         top: ty * 256 - topLeftWy,
@@ -321,7 +329,9 @@ export function computeSelectedRoadSvg(
   aheadPts: Array<[number, number]>,
   selectedDirectionMode: RouteDirectionMode,
   pose: SnappedVehiclePose,
-  pointsToSvgAttr: (roadPts: Array<[number, number]>) => string
+  pointsToSvgAttr: (roadPts: Array<[number, number]>) => string,
+  trafficLevel?: string,
+  congestionDelayMin?: number
 ): SelectedRoadSvgData | null {
   if (!veh.active_booking || pts.length < 2) return null
   const isPreviewingAlt = selectedDirectionMode === 'secondary'
@@ -331,9 +341,22 @@ export function computeSelectedRoadSvg(
     : []
 
   const st = veh.fleet_state || 'on_trip'
+  const delay = congestionDelayMin ?? 0
+  const isJam = !isPreviewingAlt && (trafficLevel === 'TRAFFIC_JAM' || delay >= 12)
+  const isSlow = !isPreviewingAlt && !isJam && (trafficLevel === 'SLOW' || delay >= 5)
   const color = isPreviewingAlt
     ? '#0F766E'
-    : st === 'overdue' ? '#D97706' : st === 'pickup' ? '#7C3AED' : st === 'completed_today' ? '#0D9488' : '#2563EB'
+    : st === 'overdue'
+      ? '#D97706'
+      : isJam
+        ? '#DC2626'
+        : isSlow
+          ? '#D97706'
+          : st === 'pickup'
+            ? '#7C3AED'
+            : st === 'completed_today'
+              ? '#0D9488'
+              : '#2563EB'
   return {
     fullPointsAttr: pointsToSvgAttr(pts),
     traveledPointsAttr: traveledPts.length >= 2 ? pointsToSvgAttr(traveledPts) : '',

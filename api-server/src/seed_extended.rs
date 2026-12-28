@@ -1175,7 +1175,7 @@ pub async fn ensure_live_today_operational_data(
         (&b01_id, &b01_no, "BR-01", Some("C01"), Some("CP-01"), Some("U-C01"), "FIXED", 0, "Tanaka Kenji", "0901234567", "tanaka@sakura-vn.co.jp", "ja", today_iso, today_iso, "07:30", "11:30", 5, Some("D01"), Some("V01"), "GREEN", "CONFIRMED", "PICKUP", "INVOICE", 0, "", "Myrcella Đào Tấn → KCN Thăng Long", "ダオタン → タンロン工業団地", "Myrcella Dao Tan → Thang Long IP", "https://maps.google.com/?q=KCN+Thang+Long+Hanoi", 1, 62.0),
         (&b02_id, &b02_no, "BR-01", None, Some("CP-01"), None, "SPOT", 0, "Mr. Arino", "0901234599", "arino.vip@sakura-jp.co.jp", "ja", today_iso, today_iso, "13:30", "16:30", 7, Some("D04"), Some("V04"), "GREEN", "CONFIRMED", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:15 · Bảng đón: Mr. ARINO", "Sân bay Nội Bài T2 → Hotel Du Parc Hanoi", "ノイバイ空港T2 → ホテルデュパルク", "Noi Bai Airport T2 → Hotel Du Parc Hanoi", "https://maps.google.com/?q=Noi+Bai+International+Airport+T2", 1, 0.0),
         (&b03_id, &b03_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C02"), "SHARED", 0, "Nguyễn Hoàng Nam", "0905556677", "nam.nguyen@sakura-vn.co.jp", "vi", today_iso, today_iso, "08:15", "11:45", 7, Some("D02"), Some("V02"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "", "VP Kim Mã → KCN Đồng Văn III", "キムマーオフィス → ドンバンIII工業団地", "Kim Ma Office → Dong Van III IP", "https://maps.google.com/?q=KCN+Dong+Van+3", 1, 48.5),
-        (&b04_id, &b04_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-C01"), "SHARED", 0, "Lê Thu Trang", "0901234567", "tanaka@sakura-vn.co.jp", "vi", today_iso, today_iso, "14:00", "17:00", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
+        (&b04_id, &b04_no, "BR-01", Some("C02"), Some("CP-01"), Some("U-TRANG01"), "SHARED", 0, "Lê Thu Trang", "0905112233", "trang.le@sakura-vn.co.jp", "vi", today_iso, today_iso, "14:00", "17:00", 7, Some("D02"), Some("V02"), "YELLOW", "PENDING_CORP", "WAITING", "INVOICE", 0, "", "VP Kim Mã → Khu Công nghệ cao Hòa Lạc", "キムマー → ホアラックハイテクパーク", "Kim Ma Office → Hoa Lac Hi-Tech Park", "https://maps.google.com/?q=Hoa+Lac+Hi-Tech+Park", 0, 0.0),
         (&b05_id, &b05_no, "BR-01", Some("C03"), Some("CP-02"), Some("U-C03"), "FIXED", 0, "Sato Hiroshi", "0906667777", "sato@keihin-vn.co.jp", "ja", today_iso, today_iso, "08:00", "17:00", 7, Some("D03"), Some("V03"), "YELLOW", "NEED_SUB", "WAITING", "INVOICE", 0, "", "Lotte Center → KCN Quế Võ Bắc Ninh", "ロッテセンター → クエヴォ工業団地", "Lotte Center → Que Vo IP Bac Ninh", "https://maps.google.com/?q=Lotte+Center+Hanoi", 0, 0.0),
         (&b06_id, &b06_no, "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", 0, "Yamada Ken — Khảo sát cảng", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "07:30", "11:30", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "DONE", "INVOICE", 0, "", "Hotel Nikko Hải Phòng → KCN Nomura", "ニッコー・ハイフォン → 野村工業団地", "Hotel Nikko Hai Phong → Nomura IZ", "https://maps.google.com/?q=Nomura+Hai+Phong", 1, 36.0),
         (&b07_id, &b07_no, "BR-02", Some("C04"), Some("CP-03"), Some("U-C04"), "SPOT", 0, "Đoàn FJF (3 khách)", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "13:00", "18:00", 7, Some("D06"), Some("V06"), "GREEN", "CONFIRMED", "ONBOARD", "INVOICE", 0, "✈️ VN311 · 13:45 · Bảng đón: ARAI / MURAKAMI / TANIGUCHI", "Nội Bài T2 → Khách sạn AVANI Hải Phòng", "ノイバイ空港T2 → AVANIハイフォンホテル", "Noi Bai T2 → AVANI Hai Phong Hotel", "https://maps.google.com/?q=AVANI+Hai+Phong+Harbour+View", 1, 82.0),
@@ -1275,22 +1275,21 @@ pub async fn ensure_live_today_operational_data(
     if b01_present.is_none() {
         return Ok(());
     }
-    let room_id = format!("ROOM-TRIP-LIVE-{}-01", ymd);
+    let _ = (&b01_no, &dm_slash, &md_slash);
+    let room_id = "ROOM-TRIP-101".to_string();
     crate::db::query(
         "INSERT INTO chat_rooms (id, room_type, booking_id, customer_account_id, driver_id, customer_label, driver_label, booking_no_label, plate_no_label, title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu)
-         VALUES (?, 'TRIP_GROUP', ?, 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', ?, '29LD-321.10',
-                 ?, ?, ?, ?, ?, ?, 0)
-         ON CONFLICT DO NOTHING",
+         VALUES (?, 'TRIP_GROUP', ?, 'U-C01', 'D01', 'Tanaka Kenji', 'Nguyễn Văn Hùng', '', '29LD-321.10',
+                 'Tanaka Kenji · TX Nguyễn Văn Hùng · Admin',
+                 '田中健二様 · 運転手 グエン・バン・フン · Admin',
+                 'Tanaka Kenji · Driver Nguyen Van Hung · Admin',
+                 'Nhóm 3 bên · Xe 29LD-321.10',
+                 '3者グループ · 車両 29LD-321.10',
+                 '3-Party Group · Vehicle 29LD-321.10', 0)
+         ON CONFLICT (id) DO NOTHING",
     )
     .bind(&room_id)
     .bind(&b01_id)
-    .bind(&b01_no)
-    .bind(format!("{} · Tanaka Kenji & Nguyễn Văn Hùng", b01_no))
-    .bind(format!("{} · 田中健二様 & グエン・バン・フン", b01_no))
-    .bind(format!("{} · Tanaka Kenji & Nguyen Van Hung", b01_no))
-    .bind(format!("{} · 29LD-321.10 · Hà Nội", dm_slash))
-    .bind(format!("{} · 29LD-321.10 · ハノイ", md_slash))
-    .bind(format!("{} · 29LD-321.10 · Hanoi", dm_slash))
     .execute(pool)
     .await?;
 

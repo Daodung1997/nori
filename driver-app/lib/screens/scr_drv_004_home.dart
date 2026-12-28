@@ -10,9 +10,11 @@ import '../models/nori_models.dart';
 import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
 import '../widgets/driver_route_map_widget.dart';
+import '../widgets/driver_trip_time_overtime_strip.dart';
 import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
 import '../widgets/nori_driver_mobile_web_overlays.dart';
+import '../widgets/trip_step_odo_prompt_sheet.dart';
 
 /// SCR_DRV_004 — Driver Home: Personal Identity Strip, Active Trip 3-Step Progress,
 /// Payment Instructions, Google Maps, Customer Notes, and Personal Schedule & History Tabs.
@@ -36,6 +38,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
       unawaited(store.loadDriverCheckIns());
       unawaited(store.loadAssignedCustomerCalendar());
+      unawaited(store.loadDailyWorkingReportsHistory());
       if (!store.hasCompletedInitialRemoteSync || store.drivers.isEmpty) {
         unawaited(
           store.syncScreenFromRemote(
@@ -48,7 +51,20 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     }
   }
 
-  NoriBadge _buildTripStepBadge(TripStep step) {
+  NoriBadge _buildTripStepBadge(TripStep step, {String status = 'confirmed'}) {
+    final stLow = status.trim().toLowerCase();
+    if (stLow == 'cancelled') {
+      return NoriBadge(
+        label: store.bi('❌ Đã hủy', '❌ キャンセル済', '❌ Cancelled'),
+        tone: NoriBadgeTone.danger,
+      );
+    }
+    if (stLow == 'rejected') {
+      return NoriBadge(
+        label: store.bi('❌ Từ chối', '❌ 却下', '❌ Rejected'),
+        tone: NoriBadgeTone.danger,
+      );
+    }
     final label = step.badgeLabel(store.lang);
     return switch (step) {
       TripStep.done => NoriBadge(label: label, tone: NoriBadgeTone.ok),
@@ -381,8 +397,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
     final veh = store.vehicleById(vehId);
     final contract = store.contractById(cur.cusId);
     final sameVehLegs = store.sameDayLegsForVehicle(cur.vehicleId);
-    final headerTitle =
-        '${drv.name} (${drv.license})${veh != null ? ' · ${veh.plate}' : ''}';
+    final headerTitle = drv.name;
 
     final rawContractNotes = contract?.specialNotes(store.lang).trim() ?? '';
     final notesText = rawContractNotes.isNotEmpty
@@ -412,27 +427,29 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
         Container(
           key: const ValueKey('bar_drv_identity'),
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6.5),
           decoration: const BoxDecoration(
             color: NoriColors.tealLight,
             border: Border(bottom: BorderSide(color: NoriColors.tealBorder)),
           ),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 4,
+          child: Row(
             children: [
-              Text(
-                '🪪 ${drv.name} (${drv.id}) · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${drv.branch}',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w800,
-                  color: NoriColors.tealDark,
+              Expanded(
+                child: Text(
+                  '🪪 ${store.bi('Mã', 'ID', 'ID')} ${drv.id} · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${store.bi('Chi nhánh', '拠点', 'Branch')} ${drv.branch}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.4,
+                    fontWeight: FontWeight.w800,
+                    color: NoriColors.tealDark,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8.5, vertical: 2.5),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(10),
@@ -444,7 +461,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                       : store.bi('🚘 Chưa gán xe', '🚘 車両未割当', '🚘 Unassigned'),
                   style: const TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w800,
                     color: NoriColors.tealDark,
                   ),
                 ),
@@ -694,7 +711,10 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                       '+ ${sameVehLegs.length} ${store.bi('chuyến trong ngày', '便（本日）', 'trips today')}',
                                   tone: NoriBadgeTone.info,
                                 ),
-                              _buildTripStepBadge(cur.tripStep),
+                              _buildTripStepBadge(
+                                cur.tripStep,
+                                status: cur.status,
+                              ),
                             ],
                           ),
                           const SizedBox(height: 6),
@@ -838,6 +858,12 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                               ],
                             ),
                           ),
+                          const SizedBox(height: 6),
+                          DriverTripTimeOvertimeStrip(
+                            key: const ValueKey('box_drv_recorded_trip_odo'),
+                            lang: store.lang,
+                            booking: cur,
+                          ),
                         ],
                       ),
                     ),
@@ -890,9 +916,11 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                   '2. 乗車中',
                                   '2. On Board',
                                 ),
-                                onTap: () => store.advanceTripStep(
-                                  cur.id,
-                                  TripStep.onboard,
+                                onTap: () => TripStepOdoPromptSheet.show(
+                                  context,
+                                  store: store,
+                                  booking: cur,
+                                  targetStep: TripStep.onboard,
                                 ),
                               ),
                               _TripProgressStepButton(
@@ -903,9 +931,11 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                   '3. 運行完了',
                                   '3. Completed',
                                 ),
-                                onTap: () => store.advanceTripStep(
-                                  cur.id,
-                                  TripStep.done,
+                                onTap: () => TripStepOdoPromptSheet.show(
+                                  context,
+                                  store: store,
+                                  booking: cur,
+                                  targetStep: TripStep.done,
                                 ),
                               ),
                             ],
@@ -1259,19 +1289,30 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                         spacing: 4,
                                         runSpacing: 4,
                                         children: [
-                                          _buildTripStepBadge(b.tripStep),
+                                          _buildTripStepBadge(
+                                            b.tripStep,
+                                            status: b.status,
+                                          ),
                                         ],
                                       ),
                                     ],
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    '📍 ${b.route(store.lang)} · ${b.kmToday.toStringAsFixed(1)} km${bVeh != null ? ' · 🚘 ${bVeh.plate}' : ''}',
+                                    '📍 ${b.route(store.lang)} · ${b.effectiveKm.toStringAsFixed(1)} km${bVeh != null ? ' · 🚘 ${bVeh.plate}' : ''}',
                                     style: const TextStyle(
                                       fontSize: 11.5,
                                       color: NoriColors.textSub,
                                     ),
                                   ),
+                                  if (b.odoStartKm > 0 || b.hasAnyActualTime) ...[
+                                    const SizedBox(height: 5),
+                                    DriverTripTimeOvertimeStrip(
+                                      lang: store.lang,
+                                      booking: b,
+                                      compact: true,
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),

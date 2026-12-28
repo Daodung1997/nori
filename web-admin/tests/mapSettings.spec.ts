@@ -2,6 +2,13 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import MapSettingsPage from '../src/pages/map-settings.vue'
 import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
+import {
+  applyMapEngineClientConfig,
+  buildGatewayTileUrl,
+  mapEngineClientState
+} from '../src/composables/useMapEngineClient'
+import { computeSelectedRoadSvg, tileUrlForStyle } from '../src/composables/fleetMapHelpers'
+import type { FleetVehicleMapItem, SnappedVehiclePose } from '../src/types/fleetMap'
 
 describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator', () => {
   beforeEach(() => {
@@ -108,15 +115,21 @@ describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator
     expect(wrapper.text()).toContain('30')
     expect(wrapper.text()).toContain('500')
 
-    // Switch to Option 2 (100% Vietmap) then Option 3 (Vietmap + Google Peak) and save
+    // Switch to Option 2 (100% Vietmap) then Option 3 (Vietmap + Google Peak) and enable Demo Peak Traffic Simulation
     await wrapper.find('[data-testid="opt_map_mode_vietmap"]').trigger('click')
     await wrapper.find('[data-testid="opt_map_mode_hybrid_peak"]').trigger('click')
+    const demoSimChk = wrapper.find('[data-testid="chk_demo_peak_sim"]')
+    expect(demoSimChk.exists()).toBe(true)
+    await demoSimChk.setValue(true)
     await wrapper.find('[data-testid="btn_save_map_settings"]').trigger('click')
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/map-engine/settings'),
-      expect.objectContaining({ method: 'PUT' })
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"demo_peak_traffic_simulation":true')
+      })
     )
 
     // Run live route probe
@@ -167,5 +180,60 @@ describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator
     await gpsProvSel.trigger('change')
     expect(modal.find('[data-testid="inp_veh_gps_device_id"]').exists()).toBe(true)
     expect(modal.find('[data-testid="inp_veh_gps_sim_note"]').exists()).toBe(true)
+  })
+
+  it('useMapEngineClient & fleetMapHelpers switch Vietmap tile proxy URLs and color traffic jam polylines red/amber', () => {
+    applyMapEngineClientConfig({
+      engine_mode: 'LEGACY_OSM_OSRM',
+      use_vietmap_tiles: false,
+      traffic_aware_active: false,
+      demo_peak_traffic_simulation: false
+    })
+    expect(tileUrlForStyle('osm', 12, 3251, 1803)).toBe('https://tile.openstreetmap.org/12/3251/1803.png')
+
+    const prevRev = mapEngineClientState.revision
+    applyMapEngineClientConfig({
+      engine_mode: 'HYBRID_VIETMAP_GOOGLE_PEAK',
+      use_vietmap_tiles: true,
+      traffic_aware_active: true,
+      demo_peak_traffic_simulation: true
+    })
+    expect(mapEngineClientState.revision).toBeGreaterThan(prevRev)
+    expect(tileUrlForStyle('osm', 12, 3251, 1803)).toBe(buildGatewayTileUrl(12, 3251, 1803))
+    expect(tileUrlForStyle('osm', 12, 3251, 1803)).toContain('/map-engine/tiles/12/3251/1803.png')
+
+    const dummyVeh = {
+      vehicle_id: 'VEH-01',
+      fleet_state: 'on_trip',
+      active_booking: { booking_id: 'BK-01' }
+    } as unknown as FleetVehicleMapItem
+    const dummyPose: SnappedVehiclePose = {
+      lat: 21.03,
+      lng: 105.81,
+      splitIndex: 0,
+      bearingDeg: 90,
+      progressRatio: 0.2,
+      arrivedAtDest: false
+    }
+    const pts: Array<[number, number]> = [[21.03, 105.81], [21.08, 105.80]]
+    const toAttr = (arr: Array<[number, number]>) => arr.map(p => `${p[0]},${p[1]}`).join(' ')
+
+    const jamSvg = computeSelectedRoadSvg(dummyVeh, pts, pts, 'priority', dummyPose, toAttr, 'TRAFFIC_JAM', 14)
+    expect(jamSvg?.color).toBe('#DC2626')
+
+    const slowSvg = computeSelectedRoadSvg(dummyVeh, pts, pts, 'priority', dummyPose, toAttr, 'SLOW', 7)
+    expect(slowSvg?.color).toBe('#D97706')
+
+    const smoothSvg = computeSelectedRoadSvg(dummyVeh, pts, pts, 'priority', dummyPose, toAttr, 'SMOOTH', 0)
+    expect(smoothSvg?.color).toBe('#2563EB')
+
+    // Reset back to default Mode 1 for clean subsequent tests
+    applyMapEngineClientConfig({
+      engine_mode: 'LEGACY_OSM_OSRM',
+      use_vietmap_tiles: false,
+      use_vietmap_places: false,
+      traffic_aware_active: false,
+      demo_peak_traffic_simulation: false
+    })
   })
 })

@@ -714,3 +714,214 @@ ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS last_gps_at TEXT NOT NULL DEFAULT 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicles_unique_gps_device_id
   ON vehicles (UPPER(BTRIM(gps_device_id)))
   WHERE COALESCE(BTRIM(gps_device_id), '') != '';
+
+-- 38. Contract Billing Terms, Driver Daily Working Reports, Multi-Leg ODO Logs & VETC Reconciliation
+CREATE TABLE IF NOT EXISTS contract_billing_terms (
+  contract_id TEXT PRIMARY KEY REFERENCES contracts(id) ON DELETE CASCADE,
+  cca_no TEXT NOT NULL DEFAULT '',
+  cutoff_start_day BIGINT NOT NULL DEFAULT 24,
+  cutoff_end_day BIGINT NOT NULL DEFAULT 23,
+  schedule_label TEXT NOT NULL DEFAULT 'Hà Nội - Hà Nội',
+  base_monthly_fee_vnd BIGINT NOT NULL DEFAULT 34500000,
+  monthly_km_quota BIGINT NOT NULL DEFAULT 2200,
+  sunday_holiday_extra_km BIGINT NOT NULL DEFAULT 100,
+  fuel_type TEXT NOT NULL DEFAULT 'GASOLINE',
+  fuel_norm_l_per_100km DOUBLE PRECISION NOT NULL DEFAULT 13.0,
+  fuel_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 20843,
+  weekday_start_time TEXT NOT NULL DEFAULT '08:00',
+  weekday_end_time TEXT NOT NULL DEFAULT '20:00',
+  weekend_start_time TEXT NOT NULL DEFAULT '08:00',
+  weekend_end_time TEXT NOT NULL DEFAULT '17:00',
+  overtime_hourly_rate_vnd BIGINT NOT NULL DEFAULT 94000,
+  excess_km_rate_vnd BIGINT NOT NULL DEFAULT 9400,
+  sunday_sub_day_rate_vnd BIGINT NOT NULL DEFAULT 1470000,
+  national_holiday_rate_vnd BIGINT NOT NULL DEFAULT 1920000,
+  overnight_rate_vnd BIGINT NOT NULL DEFAULT 520000,
+  vat_percent DOUBLE PRECISION NOT NULL DEFAULT 8.0,
+  vendor_company_en TEXT NOT NULL DEFAULT 'LOGITEM VIETNAM NORTH SERVICE CO., LTD',
+  vendor_company_vi TEXT NOT NULL DEFAULT 'CÔNG TY TNHH DỊCH VỤ LOGITEM VIỆT NAM MIỀN BẮC',
+  vendor_address TEXT NOT NULL DEFAULT 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+  vendor_tel_fax TEXT NOT NULL DEFAULT 'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133',
+  chief_accountant_name TEXT NOT NULL DEFAULT 'N.P.Mai',
+  author_name TEXT NOT NULL DEFAULT 'N.D.Linh',
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+CREATE TABLE IF NOT EXISTS driver_daily_working_reports (
+  id TEXT PRIMARY KEY,
+  report_date TEXT NOT NULL,
+  contract_id TEXT REFERENCES contracts(id) ON DELETE SET NULL,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
+  driver_name_snapshot TEXT NOT NULL DEFAULT '',
+  rental_pay_mode TEXT NOT NULL DEFAULT 'MONTHLY',
+  day_kind TEXT NOT NULL DEFAULT 'WEEKDAY',
+  work_start_time TEXT NOT NULL DEFAULT '',
+  work_end_time TEXT NOT NULL DEFAULT '',
+  odo_start_km BIGINT NOT NULL DEFAULT 0,
+  odo_end_km BIGINT NOT NULL DEFAULT 0,
+  distance_km BIGINT NOT NULL DEFAULT 0,
+  parking_bridge_fee_vnd BIGINT NOT NULL DEFAULT 0,
+  acv_airport_fee_vnd BIGINT NOT NULL DEFAULT 0,
+  vetc_ex_vat_vnd BIGINT NOT NULL DEFAULT 0,
+  overnight_count DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ac_extra_hours DOUBLE PRECISION NOT NULL DEFAULT 0,
+  holiday_day_count DOUBLE PRECISION NOT NULL DEFAULT 0,
+  sunday_sub_day_count DOUBLE PRECISION NOT NULL DEFAULT 0,
+  refuel_odo_km BIGINT NOT NULL DEFAULT 0,
+  refuel_station TEXT NOT NULL DEFAULT '',
+  fuel_gasoline_liters DOUBLE PRECISION NOT NULL DEFAULT 0,
+  fuel_diesel_liters DOUBLE PRECISION NOT NULL DEFAULT 0,
+  checklist_json TEXT NOT NULL DEFAULT '{}',
+  driver_signed BIGINT NOT NULL DEFAULT 1,
+  operator_signed BIGINT NOT NULL DEFAULT 0,
+  passenger_signed_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'SUBMITTED',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  UNIQUE (report_date, vehicle_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_working_reports_veh_date
+  ON driver_daily_working_reports(vehicle_id, report_date);
+CREATE INDEX IF NOT EXISTS idx_daily_working_reports_contract_date
+  ON driver_daily_working_reports(contract_id, report_date);
+
+CREATE TABLE IF NOT EXISTS driver_trip_leg_logs (
+  id TEXT PRIMARY KEY,
+  daily_report_id TEXT NOT NULL REFERENCES driver_daily_working_reports(id) ON DELETE CASCADE,
+  leg_seq BIGINT NOT NULL DEFAULT 1,
+  booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+  from_place TEXT NOT NULL DEFAULT '',
+  to_place TEXT NOT NULL DEFAULT '',
+  start_time TEXT NOT NULL DEFAULT '',
+  end_time TEXT NOT NULL DEFAULT '',
+  odo_start_km BIGINT NOT NULL DEFAULT 0,
+  odo_end_km BIGINT NOT NULL DEFAULT 0,
+  distance_km BIGINT NOT NULL DEFAULT 0,
+  parking_toll_fee_vnd BIGINT NOT NULL DEFAULT 0,
+  acv_airport_fee_vnd BIGINT NOT NULL DEFAULT 0,
+  vetc_ex_vat_vnd BIGINT NOT NULL DEFAULT 0,
+  passenger_signature TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT ''
+);
+
+ALTER TABLE driver_trip_leg_logs ADD COLUMN IF NOT EXISTS acv_airport_fee_vnd BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE driver_trip_leg_logs ADD COLUMN IF NOT EXISTS vetc_ex_vat_vnd BIGINT NOT NULL DEFAULT 0;
+
+-- 39. Per-Trip ODO, Actual Pickup/Dropoff Timestamps & Locations, and Vehicle Fuel Type (Gasoline vs Diesel)
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS fuel_type TEXT NOT NULL DEFAULT 'GASOLINE';
+UPDATE vehicles
+SET fuel_type = 'DIESEL'
+WHERE fuel_type = 'GASOLINE'
+  AND (
+      UPPER(model_name) LIKE '%TRANSIT%'
+      OR UPPER(model_name) LIKE '%SOLATI%'
+      OR UPPER(model_name) LIKE '%COUNTY%'
+      OR UPPER(model_name) LIKE '%UNIVERSE%'
+      OR UPPER(model_name) LIKE '%SANTA FE%'
+  );
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS actual_pickup_time TEXT NOT NULL DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS actual_dropoff_time TEXT NOT NULL DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS actual_pickup_location TEXT NOT NULL DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS actual_dropoff_location TEXT NOT NULL DEFAULT '';
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS odo_start_km BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS odo_end_km BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS parking_toll_fee_vnd BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS acv_airport_fee_vnd BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS vetc_ex_vat_vnd BIGINT NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_trip_leg_logs_report
+  ON driver_trip_leg_logs(daily_report_id, leg_seq ASC);
+
+CREATE TABLE IF NOT EXISTS vetc_transactions (
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  tx_date TEXT NOT NULL,
+  tx_datetime TEXT NOT NULL,
+  ticket_code TEXT NOT NULL DEFAULT '',
+  plate_tag TEXT NOT NULL DEFAULT '',
+  station_name TEXT NOT NULL DEFAULT '',
+  amount_ex_vat_vnd BIGINT NOT NULL DEFAULT 0,
+  vat_vnd BIGINT NOT NULL DEFAULT 0,
+  amount_inc_vat_vnd BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_vetc_tx_veh_date
+  ON vetc_transactions(vehicle_id, tx_date);
+
+-- 40. Master Vehicle Fuel Norm & Ex-VAT Unit Price + Master Contract Overtime & Billing Fields
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS fuel_norm_l_per_100km DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS fuel_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 0;
+
+-- Backfill Master Vehicle fuel norm & price from paired contract_billing_terms if customized, else realistic seat-based norm
+UPDATE vehicles v
+SET fuel_type = COALESCE(NULLIF(cbt.fuel_type, ''), v.fuel_type),
+    fuel_norm_l_per_100km = CASE WHEN v.fuel_norm_l_per_100km <= 0 THEN cbt.fuel_norm_l_per_100km ELSE v.fuel_norm_l_per_100km END,
+    fuel_price_ex_vat_vnd = CASE WHEN v.fuel_price_ex_vat_vnd <= 0 THEN cbt.fuel_price_ex_vat_vnd ELSE v.fuel_price_ex_vat_vnd END
+FROM contracts ct
+JOIN contract_billing_terms cbt ON cbt.contract_id = ct.id
+LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+WHERE v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+  AND (v.fuel_norm_l_per_100km <= 0 OR v.fuel_price_ex_vat_vnd <= 0);
+
+UPDATE vehicles
+SET fuel_type = 'GASOLINE',
+    fuel_norm_l_per_100km = CASE WHEN fuel_norm_l_per_100km <= 0 THEN 13.0 ELSE fuel_norm_l_per_100km END,
+    fuel_price_ex_vat_vnd = CASE WHEN fuel_price_ex_vat_vnd <= 0 THEN 20843 ELSE fuel_price_ex_vat_vnd END
+WHERE id = 'V-29E44032';
+
+UPDATE vehicles
+SET fuel_norm_l_per_100km = CASE
+      WHEN seats >= 29 THEN 22.0
+      WHEN seats >= 12 THEN 14.5
+      WHEN seats <= 5 THEN 9.5
+      ELSE 13.0
+    END
+WHERE fuel_norm_l_per_100km <= 0;
+
+UPDATE vehicles
+SET fuel_price_ex_vat_vnd = CASE
+      WHEN UPPER(fuel_type) = 'DIESEL' THEN 17850
+      ELSE 20843
+    END
+WHERE fuel_price_ex_vat_vnd <= 0;
+
+-- Master Contract billing & overtime columns (single source of truth for Contract Master /contracts/form)
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cca_no TEXT NOT NULL DEFAULT '';
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cutoff_start_day BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cutoff_end_day BIGINT NOT NULL DEFAULT 31;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS base_monthly_fee_vnd BIGINT NOT NULL DEFAULT 34500000;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS overtime_hourly_rate_vnd BIGINT NOT NULL DEFAULT 94000;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS weekend_start_time TEXT NOT NULL DEFAULT '08:00';
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS weekend_end_time TEXT NOT NULL DEFAULT '17:00';
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS sunday_holiday_extra_km BIGINT NOT NULL DEFAULT 100;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS sunday_sub_day_rate_vnd BIGINT NOT NULL DEFAULT 1470000;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS national_holiday_rate_vnd BIGINT NOT NULL DEFAULT 1920000;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS overnight_rate_vnd BIGINT NOT NULL DEFAULT 520000;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS vat_percent DOUBLE PRECISION NOT NULL DEFAULT 8.0;
+
+UPDATE contracts ct
+SET cca_no = CASE WHEN COALESCE(ct.cca_no, '') = '' THEN cbt.cca_no ELSE ct.cca_no END,
+    cutoff_start_day = cbt.cutoff_start_day,
+    cutoff_end_day = cbt.cutoff_end_day,
+    base_monthly_fee_vnd = cbt.base_monthly_fee_vnd,
+    overtime_hourly_rate_vnd = cbt.overtime_hourly_rate_vnd,
+    weekend_start_time = cbt.weekend_start_time,
+    weekend_end_time = cbt.weekend_end_time,
+    sunday_holiday_extra_km = cbt.sunday_holiday_extra_km,
+    sunday_sub_day_rate_vnd = cbt.sunday_sub_day_rate_vnd,
+    national_holiday_rate_vnd = cbt.national_holiday_rate_vnd,
+    overnight_rate_vnd = cbt.overnight_rate_vnd,
+    vat_percent = cbt.vat_percent
+FROM contract_billing_terms cbt
+WHERE cbt.contract_id = ct.id
+  AND COALESCE(ct.cca_no, '') = '';
+
+-- Align Logitem VSIP Bac Ninh header address & TEL/FAX with IMG_20261228_110004.jpg & Yomiuri Request sheet
+UPDATE contract_billing_terms
+SET vendor_address = 'No 10 - Street 2B, Vsip Bac Ninh Integrated Township and Industrial Park, Dai Dong Commune, Bac Ninh Province, Vietnam',
+    vendor_tel_fax = 'TEL : ( 0222 ) 3 765 591        FAX : ( 0222 ) 3 765 594'
+WHERE vendor_address LIKE '%Vimeco%';

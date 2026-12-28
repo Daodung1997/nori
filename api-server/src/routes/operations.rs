@@ -2090,8 +2090,29 @@ pub async fn run_morning_15m_movement_check(
             cur_lng = base_lng;
         }
         let cur_veh_addr = describe_vietnam_gps(cur_lat, cur_lng);
+        let prev_lat: f64 = r.try_get("latest_vehicle_lat").unwrap_or(base_lat);
+        let prev_lng: f64 = r.try_get("latest_vehicle_lng").unwrap_or(base_lng);
+        let prev_dist_km: f64 = r.try_get("latest_distance_km").unwrap_or(base_dist_km);
+        let prev_eta_mins: i64 = r.try_get("latest_eta_minutes").unwrap_or(base_eta_mins);
+        let veh_id_ref: String = r.try_get("vehicle_id").unwrap_or_default();
+        let pickup_mins_est = parse_hhmm(&pickup_time).unwrap_or(7 * 60 + 30);
+        let mins_until_pickup_est = i64::from(pickup_mins_est) - i64::from(slot_mins);
+
         let (cur_dist_km, cur_eta_mins) =
-            estimate_road_distance_and_eta(cur_lat, cur_lng, pickup_lat, pickup_lng);
+            crate::routes::map_engine::estimate_morning_scan_distance_and_eta(
+                pool,
+                &veh_id_ref,
+                prev_lat,
+                prev_lng,
+                prev_dist_km,
+                prev_eta_mins,
+                cur_lat,
+                cur_lng,
+                pickup_lat,
+                pickup_lng,
+                mins_until_pickup_est,
+            )
+            .await;
 
         let moved_dist_km = haversine_km(base_lat, base_lng, cur_lat, cur_lng);
         let trip_started = !trip_step.eq_ignore_ascii_case("WAITING");

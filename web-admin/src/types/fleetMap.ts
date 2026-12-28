@@ -46,6 +46,12 @@ export interface FleetVehicleMapItem {
   idle_days: number
   fleet_state: string
   gps_source?: string
+  gps_provider?: string
+  gps_device_id?: string
+  gps_linkage_status?: string
+  last_gps_at?: string
+  routing_profile?: string
+  allow_toll_highway?: boolean
   lat: number
   lng: number
   speed_kmh: number

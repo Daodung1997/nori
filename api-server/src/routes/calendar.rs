@@ -82,6 +82,8 @@ pub struct CalendarScheduleDto {
     pub linked_booking_id: Option<String>,
     pub linked_booking_no: Option<String>,
     pub linked_trip_step: Option<String>,
+    pub linked_actual_pickup_time: String,
+    pub linked_actual_dropoff_time: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -412,14 +414,17 @@ async fn query_schedules_for_claims(
                         bk.booking_no AS linked_booking_no,
                         bk.status AS linked_booking_status,
                         bk.trip_step AS linked_trip_step,
-                        bk.driver_id AS linked_driver_id
+                        bk.driver_id AS linked_driver_id,
+                        COALESCE(bk.actual_pickup_time, '') AS linked_actual_pickup_time,
+                        COALESCE(bk.actual_dropoff_time, '') AS linked_actual_dropoff_time
                  FROM customer_calendar_schedules s
                  LEFT JOIN customer_profiles cp ON cp.id = s.customer_profile_id
                  LEFT JOIN driver_profiles dp ON dp.id = s.assigned_driver_id
                  LEFT JOIN accounts da ON da.id = dp.account_id
                  LEFT JOIN vehicles v ON v.id = COALESCE(s.assigned_vehicle_id, dp.today_vehicle_id, dp.default_vehicle_id)
                  LEFT JOIN LATERAL (
-                     SELECT b.id, b.booking_no, b.status, b.trip_step, b.driver_id, b.vehicle_id
+                     SELECT b.id, b.booking_no, b.status, b.trip_step, b.driver_id, b.vehicle_id,
+                            b.actual_pickup_time, b.actual_dropoff_time
                      FROM bookings b
                      WHERE b.status NOT IN ('CANCELLED', 'REJECTED')
                        AND (
@@ -623,6 +628,12 @@ async fn query_schedules_for_claims(
             linked_booking_id,
             linked_booking_no,
             linked_trip_step,
+            linked_actual_pickup_time: r
+                .try_get::<String, _>("linked_actual_pickup_time")
+                .unwrap_or_default(),
+            linked_actual_dropoff_time: r
+                .try_get::<String, _>("linked_actual_dropoff_time")
+                .unwrap_or_default(),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
         });
@@ -1242,49 +1253,16 @@ async fn upsert_operational_booking_for_calendar(
 
     if status == "CONFIRMED" {
         if let Some(d) = did {
-            let drv_name: String = crate::db::query_scalar(
-                "SELECT a.full_name FROM driver_profiles dp JOIN accounts a ON a.id = dp.account_id WHERE dp.id = ?",
+            let _ = &bk_no;
+            let _ = crate::routes::chat::upsert_three_party_chat_room(
+                pool,
+                Some(&bk_id),
+                Some(owner_account_id),
+                passenger_name.trim(),
+                Some(d),
+                vid,
+                false,
             )
-            .bind(d)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or_default();
-            let plate: String = if let Some(v) = vid {
-                crate::db::query_scalar("SELECT plate_no FROM vehicles WHERE id = ?")
-                    .bind(v)
-                    .fetch_optional(pool)
-                    .await?
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let rm_id = format!(
-                "ROOM-TRIP-{}",
-                bk_id.strip_prefix("BK-").unwrap_or(&bk_id)
-            );
-            let _ = crate::db::query(
-                "INSERT INTO chat_rooms (
-                    id, room_type, booking_id, customer_account_id, driver_id,
-                    customer_label, driver_label, booking_no_label, plate_no_label, is_substitute_bu
-                 ) VALUES (?, 'TRIP_GROUP', ?, ?, ?, ?, ?, ?, ?, 0)
-                 ON CONFLICT (id) DO UPDATE SET
-                    booking_id = EXCLUDED.booking_id,
-                    customer_account_id = EXCLUDED.customer_account_id,
-                    driver_id = EXCLUDED.driver_id,
-                    customer_label = EXCLUDED.customer_label,
-                    driver_label = EXCLUDED.driver_label,
-                    booking_no_label = EXCLUDED.booking_no_label,
-                    plate_no_label = EXCLUDED.plate_no_label",
-            )
-            .bind(&rm_id)
-            .bind(&bk_id)
-            .bind(owner_account_id)
-            .bind(Some(d))
-            .bind(passenger_name.trim())
-            .bind(&drv_name)
-            .bind(&bk_no)
-            .bind(&plate)
-            .execute(pool)
             .await;
         }
     }
@@ -2350,8 +2328,13 @@ async fn delete_calendar_schedule(
 
     for lbid in &linked_bk_ids {
         // Cancel unstarted/picking operational bookings created for this calendar item
-        // (preserve short static demo seed IDs like BK-101..BK-499 and BK-LIVE-*)
-        if !lbid.starts_with("BK-LIVE-") && lbid.len() > 8 {
+        // (preserve static demo seed IDs BK-101..BK-105 and BK-LIVE-*)
+        if !lbid.starts_with("BK-LIVE-")
+            && !matches!(
+                lbid.as_str(),
+                "BK-101" | "BK-102" | "BK-103" | "BK-104" | "BK-105"
+            )
+        {
             let _ = crate::db::query(
                 "UPDATE bookings SET status = 'CANCELLED'
                  WHERE id = ? AND trip_step NOT IN ('ONBOARD', 'DONE')",

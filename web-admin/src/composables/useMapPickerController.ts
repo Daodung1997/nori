@@ -1,5 +1,9 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
+  ensureMapEngineClientConfigLoaded,
+  mapEngineClientState
+} from '~/composables/useMapEngineClient'
+import {
   computeBestFitCamera,
   createSlippyCanvasPainter,
   latLngToScreen,
@@ -740,6 +744,7 @@ export function useMapPickerController(
       hydrateSlotState(defaultSlot)
 
       nextTick(async () => {
+        await ensureMapEngineClientConfigLoaded()
         syncCanvasSize()
         await ensureExistingStopsGeocoded()
         scheduleCarRoadRouteRefresh(true, stops.length >= 2)
@@ -747,6 +752,16 @@ export function useMapPickerController(
       })
     },
     { immediate: true }
+  )
+
+  watch(
+    () => mapEngineClientState.revision,
+    () => {
+      if (!props.open) return
+      lastRouteKey = ''
+      scheduleCarRoadRouteRefresh(false, false)
+      requestCanvasDraw()
+    }
   )
 
   onBeforeUnmount(() => {

@@ -87,14 +87,23 @@ void main() {
       expect(find.byKey(const ValueKey('box_customer_notes')), findsOneWidget);
       expect(find.textContaining('Tanaka Kenji'), findsWidgets);
 
-      // Advance active trip BK-101 from pickup -> onboard
+      // Advance active trip BK-101 from pickup -> onboard (confirm fast 1-tap Pickup ODO sheet)
       await tester.ensureVisible(
         find.byKey(const ValueKey('btn_step_onboard')),
       );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('btn_step_onboard')));
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('sheet_drv_trip_step_odo')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_confirm_step_odo')),
+      );
+      await tester.pumpAndSettle();
       expect(store.activeBooking.tripStep.code, 'onboard');
+      expect(store.activeBooking.odoStartKm, greaterThan(0));
 
       // 4. SCR_DRV_005 Daily GPS Mileage & ODO (via bottom nav tab)
       await tester.tap(find.byKey(const ValueKey('drv_tab_SCR_DRV_005')));

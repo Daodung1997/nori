@@ -386,6 +386,16 @@ void main() {
       store.navigate(CustomerScreenId.scrCus006);
       await tester.pumpAndSettle();
 
+      // Open the Driver-Report-style '+ Lên lịch đi mới' popup sheet
+      final openSheetBtn = find.byKey(const Key('btn_open_schedule_composer'));
+      await tester.ensureVisible(openSheetBtn);
+      await tester.tap(openSheetBtn);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('sheet_cus_schedule_composer')),
+        findsOneWidget,
+      );
+
       // Enter multi-stop route separated by -> and - in Field 1 (`inp_pickup_drop`)
       final routeField = find.byKey(const Key('inp_pickup_drop'));
       await tester.ensureVisible(routeField);
@@ -454,6 +464,12 @@ void main() {
       store.navigate(CustomerScreenId.scrCus006);
       await tester.pumpAndSettle();
 
+      // Open '+ Lên lịch đi mới' popup sheet first
+      final openSheetBtn = find.byKey(const Key('btn_open_schedule_composer'));
+      await tester.ensureVisible(openSheetBtn);
+      await tester.tap(openSheetBtn);
+      await tester.pumpAndSettle();
+
       // Open interactive Map Picker popup via "Chọn trên Maps"
       final pickMapBtn = find.byKey(const Key('btn_cus_pick_map'));
       await tester.ensureVisible(pickMapBtn);
@@ -518,6 +534,11 @@ void main() {
       expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
       store.dismissPostLoginBiometricPrompt();
       store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+
+      final openSheetBtn = find.byKey(const Key('btn_open_schedule_composer'));
+      await tester.ensureVisible(openSheetBtn);
+      await tester.tap(openSheetBtn);
       await tester.pumpAndSettle();
 
       final routeFinder = find.byKey(const Key('inp_pickup_drop'));

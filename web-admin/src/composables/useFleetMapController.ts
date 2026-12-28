@@ -1,5 +1,10 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  ensureMapEngineClientConfigLoaded,
+  mapEngineClientState
+} from '~/composables/useMapEngineClient'
 import { useNori } from '~/composables/useNori'
+import { subscribeNoriWs } from '~/lib/noriApi'
 import {
   buildFallbackProvisionalRoute,
   buildFleetFilterChips,
@@ -22,6 +27,7 @@ import {
 import {
   DEFAULT_ROAD_HAZARDS,
   analyzeRouteHazards,
+  clearClientRoadRouteCaches,
   compassHeadingLabel,
   evaluateDualRouteOptions,
   fetchRealRoadRoute,
@@ -115,6 +121,7 @@ export function useFleetMapController(
   const allHazards = computed<RoadHazardZone[]>(() => [...DEFAULT_ROAD_HAZARDS, ...customHazards.value])
 
   let resizeObs: ResizeObserver | null = null
+  let unsubscribeWs: (() => void) | null = null
   let isMounted = false
   const dragging = ref(false)
   let dragMovedPx = 0
@@ -354,8 +361,20 @@ export function useFleetMapController(
         return Boolean(resolvedRoadRoutes[key]) && getPrimaryPhysicalRoadPoints(v.active_booking).pts.length >= 2
       })
       .map((v) => {
-        const pts = getPrimaryPhysicalRoadPoints(v.active_booking!).pts
-        const color = v.fleet_state === 'overdue' ? '#D97706' : v.fleet_state === 'pickup' ? '#7C3AED' : '#3B82F6'
+        const bk = v.active_booking!
+        const r = resolvedRoadRoutes[routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)]
+        const pts = getPrimaryPhysicalRoadPoints(bk).pts
+        const isJam = r?.trafficLevel === 'TRAFFIC_JAM' || (r?.congestionDelayMin ?? 0) >= 12
+        const isSlow = !isJam && (r?.trafficLevel === 'SLOW' || (r?.congestionDelayMin ?? 0) >= 5)
+        const color = v.fleet_state === 'overdue'
+          ? '#D97706'
+          : isJam
+            ? '#DC2626'
+            : isSlow
+              ? '#D97706'
+              : v.fleet_state === 'pickup'
+                ? '#7C3AED'
+                : '#3B82F6'
         return { id: v.vehicle_id, pointsAttr: pointsToSvgAttr(pts), color }
       })
   )
@@ -395,7 +414,9 @@ export function useFleetMapController(
       selectedRoadAheadPts.value,
       selectedDirectionMode.value,
       getSnappedVehiclePose(veh),
-      pointsToSvgAttr
+      pointsToSvgAttr,
+      selectedResolvedRoute.value?.trafficLevel,
+      selectedResolvedRoute.value?.congestionDelayMin
     )
   })
 
@@ -426,6 +447,13 @@ export function useFleetMapController(
     return pts.length >= 3 ? analyzeRouteHazards(pts, allHazards.value).matchedHazards.length : 0
   }
 
+  function vehicleTrafficDelayMin(v: FleetVehicleMapItem): number {
+    const bk = v.active_booking
+    if (!bk) return 0
+    const r = resolvedRoadRoutes[routeCacheKey(bk.pickup_lat, bk.pickup_lng, bk.dropoff_lat, bk.dropoff_lng)]
+    return r?.congestionDelayMin && r.congestionDelayMin > 0 ? r.congestionDelayMin : 0
+  }
+
   function vehicleLiveStreetLabel(v: FleetVehicleMapItem): string {
     const bk = v.active_booking
     if (bk) {
@@ -449,7 +477,8 @@ export function useFleetMapController(
         bk.pickup_lng,
         bk.dropoff_lat,
         bk.dropoff_lng,
-        bk.route_polyline
+        bk.route_polyline,
+        v.vehicle_id
       )
     } finally {
       routingBusyCount.value = Math.max(0, routingBusyCount.value - 1)
@@ -720,6 +749,23 @@ export function useFleetMapController(
     { immediate: true }
   )
 
+  function resetResolvedRoutesAndRehydrate(): void {
+    for (const k of Object.keys(resolvedRoadRoutes)) {
+      delete resolvedRoadRoutes[k]
+    }
+    clearClientRoadRouteCaches()
+    void hydrateAllActiveFleetRoadRoutes(props.vehicles)
+  }
+
+  watch(
+    () => mapEngineClientState.revision,
+    (nextRev, prevRev) => {
+      if (nextRev !== prevRev && prevRev > 0) {
+        resetResolvedRoutesAndRehydrate()
+      }
+    }
+  )
+
   onMounted(() => {
     isMounted = true
     customHazards.value = loadCustomRoadHazards()
@@ -733,13 +779,26 @@ export function useFleetMapController(
       window.addEventListener('keydown', onKeyDown)
       motionTimer = setInterval(tickLiveRoadMotion, 1000)
     }
+    unsubscribeWs = subscribeNoriWs((evt) => {
+      if (evt.collection === 'mapEngineSettings' || evt.event === 'DatabaseReset') {
+        void ensureMapEngineClientConfigLoaded(true).then(() => {
+          resetResolvedRoutesAndRehydrate()
+        })
+      }
+    })
     fitAllVehicles()
-    void hydrateAllActiveFleetRoadRoutes(props.vehicles)
+    void ensureMapEngineClientConfigLoaded().then(() => {
+      void hydrateAllActiveFleetRoadRoutes(props.vehicles)
+    })
   })
 
   onBeforeUnmount(() => {
     isMounted = false
     resizeObs?.disconnect()
+    if (unsubscribeWs) {
+      unsubscribeWs()
+      unsubscribeWs = null
+    }
     if (motionTimer) clearInterval(motionTimer)
     if (cameraSettleTimer) clearTimeout(cameraSettleTimer)
     if (typeof window !== 'undefined') {
@@ -794,6 +853,7 @@ export function useFleetMapController(
     selectedHazardSegmentsSvg,
     selectedEndpointsPx,
     filterChips,
+    mapClientConfig: mapEngineClientState,
     setMapBoxRef,
     inViewport,
     isPlateTooltipVisible,
@@ -805,6 +865,7 @@ export function useFleetMapController(
     setFleetPageSize,
     onTileError: handleSlippyTileError,
     vehicleHazardBadgeCount,
+    vehicleTrafficDelayMin,
     vehicleLiveStreetLabel,
     selectStateFilter,
     setZoom,

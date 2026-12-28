@@ -180,6 +180,7 @@
               <th>{{ bi('Bằng lái tối thiểu', '必要免許', 'Min License') }}</th>
               <th>{{ bi('Tài xế phụ trách', '担当運転手', 'Assigned Driver') }}</th>
               <th>{{ bi('ODO hiện tại', '現在ODO', 'Current ODO') }}</th>
+              <th>{{ bi('Nhiên liệu & Norm', '燃料・燃費基準', 'Fuel & Norm') }}</th>
               <th>{{ bi('Định vị GPS & Dẫn đường', 'GPS連携・車体区分', 'GPS & Routing Profile') }}</th>
               <th>{{ bi('Hạn đăng kiểm', '車検満了日', 'Inspection Expiry') }}</th>
               <th>{{ bi('Số ngày đỗ', '未稼働日数', 'Idle Days') }}</th>
@@ -189,7 +190,7 @@
           </thead>
           <tbody>
             <tr v-if="!vehicles.length">
-              <td colspan="15" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
+              <td colspan="16" class="text-center py-7 muted">{{ msgText('MSG-COM-I01') }}</td>
             </tr>
             <tr
               v-for="v in vehicles"
@@ -221,6 +222,15 @@
                 <span v-else class="badge teal">{{ bi('Xe dự phòng', '予備車両', 'Spare Pool') }}</span>
               </td>
               <td class="whitespace-nowrap"><b>{{ (v.odo || 0).toLocaleString() }} km</b></td>
+              <td class="whitespace-nowrap">
+                <div class="font-bold text-[12px]" :class="String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'text-amber-800' : 'text-emerald-800'">
+                  {{ String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? '🛢️ Dầu DO' : '⛽ Xăng' }}
+                  · {{ v.fuel_norm_l_per_100km || 13 }} L/100km
+                </div>
+                <div class="text-[11px] text-slate-600 font-mono">
+                  {{ (v.fuel_price_ex_vat_vnd || 20843).toLocaleString() }} ₫/L ({{ bi('trước thuế', '税抜', 'ex-VAT') }})
+                </div>
+              </td>
               <td class="whitespace-nowrap">
                 <div class="flex items-center gap-1.5">
                   <span

@@ -150,12 +150,138 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
         })
       }
       if (url.includes('/dispatch/matrix')) {
-        const mode = url.includes('mode=customer') ? 'customer' : url.includes('mode=driver') ? 'driver' : 'vehicle'
+        const mode = url.includes('mode=customer_account')
+          ? 'customer_account'
+          : url.includes('mode=customer')
+            ? 'customer'
+            : url.includes('mode=driver')
+              ? 'driver'
+              : 'vehicle'
         const cells = [
           { date: '2026-12-22', state: 'GREEN', monthlyOff: false, trips: [] },
           { date: '2026-12-23', state: 'EMPTY', monthlyOff: false, trips: [] },
           { date: '2026-12-24', state: 'EMPTY', monthlyOff: false, trips: [] }
         ]
+        if (mode === 'customer_account') {
+          const trangTrips = [{
+            id: 'BK-TRANG-1',
+            bookingNo: 'BK-2612-88',
+            passenger: 'Lê Thu Trang',
+            type: 'spot',
+            status: 'confirmed',
+            colorState: 'green',
+            mailSent: true,
+            start: '08:30',
+            end: '11:30',
+            driverName: 'Phùng Văn Đạt',
+            vehiclePlate: '30K-123.45'
+          }]
+          return jsonOk({
+            mode,
+            kpi: {
+              active_trips: 3,
+              confirmed_count: 2,
+              draft_count: 1,
+              need_sub_count: 0,
+              pending_corp_count: 0,
+              monthly_off_count: 0,
+              over_km_today: 0,
+              overdue_count: 0
+            },
+            dates: ['2026-12-22', '2026-12-23', '2026-12-24'],
+            total: 4,
+            rows: [
+              {
+                id: 'U-M01',
+                branch: 'HN',
+                name: 'Phạm Thu Hà',
+                accountRole: 'R03',
+                accountStatus: 'active',
+                dept: 'Hành chính Nhân sự',
+                phone: '0908889999',
+                customerProfileId: 'CUS-01',
+                customer_name: 'Sakura Electronics VN',
+                customerCode: 'SAKURA',
+                profileType: 'corp',
+                rentalModel: 'shared',
+                groupKey: 'CUS-01',
+                groupAccountCount: 3,
+                groupIndex: 1,
+                groupTripCount: 2,
+                monthTripCount: 0,
+                cells
+              },
+              {
+                id: 'U-TRANG01',
+                branch: 'HN',
+                name: 'Lê Thu Trang',
+                accountRole: 'R04',
+                accountStatus: 'active',
+                dept: 'Phòng Kỹ thuật',
+                phone: '0905112233',
+                customerProfileId: 'CUS-01',
+                customer_name: 'Sakura Electronics VN',
+                customerCode: 'SAKURA',
+                profileType: 'corp',
+                rentalModel: 'shared',
+                groupKey: 'CUS-01',
+                groupAccountCount: 3,
+                groupIndex: 2,
+                groupTripCount: 2,
+                monthTripCount: 1,
+                cells: [
+                  { date: '2026-12-22', state: 'GREEN', monthlyOff: false, trips: trangTrips },
+                  { date: '2026-12-23', state: 'EMPTY', monthlyOff: false, trips: [] },
+                  { date: '2026-12-24', state: 'EMPTY', monthlyOff: false, trips: [] }
+                ]
+              },
+              {
+                id: 'U-C01',
+                branch: 'HN',
+                name: 'Tanaka Kenji',
+                accountRole: 'R04',
+                accountStatus: 'active',
+                dept: 'Ban Giám đốc',
+                phone: '0901234567',
+                customerProfileId: 'CUS-01',
+                customer_name: 'Sakura Electronics VN',
+                customerCode: 'SAKURA',
+                profileType: 'corp',
+                rentalModel: 'fixed',
+                pairedVehicleId: 'V01',
+                pairedDriverId: 'DRV-01',
+                pairedPlate: '30K-123.45',
+                pairedDriver: 'Phùng Văn Đạt',
+                groupKey: 'CUS-01',
+                groupAccountCount: 3,
+                groupIndex: 3,
+                groupTripCount: 2,
+                monthTripCount: 1,
+                cells
+              },
+              {
+                id: 'U-CN01',
+                branch: 'HN',
+                name: 'Sato Ken',
+                accountRole: 'R03',
+                accountStatus: 'active',
+                dept: 'Quản lý Nhà máy',
+                phone: '0909991111',
+                customerProfileId: 'CUS-02',
+                customer_name: 'Canon Thăng Long',
+                customerCode: 'CANON',
+                profileType: 'corp',
+                rentalModel: 'spot',
+                groupKey: 'CUS-02',
+                groupAccountCount: 1,
+                groupIndex: 1,
+                groupTripCount: 0,
+                monthTripCount: 0,
+                cells
+              }
+            ]
+          })
+        }
         const rowByMode = mode === 'customer'
           ? {
               id: 'CUS-01',
@@ -386,6 +512,19 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
           const item = { id: 'CUS-01', code: 'SAKURA', name: 'Sakura Electronics VN', type: 'corp', primaryUserId: 'U-AP01' }
           return jsonOk({ items: [item], total: 1, pinned: url.includes('PROF%3ACUS-01') ? item : null })
         }
+        if (url.includes('kind=member')) {
+          const member = {
+            id: 'U-TRANG01',
+            name: 'Lê Thu Trang',
+            phone: '0905112233',
+            dept_vi: 'Phòng Kỹ thuật',
+            dept_ja: '技術部',
+            dept_en: 'Engineering',
+            companyCode: 'SAKURA',
+            customerProfileId: 'CUS-01'
+          }
+          return jsonOk({ items: [member], total: 1, pinned: url.includes('U-TRANG01') ? member : null })
+        }
         return jsonOk({ items: [], total: 0, pinned: null })
       }
       return jsonOk({})
@@ -443,6 +582,36 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await wrapper.find('[data-testid="btn_confirm_matrix_range"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
+    await flushPromises()
+
+    // Switch 30-day select to 'mat_acc' (By Customer Account grouped vertically by parent customer)
+    await wrapper.find('[data-testid="sel_matrix_scope"]').setValue('mat_acc')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="row_mat_cus_group_CUS-01"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="row_mat_cus_group_CUS-02"]').exists()).toBe(true)
+    // Verify DOM order stacks SAKURA group header -> 3 SAKURA accounts contiguously -> CANON group header -> CANON account
+    const matTrTestIds = wrapper
+      .findAll('[data-testid="tbl_dispatch_board"] tbody tr')
+      .map(tr => tr.attributes('data-testid') || '')
+    expect(matTrTestIds).toEqual([
+      'row_mat_cus_group_CUS-01',
+      'row_mat_mat_acc_U-M01',
+      'row_mat_mat_acc_U-TRANG01',
+      'row_mat_mat_acc_U-C01',
+      'row_mat_cus_group_CUS-02',
+      'row_mat_mat_acc_U-CN01'
+    ])
+    // Dragging across Lê Thu Trang's row prefills both Customer (CUS-01) and User Account (U-TRANG01 / Lê Thu Trang)
+    const trangD1 = wrapper.find('[data-testid="cell_mat_mat_acc_U-TRANG01_2026-12-22"]')
+    const trangD3 = wrapper.find('[data-testid="cell_mat_mat_acc_U-TRANG01_2026-12-24"]')
+    await trangD1.trigger('mousedown', { button: 0 })
+    await trangD3.trigger('mouseenter')
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="inp_disp_passenger"]').element as HTMLInputElement).value).toBe('Lê Thu Trang')
+    expect(wrapper.find('[data-testid="sel_disp_user"]').exists()).toBe(true)
     await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
     await flushPromises()
 

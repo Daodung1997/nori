@@ -50,8 +50,8 @@
 
     <!-- Filter Bar -->
     <div class="filter-bar border-b border-[var(--nr-border)]">
-      <!-- 30-Day Matrix Entity Scope Select (All / By Vehicle / By Driver / By Customer) -->
-      <div v-if="curView === 'matrix'" class="field w-[248px]">
+      <!-- 30-Day Matrix Entity Scope Select (All / By Vehicle / By Driver / By Customer / By Customer Account) -->
+      <div v-if="curView === 'matrix'" class="field w-[276px]">
         <label class="req">{{ bi('Đối tượng xem Lưới 30 ngày', '30日表の表示対象', '30-Day Grid Scope') }}</label>
         <select
           :value="matrixScope"
@@ -63,6 +63,7 @@
           <option value="mat_veh">🚘 {{ bi('Theo Xe', '車両別', 'By Vehicle') }}</option>
           <option value="mat_drv">👤 {{ bi('Theo Tài xế', '運転手別', 'By Driver') }}</option>
           <option value="mat_cus">🏢 {{ bi('Theo Khách hàng', '顧客別', 'By Customer') }}</option>
+          <option value="mat_acc">👥 {{ bi('Theo Tài khoản khách hàng', '顧客アカウント別（顧客順）', 'By Customer Account') }}</option>
         </select>
       </div>
 
@@ -170,7 +171,9 @@
           class="input"
           data-testid="inp_search_disp"
           :placeholder="curView === 'matrix'
-            ? bi('Biển số, tài xế, mã/tên khách hàng, mã booking...', '車番・運転手・顧客名・予約番号...', 'Plate, driver, customer, booking ID...')
+            ? (matrixScope === 'mat_acc'
+              ? bi('Tên tài khoản, SĐT, phòng ban, mã/tên KH, mã booking...', 'アカウント名・電話・部署・顧客名・予約番号...', 'Account name, phone, dept, customer, booking ID...')
+              : bi('Biển số, tài xế, mã/tên khách hàng, mã booking...', '車番・運転手・顧客名・予約番号...', 'Plate, driver, customer, booking ID...'))
             : bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
           maxlength="100"
           @input="emit('update:searchKw', ($event.target as HTMLInputElement).value); emit('searchInput')"

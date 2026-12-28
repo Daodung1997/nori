@@ -38,6 +38,7 @@ class Booking {
     required this.end,
     required this.cusId,
     required this.passenger,
+    this.userId = '',
     this.deptVi = '',
     this.deptJa = '',
     this.deptEn = '',
@@ -64,6 +65,15 @@ class Booking {
     this.limitKm = 100,
     this.status = 'confirmed',
     this.tripStep = TripStep.waiting,
+    this.actualPickupTime = '',
+    this.actualDropoffTime = '',
+    this.actualPickupLocation = '',
+    this.actualDropoffLocation = '',
+    this.odoStartKm = 0,
+    this.odoEndKm = 0,
+    this.parkingTollFeeVnd = 0,
+    this.acvAirportFeeVnd = 0,
+    this.vetcExVatVnd = 0,
   });
 
   final String id;
@@ -74,6 +84,7 @@ class Booking {
   final String end;
   final String cusId;
   final String passenger;
+  final String userId;
   final String deptVi;
   final String deptJa;
   final String deptEn;
@@ -100,9 +111,69 @@ class Booking {
   final int limitKm;
   final String status;
   final TripStep tripStep;
+  final String actualPickupTime;
+  final String actualDropoffTime;
+  final String actualPickupLocation;
+  final String actualDropoffLocation;
+  final int odoStartKm;
+  final int odoEndKm;
+  final int parkingTollFeeVnd;
+  final int acvAirportFeeVnd;
+  final int vetcExVatVnd;
 
   bool get isCashPayment => paymentType == 'cash';
   bool get hasAirportInfo => flightInfo.trim().isNotEmpty;
+
+  double get effectiveKm =>
+      (odoEndKm >= odoStartKm && odoEndKm > 0 && odoStartKm > 0)
+          ? (odoEndKm - odoStartKm).toDouble()
+          : kmToday;
+
+  static int? parseHhMmToMinutes(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return null;
+    final parts = clean.split(':');
+    if (parts.length < 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return h * 60 + m;
+  }
+
+  static String shortHhMm(String raw) {
+    final clean = raw.trim();
+    return clean.length >= 5 ? clean.substring(0, 5) : clean;
+  }
+
+  bool get hasActualPickup => parseHhMmToMinutes(actualPickupTime) != null;
+  bool get hasActualDropoff => parseHhMmToMinutes(actualDropoffTime) != null;
+  bool get hasAnyActualTime => hasActualPickup || hasActualDropoff;
+
+  String get pickupStopGuess {
+    if (actualPickupLocation.trim().isNotEmpty) {
+      return actualPickupLocation.trim();
+    }
+    final parts = routeVi
+        .split(RegExp(r'\s*(?:→|->|↔)\s*'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return parts.isNotEmpty ? parts.first : 'Điểm đón khách';
+  }
+
+  String get dropoffStopGuess {
+    if (actualDropoffLocation.trim().isNotEmpty) {
+      return actualDropoffLocation.trim();
+    }
+    final parts = routeVi
+        .split(RegExp(r'\s*(?:→|->|↔)\s*'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    return parts.length >= 2 ? parts.last : (routeVi.isNotEmpty ? routeVi : 'Điểm trả khách');
+  }
 
   String dept(AppLang lang) => NoriI18n.tr(lang, deptVi, deptJa, deptEn);
   String route(AppLang lang) => NoriI18n.tr(lang, routeVi, routeJa, routeEn);
@@ -125,6 +196,15 @@ class Booking {
     String? routeJa,
     String? routeEn,
     String? mapsUrl,
+    String? actualPickupTime,
+    String? actualDropoffTime,
+    String? actualPickupLocation,
+    String? actualDropoffLocation,
+    int? odoStartKm,
+    int? odoEndKm,
+    int? parkingTollFeeVnd,
+    int? acvAirportFeeVnd,
+    int? vetcExVatVnd,
   }) {
     return Booking(
       id: id,
@@ -161,6 +241,16 @@ class Booking {
       limitKm: limitKm,
       status: status ?? this.status,
       tripStep: tripStep ?? this.tripStep,
+      actualPickupTime: actualPickupTime ?? this.actualPickupTime,
+      actualDropoffTime: actualDropoffTime ?? this.actualDropoffTime,
+      actualPickupLocation: actualPickupLocation ?? this.actualPickupLocation,
+      actualDropoffLocation:
+          actualDropoffLocation ?? this.actualDropoffLocation,
+      odoStartKm: odoStartKm ?? this.odoStartKm,
+      odoEndKm: odoEndKm ?? this.odoEndKm,
+      parkingTollFeeVnd: parkingTollFeeVnd ?? this.parkingTollFeeVnd,
+      acvAirportFeeVnd: acvAirportFeeVnd ?? this.acvAirportFeeVnd,
+      vetcExVatVnd: vetcExVatVnd ?? this.vetcExVatVnd,
     );
   }
 
@@ -174,6 +264,8 @@ class Booking {
       end: json['end'] as String? ?? '',
       cusId: json['cusId'] as String? ?? '',
       passenger: json['passenger'] as String? ?? '',
+      userId:
+          (json['userId'] ?? json['requester_account_id'] ?? '').toString(),
       deptVi: json['dept_vi'] as String? ?? '',
       deptJa: json['dept_ja'] as String? ?? '',
       deptEn: json['dept_en'] as String? ?? '',
@@ -200,6 +292,15 @@ class Booking {
       limitKm: (json['limitKm'] as num?)?.toInt() ?? 100,
       status: json['status'] as String? ?? 'confirmed',
       tripStep: TripStep.fromCode(json['tripStep'] as String?),
+      actualPickupTime: json['actualPickupTime'] as String? ?? '',
+      actualDropoffTime: json['actualDropoffTime'] as String? ?? '',
+      actualPickupLocation: json['actualPickupLocation'] as String? ?? '',
+      actualDropoffLocation: json['actualDropoffLocation'] as String? ?? '',
+      odoStartKm: (json['odoStartKm'] as num?)?.toInt() ?? 0,
+      odoEndKm: (json['odoEndKm'] as num?)?.toInt() ?? 0,
+      parkingTollFeeVnd: (json['parkingTollFeeVnd'] as num?)?.toInt() ?? 0,
+      acvAirportFeeVnd: (json['acvAirportFeeVnd'] as num?)?.toInt() ?? 0,
+      vetcExVatVnd: (json['vetcExVatVnd'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -212,6 +313,7 @@ class Booking {
         'end': end,
         'cusId': cusId,
         'passenger': passenger,
+        'userId': userId,
         'dept_vi': deptVi,
         'dept_ja': deptJa,
         'dept_en': deptEn,
@@ -238,5 +340,14 @@ class Booking {
         'limitKm': limitKm,
         'status': status,
         'tripStep': tripStep.code,
+        'actualPickupTime': actualPickupTime,
+        'actualDropoffTime': actualDropoffTime,
+        'actualPickupLocation': actualPickupLocation,
+        'actualDropoffLocation': actualDropoffLocation,
+        'odoStartKm': odoStartKm,
+        'odoEndKm': odoEndKm,
+        'parkingTollFeeVnd': parkingTollFeeVnd,
+        'acvAirportFeeVnd': acvAirportFeeVnd,
+        'vetcExVatVnd': vetcExVatVnd,
       };
 }

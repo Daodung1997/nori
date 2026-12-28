@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -152,6 +154,15 @@ class _NoriDriverAppState extends State<NoriDriverApp>
           debugShowCheckedModeBanner: false,
           navigatorKey: _navigatorKey,
           scaffoldMessengerKey: _messengerKey,
+          scrollBehavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: const {
+              PointerDeviceKind.touch,
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.trackpad,
+              PointerDeviceKind.stylus,
+              PointerDeviceKind.unknown,
+            },
+          ),
           theme: NoriDriverTheme.light(seniorMode: _store.seniorUiMode),
           builder: (context, child) {
             if (child == null) return const SizedBox.shrink();

@@ -1,3 +1,4 @@
+import { buildGatewayTileUrl, mapEngineClientState } from '~/composables/useMapEngineClient'
 import type { CarDrivingRouteResult } from '~/lib/multiStopRoute'
 
 export type MapPickerMode = 'pin' | 'sat' | 'gmap'
@@ -129,11 +130,15 @@ function tileUrlsFor(style: 'pin' | 'sat', z: number, x: number, y: number): str
     ]
   }
   const sub = ['a', 'b', 'c'][(x + y) % 3] || 'a'
-  return [
+  const urls = [
     `https://tile.openstreetmap.de/${z}/${x}/${y}.png`,
     `https://${sub}.tile.openstreetmap.fr/hot/${z}/${x}/${y}.png`,
     `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`
   ]
+  if (mapEngineClientState.use_vietmap_tiles) {
+    urls.unshift(buildGatewayTileUrl(z, x, y))
+  }
+  return urls
 }
 
 function drawPinMarker(
