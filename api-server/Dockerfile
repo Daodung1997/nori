@@ -4,8 +4,8 @@
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 
-# Keep peak LLVM/rustc memory well within Render Free-tier Docker build RAM cap
-ENV CARGO_BUILD_JOBS=2
+# Keep peak LLVM/rustc memory strictly <= 1.4 GB within Render Free-tier Docker build RAM cap
+ENV CARGO_BUILD_JOBS=1
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 COPY Cargo.toml Cargo.lock* ./

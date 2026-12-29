@@ -33,8 +33,11 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 
 [profile.release]
-opt-level = 1
-codegen-units = 1
+opt-level = 0
+codegen-units = 8
 lto = false
 debug = false
 strip = true
+
+[profile.release.package."*"]
+opt-level = 2
