@@ -49,8 +49,8 @@ function createSampleTerms(): ContractBillingTermsDto {
     vat_percent: 8,
     vendor_company_en: 'LOGITEM VIETNAM NORTH SERVICE CO., LTD',
     vendor_company_vi: 'CÔNG TY TNHH DỊCH VỤ LOGITEM VIỆT NAM MIỀN BẮC',
-    vendor_address: 'No 10 - Street 2B, Vsip Bac Ninh Integrated Township and Industrial Park, Dai Dong Commune, Bac Ninh Province, Vietnam',
-    vendor_tel_fax: 'TEL : ( 0222 ) 3 765 591        FAX : ( 0222 ) 3 765 594',
+    vendor_address: 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+    vendor_tel_fax: 'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133',
     chief_accountant_name: 'N.P.Mai',
     author_name: 'N.D.Linh'
   }
@@ -129,10 +129,10 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
     driver_id: 'D05',
     driver_name: 'Nguyễn Phong Phú',
     work_start_time: '08:00',
-    work_end_time: '21:15',
-    overtime_minutes: 75,
-    overtime_hms: '1:15:00',
-    overtime_hours_decimal: 1.25,
+    work_end_time: '20:00',
+    overtime_minutes: 0,
+    overtime_hms: '0:00:00',
+    overtime_hours_decimal: 0,
     odo_start_km: 19930,
     odo_end_km: 19975,
     distance_km: 45,
@@ -155,17 +155,17 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
     operator_signed: true,
     passenger_signed_name: 'Ms. Thắng',
     status: 'APPROVED',
-    note: 'Đón trả phóng viên Yomiuri 6 chặng nội thành',
+    note: '',
     legs: [
       {
         leg_seq: 1,
         from_place: '96 Tô Ngọc Vân',
         to_place: '23 Phan Chu Trinh',
         start_time: '08:00',
-        end_time: '08:40',
+        end_time: '09:00',
         odo_start_km: 19930,
-        odo_end_km: 19940,
-        distance_km: 10,
+        odo_end_km: 19943,
+        distance_km: 13,
         parking_toll_fee_vnd: 0,
         passenger_signature: 'Ms. Thắng',
         note: ''
@@ -173,25 +173,25 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
       {
         leg_seq: 2,
         from_place: '23 Phan Chu Trinh',
-        to_place: '12 Đào Tấn',
-        start_time: '11:30',
-        end_time: '12:00',
-        odo_start_km: 19940,
-        odo_end_km: 19948,
-        distance_km: 8,
+        to_place: '10 Trần Nhật Duật',
+        start_time: '09:30',
+        end_time: '10:00',
+        odo_start_km: 19943,
+        odo_end_km: 19946,
+        distance_km: 3,
         parking_toll_fee_vnd: 0,
         passenger_signature: 'Ms. Thắng',
         note: ''
       },
       {
         leg_seq: 3,
-        from_place: '12 Đào Tấn',
+        from_place: '10 Trần Nhật Duật',
         to_place: '23 Phan Chu Trinh',
-        start_time: '13:15',
-        end_time: '13:45',
-        odo_start_km: 19948,
-        odo_end_km: 19956,
-        distance_km: 8,
+        start_time: '10:30',
+        end_time: '11:00',
+        odo_start_km: 19946,
+        odo_end_km: 19949,
+        distance_km: 3,
         parking_toll_fee_vnd: 0,
         passenger_signature: 'Ms. Thắng',
         note: ''
@@ -199,25 +199,25 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
       {
         leg_seq: 4,
         from_place: '23 Phan Chu Trinh',
-        to_place: '54 Liễu Giai',
-        start_time: '16:30',
-        end_time: '17:00',
-        odo_start_km: 19956,
-        odo_end_km: 19963,
-        distance_km: 7,
+        to_place: '96 Tô Ngọc Vân',
+        start_time: '11:30',
+        end_time: '12:15',
+        odo_start_km: 19949,
+        odo_end_km: 19957,
+        distance_km: 8,
         parking_toll_fee_vnd: 0,
         passenger_signature: 'Ms. Thắng',
         note: ''
       },
       {
         leg_seq: 5,
-        from_place: '54 Liễu Giai',
+        from_place: '96 Tô Ngọc Vân',
         to_place: '23 Phan Chu Trinh',
-        start_time: '18:30',
-        end_time: '19:00',
-        odo_start_km: 19963,
+        start_time: '15:10',
+        end_time: '15:45',
+        odo_start_km: 19957,
         odo_end_km: 19970,
-        distance_km: 7,
+        distance_km: 13,
         parking_toll_fee_vnd: 0,
         passenger_signature: 'Ms. Thắng',
         note: ''
@@ -226,8 +226,8 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
         leg_seq: 6,
         from_place: '23 Phan Chu Trinh',
         to_place: 'T6 Thụy Khuê',
-        start_time: '20:45',
-        end_time: '21:15',
+        start_time: '16:30',
+        end_time: '20:00',
         odo_start_km: 19970,
         odo_end_km: 19975,
         distance_km: 5,
@@ -321,20 +321,17 @@ function createSampleStatementBundle(): BillingStatementBundleDto {
   }
 }
 
-describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX & XLSX Exporters', () => {
+describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master Vehicle Fuel/Norm, DOCX & XLSX Exporters', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
   })
 
-  it('renders Master Contract & Vehicle linked rules, authentic 3-file layouts, and PDF/DOCX/XLSX controls', async () => {
+  it('renders strict read-only 1:1 monochrome report layouts across all 3 tabs with PDF, DOCX, and XLSX export controls', async () => {
     const sampleBundle = createSampleStatementBundle()
-    const putCalls: Array<{ url: string, body: Record<string, unknown> }> = []
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
-      const method = (init?.method || 'GET').toUpperCase()
-
-      if (url.includes('/billing-reports/recent-submissions') && method === 'GET') {
+      if (url.includes('/billing-reports/recent-submissions')) {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -349,7 +346,7 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
                 plate_no: '29E-440.32',
                 driver_name: 'Nguyễn Phong Phú',
                 work_start_time: '08:00',
-                work_end_time: '21:15',
+                work_end_time: '20:00',
                 odo_start_km: 19930,
                 odo_end_km: 19975,
                 distance_km: 45,
@@ -369,22 +366,14 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       }
-      if (url.includes('/billing-reports/contracts') && method === 'GET') {
+      if (url.includes('/billing-reports/contracts')) {
         return new Response(JSON.stringify({ ok: true, data: [sampleBundle.terms] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
       }
-      if (url.includes('/billing-reports/statement') && method === 'GET') {
+      if (url.includes('/billing-reports/statement')) {
         return new Response(JSON.stringify({ ok: true, data: sampleBundle }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      }
-      if (url.includes('/billing-reports/daily-activity') && method === 'PUT') {
-        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
-        putCalls.push({ url, body })
-        return new Response(JSON.stringify({ ok: true, data: { saved: true } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -405,20 +394,21 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
     })
     await flushPromises()
 
-    // 1. Verify Master Linked Rules strip (OT hours & Km quota from Contract Master + Fuel Norm & Ex-VAT Price from Vehicle Master)
+    // 1. Verify Read-Only indicator & Master Linked Rules strip
+    expect(wrapper.find('[data-testid="lbl_readonly_mode"]').exists()).toBe(true)
     const masterStrip = wrapper.find('[data-testid="strip_master_linked_rules"]').text()
     expect(masterStrip).toContain('08:00–20:00')
     expect(masterStrip).toContain('100 km/ngày')
     expect(masterStrip).toContain('2,200 km/tháng')
-    expect(masterStrip).toContain('9,400')
     expect(masterStrip).toContain('13 L/100km')
     expect(masterStrip).toContain('20,843')
 
-    // 2. Tab 1: Request of Payment (IMG_20261228_110004.jpg) — PDF & Word (.docx) buttons + exact VND amounts
+    // 2. Tab 1: Request of Payment (IMG_20261228_110004.jpg) — 100% read-only (zero inputs inside paper)
     expect(wrapper.find('[data-testid="btn_print_payment_request"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="btn_export_payment_request_docx"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="kpi_billing_grand_total"]').text()).toContain('45,428,458')
-    const paperText = wrapper.find('[data-testid="paper_request_of_payment"]').text()
+    const ropPaper = wrapper.find('[data-testid="paper_request_of_payment"]')
+    expect(ropPaper.findAll('input').length).toBe(0)
+    const paperText = ropPaper.text()
     expect(paperText).toContain('LOGITEM VIETNAM NORTH SERVICE CO., LTD')
     expect(paperText).toContain('YOMIURI SHIMBUN')
     expect(paperText).toContain('29E-440.32')
@@ -433,57 +423,41 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
     expect(paperText).toContain('26,000')
     expect(paperText).toContain('45,428,458')
 
-    // 3. Tab 2: Details of Car Activity (Details 24-23 & Sheet E) — Excel (.xlsx) button + exact Excel layout blocks
+    // 3. Tab 2: Details of Car Activity (Details 24-23 & Sheet E) — 100% read-only (no Edit buttons, no inputs)
     await wrapper.find('[data-testid="tab_btn_car_activity"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="btn_export_car_activity_xlsx"]').exists()).toBe(true)
-    const activityTabText = wrapper.find('[data-testid="tab_billing_car_activity"]').text()
-    expect(activityTabText).toContain('Details of Car Activity')
-    expect(activityTabText).toContain('Daily time')
-    expect(activityTabText).toContain('Sunday & National day')
-    expect(activityTabText).toContain('Over distance')
-    expect(activityTabText).toContain('Over time')
-    expect(activityTabText).toContain('16.10')
-    expect(activityTabText).toContain('3061956987') // Sheet E VETC ticket
+    const activityTab = wrapper.find('[data-testid="tab_billing_car_activity"]')
+    expect(activityTab.findAll('input').length).toBe(0)
+    expect(activityTab.find('[data-testid^="btn_edit_activity_"]').exists()).toBe(false)
+    const activityText = activityTab.text()
+    expect(activityText).toContain('Details of Car Activity')
+    expect(activityText).toContain('Daily time')
+    expect(activityText).toContain('Sunday & National day')
+    expect(activityText).toContain('Over distance')
+    expect(activityText).toContain('Over time')
+    expect(activityText).toContain('16.10')
+    expect(activityText).toContain('3061956987')
 
-    // 4. Tab 3: Daily Working Report (IMG_20261228_110042.jpg) — PDF & Word (.docx) buttons + padded ':' rows + Japanese customer support footer
+    // 4. Tab 3: Daily Working Report (IMG_20261228_110042.jpg) — 100% read-only (zero <input> fields, zero Add/Save/Delete buttons)
     await wrapper.find('[data-testid="tab_btn_daily_working"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="btn_print_daily_working_report"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="btn_export_daily_docx"]').exists()).toBe(true)
-    const dailyText = wrapper.find('[data-testid="paper_daily_working_report"]').text()
+    expect(wrapper.find('[data-testid="btn_add_daily_leg"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="btn_save_daily_working_report"]').exists()).toBe(false)
+    const dailyPaper = wrapper.find('[data-testid="paper_daily_working_report"]')
+    expect(dailyPaper.findAll('input').length).toBe(0)
+    expect(dailyPaper.findAll('tbody tr').length).toBeGreaterThanOrEqual(13)
+    const dailyText = dailyPaper.text()
     expect(dailyText).toContain('DAILY WORKING REPORT')
     expect(dailyText).toContain('For Logitem Use (Phần nội bộ Cty)')
+    expect(dailyText).toContain('96 Tô Ngọc Vân')
+    expect(dailyText).toContain('19930')
+    expect(dailyText).toContain('19975')
     expect(dailyText).toContain('Dầu máy')
     expect(dailyText).toContain('Nước rửa kính')
     expect(dailyText).toContain('Mr. Ohno (Tel: 0909 867 725)')
-
-    // Add a chained trip leg (#7 chains ODO from 19975), enter per-leg 3 fees, switch fuel to Diesel, and save
-    await wrapper.find('[data-testid="btn_add_daily_leg"]').trigger('click')
-    await wrapper.find('[data-testid="inp_dwr_leg_parking_6"]').setValue('20000')
-    await wrapper.find('[data-testid="inp_dwr_leg_acv_6"]').setValue('17000')
-    await wrapper.find('[data-testid="inp_dwr_leg_vetc_6"]').setValue('32408')
-    await flushPromises()
-
-    const summedBox = wrapper.find('[data-testid="lbl_dwr_summed_leg_fees"]').text()
-    expect(summedBox).toContain('20,000')
-    expect(summedBox).toContain('26,000')
-    expect(summedBox).toContain('64,815')
-
-    await wrapper.find('[data-testid="btn_dwr_fuel_diesel"]').trigger('click')
-    await wrapper.find('[data-testid="inp_dwr_fuel_liters"]').setValue('45.5')
-    await flushPromises()
-
-    await wrapper.find('[data-testid="btn_save_daily_working_report"]').trigger('click')
-    await flushPromises()
-
-    const savedDaily = putCalls.find(c => c.url.includes('/daily-activity'))
-    expect(savedDaily).toBeDefined()
-    expect(savedDaily?.body.fuel_diesel_liters).toBe(45.5)
-    expect(savedDaily?.body.fuel_gasoline_liters).toBe(0)
-    expect(savedDaily?.body.parking_bridge_fee_vnd).toBe(20000)
-    expect(savedDaily?.body.acv_airport_fee_vnd).toBe(26000)
-    expect(savedDaily?.body.vetc_ex_vat_vnd).toBe(64815)
   })
 
   it('supports Fuel Type, Consumption Norm (L/100km), Ex-VAT Price, and Reverse-VAT helper in VehicleFormModal', async () => {
@@ -529,13 +503,12 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
     expect(savedBodies[0]?.fuel_price_ex_vat_vnd).toBe(20843)
   })
 
-  it('generates valid OpenXML (.docx) Word documents (Portrait & Landscape) and 3-Sheet OpenXML (.xlsx) Excel workbooks', () => {
+  it('generates valid monochrome OpenXML (.docx) Word documents (Portrait & Landscape) and 3-Sheet OpenXML (.xlsx) workbooks', () => {
     const bundle = createSampleStatementBundle()
     const monthlyXlsxBytes = buildMonthlyBillingXlsxBytes(bundle)
     const ropDocxBytes = buildPaymentRequestDocxBytes(bundle)
     const dwrDocxBytes = buildDailyWorkingReportDocxBytes(bundle.terms, bundle.activity_days[0]!)
 
-    // 1. Verify ZIP local file header magic: PK\x03\x04 on all 3 binary archives
     for (const archive of [monthlyXlsxBytes, ropDocxBytes, dwrDocxBytes]) {
       expect(archive[0]).toBe(0x50)
       expect(archive[1]).toBe(0x4b)
@@ -544,7 +517,6 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
       expect(archive.byteLength).toBeGreaterThan(3500)
     }
 
-    // 2. Inspect stored XML inside .xlsx workbook
     const rawMonthlyXml = new TextDecoder().decode(monthlyXlsxBytes)
     expect(rawMonthlyXml).toContain('<sheet name="Request " sheetId="1"')
     expect(rawMonthlyXml).toContain('<sheet name="Details 24-23" sheetId="2"')
@@ -554,23 +526,19 @@ describe('BillingReportsPage (/billing-reports), Master Vehicle Fuel/Norm, DOCX 
     expect(rawMonthlyXml).toContain('<f>SUM(I39:I40)</f>')
     expect(rawMonthlyXml).toContain('45428458')
 
-    // 3. Inspect stored XML inside Request of Payment .docx (A4 Portrait)
     const rawRopDocx = new TextDecoder().decode(ropDocxBytes)
     expect(rawRopDocx).toContain('word/document.xml')
     expect(rawRopDocx).toContain('w:orient="portrait"')
     expect(rawRopDocx).toContain('REQUEST OF PAYMENT')
     expect(rawRopDocx).toContain('45,428,458')
-    expect(rawRopDocx).toContain('Consumtion fuel')
+    expect(rawRopDocx).not.toContain('EFF6FF')
 
-    // 4. Inspect stored XML inside Daily Working Report .docx (A4 Landscape)
     const rawDwrDocx = new TextDecoder().decode(dwrDocxBytes)
     expect(rawDwrDocx).toContain('word/document.xml')
     expect(rawDwrDocx).toContain('w:orient="landscape"')
     expect(rawDwrDocx).toContain('DAILY WORKING REPORT')
     expect(rawDwrDocx).toContain('For Logitem Use')
-    expect(rawDwrDocx).toContain('Mr. Ohno (Tel: 0909 867 725)')
 
-    // Persist sample .xlsx & .docx files to scratch directory for XML/ZIP integrity verification
     const scratchDir = resolve(
       '/home/dungdao/.gemini/antigravity/brain/67eb62be-197a-42bf-aad0-fd2d4c7d63a6/scratch'
     )

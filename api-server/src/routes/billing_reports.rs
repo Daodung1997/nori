@@ -711,8 +711,8 @@ pub async fn ensure_live_billing_reference_seed(pool: &PgPool) -> Result<(), Api
             '08:00', '20:00', '08:00', '17:00',
             94000, 9400, 1470000,
             1920000, 520000, 8.0,
-            'No 10 - Street 2B, Vsip Bac Ninh Integrated Township and Industrial Park, Dai Dong Commune, Bac Ninh Province, Vietnam',
-            'TEL : ( 0222 ) 3 765 591        FAX : ( 0222 ) 3 765 594',
+            'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+            'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133',
             'N.P.Mai', 'N.D.Linh'
          ) ON CONFLICT DO NOTHING",
     )
@@ -969,8 +969,8 @@ async fn ensure_contract_terms_hydrated(
             weekday_start_time, weekday_end_time,
             vendor_address, vendor_tel_fax
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            'No 10 - Street 2B, Vsip Bac Ninh Integrated Township and Industrial Park, Dai Dong Commune, Bac Ninh Province, Vietnam',
-            'TEL : ( 0222 ) 3 765 591        FAX : ( 0222 ) 3 765 594'
+            'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+            'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133'
          )
          ON CONFLICT (contract_id) DO NOTHING",
     )

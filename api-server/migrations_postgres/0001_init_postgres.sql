@@ -920,8 +920,8 @@ FROM contract_billing_terms cbt
 WHERE cbt.contract_id = ct.id
   AND COALESCE(ct.cca_no, '') = '';
 
--- Align Logitem VSIP Bac Ninh header address & TEL/FAX with IMG_20261228_110004.jpg & Yomiuri Request sheet
+-- Align Logitem Vimeco header address & TEL/FAX with IMG_20261228_110004.jpg & Yomiuri Request sheet
 UPDATE contract_billing_terms
-SET vendor_address = 'No 10 - Street 2B, Vsip Bac Ninh Integrated Township and Industrial Park, Dai Dong Commune, Bac Ninh Province, Vietnam',
-    vendor_tel_fax = 'TEL : ( 0222 ) 3 765 591        FAX : ( 0222 ) 3 765 594'
-WHERE vendor_address LIKE '%Vimeco%';
+SET vendor_address = 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+    vendor_tel_fax = 'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133'
+WHERE vendor_address LIKE '%Vsip Bac Ninh%';

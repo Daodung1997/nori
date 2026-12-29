@@ -92,38 +92,38 @@ export function buildMonthlyBillingXlsxBytes(bundle: BillingStatementBundleDto):
     const hasRun = Boolean(d.work_start_time) || d.odo_end_km > 0
     const sunRow = d.is_sunday_calendar && !hasRun
     s2Cells.push(
-      { row: r, col: 1, value: d.date_dmy, style: sunRow ? 'sundayGreenCenter' : 'borderCenter' },
+      { row: r, col: 1, value: d.date_dmy, style: 'borderCenter' },
       { row: r, col: 2, value: d.weekday_short, style: d.is_sunday_calendar ? 'sundayGreenCenter' : 'borderCenter' },
-      { row: r, col: 3, value: d.work_start_time || '', style: sunRow ? 'sundayGreenBlank' : 'borderCenter' },
-      { row: r, col: 4, value: d.work_end_time || '', style: sunRow ? 'sundayGreenBlank' : 'borderCenter' },
-      { row: r, col: 5, value: hasRun ? d.overtime_minutes : (sunRow ? null : 0), style: sunRow ? 'sundayGreenBlank' : 'borderCurrency' },
-      { row: r, col: 6, value: d.odo_start_km > 0 ? d.odo_start_km : null, style: sunRow ? 'sundayGreenBlank' : 'borderCurrency' },
-      { row: r, col: 7, value: d.odo_end_km > 0 ? d.odo_end_km : null, style: sunRow ? 'sundayGreenBlank' : 'borderCurrency' },
+      { row: r, col: 3, value: d.work_start_time || '', style: 'borderCenter' },
+      { row: r, col: 4, value: d.work_end_time || '', style: 'borderCenter' },
+      { row: r, col: 5, value: hasRun ? d.overtime_minutes : (sunRow ? null : 0), style: 'borderCurrency' },
+      { row: r, col: 6, value: d.odo_start_km > 0 ? d.odo_start_km : null, style: 'borderCurrency' },
+      { row: r, col: 7, value: d.odo_end_km > 0 ? d.odo_end_km : null, style: 'borderCurrency' },
       {
         row: r,
         col: 8,
         formula: d.odo_end_km > 0 ? `G${r}-F${r}` : undefined,
         value: sunRow ? null : d.distance_km,
-        style: sunRow ? 'sundayGreenBlank' : 'borderCurrencyBold'
+        style: 'borderCurrencyBold'
       },
-      { row: r, col: 9, value: d.parking_bridge_fee_vnd || null, style: sunRow ? 'sundayGreenBlank' : 'borderCurrency' },
-      { row: r, col: 10, value: d.acv_airport_fee_vnd || null, style: sunRow ? 'sundayGreenBlank' : 'acvCreamCurrency' },
-      { row: r, col: 11, value: d.vetc_ex_vat_vnd || null, style: sunRow ? 'sundayGreenBlank' : 'borderCurrency' },
-      { row: r, col: 12, value: d.overnight_count || null, style: sunRow ? 'sundayGreenBlank' : 'borderDecimal2' },
-      { row: r, col: 13, value: d.ac_extra_hours || null, style: sunRow ? 'sundayGreenBlank' : 'borderDecimal2' },
-      { row: r, col: 14, value: d.holiday_day_count || null, style: sunRow ? 'sundayGreenBlank' : 'borderDecimal2' },
-      { row: r, col: 15, value: d.sunday_sub_day_count || null, style: sunRow ? 'sundayGreenBlank' : 'borderDecimal2' },
+      { row: r, col: 9, value: d.parking_bridge_fee_vnd || null, style: 'borderCurrency' },
+      { row: r, col: 10, value: d.acv_airport_fee_vnd || null, style: 'acvCreamCurrency' },
+      { row: r, col: 11, value: d.vetc_ex_vat_vnd || null, style: 'borderCurrency' },
+      { row: r, col: 12, value: d.overnight_count || null, style: 'borderDecimal2' },
+      { row: r, col: 13, value: d.ac_extra_hours || null, style: 'borderDecimal2' },
+      { row: r, col: 14, value: d.holiday_day_count || null, style: 'borderDecimal2' },
+      { row: r, col: 15, value: d.sunday_sub_day_count || null, style: 'borderDecimal2' },
       {
         row: r,
         col: 16,
         value: d.next_day_deadhead_gap_km,
-        style: d.odo_gap_warning ? 'warnCenter' : (sunRow ? 'sundayGreenBlank' : 'borderCurrency')
+        style: 'borderCurrency'
       },
       {
         row: r,
         col: 17,
         value: [d.driver_name, d.note, d.odo_gap_warning].filter(Boolean).join(' · '),
-        style: sunRow ? 'sundayGreenBlank' : 'borderText'
+        style: 'borderText'
       }
     )
   })
@@ -830,14 +830,12 @@ export function openPrintWindowA4(title: string, htmlContent: string, landscape 
       print-color-adjust: exact;
     }
     table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 3.5px 6px; vertical-align: middle; }
-    .rop-table, .dwr-table { border: 1.5px solid #0f172a; }
-    .rop-table th, .dwr-table th { border: 1px solid #0f172a; background: #f1f5f9; font-weight: 700; text-align: center; }
-    .rop-table td { border-left: 1px solid #0f172a; border-right: 1px solid #0f172a; }
-    .dwr-table td { border: 1px solid #0f172a; }
-    .rop-top-line td { border-top: 1px solid #0f172a; }
-    .rop-grand-total td { border-top: 1.5px solid #0f172a; border-bottom: 2px double #0f172a; background: #eff6ff; font-weight: 700; }
-    .split-grid { display: grid; grid-template-columns: 71% 28%; gap: 1%; align-items: start; }
+    th, td { padding: 3px 5.5px; vertical-align: middle; }
+    .rop-table, .dwr-table { border: 1px solid #000000; }
+    .rop-table th, .dwr-table th { border: 1px solid #000000; background: #ffffff; text-align: center; }
+    .rop-table td { border-left: 1px solid #000000; border-right: 1px solid #000000; }
+    .dwr-table td { border: 1px solid #000000; }
+    .split-grid { display: grid; grid-template-columns: 73% 26%; gap: 1%; align-items: start; }
     .flex-between { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .sig-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; text-align: center; margin-top: 22px; }
     .sig-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; text-align: center; margin-top: 14px; }

@@ -33,10 +33,7 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
   const leftHeaderParas: DocxParaSpec[] = [
     {
       spaceAfterTwip: 20,
-      runs: [
-        { text: '■ LOGITEM  ', bold: true, sizeHalfPt: 22, colorHex: '1D4ED8' },
-        { text: terms.vendor_company_en, bold: true, sizeHalfPt: 21 }
-      ]
+      runs: [{ text: terms.vendor_company_en, bold: true, sizeHalfPt: 21 }]
     },
     { spaceAfterTwip: 18, runs: [{ text: terms.vendor_company_vi, bold: true, sizeHalfPt: 20 }] },
     { spaceAfterTwip: 16, runs: [{ text: terms.vendor_address, sizeHalfPt: 18 }] },
@@ -115,29 +112,26 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
       cells: [
         {
           widthDxa: c1,
-          fillHex: 'F1F5F9',
           vAlign: 'center',
           paragraphs: [
-            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Date', bold: true, sizeHalfPt: 21 }] },
+            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Date', sizeHalfPt: 21 }] },
             { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Ngày, tháng', sizeHalfPt: 19 }] }
           ]
         },
         {
           widthDxa: c2,
-          fillHex: 'F1F5F9',
           vAlign: 'center',
           paragraphs: [
-            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Specifications', bold: true, sizeHalfPt: 21 }] },
+            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Specifications', sizeHalfPt: 21 }] },
             { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Nội dung chi tiết', sizeHalfPt: 19 }] }
           ]
         },
         {
           widthDxa: c3 + c4,
           gridSpan: 2,
-          fillHex: 'F1F5F9',
           vAlign: 'center',
           paragraphs: [
-            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Amount', bold: true, sizeHalfPt: 21 }] },
+            { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Amount', sizeHalfPt: 21 }] },
             { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'Tổng cộng', sizeHalfPt: 19 }] }
           ]
         }
@@ -203,8 +197,8 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
   }
 
   pushBodyRow(
-    calc.billing_month_display,
-    { align: 'center', spaceAfterTwip: 20, runs: [{ text: 'CAR RENTAL CHARGE', bold: true, underline: true, sizeHalfPt: 22 }] },
+    '',
+    { align: 'center', spaceAfterTwip: 180, runs: [{ text: 'CAR RENTAL CHARGE', bold: true, underline: true, sizeHalfPt: 22 }] },
     null
   )
   pushBodyRow(
@@ -216,7 +210,7 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
     },
     null
   )
-  pushBodyRow('', { spaceAfterTwip: 20, runs: [{ text: `schedule : ${terms.schedule_label}` }] }, null)
+  pushBodyRow(calc.billing_month_display, { spaceAfterTwip: 20, runs: [{ text: `schedule : ${terms.schedule_label}` }] }, null)
   pushBodyRow('', { spaceAfterTwip: 20, runs: [{ text: 'o. Payment as contract per day' }] }, calc.base_monthly_fee_vnd)
   pushBodyRow(
     '',
@@ -315,7 +309,9 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
   }
 
   pushBodyRow('', { spaceAfterTwip: 36, runs: [{ text: 'o. VETC ticket' }] }, calc.total_vetc_ex_vat_vnd)
-  pushBodyRow('', { spaceAfterTwip: 16, runs: [{ text: 'o. Subtotal A:', bold: true, underline: true }] }, calc.subtotal_a_vnd, true, true)
+  // Open white space before Subtotal A (matching printed paper without horizontal divider)
+  pushBodyRow('', { spaceAfterTwip: 920, runs: [{ text: '' }] }, null)
+  pushBodyRow('', { spaceAfterTwip: 16, runs: [{ text: 'o. Subtotal A:', bold: true, underline: true }] }, calc.subtotal_a_vnd, true, false)
   pushBodyRow('', { spaceAfterTwip: 16, runs: [{ text: `o. VAT ( ${calc.vat_percent}% )` }] }, calc.vat_amount_vnd)
   pushBodyRow('', { spaceAfterTwip: 16, runs: [{ text: 'o. Subtotal B:', bold: true, underline: true }] }, calc.subtotal_b_vnd, true)
   pushBodyRow('', { spaceAfterTwip: 24, runs: [{ text: 'o. Bridge toll and car parking fee :' }] }, calc.bridge_parking_acv_reimburse_vnd)
@@ -324,9 +320,8 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
     { align: 'right', spaceAfterTwip: 20, runs: [{ text: 'TOTAL:', bold: true, underline: true, sizeHalfPt: 23 }] },
     calc.grand_total_vnd,
     true,
-    true,
-    true,
-    'EFF6FF'
+    false,
+    true
   )
 
   const mainTbl = tblXml({
@@ -405,10 +400,7 @@ export function buildDailyWorkingReportDocxBytes(
             paragraphs: [
               {
                 spaceAfterTwip: 24,
-                runs: [
-                  { text: '■ LOGITEM  ', bold: true, sizeHalfPt: 21, colorHex: '1D4ED8' },
-                  { text: terms.vendor_company_en, bold: true, sizeHalfPt: 20 }
-                ]
+                runs: [{ text: terms.vendor_company_en, bold: true, sizeHalfPt: 20 }]
               },
               { spaceAfterTwip: 20, runs: [{ text: 'Date:   ', sizeHalfPt: 19 }, { text: `${dd} / ${mm} / ${yyyy}`, bold: true, underline: true, sizeHalfPt: 20 }] },
               { spaceAfterTwip: 18, runs: [{ text: "Company's name (Tên công ty):  ", sizeHalfPt: 19 }, { text: terms.customer_name, bold: true, sizeHalfPt: 20 }] },
@@ -462,33 +454,33 @@ export function buildDailyWorkingReportDocxBytes(
           }]
         : [])
 
-  const totalRowTarget = Math.max(12, effectiveLegs.length)
+  const totalRowTarget = Math.max(13, effectiveLegs.length)
   const leftRows: DocxRowSpec[] = [
     {
       isHeader: true,
       cells: [
-        { widthDxa: lw[0]! + lw[1]!, gridSpan: 2, fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Route', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Nơi đi', sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[2]! + lw[3]!, gridSpan: 2, fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Working time', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Thời gian làm việc', sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[4]! + lw[5]!, gridSpan: 2, fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Indicator', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Chỉ số KM', sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[6]!, vMerge: 'restart', fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Total Km', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Cự ly', sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[7]!, vMerge: 'restart', fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Car parking, bridge toll fee, over night', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Cầu phà, bến bãi, qua đêm', sizeHalfPt: 16 }] }] },
-        { widthDxa: lw[8]!, vMerge: 'restart', fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Note', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Ghi chú', sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[9]!, vMerge: 'restart', fillHex: 'F1F5F9', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Signature', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Chữ ký', sizeHalfPt: 17 }] }] }
+        { widthDxa: lw[0]! + lw[1]!, gridSpan: 2, vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Route', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Nơi đi', sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[2]! + lw[3]!, gridSpan: 2, vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Working time', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Thời gian làm việc', sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[4]! + lw[5]!, gridSpan: 2, vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Indicator', bold: true, sizeHalfPt: 18 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Chỉ số KM', sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[6]!, vMerge: 'restart', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Total Km', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Cự ly', sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[7]!, vMerge: 'restart', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Car parking, bridge toll fee, over night', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Cầu phà, bến bãi,qua đêm', sizeHalfPt: 16 }] }] },
+        { widthDxa: lw[8]!, vMerge: 'restart', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Note', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Ghi chú', sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[9]!, vMerge: 'restart', vAlign: 'center', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Signature', bold: true, sizeHalfPt: 17 }] }, { align: 'center', spaceAfterTwip: 4, runs: [{ text: 'Chữ ký', sizeHalfPt: 17 }] }] }
       ]
     },
     {
       isHeader: true,
       cells: [
-        { widthDxa: lw[0]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'From(Từ)', bold: true, sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[1]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'To(Đến)', bold: true, sizeHalfPt: 17 }] }] },
-        { widthDxa: lw[2]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'From (Từ)', bold: true, sizeHalfPt: 16 }] }] },
-        { widthDxa: lw[3]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'To (Đến)', bold: true, sizeHalfPt: 16 }] }] },
-        { widthDxa: lw[4]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Start', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Bắt đầu', sizeHalfPt: 15 }] }] },
-        { widthDxa: lw[5]!, fillHex: 'F8FAFC', paragraphs: [{ align: 'center', spaceAfterTwip: 2, runs: [{ text: 'End', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Kết thúc', sizeHalfPt: 15 }] }] },
-        { widthDxa: lw[6]!, vMerge: 'continue', fillHex: 'F1F5F9', paragraphs: [] },
-        { widthDxa: lw[7]!, vMerge: 'continue', fillHex: 'F1F5F9', paragraphs: [] },
-        { widthDxa: lw[8]!, vMerge: 'continue', fillHex: 'F1F5F9', paragraphs: [] },
-        { widthDxa: lw[9]!, vMerge: 'continue', fillHex: 'F1F5F9', paragraphs: [] }
+        { widthDxa: lw[0]!, paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'From(Từ)', bold: true, sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[1]!, paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'To(Đến)', bold: true, sizeHalfPt: 17 }] }] },
+        { widthDxa: lw[2]!, paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'From (Từ)', bold: true, sizeHalfPt: 16 }] }] },
+        { widthDxa: lw[3]!, paragraphs: [{ align: 'center', spaceAfterTwip: 4, runs: [{ text: 'To (Đến)', bold: true, sizeHalfPt: 16 }] }] },
+        { widthDxa: lw[4]!, paragraphs: [{ align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Start', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Bắt đầu', sizeHalfPt: 15 }] }] },
+        { widthDxa: lw[5]!, paragraphs: [{ align: 'center', spaceAfterTwip: 2, runs: [{ text: 'End', bold: true, sizeHalfPt: 16 }] }, { align: 'center', spaceAfterTwip: 2, runs: [{ text: 'Kết thúc', sizeHalfPt: 15 }] }] },
+        { widthDxa: lw[6]!, vMerge: 'continue', paragraphs: [] },
+        { widthDxa: lw[7]!, vMerge: 'continue', paragraphs: [] },
+        { widthDxa: lw[8]!, vMerge: 'continue', paragraphs: [] },
+        { widthDxa: lw[9]!, vMerge: 'continue', paragraphs: [] }
       ]
     }
   ]
@@ -555,7 +547,7 @@ export function buildDailyWorkingReportDocxBytes(
     { cells: [{ widthDxa: rw[0]!, paragraphs: [{ spaceAfterTwip: 6, runs: [{ text: 'Nơi mua nhiên liệu', sizeHalfPt: 16 }] }] }, { widthDxa: rw[1]!, paragraphs: [{ spaceAfterTwip: 6, runs: [{ text: day.refuel_station || '', sizeHalfPt: 16 }] }] }] },
     { cells: [{ widthDxa: rw[0]!, paragraphs: [{ spaceAfterTwip: 6, runs: [{ text: 'Xăng', sizeHalfPt: 17 }] }] }, { widthDxa: rw[1]!, paragraphs: [{ align: 'right', spaceAfterTwip: 6, runs: [{ text: `${day.fuel_gasoline_liters > 0 ? day.fuel_gasoline_liters : ''}  lít`, bold: day.fuel_gasoline_liters > 0, sizeHalfPt: 17 }] }] }] },
     { cells: [{ widthDxa: rw[0]!, paragraphs: [{ spaceAfterTwip: 6, runs: [{ text: 'Dầu', sizeHalfPt: 17 }] }] }, { widthDxa: rw[1]!, paragraphs: [{ align: 'right', spaceAfterTwip: 6, runs: [{ text: `${day.fuel_diesel_liters > 0 ? day.fuel_diesel_liters : ''}  lít`, bold: day.fuel_diesel_liters > 0, sizeHalfPt: 17 }] }] }] },
-    { cells: [{ widthDxa: rw[0]! + rw[1]!, gridSpan: 2, fillHex: 'F1F5F9', paragraphs: [{ align: 'center', spaceAfterTwip: 6, runs: [{ text: 'Kiểm tra hàng ngày', bold: true, sizeHalfPt: 18 }] }] }] }
+    { cells: [{ widthDxa: rw[0]! + rw[1]!, gridSpan: 2, paragraphs: [{ align: 'center', spaceAfterTwip: 6, runs: [{ text: 'Kiểm tra hàng ngày', bold: true, sizeHalfPt: 18 }] }] }] }
   ]
 
   for (const [leftItem, rightItem] of BILLING_CHECKLIST_16_PAIRS) {
