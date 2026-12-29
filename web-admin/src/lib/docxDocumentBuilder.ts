@@ -5,6 +5,7 @@
  */
 
 import {
+  companyLogoDrawingXml,
   packDocxArchive,
   pXml,
   tblXml,
@@ -33,17 +34,12 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
   const fuelBasisKm = calc.monthly_km_quota > 0 ? calc.monthly_km_quota : calc.total_actual_km
   const fullW = 10540
 
-  const leftHeaderParas: DocxParaSpec[] = [
-    {
-      spaceAfterTwip: 20,
-      runs: [{ text: terms.vendor_company_en, bold: true, sizeHalfPt: 21 }]
-    },
-    { spaceAfterTwip: 18, runs: [{ text: terms.vendor_company_vi, bold: true, sizeHalfPt: 20 }] },
+  const leftAddressAndBanksParas: DocxParaSpec[] = [
     { spaceAfterTwip: 16, runs: [{ text: terms.vendor_address, sizeHalfPt: 18 }] },
-    { spaceAfterTwip: 40, runs: [{ text: terms.vendor_tel_fax, sizeHalfPt: 18 }] }
+    { spaceAfterTwip: 36, runs: [{ text: terms.vendor_tel_fax, sizeHalfPt: 18 }] }
   ]
   for (const bk of banks) {
-    leftHeaderParas.push(
+    leftAddressAndBanksParas.push(
       { spaceAfterTwip: 10, runs: [{ text: bk.bank_line, bold: true, sizeHalfPt: 18 }] },
       { spaceAfterTwip: 20, indentLeftTwip: 120, runs: [{ text: bk.account_line, sizeHalfPt: 18 }] }
     )
@@ -51,14 +47,45 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
 
   const headerTbl = tblXml({
     widthDxa: fullW,
-    colWidthsDxa: [7040, 3500],
+    colWidthsDxa: [760, 6280, 3500],
     defaultBorders: 'none',
     rows: [
       {
         cells: [
-          { widthDxa: 7040, vAlign: 'top', paragraphs: leftHeaderParas },
+          {
+            widthDxa: 760,
+            vAlign: 'center',
+            padLeftTwip: 0,
+            padRightTwip: 60,
+            padTopTwip: 10,
+            padBottomTwip: 20,
+            paragraphs: [
+              {
+                spaceAfterTwip: 0,
+                runs: [{ rawXml: companyLogoDrawingXml(42, 31, 101) }]
+              }
+            ]
+          },
+          {
+            widthDxa: 6280,
+            vAlign: 'center',
+            padLeftTwip: 20,
+            padTopTwip: 10,
+            padBottomTwip: 20,
+            paragraphs: [
+              {
+                spaceAfterTwip: 14,
+                runs: [{ text: terms.vendor_company_en, bold: true, sizeHalfPt: 21 }]
+              },
+              {
+                spaceAfterTwip: 0,
+                runs: [{ text: terms.vendor_company_vi, bold: true, sizeHalfPt: 19 }]
+              }
+            ]
+          },
           {
             widthDxa: 3500,
+            vMerge: 'restart',
             vAlign: 'top',
             paragraphs: [
               {
@@ -82,6 +109,23 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
                 runs: [{ text: terms.customer_name, bold: true, sizeHalfPt: 25 }]
               }
             ]
+          }
+        ]
+      },
+      {
+        cells: [
+          {
+            widthDxa: 7040,
+            gridSpan: 2,
+            vAlign: 'top',
+            padLeftTwip: 0,
+            padTopTwip: 10,
+            paragraphs: leftAddressAndBanksParas
+          },
+          {
+            widthDxa: 3500,
+            vMerge: 'continue',
+            paragraphs: []
           }
         ]
       }
@@ -392,19 +436,69 @@ export function buildDailyWorkingReportDocxBytes(
 
   const topHeaderTbl = tblXml({
     widthDxa: fullW,
-    colWidthsDxa: [6100, 4900, 4700],
+    colWidthsDxa: [640, 5460, 4900, 4700],
     defaultBorders: 'none',
     rows: [
       {
         cells: [
           {
-            widthDxa: 6100,
-            vAlign: 'top',
+            widthDxa: 640,
+            vAlign: 'center',
+            padLeftTwip: 0,
+            padRightTwip: 40,
+            padTopTwip: 6,
+            padBottomTwip: 14,
             paragraphs: [
               {
-                spaceAfterTwip: 24,
+                spaceAfterTwip: 0,
+                runs: [{ rawXml: companyLogoDrawingXml(34, 25, 202) }]
+              }
+            ]
+          },
+          {
+            widthDxa: 5460,
+            vAlign: 'center',
+            padLeftTwip: 20,
+            padTopTwip: 6,
+            padBottomTwip: 14,
+            paragraphs: [
+              {
+                spaceAfterTwip: 0,
                 runs: [{ text: terms.vendor_company_en, bold: true, sizeHalfPt: 20 }]
-              },
+              }
+            ]
+          },
+          {
+            widthDxa: 4900,
+            vMerge: 'restart',
+            vAlign: 'bottom',
+            paragraphs: [
+              { spaceAfterTwip: 24, runs: [{ text: 'Contract No. (Số hợp đồng):  ', sizeHalfPt: 19 }, { text: terms.cca_no || terms.contract_id, bold: true, sizeHalfPt: 20 }] },
+              { spaceAfterTwip: 18, runs: [{ text: "Driver's name (Họ và tên lái xe):  ", sizeHalfPt: 19 }, { text: day.driver_name || terms.driver_name, bold: true, sizeHalfPt: 20 }] }
+            ]
+          },
+          {
+            widthDxa: 4700,
+            vMerge: 'restart',
+            vAlign: 'bottom',
+            paragraphs: [
+              { align: 'center', spaceAfterTwip: 12, runs: [{ text: 'DAILY WORKING REPORT', bold: true, sizeHalfPt: 25 }] },
+              { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'BÁO CÁO CÔNG VIỆC HÀNG NGÀY', bold: true, sizeHalfPt: 21 }] },
+              { align: 'center', spaceAfterTwip: 10, runs: [{ text: '*************************', bold: true, sizeHalfPt: 18 }] },
+              { align: 'center', spaceAfterTwip: 12, runs: [{ text: 'For Logitem Use (Phần nội bộ Cty)', bold: true, italic: true, sizeHalfPt: 19 }] }
+            ]
+          }
+        ]
+      },
+      {
+        cells: [
+          {
+            widthDxa: 6100,
+            gridSpan: 2,
+            vAlign: 'top',
+            padLeftTwip: 0,
+            padTopTwip: 6,
+            paragraphs: [
               { spaceAfterTwip: 20, runs: [{ text: 'Date:   ', sizeHalfPt: 19 }, { text: `${dd} / ${mm} / ${yyyy}`, bold: true, underline: true, sizeHalfPt: 20 }] },
               { spaceAfterTwip: 18, runs: [{ text: "Company's name (Tên công ty):  ", sizeHalfPt: 19 }, { text: terms.customer_name, bold: true, sizeHalfPt: 20 }] },
               { spaceAfterTwip: 18, runs: [{ text: 'Type of car (Loại xe) :  ', sizeHalfPt: 19 }, { text: terms.vehicle_model, bold: true, sizeHalfPt: 20 }] },
@@ -413,22 +507,13 @@ export function buildDailyWorkingReportDocxBytes(
           },
           {
             widthDxa: 4900,
-            vAlign: 'top',
-            paragraphs: [
-              { spaceAfterTwip: 220, runs: [{ text: '' }] },
-              { spaceAfterTwip: 24, runs: [{ text: 'Contract No. (Số hợp đồng):  ', sizeHalfPt: 19 }, { text: terms.cca_no || terms.contract_id, bold: true, sizeHalfPt: 20 }] },
-              { spaceAfterTwip: 20, runs: [{ text: "Driver's name (Họ và tên lái xe):  ", sizeHalfPt: 19 }, { text: day.driver_name || terms.driver_name, bold: true, sizeHalfPt: 20 }] }
-            ]
+            vMerge: 'continue',
+            paragraphs: []
           },
           {
             widthDxa: 4700,
-            vAlign: 'top',
-            paragraphs: [
-              { align: 'center', spaceAfterTwip: 12, runs: [{ text: 'DAILY WORKING REPORT', bold: true, sizeHalfPt: 25 }] },
-              { align: 'center', spaceAfterTwip: 10, runs: [{ text: 'BÁO CÁO CÔNG VIỆC HÀNG NGÀY', bold: true, sizeHalfPt: 21 }] },
-              { align: 'center', spaceAfterTwip: 10, runs: [{ text: '*************************', bold: true, sizeHalfPt: 18 }] },
-              { align: 'center', spaceAfterTwip: 12, runs: [{ text: 'For Logitem Use (Phần nội bộ Cty)', bold: true, italic: true, sizeHalfPt: 19 }] }
-            ]
+            vMerge: 'continue',
+            paragraphs: []
           }
         ]
       }

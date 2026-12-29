@@ -1,15 +1,20 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { inflateSync } from 'node:zlib'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
 import ContractBillingAndFuelSection from '../src/components/contracts/ContractBillingAndFuelSection.vue'
 import BillingMonthlyFuelPriceModal from '../src/components/billing/BillingMonthlyFuelPriceModal.vue'
+import BillingPaymentRequestTab from '../src/components/billing/BillingPaymentRequestTab.vue'
+import BillingDailyWorkingReportTab from '../src/components/billing/BillingDailyWorkingReportTab.vue'
 import BillingReportsPage from '../src/pages/billing-reports.vue'
 import {
   buildDriverActivityXlsxBytes,
-  buildMonthlyBillingXlsxBytes
+  buildMonthlyBillingXlsxBytes,
+  buildPrintWindowHtmlDocument
 } from '../src/lib/billingReportExporter'
+import { getCompanyLogoPngBytes } from '../src/lib/docxCoreXml'
 import {
   buildDailyWorkingReportDocxBytes,
   buildPaymentRequestDocxBytes
@@ -948,5 +953,68 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(wrapper.find('[data-testid="sel_billing_driver_vehicle"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="strip_driver_control_summary"]').exists()).toBe(true)
     expect(requestedUrls.some(u => u.includes('view_mode=driver') && u.includes('driver_id=D01'))).toBe(true)
+  })
+
+  it('locks company logo dimensions and multi-column headers in both PDF print HTML and Word (.docx) exports without layout distortion', () => {
+    const bundle = createSampleStatementBundle()
+
+    // 1. Validate lossless 96x72 RGBA PNG company logo bytes & real zlib IDAT decompression
+    const png = getCompanyLogoPngBytes()
+    expect(Array.from(png.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+    const dv = new DataView(png.buffer, png.byteOffset, png.byteLength)
+    expect(dv.getUint32(16, false)).toBe(96)
+    expect(dv.getUint32(20, false)).toBe(72)
+    const idatLen = dv.getUint32(33, false)
+    const inflated = inflateSync(Buffer.from(png.subarray(41, 41 + idatLen)))
+    expect(inflated.length).toBe(72 * (1 + 96 * 4))
+
+    // 2. Validate both .docx archives embed word/media/company_logo.png + locked wp:inline drawing in fixed-width header cell
+    const ropDocx = buildPaymentRequestDocxBytes(bundle)
+    const dwrDocx = buildDailyWorkingReportDocxBytes(bundle.terms, bundle.activity_days[1]!)
+    const ropAscii = new TextDecoder('latin1').decode(ropDocx)
+    const dwrAscii = new TextDecoder('latin1').decode(dwrDocx)
+    for (const raw of [ropAscii, dwrAscii]) {
+      expect(raw).toContain('word/media/company_logo.png')
+      expect(raw).toContain('Target="media/company_logo.png"')
+      expect(raw).toContain('Extension="png" ContentType="image/png"')
+      expect(raw).toContain('<wp:inline')
+      expect(raw).toContain('noChangeAspect="1"')
+    }
+
+    // 3. Validate PDF Print HTML for both reports locks SVG width/height attributes & A4 multi-column header CSS
+    const ropTab = mount(BillingPaymentRequestTab, { props: { bundle } })
+    const dwrTab = mount(BillingDailyWorkingReportTab, {
+      props: { bundle, selectedDateIso: '2026-11-25' }
+    })
+
+    const ropLogo = ropTab.find('svg.report-company-logo')
+    expect(ropLogo.exists()).toBe(true)
+    expect(ropLogo.attributes('width')).toBe('44')
+    expect(ropLogo.attributes('height')).toBe('32')
+
+    const dwrLogo = dwrTab.find('svg.report-company-logo')
+    expect(dwrLogo.exists()).toBe(true)
+    expect(dwrLogo.attributes('width')).toBe('36')
+    expect(dwrLogo.attributes('height')).toBe('26')
+
+    const ropPrintDoc = buildPrintWindowHtmlDocument(
+      'Request_of_Payment',
+      ropTab.find('[data-testid="paper_request_of_payment"]').element.innerHTML,
+      false
+    )
+    const dwrPrintDoc = buildPrintWindowHtmlDocument(
+      'Daily_Working_Report',
+      dwrTab.find('[data-testid="paper_daily_working_report"]').element.innerHTML,
+      true
+    )
+    expect(ropPrintDoc).toContain('svg.report-company-logo')
+    expect(ropPrintDoc).toContain('max-width: 44px !important;')
+    expect(ropPrintDoc).toContain('.rop-header-grid')
+    expect(ropPrintDoc).toContain('grid-template-columns: 66% 32% !important;')
+
+    expect(dwrPrintDoc).toContain('svg.report-company-logo.report-company-logo--sm')
+    expect(dwrPrintDoc).toContain('max-width: 36px !important;')
+    expect(dwrPrintDoc).toContain('.dwr-header-grid')
+    expect(dwrPrintDoc).toContain('grid-template-columns: 43% 32% 23% !important;')
   })
 })

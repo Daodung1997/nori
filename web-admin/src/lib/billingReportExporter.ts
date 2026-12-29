@@ -831,44 +831,171 @@ export function buildDailyWorkingReportXlsxBytes(
   ])
 }
 
-export function openPrintWindowA4(title: string, htmlContent: string, landscape = false): void {
-  if (typeof window === 'undefined') return
-  const win = window.open('', '_blank', 'width=1140,height=860')
-  if (!win) return
-  win.document.open()
-  win.document.write(`<!DOCTYPE html>
+export function buildPrintWindowHtmlDocument(
+  title: string,
+  htmlContent: string,
+  landscape = false,
+  headStylesHtml = ''
+): string {
+  const safeTitle = title
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${title}</title>
+  <title>${safeTitle}</title>
+  ${headStylesHtml}
   <style>
     @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: ${landscape ? '8mm' : '10mm'}; }
     * { box-sizing: border-box; }
-    body {
-      font-family: "Times New Roman", Times, serif;
-      color: #0f172a;
+    html, body {
+      background: #ffffff !important;
+      color: #000000 !important;
       margin: 0;
-      padding: 6px;
-      font-size: ${landscape ? '11.2px' : '12.5px'};
-      line-height: 1.35;
+      padding: 0;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
+    body {
+      font-family: ${landscape ? '"Times New Roman", Times, serif' : 'Arial, "Helvetica Neue", Helvetica, sans-serif'};
+      padding: 6px;
+      font-size: ${landscape ? '11.2px' : '12px'};
+      line-height: 1.35;
+    }
+    .print-sheet-root {
+      width: 100%;
+      max-width: ${landscape ? '100%' : '780px'};
+      margin: 0 auto;
+      color: #000000;
+    }
+    /* Lock company logo dimensions strictly so inline SVG can NEVER expand to 100% page width */
+    svg.report-company-logo {
+      width: 44px !important;
+      height: 32px !important;
+      min-width: 44px !important;
+      max-width: 44px !important;
+      min-height: 32px !important;
+      max-height: 32px !important;
+      flex: 0 0 44px !important;
+      display: block !important;
+      overflow: hidden !important;
+      color: #000000 !important;
+    }
+    svg.report-company-logo.report-company-logo--sm {
+      width: 36px !important;
+      height: 26px !important;
+      min-width: 36px !important;
+      max-width: 36px !important;
+      min-height: 26px !important;
+      max-height: 26px !important;
+      flex: 0 0 36px !important;
+    }
+    .rop-brand-row,
+    .dwr-brand-row {
+      display: flex !important;
+      flex-direction: row !important;
+      align-items: center !important;
+      flex-wrap: nowrap !important;
+      gap: 9px !important;
+      margin-bottom: 3px !important;
+    }
+    .rop-brand-titles {
+      min-width: 0;
+      line-height: 1.28;
+    }
+    /* Force multi-column paper headers on A4 (A4 portrait ~718px < Tailwind md:768px; A4 landscape ~1062px < xl:1280px) */
+    .rop-header-grid {
+      display: grid !important;
+      grid-template-columns: 66% 32% !important;
+      gap: 2% !important;
+      align-items: start !important;
+    }
+    .dwr-header-grid {
+      display: grid !important;
+      grid-template-columns: 43% 32% 23% !important;
+      gap: 1% !important;
+      align-items: end !important;
+      margin-bottom: 6px !important;
+    }
+    .split-grid {
+      display: grid !important;
+      grid-template-columns: 73% 26% !important;
+      gap: 1% !important;
+      align-items: start !important;
+    }
+    .dwr-paymode-grid {
+      display: grid !important;
+      grid-template-columns: 1fr 1fr !important;
+      gap: 3px 10px !important;
+      padding: 0 2px 5px 2px !important;
+    }
+    .dwr-paymode-item,
+    .dwr-unit-row,
+    .flex-between,
+    .rop-fuel-line {
+      display: flex !important;
+      justify-content: space-between !important;
+      align-items: center !important;
+      gap: 6px !important;
+    }
+    .report-chk-box {
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      width: 13px !important;
+      height: 13px !important;
+      min-width: 13px !important;
+      border: 1px solid #000000 !important;
+      font-family: Arial, sans-serif !important;
+      font-size: 10px !important;
+      line-height: 1 !important;
+    }
+    .rop-fuel-subgrid {
+      display: grid !important;
+      grid-template-columns: 50% 25% 25% !important;
+      max-width: 390px !important;
+      padding-left: 24px !important;
+    }
+    .rop-fuel-price-grid {
+      display: grid !important;
+      grid-template-columns: 50% 18% 32% !important;
+      max-width: 445px !important;
+    }
+    .rop-rate-grid {
+      display: grid !important;
+      grid-template-columns: 42% 58% !important;
+      align-items: baseline !important;
+      max-width: 470px !important;
+    }
+    .rop-rate-rhs {
+      display: flex !important;
+      justify-content: space-between !important;
+      align-items: baseline !important;
+    }
     table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 3px 5.5px; vertical-align: middle; }
-    .rop-table, .dwr-table { border: 1px solid #000000; }
-    .rop-table th, .dwr-table th { border: 1px solid #000000; background: #ffffff; text-align: center; }
-    .rop-table td { border-left: 1px solid #000000; border-right: 1px solid #000000; }
-    .dwr-table td { border: 1px solid #000000; }
-    .split-grid { display: grid; grid-template-columns: 73% 26%; gap: 1%; align-items: start; }
-    .flex-between { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .sig-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; text-align: center; margin-top: 22px; }
-    .sig-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; text-align: center; margin-top: 14px; }
-    .text-right { text-align: right; }
-    .text-center { text-align: center; }
-    .font-bold { font-weight: 700; }
-    .underline { text-decoration: underline; }
-    .italic { font-style: italic; }
+    th, td { padding: 2.5px 5px; vertical-align: middle; }
+    .rop-table, .dwr-table { border: 1px solid #000000 !important; }
+    .rop-table th, .dwr-table th { border: 1px solid #000000 !important; background: #ffffff !important; text-align: center; }
+    .rop-table td { border-left: 1px solid #000000 !important; border-right: 1px solid #000000 !important; }
+    .rop-total-row td { border-bottom: 1px solid #000000 !important; }
+    .dwr-table td { border: 1px solid #000000 !important; }
+    .dwr-chk-table { margin-top: -1px !important; }
+    .dwr-data-row { height: 24px; }
+    .rop-spacer-cell { height: 88px !important; }
+    .rop-title-block { text-align: center; padding: 14px 0 10px 0; }
+    .sig-grid-4 { display: grid !important; grid-template-columns: repeat(4, 1fr) !important; gap: 12px !important; text-align: center; margin-top: 20px; }
+    .sig-grid-2 { display: grid !important; grid-template-columns: repeat(2, 1fr) !important; gap: 20px !important; margin-top: 10px; }
+    .rop-sig-space { height: 54px; }
+    .dwr-sig-space { height: 34px; }
+    .text-right { text-align: right !important; }
+    .text-center { text-align: center !important; }
+    .font-bold { font-weight: 700 !important; }
+    .font-normal { font-weight: 400 !important; }
+    .underline { text-decoration: underline !important; }
+    .uppercase { text-transform: uppercase !important; }
+    .italic { font-style: italic !important; }
     input[type="text"], input[type="number"], input:not([type]) {
       border: none !important;
       background: transparent !important;
@@ -877,16 +1004,45 @@ export function openPrintWindowA4(title: string, htmlContent: string, landscape 
       width: 100%;
       padding: 0;
     }
-    @media print { .no-print { display: none !important; } }
+    @media print {
+      body { padding: 0; }
+      .no-print { display: none !important; }
+    }
   </style>
 </head>
 <body>
   <div class="no-print" style="margin-bottom:10px;padding:8px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;display:flex;justify-content:space-between;align-items:center;font-family:sans-serif;">
-    <span style="font-weight:700;color:#1e3a8a;">🖨️ ${title} — Chọn "Save as PDF / Lưu dưới dạng PDF" trong hộp thoại In</span>
+    <span style="font-weight:700;color:#1e3a8a;">🖨️ ${safeTitle} — Chọn "Save as PDF / Lưu dưới dạng PDF" trong hộp thoại In</span>
     <button onclick="window.print()" style="padding:6px 14px;background:#1d4ed8;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">Xuất PDF / In (Ctrl+P)</button>
   </div>
-  ${htmlContent}
+  <div class="print-sheet-root">${htmlContent}</div>
 </body>
-</html>`)
+</html>`
+}
+
+function collectParentHeadStylesHtml(): string {
+  if (typeof document === 'undefined' || !document.head) return ''
+  const parts: string[] = []
+  const nodes = document.head.querySelectorAll('link[rel="stylesheet"], style')
+  nodes.forEach((node) => {
+    if (node.tagName.toLowerCase() === 'link') {
+      const href = (node as HTMLLinkElement).href
+      if (href) {
+        parts.push(`<link rel="stylesheet" href="${href.replace(/"/g, '&quot;')}" />`)
+      }
+    } else if (node.tagName.toLowerCase() === 'style') {
+      parts.push(`<style>${node.textContent || ''}</style>`)
+    }
+  })
+  return parts.join('\n')
+}
+
+export function openPrintWindowA4(title: string, htmlContent: string, landscape = false): void {
+  if (typeof window === 'undefined') return
+  const win = window.open('', '_blank', 'width=1140,height=860')
+  if (!win) return
+  const headStyles = collectParentHeadStylesHtml()
+  win.document.open()
+  win.document.write(buildPrintWindowHtmlDocument(title, htmlContent, landscape, headStyles))
   win.document.close()
 }

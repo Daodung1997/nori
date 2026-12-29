@@ -52,16 +52,22 @@
       data-testid="paper_daily_working_report"
     >
       <!-- Top 3-Column Header matching `IMG_20261228_110042.jpg` -->
-      <div class="grid grid-cols-1 xl:grid-cols-12 gap-3 items-end">
+      <div class="dwr-header-grid grid grid-cols-1 xl:grid-cols-12 gap-3 items-end">
         <!-- Left (5/12): Monochrome Geometric Logitem Logo + Company + Date + Customer + Car Type + Plate -->
         <div class="xl:col-span-5 space-y-1 text-[13px] leading-[1.35]">
-          <div class="flex items-center gap-2 pb-1">
-            <svg viewBox="0 0 48 36" class="w-9 h-7 shrink-0 text-black" aria-hidden="true">
+          <div class="dwr-brand-row flex items-center gap-2 pb-1">
+            <svg
+              viewBox="0 0 48 36"
+              width="36"
+              height="26"
+              class="report-company-logo report-company-logo--sm w-9 h-[26px] shrink-0 text-black block"
+              aria-hidden="true"
+            >
               <polygon points="18,2 34,10 18,26 4,18" fill="currentColor" />
               <polygon points="18,16 32,23 44,17 44,27 26,35 10,27" fill="currentColor" />
               <circle cx="23" cy="14" r="4.2" fill="#ffffff" />
             </svg>
-            <div class="font-bold text-[13.5px] uppercase tracking-tight">
+            <div class="font-bold text-[13px] uppercase tracking-tight leading-tight">
               {{ bundle.terms.vendor_company_en }}
             </div>
           </div>
@@ -165,7 +171,7 @@
               <tr
                 v-for="(row, rIdx) in paddedDisplayRows"
                 :key="`dwr_row_${rIdx}`"
-                class="h-[27px] bg-white"
+                class="dwr-data-row h-[27px] bg-white"
               >
                 <td class="border border-black px-1.5 py-0.5">{{ row.from_place }}</td>
                 <td class="border border-black px-1.5 py-0.5">{{ row.to_place }}</td>
@@ -185,28 +191,28 @@
         <!-- RIGHT PANEL (3/12 on xl -> ~27%): Pure Black-and-White `For Logitem Use` Box matching `IMG_20261228_110042.jpg` -->
         <div class="xl:col-span-3 text-[11.5px]">
           <!-- 1. Top 2x2 Checkboxes sitting right above the bordered internal table (just like the paper form!) -->
-          <div class="grid grid-cols-2 gap-x-3 gap-y-1 px-1 pb-1.5 text-[12px]">
-            <div class="flex items-center justify-between">
+          <div class="dwr-paymode-grid grid grid-cols-2 gap-x-3 gap-y-1 px-1 pb-1.5 text-[12px]">
+            <div class="dwr-paymode-item flex items-center justify-between">
               <span>Thuê tháng</span>
-              <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+              <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                 {{ isMonthlyMode ? '✓' : '' }}
               </span>
             </div>
-            <div class="flex items-center justify-between">
+            <div class="dwr-paymode-item flex items-center justify-between">
               <span>TT ngay</span>
-              <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+              <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                 {{ activeDay?.rental_pay_mode === 'PAY_NOW' ? '✓' : '' }}
               </span>
             </div>
-            <div class="flex items-center justify-between">
+            <div class="dwr-paymode-item flex items-center justify-between">
               <span>Thuê lẻ</span>
-              <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+              <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                 {{ activeDay?.rental_pay_mode === 'SPOT' ? '✓' : '' }}
               </span>
             </div>
-            <div class="flex items-center justify-between">
+            <div class="dwr-paymode-item flex items-center justify-between">
               <span>TT sau</span>
-              <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+              <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                 {{ activeDay?.rental_pay_mode === 'PAY_LATER' ? '✓' : '' }}
               </span>
             </div>
@@ -292,11 +298,11 @@
           </table>
 
           <!-- 8x2 Static Checklist Table joined seamlessly underneath -->
-          <table class="dwr-table w-full border-collapse border-x border-b border-black text-[11px] -mt-[1px]">
+          <table class="dwr-table dwr-chk-table w-full border-collapse border-x border-b border-black text-[11px] -mt-[1px]">
             <tbody>
               <tr v-for="(pair, rIdx) in BILLING_CHECKLIST_16_PAIRS" :key="`chk_static_${rIdx}`">
                 <td class="border border-black px-1 py-0.5 w-[24px] text-center">
-                  <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+                  <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                     {{ hasReport && isChecked(pair[0].key) ? '✓' : '' }}
                   </span>
                 </td>
@@ -304,7 +310,7 @@
                   {{ pair[0].vi }}
                 </td>
                 <td class="border border-black px-1 py-0.5 w-[24px] text-center">
-                  <span class="inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
+                  <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                     {{ hasReport && isChecked(pair[1].key) ? '✓' : '' }}
                   </span>
                 </td>

@@ -49,16 +49,22 @@
       data-testid="paper_request_of_payment"
     >
       <!-- Top Header: Left = Monochrome Geometric Logitem Mark + Company + 5 Bank Accounts | Right = No/CCA, Date/NT, To/Gửi -->
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-4 text-[11.5px] leading-[1.36]">
+      <div class="rop-header-grid grid grid-cols-1 md:grid-cols-12 gap-4 text-[11.5px] leading-[1.36]">
         <div class="md:col-span-8 space-y-0.5">
-          <div class="flex items-center gap-2.5 pb-0.5">
-            <!-- Monochrome Geometric Diamond-L Emblem matching printed photo -->
-            <svg viewBox="0 0 48 36" class="w-11 h-8 shrink-0 text-black" aria-hidden="true">
+          <div class="rop-brand-row flex items-center gap-2.5 pb-0.5">
+            <!-- Monochrome Geometric Diamond-L Emblem matching printed photo (explicit width/height prevents print SVG blowout) -->
+            <svg
+              viewBox="0 0 48 36"
+              width="44"
+              height="32"
+              class="report-company-logo w-11 h-8 shrink-0 text-black block"
+              aria-hidden="true"
+            >
               <polygon points="18,2 34,10 18,26 4,18" fill="currentColor" />
               <polygon points="18,16 32,23 44,17 44,27 26,35 10,27" fill="currentColor" />
               <circle cx="23" cy="14" r="4.2" fill="#ffffff" />
             </svg>
-            <div>
+            <div class="rop-brand-titles min-w-0">
               <div class="font-bold text-[12.5px] uppercase tracking-tight">
                 {{ ropTerms.vendor_company_en }}
               </div>
@@ -98,7 +104,7 @@
       </div>
 
       <!-- Centered Title Block -->
-      <div class="text-center pt-5 pb-3">
+      <div class="rop-title-block text-center pt-5 pb-3">
         <div class="text-[19px] font-bold tracking-wide uppercase leading-tight">
           REQUEST OF PAYMENT
         </div>
@@ -175,7 +181,7 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="flex flex-wrap justify-between gap-2">
+                <div class="rop-fuel-line flex flex-wrap justify-between gap-2">
                   <span>o. Fuel charge</span>
                   <span>
                     [({{ fmtDotNum(fuelBasisKm) }} km x {{ calc.fuel_norm_l_per_100km }}/100) x &nbsp; {{ fmtNum(calc.fuel_price_ex_vat_vnd) }} &nbsp;<span class="italic">VND</span>]
@@ -194,7 +200,7 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="grid grid-cols-12 max-w-[390px]">
+                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
                   <span class="col-span-6 italic">{{ calc.monthly_km_quota > 0 ? 'Km contract' : 'Km actual trips' }}</span>
                   <span class="col-span-3 text-right tabular-nums">{{ fuelBasisKm }}</span>
                   <span class="col-span-3 pl-2">km</span>
@@ -205,7 +211,7 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="grid grid-cols-12 max-w-[390px]">
+                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
                   <span class="col-span-6 italic">Norm</span>
                   <span class="col-span-3 text-right tabular-nums">{{ calc.fuel_norm_l_per_100km }}</span>
                   <span class="col-span-3 pl-2">L/100km</span>
@@ -216,7 +222,7 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="grid grid-cols-12 max-w-[390px]">
+                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
                   <span class="col-span-6 italic">Consumtion fuel</span>
                   <span class="col-span-3 text-right tabular-nums">{{ calc.fuel_consumption_liters }}</span>
                   <span class="col-span-3 pl-2">L/month</span>
@@ -227,7 +233,7 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 max-w-[445px]">
+                <div class="rop-fuel-price-grid grid grid-cols-12 max-w-[445px]">
                   <span class="col-span-6">Fuel price on {{ calc.billing_month_display.replace('-', '.') }}</span>
                   <span class="col-span-2 text-right tabular-nums">{{ fmtNum(calc.fuel_price_ex_vat_vnd) }}</span>
                   <span class="col-span-4 pl-3">VND/L ({{ fuelLabelLower }})</span>
@@ -240,9 +246,9 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 items-baseline max-w-[470px]">
+                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
                   <span class="col-span-5">o. Over time :</span>
-                  <span class="col-span-7 flex justify-between tabular-nums">
+                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.overtime_hourly_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_overtime_hours.toFixed(2) }}</span>
@@ -262,9 +268,9 @@
             <tr v-if="calc.excess_km > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 items-baseline max-w-[470px]">
+                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
                   <span class="col-span-5">o. Over distance :</span>
-                  <span class="col-span-7 flex justify-between tabular-nums">
+                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.excess_km_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ fmtNum(calc.excess_km) }}</span>
@@ -283,9 +289,9 @@
             <tr v-if="calc.total_sunday_sub_days > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 items-baseline max-w-[470px]">
+                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
                   <span class="col-span-5">o. Sunday &amp; substitute :</span>
-                  <span class="col-span-7 flex justify-between tabular-nums">
+                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.sunday_sub_day_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_sunday_sub_days.toFixed(1) }}</span>
@@ -304,9 +310,9 @@
             <tr v-if="calc.total_national_holiday_days > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 items-baseline max-w-[470px]">
+                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
                   <span class="col-span-5">o. National days :</span>
-                  <span class="col-span-7 flex justify-between tabular-nums">
+                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.national_holiday_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_national_holiday_days.toFixed(1) }}</span>
@@ -325,9 +331,9 @@
             <tr v-if="calc.total_overnight_nights > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="grid grid-cols-12 items-baseline max-w-[470px]">
+                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
                   <span class="col-span-5">o. Over night :</span>
-                  <span class="col-span-7 flex justify-between tabular-nums">
+                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.overnight_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_overnight_nights }}</span>
@@ -359,9 +365,9 @@
 
             <!-- Authentic Open White Space before Subtotal A matching `IMG_20261228_110004.jpg` (no divider line!) -->
             <tr>
-              <td class="border-x border-black h-[108px]" />
-              <td class="border-x border-black h-[108px]" />
-              <td class="border-x border-black h-[108px]" />
+              <td class="rop-spacer-cell border-x border-black h-[108px]" />
+              <td class="rop-spacer-cell border-x border-black h-[108px]" />
+              <td class="rop-spacer-cell border-x border-black h-[108px]" />
             </tr>
 
             <!-- Totals Block (Pure black ink on white paper, no background shading) -->
@@ -417,7 +423,7 @@
               </td>
             </tr>
 
-            <tr class="border-b border-black">
+            <tr class="rop-total-row border-b border-black">
               <td class="border-x border-black px-2.5 pt-1 pb-1.5" />
               <td class="border-x border-black px-3 pt-1 pb-1.5 text-right font-bold text-[13.5px] underline">
                 TOTAL:
@@ -438,23 +444,23 @@
         <div>
           <div>Customer's Signature</div>
           <div>Chữ ký của khách hàng</div>
-          <div class="h-16" />
+          <div class="rop-sig-space h-16" />
         </div>
         <div>
           <div>Manager</div>
           <div>Giám đốc</div>
-          <div class="h-16" />
+          <div class="rop-sig-space h-16" />
         </div>
         <div>
           <div>Chief Accountant</div>
           <div>Kế toán trưởng</div>
-          <div class="h-16" />
+          <div class="rop-sig-space h-16" />
           <div>{{ ropTerms.chief_accountant_name }}</div>
         </div>
         <div>
           <div>Author</div>
           <div>Người lập</div>
-          <div class="h-16" />
+          <div class="rop-sig-space h-16" />
           <div>{{ ropTerms.author_name }}</div>
         </div>
       </div>
