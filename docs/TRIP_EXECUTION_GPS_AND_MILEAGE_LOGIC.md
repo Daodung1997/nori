@@ -13,10 +13,10 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> WAITING: Chuyến được chốt (CONFIRMED / SUB_ASSIGNED)
-    WAITING --> PICKUP: Tài xế bấm Bước 1 "Đang đón khách"\n(Kích hoạt chia sẻ GPS xe & báo Khách chuẩn bị)
-    PICKUP --> ONBOARD: Tài xế bấm Bước 2 "Khách đã lên xe"\n(BẮT ĐẦU tính quãng đường Km phục vụ GPS)
-    ONBOARD --> DONE: Tài xế bấm Bước 3 "Hoàn thành chuyến"\n(CHỐT Km phục vụ & tự ghi bảng Đối soát Km ngày)
+    [*] --> WAITING: "Chuyến được chốt (CONFIRMED / SUB_ASSIGNED)"
+    WAITING --> PICKUP: "Bước 1: Đang đón khách (Bật chia sẻ GPS & báo Khách)"
+    PICKUP --> ONBOARD: "Bước 2: Khách lên xe (Nhập ODO đầu + Lưu actual_pickup_time)"
+    ONBOARD --> DONE: "Bước 3: Hoàn thành (Nhập ODO cuối + actual_dropoff_time -> Đồng bộ Báo cáo Ngày & Km)"
     DONE --> [*]
 ```
 
@@ -78,13 +78,21 @@ stateDiagram-v2
 
 ---
 
-## 5. Nghiệp Vụ Đo Km Phục Vụ GPS & Đối Soát Phụ Thu Vượt Định Mức (`/mileage`)
+## 5. Nghiệp Vụ Phiếu Báo Cáo Ngày (`SCR_DRV_005`), Đo Km `Σ(KM cuối − KM đầu)` & Đối Soát Phụ Thu (`/mileage`)
 
 - **Vị trí mã nguồn:**
-  - Web Admin: `web-admin/src/pages/mileage.vue` (`SCR_WEB_017`)
-  - Driver App (View-Only): `driver-app/lib/screens/scr_drv_005_mileage.dart` (`SCR_DRV_005`)
+  - Web Admin: `web-admin/src/pages/mileage.vue` (`SCR_WEB_017`), `pages/billing-reports.vue`
+  - Driver App (`SCR_DRV_005`): `driver-app/lib/screens/scr_drv_005_mileage.dart`, `widgets/daily_working_report_sheet.dart`, `widgets/daily_report_spacious_widgets.dart`, `widgets/daily_report_paper_scanner_banner.dart`, `widgets/daily_report_voice_assistant.dart`
   - Customer App (View-Only): `customer-app/lib/screens/scr_cus_007_history.dart` (`SCR_CUS_007`)
-  - Backend: `api-server/src/routes/mileage.rs` & `upsert_mileage_settlement_for_booking` (`dispatch.rs`)
+  - Backend: `api-server/src/routes/mileage.rs`, `routes/billing_reports.rs`, `routes/daily_report_ocr.rs` & `upsert_mileage_settlement_for_booking` (`dispatch.rs`)
+
+### 5.0. Thiết kế Ưu tiên trên Tab 2 App Tài xế (`SCR_DRV_005`) & Popup Hỗ trợ Nhập nhanh `[📷🎤 Hỗ trợ]`
+- **Bố cục Tab 2 (`Chuyến & Km`):** Đã ẩn bản đồ lộ trình trên Tab 2 (vốn đã hiển thị trực tiếp ở Tab 1 *Lịch & Khách*) để đẩy thẻ **📝 Phiếu Báo cáo Ngày · Đổ Xăng/Dầu & Kiểm tra Xe** lên vị trí trên cùng, giúp tài xế mở và nộp báo cáo trong 1 chạm.
+- **Mặc định Nhập tay Ô rộng `>= 52px` + Nút gọn `[📷🎤 Hỗ trợ]` mở Popup:**
+  - Khi mở *Phiếu Báo cáo Công việc Hàng ngày*, màn hình hiển thị thẳng các ô nhập tay kích thước lớn (`cao >= 52px`, ô Ghi chú `68px`, ô `Từ`/`Đến` rộng `100%`, lưới `2×2` cho `Giờ đi/đến` & `KM đầu/cuối`, phí `Đỗ xe/Cầu phà`, `ACV`, `VETC` gắn riêng theo từng chặng).
+  - Trên thanh tiêu đề có nút gọn **`[📷🎤 Hỗ trợ]`**; khi tài xế bấm vào mới mở **Popup Hỗ trợ Nhập nhanh** gồm 2 công cụ tự điền:
+    1. **📷 Quét Ảnh Phiếu Giấy (OCR Tự điền):** Chụp trực tiếp hoặc chọn ảnh phiếu giấy viết tay -> AI Vision (`Gemini` / `OpenAI`) + Table OCR tự điền danh sách chặng, giờ, ODO và phí.
+    2. **🎤 Nhập Nhanh Bằng Giọng Nói (`Speech-to-Text` tiếng Việt):** Chọn đích điền (`Chặng #1`, `Chặng #2`..., hoặc `+ Chặng mới`) để đọc tự nhiên cả câu (hoặc bấm icon `🎤` nhỏ ngay trong từng ô lẻ).
 
 ### 5.1. Nguyên tắc ghi nhận Km theo Tổng Hiệu ODO `Σ (KM cuối − KM đầu)` và Công thức Phụ thu (`BR-KM-01`)
 - **Chỉ tính Km phục vụ có khách theo từng chuyến/chặng (`Σ (KM cuối − KM đầu)`):**

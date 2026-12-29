@@ -79,10 +79,10 @@ flowchart LR
 
 1. **Quản lý phiên bản tách biệt cho 2 App × 2 Hệ điều hành:**
    - Quản lý riêng `app_code` (`CUSTOMER` cho **NORI Booking**, `DRIVER` cho **NORI Partner**) trên cả `ANDROID` (`.apk`) và `IOS` (`.ipa`).
-   - API kiểm tra cập nhật từ App: `GET /api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.12`:
-     - So sánh `current_version` với bản `ACTIVE` mới nhất (hiện hành **`v1.0.12 · Build 13`**) và `min_supported_version`.
+    - API kiểm tra cập nhật từ App: `GET /api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.12`:
+     - So sánh `current_version` với bản `ACTIVE` mới nhất (hiện hành **`v1.0.12 · Build 14`**) và `min_supported_version`.
      - Trả về cờ `update_available` và `force_update` (bắt buộc cập nhật mới cho dùng tiếp nếu bản cũ không còn tương thích API) kèm ghi chú phát hành đa ngôn ngữ (`release_notes_vi/ja/en`).
 2. **Lưu trữ nhị phân phân mảnh trong PostgreSQL (`app_release_blobs` & `app_release_chunks`):**
    - Khi Admin tải gói `.apk` / `.ipa` (tối đa `300 MB`) lên Web Admin (`POST /api/v1/app-versions/upload` hoặc tự động qua script `scripts/deploy-deploygate.sh`), hệ thống tính mã kiểm tra `SHA-256` và cắt tệp thành các chunk `2 MB` lưu bền vững trong Neon PostgreSQL. Nhờ đó ngay cả khi API chạy trên hạ tầng Cloud Container tự xóa ổ đĩa tạm sau mỗi lần deploy (Render), các đường dẫn OTA trực tiếp (`/releases/android/nori-booking-customer-v1.0.12.apk` và `/releases/android/nori-partner-driver-v1.0.12.apk`) vẫn luôn phục vụ tệp nguyên vẹn 100%.
 3. **Kênh phân phối nội bộ thực tế (DeployGate & Apple Developer Signing):**
-   - Bản phát hành Android mới nhất **`v1.0.12 (Build 13)`** được triển khai tự động qua `APP_VERSION=1.0.12 bash scripts/deploy-deploygate.sh --rebuild` lên tổ chức DeployGate `project-jdwtu` cho cả **NORI Booking (`com.vndriverz.nori.nori_customer` · rev `#15`)** và **NORI Partner (`com.vndriverz.nori.nori_driver` · rev `#14`)**, đồng bộ cùng lúc với bảng `app_versions` trên Render/PostgreSQL và cấu hình chứng chỉ ký Apple Distribution tại thư mục `ios-signing/`.
+   - Bản phát hành Android mới nhất **`v1.0.12 (Build 14)`** được triển khai tự động qua `bash scripts/deploy-deploygate.sh` lên tổ chức DeployGate `project-jdwtu` cho cả **NORI Booking (`com.vndriverz.nori.nori_customer` · rev `#17`)** và **NORI Partner (`com.vndriverz.nori.nori_driver` · rev `#16`)**, đồng bộ cùng lúc với bảng `app_versions` trên Render/PostgreSQL và cấu hình chứng chỉ ký Apple Distribution tại thư mục `ios-signing/`.

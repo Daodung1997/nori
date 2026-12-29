@@ -75,12 +75,13 @@ Hàm `compute_inspection_status(inspection_expiry_date, today_iso)` tính số n
 ## 4. Quản Lý Hồ Sơ Khách Hàng & Ghi Chú Phục Vụ Tài Xế (`customers`)
 
 - **Vị trí mã nguồn:** `web-admin/src/pages/customers/`, `customer-accounts/` ↔ `api-server/src/routes/customers.rs`
-- **2 Loại hình Hồ sơ Khách hàng (`customer_profiles.profile_type`):**
-  1. **Khách hàng Doanh nghiệp (`CORPORATE`):**
+- **2 Loại hình Hồ sơ Khách hàng (`customer_profiles.profile_type` — Đều hỗ trợ Khởi tạo Tài khoản All-in-One):**
+  1. **Khách hàng Doanh nghiệp (`CORP` — Tự động tạo sẵn Tài khoản Quản lý `R03`):**
      - Có **Mã công ty (`company_code`)** duy nhất để nhân viên tự đăng ký vào đúng công ty.
-     - Một hồ sơ doanh nghiệp quản lý nhiều tài khoản người dùng (`R03` Quản lý & `R04` Nhân viên) và nhiều Hợp đồng thuê xe (1 công ty thuê 5 xe cố định sẽ có 5 hợp đồng tương ứng).
-  2. **Khách hàng Cá nhân (`INDIVIDUAL` — Khởi tạo All-in-One):**
-     - Khi Admin tạo mới khách hàng loại Cá nhân trên Web Admin, hệ thống tự động tạo đồng thời cả `customer_profiles` lẫn tài khoản đăng nhập App `accounts` (`role = 'R05'`) trong cùng 1 thao tác để khách dùng App được ngay.
+     - **Khởi tạo All-in-One Quản lý `R03`:** Ngay khi tạo mới Khách hàng Doanh nghiệp trên `/customers/form` (`POST /api/v1/customers`), hệ thống tự động tạo kèm **1 tài khoản `accounts` vai trò `R03` (`Quản lý doanh nghiệp`, `status = 'ACTIVE'`)** gắn với `customer_profile_id` đó (có nút **`⚡ Gợi ý nhanh theo Mã DN`** hoặc tự suy diễn từ thông tin liên hệ). Nhờ vậy doanh nghiệp mới luôn có tối thiểu 1 tài khoản quản lý hợp lệ để tạo Hợp đồng ngay lập tức và tự động được chọn sẵn trên `/contracts/form`.
+     - Một hồ sơ doanh nghiệp quản lý nhiều tài khoản người dùng (`R03` Quản lý & `R04` Nhân viên; tài khoản `PENDING` được duyệt 1 chạm bằng nút **`✓ Duyệt ngay`** ngay trên `/customers/detail` hoặc `/customer-accounts`) và nhiều Hợp đồng thuê xe (1 công ty thuê 5 xe cố định sẽ có 5 hợp đồng tương ứng).
+  2. **Khách hàng Cá nhân (`INDIVIDUAL` — Khởi tạo All-in-One `R05`):**
+     - Khi Admin tạo mới khách hàng loại Cá nhân trên Web Admin, hệ thống tự động tạo đồng thời cả `customer_profiles` lẫn tài khoản đăng nhập App `accounts` (`role = 'R05'`, `status = 'ACTIVE'`) trong cùng 1 thao tác để khách dùng App và gắn Hợp đồng được ngay.
 - **Ghi chú Phục vụ Cố định cho Tài xế (`driver_notes` — `BR-NOTE-01`):**
   - Mỗi khách hàng có trường `driver_notes` (ví dụ: *"Khách Nhật cần xe luôn bật điều hòa 23 độ, đón tại sảnh B tòa Lotte, không bấm còi"*).
   - Ghi chú này tự động đi theo **mọi chuyến xe** của khách hàng đó (kể cả khi đổi sang tài xế BU chạy thay hôm đó).
@@ -111,7 +112,7 @@ flowchart TD
 | **Cặp Xe & Tài xế (`paired_vehicle_id`, `paired_driver_id`)** | **Độc quyền cứng** trong suốt `[start_date, end_date]` vào các thứ làm việc của hợp đồng. Khách khác chỉ mượn được xe này vào ngày khách chính báo `Monthly-Off`. | Có thể gán cặp Xe/TX phục vụ công ty; hệ thống kiểm tra `check_fixed_contract_pair_conflicts` không cho 2 hợp đồng `FIXED`/`SHARED` đang hiệu lực chiếm cùng 1 Xe hoặc cùng 1 Tài xế. | Không giữ xe cố định; điều phối linh hoạt từ đội xe trống. |
 | **Tự động sinh lịch cuốn chiếu & theo cầu** | **Có** (`CT-YYMM-XXXX`) theo cơ chế **Cuốn chiếu 2 tháng (`anchor_ym` + `anchor_ym + 1`)** + **Tự sinh Theo Cầu (`ensure_fixed_contracts_for_window`)** khi mở xem tháng tương lai + nút **`📅 Sinh lịch`** chọn tháng bất kỳ trên `/contracts`. | Không sinh cứng cả tháng; tạo chuyến khi khách lên lịch trên App hoặc gửi yêu cầu. | Không sinh tự động; đặt theo từng chuyến phát sinh. |
 | **Báo nghỉ xe tháng (`Monthly-Off`)** | **Có** (`SCR_CUS_005` & `/dispatch`). | Không áp dụng. | Không áp dụng. |
-| **Chế độ tính định mức Km (`km_calc_mode`)** | Hỗ trợ `DAILY` (mặc định, ví dụ `100 km/ngày`) hoặc `MONTHLY_POOL` (hạn mức gộp tháng, ví dụ `2,600 km/tháng`). | Hỗ trợ `DAILY` hoặc `MONTHLY_POOL` theo cấu hình hợp đồng. | Tính theo thỏa thuận chuyến / đơn giá hợp đồng chuyến. |
+| **Chế độ tính định mức Km (`km_calc_mode` & `monthly_km_limit`)** | Hỗ trợ `DAILY` (ví dụ `100 km/ngày`) hoặc `MONTHLY_POOL` (`monthly_km_limit`, ví dụ `2,200` hoặc `2,600 km/tháng` làm chuẩn `Km contract` trên Giấy Yêu cầu Thanh toán). | Hỗ trợ `DAILY` hoặc `MONTHLY_POOL` theo `monthly_km_limit` trên hợp đồng. | Bảo toàn chính xác `monthly_km_limit = 0` khi không cam kết hạn mức tháng (không gán nhầm mặc định `2,600 km`). |
 | **Theo dõi hết hạn & Gia hạn nhanh** | Cảnh báo vàng `expiring` khi còn **`<= 30 ngày`**; đánh dấu `expired` khi quá hạn và chặn đặt lịch ngoài kỳ hạn (`MSG-CUS-E02`). Hỗ trợ nút **Nhân bản / Gia hạn (`POST /contracts/{id}/clone`)**. | Cảnh báo `<= 30 ngày`, hỗ trợ `clone` gia hạn tương tự `FIXED`. | Trạng thái `spot` linh hoạt. |
 
 ### 5.1. Điều khoản Thanh toán Hợp đồng, Mốc Hiệu lực Định mức Nhiên liệu (`effective_month`) & Tự nâng cấp Lịch `FIXED`

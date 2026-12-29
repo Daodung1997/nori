@@ -19,8 +19,8 @@ flowchart LR
     subgraph Roles["5 VAI TRÒ HỆ THỐNG (RBAC)"]
         R01["R01 · Quản trị / Điều phối viên\n(Toàn quyền vận hành hệ thống)"]
         R02["R02 · Tài xế NORI\n(Do Admin cấp, không tự đăng ký)"]
-        R03["R03 · Quản lý KH Doanh nghiệp\n(Đặt lịch + Duyệt nhân viên & đơn xe chung)"]
-        R04["R04 · Nhân viên KH Doanh nghiệp\n(Tự đăng ký qua Mã công ty -> Chờ R03 duyệt)"]
+        R03["R03 · Quản lý KH Doanh nghiệp\n(Tự khởi tạo khi tạo KH DN · Duyệt R04 & đơn xe)"]
+        R04["R04 · Nhân viên KH Doanh nghiệp\n(Tự đăng ký qua Mã DN -> R03 hoặc R01 duyệt)"]
         R05["R05 · Khách hàng Cá nhân / Vãng lai\n(Tự đăng ký -> Kích hoạt ACTIVE ngay)"]
     end
 
@@ -37,33 +37,67 @@ flowchart LR
 | :-: | :--- | :--- | :--- | :--- |
 | **`R01`** | Quản trị viên / Điều phối viên (Operator) | **Web Admin** (`/login`) | Admin cấp trên màn Quản lý Tài khoản Admin (`/admin-accounts`) hoặc Seed gốc. | Toàn quyền quản trị Master Data (Chi nhánh, Xe, Tài xế, Khách hàng, Hợp đồng), Bảng điều phối `/dispatch`, Cảnh báo sáng `/morning-alerts`, Đối soát Km `/mileage`, Chat tất cả phòng, Cấu hình SMTP & Phiên bản App. |
 | **`R02`** | Tài xế (Driver) | **Driver App** (`SCR_DRV_001`) | **Chỉ do Admin `R01` tạo** trên màn Quản lý Tài xế (`/drivers`). Không có chức năng tự đăng ký. | Check-in nhận ca sáng kèm GPS, xem ca chạy *Hôm nay / Sắp tới / Lịch KH*, bấm 3 bước tiến trình 1 chiều, đổi xe trong ngày, xem Km GPS tự động, Chat nhóm chuyến & Chat 1-1 với Admin. |
-| **`R03`** | Quản lý Khách hàng Doanh nghiệp | **Customer App** (`SCR_CUS_001`) | Do Admin `R01` khởi tạo và gán làm người đại diện/phê duyệt của Công ty (`/customer-accounts` / `/contracts`). | Lên lịch trình đi lại, báo nghỉ xe hợp đồng tháng (`Monthly-Off`), xem lịch sử & vượt Km của công ty, **phê duyệt / từ chối nhân viên `R04` gia nhập công ty** và **duyệt yêu cầu đặt xe chung** (`SCR_CUS_008`). |
-| **`R04`** | Nhân viên Khách hàng Doanh nghiệp | **Customer App** (`SCR_CUS_001` / `002`) | Tự đăng ký trên App kèm **Mã công ty (`company_code`)** hoặc do Admin tạo trực tiếp. | Nếu tự đăng ký: ở trạng thái `PENDING` chờ `R03` cùng công ty phê duyệt mới đăng nhập được. Sau khi `ACTIVE`: lên lịch trình cá nhân, theo dõi GPS xe đón, xem trạng thái phê duyệt (chế độ *View-Only*), Chat 3 bên & 1-1 Admin. |
+| **`R03`** | Quản lý Khách hàng Doanh nghiệp | **Customer App** (`SCR_CUS_001`) | **Tự động khởi tạo 1 tài khoản `R03` (`ACTIVE`) ngay khi Admin tạo mới Khách hàng Doanh nghiệp** (`/customers/form`), hoặc Admin tạo bổ sung trên `/customer-accounts`. | Lên lịch trình đi lại, báo nghỉ xe hợp đồng tháng (`Monthly-Off`), xem lịch sử & vượt Km của công ty, **phê duyệt / từ chối nhân viên `R04` gia nhập công ty** và **duyệt yêu cầu đặt xe chung** (`SCR_CUS_008`). |
+| **`R04`** | Nhân viên Khách hàng Doanh nghiệp | **Customer App** (`SCR_CUS_001` / `002`) | Tự đăng ký trên App kèm **Mã công ty (`company_code`)** hoặc do Admin tạo trực tiếp. | Nếu tự đăng ký: ở trạng thái `PENDING` chờ **`R03` cùng công ty duyệt trên App** (hoặc **Admin `R01` bấm `✓ Duyệt ngay` 1 chạm trên Web Admin**). Sau khi `ACTIVE`: lên lịch trình cá nhân, theo dõi GPS xe đón, xem trạng thái phê duyệt (*View-Only*), Chat 3 bên & 1-1 Admin. |
 | **`R05`** | Khách hàng Cá nhân / Đặt lẻ | **Customer App** (`SCR_CUS_001` / `002`) | Tự đăng ký trên App (không nhập mã công ty) hoặc do Admin tạo hồ sơ Cá nhân All-in-One (`/customers`). | Kích hoạt `ACTIVE` ngay sau khi đăng ký; tự tạo hồ sơ `customer_profiles` loại `INDIVIDUAL`; lên lịch đặt xe, theo dõi bản đồ GPS xe đón, Chat 3 bên & 1-1 Admin. |
 
 ---
 
-## 2. Quy Trình Tự Đăng Ký Khách Hàng & Phê Duyệt Nội Bộ Doanh Nghiệp
+## 2. Khởi Tạo Tự Động Quản Lý Doanh Nghiệp `R03`, Tự Đăng Ký Khách Hàng & Phê Duyệt 2 Kênh
 
 - **Vị trí mã nguồn:**
-  - Frontend: `customer-app/lib/screens/scr_cus_002_signup.dart`, `scr_cus_008_approvals.dart`
-  - Backend: `POST /api/v1/auth/customer/register` (`api-server/src/routes/auth.rs`), `GET /api/v1/corporate/approvals` & `POST /api/v1/corporate/member-requests/{id}/review` (`api-server/src/routes/customers.rs`)
+  - Web Admin: `web-admin/src/pages/customers/form.vue`, `pages/customer-accounts/index.vue`, `pages/customers/detail.vue`, `pages/contracts/form.vue`
+  - Customer App: `customer-app/lib/screens/scr_cus_002_signup.dart`, `scr_cus_008_approvals.dart`
+  - Backend: `POST /api/v1/customers` (`routes/customers.rs`), `POST /api/v1/auth/customer/register` & `POST /api/v1/auth/accounts/{id}/approve` (`routes/auth.rs`), `GET /api/v1/corporate/approvals` & `POST /api/v1/corporate/member-requests/{id}/review` (`routes/customers.rs`)
 
-### Hai nhánh xử lý khi người dùng bấm "Đăng ký" trên App Khách hàng
+```mermaid
+sequenceDiagram
+    actor Adm as "Admin R01 (Web Admin)"
+    participant API as "Rust API Server"
+    participant DB as "PostgreSQL (accounts + member_requests)"
+    actor Mgr as "Quản lý DN R03 (Customer App)"
+    actor Stf as "Nhân viên DN R04 (Customer App)"
+
+    Note over Adm,DB: 1. Tạo Khách hàng Doanh nghiệp mới -> Tự động cấp sẵn 1 Tài khoản Quản lý R03 (ACTIVE)
+    Adm->>API: "POST /api/v1/customers (type = CORP, company_code = SAKURA-VN)"
+    API->>DB: "INSERT customer_profiles + Tự khởi tạo 1 tài khoản R03 (status = ACTIVE)"
+    API-->>Adm: "201 Created (Sẵn sàng chọn R03 để lập Hợp đồng ngay)"
+
+    Note over Stf,DB: 2. Nhân viên mới tự đăng ký trên App kèm Mã công ty -> Trạng thái PENDING
+    Stf->>API: "POST /api/v1/auth/customer/register (company_code = SAKURA-VN)"
+    API->>DB: "INSERT accounts (role = R04, status = PENDING) + corporate_member_requests (PENDING)"
+    API-->>Stf: "Chờ phê duyệt (MSG-AUTH-E03 nếu cố đăng nhập sớm)"
+
+    alt Kênh A: Quản lý R03 cùng công ty duyệt trên App Khách hàng (SCR_CUS_008)
+        Mgr->>API: "POST /api/v1/corporate/member-requests/{req_id}/review (APPROVE)"
+        API->>DB: "UPDATE accounts.status = ACTIVE + request = APPROVED + Gửi EML_CORP_001"
+    else Kênh B: Admin R01 bấm nút 'Duyệt ngay' 1 chạm trên Web Admin (/customer-accounts hoặc /customers/detail)
+        Adm->>API: "POST /api/v1/auth/accounts/{account_id}/approve"
+        API->>DB: "UPDATE accounts.status = ACTIVE + Đồng bộ corporate_member_requests = APPROVED"
+    end
+```
+
+### 2.1. Tự động khởi tạo Tài khoản Quản lý `R03` khi Tạo mới Khách hàng Doanh nghiệp (`CORPORATE`)
+- Để giải quyết triệt để bài toán *"Một khách hàng doanh nghiệp mới cần tối thiểu 1 tài khoản quản lý để gắn người đại diện/phê duyệt khi tạo Hợp đồng"*, `POST /api/v1/customers` khi nhận `type = 'CORP'` sẽ **tự động khởi tạo đồng thời 1 tài khoản `accounts` với `role = 'R03'` và `status = 'ACTIVE'`** gắn thẳng vào `customer_profile_id` vừa tạo:
+  - Trên màn `/customers/form`, khối **`🔑 Tài khoản Quản lý Doanh nghiệp khởi tạo (Vai trò R03 · Đang hoạt động)`** cung cấp nút **`⚡ Gợi ý nhanh theo Mã DN`** (`initial_manager_name`, `initial_manager_phone`, `initial_manager_email`, `initial_manager_password` chuẩn Mức 1).
+  - Ngay cả khi gọi API tạo nhanh chỉ truyền `contact_info`, Backend tự bóc tách Họ tên / SĐT từ `contact_info` (hoặc sinh SĐT không trùng & email `manager.<slug>@corp.nori-car.vn`) để đảm bảo 100% doanh nghiệp mới đều có ngay tối thiểu 1 tài khoản `R03` hoạt động.
+  - Khi mở `/contracts/form` và chọn doanh nghiệp vừa tạo, giao diện tự động điền sẵn tài khoản `R03` này vào ô **Người phê duyệt (`approverId`)** và **Tài khoản sử dụng hợp đồng (`assignedUserIds`)**.
+
+### 2.2. Hai Nhánh Tự Đăng Ký trên App & Cơ Chế Phê Duyệt Tài Khoản `PENDING`
 
 1. **Nhánh 1 — Đăng ký Khách hàng Cá nhân (`R05`, để trống `company_code`):**
-   - Kiểm tra tính duy nhất toàn cục của `phone` và `email` trên toàn bảng `accounts` (nếu đã trùng với bất kỳ Admin, Tài xế hay Khách hàng nào -> báo lỗi `MSG-WEB-E04` / `MSG-WEB-E06`).
-   - Tự động khởi tạo 1 hồ sơ `customer_profiles` mới với `profile_type = 'INDIVIDUAL'` (mã dạng `IND-XXXX`) và 1 tài khoản `accounts` với `role = 'R05'`, **`status = 'ACTIVE'`**.
-   - Người dùng có thể đăng nhập sử dụng App ngay lập tức.
+   - Kiểm tra tính duy nhất toàn cục của `phone` và `email` trên toàn bảng `accounts` (`MSG-WEB-E04` / `MSG-WEB-E06`).
+   - Tự động khởi tạo 1 hồ sơ `customer_profiles` mới (`profile_type = 'INDIVIDUAL'`, mã `IND-XXXX`) và 1 tài khoản `accounts` (`role = 'R05'`, **`status = 'ACTIVE'`**) — đăng nhập sử dụng App ngay lập tức.
 
 2. **Nhánh 2 — Đăng ký Nhân viên Doanh nghiệp (`R04`, có nhập `company_code`):**
-   - Tra cứu `customer_profiles` theo `UPPER(company_code)` với `profile_type = 'CORPORATE'`. Nếu mã công ty không tồn tại -> trả lỗi `MSG-AUTH-E02`.
-   - Khởi tạo tài khoản `accounts` với `role = 'R04'`, **`status = 'PENDING'`**, gắn `customer_profile_id` của doanh nghiệp đó.
-   - Đồng thời ghi 1 yêu cầu vào bảng `corporate_member_requests` (`status = 'PENDING'`).
-   - Khi tài khoản đang `PENDING`, nếu cố đăng nhập vào App Khách hàng sẽ nhận thông báo chờ Quản lý doanh nghiệp phê duyệt (`MSG-AUTH-E03`).
-   - **Quản lý `R03` xử lý tại màn Phê duyệt (`SCR_CUS_008`):**
-     - Bấm **Phê duyệt (`APPROVE`)**: Cập nhật `corporate_member_requests.status = 'APPROVED'`, kích hoạt `accounts.status = 'ACTIVE'`, và gửi email thông báo đơn ngữ `EML_CORP_001` cho nhân viên.
-     - Bấm **Từ chối (`REJECT`)**: Cập nhật `corporate_member_requests.status = 'REJECTED'` kèm lý do, chuyển `accounts.status = 'LOCKED'`, và gửi email `EML_CORP_001`.
+   - Tra cứu `customer_profiles` theo `UPPER(company_code)` với `profile_type = 'CORP'`. Nếu mã công ty không tồn tại -> trả lỗi `MSG-AUTH-E02`.
+   - Khởi tạo tài khoản `accounts` với `role = 'R04'`, **`status = 'PENDING'`**, gắn `customer_profile_id` của doanh nghiệp đó, đồng thời ghi 1 yêu cầu vào bảng `corporate_member_requests` (`status = 'PENDING'`).
+   - Khi đang `PENDING`, mọi nỗ lực đăng nhập App đều bị chặn với thông báo chờ phê duyệt (`MSG-AUTH-E03`).
+   - **Hai kênh có thẩm quyền phê duyệt tài khoản `PENDING`:**
+     - **Kênh 1 — Quản lý Doanh nghiệp `R03` trên App Khách hàng (`SCR_CUS_008`):** Mọi tài khoản có `accounts.role = 'R03'` và cùng `accounts.customer_profile_id` với nhân viên `PENDING` đều nhìn thấy yêu cầu và bấm **Phê duyệt (`APPROVE`)** (chuyển `ACTIVE` + gửi `EML_CORP_001`) hoặc **Từ chối (`REJECT`)** (chuyển `LOCKED` + ghi lý do).
+     - **Kênh 2 — Admin `R01` trên Web Admin (`/customer-accounts` & `/customers/detail`):** Dòng tài khoản có trạng thái `Chờ phê duyệt (PENDING)` hiển thị trực tiếp nút xanh **`✓ Duyệt ngay`** (`POST /api/v1/auth/accounts/{id}/approve`) kèm nút **`Từ chối / Khóa`**, giúp Admin kích hoạt 1 chạm và tự động đồng bộ trạng thái `APPROVED` vào `corporate_member_requests`.
+   - **Lưu ý phân biệt Cột Phân quyền Hệ thống (`accounts.role`) và Chức danh Mô tả (`dept_vi`):**
+     - Quyền phê duyệt của Quản lý doanh nghiệp (ví dụ *"Trưởng phòng Hành chính của SAKURA-VN"*) được quyết định **100% bởi cặp khóa dữ liệu cứng `accounts.role = 'R03'` + `accounts.customer_profile_id = 'CP-01'`**, hoàn toàn **không** phụ thuộc vào chuỗi văn bản tự do ở trường phòng ban/chức danh `dept_vi` / `dept_ja` / `dept_en` (trường text này chỉ dùng để hiển thị chức danh trên giao diện).
 
 ---
 

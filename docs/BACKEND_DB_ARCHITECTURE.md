@@ -388,25 +388,101 @@ erDiagram
     string created_at
   }
 
-  CUSTOMER_PROFILES ||--o{ ACCOUNTS : "has affiliated accounts"
+  CUSTOMER_CALENDAR_SCHEDULES {
+    string id PK
+    string owner_account_id FK
+    string customer_profile_id FK
+    string service_date
+    string start_time
+    string end_time
+    string route_vi
+    string assigned_driver_id FK
+    string assigned_vehicle_id FK
+    string linked_booking_id FK "1-1 Two-Way Sync with BOOKINGS"
+    string status "PLANNED | CANCELLED"
+  }
+
+  CONTRACT_BILLING_TERMS {
+    string contract_id PK
+    string cca_no
+    int cutoff_start_day "Default 24"
+    int cutoff_end_day "Default 23"
+    int base_monthly_fee_vnd
+    string weekday_start_time
+    string weekday_end_time
+    int ot_hourly_rate_vnd
+    int vat_percent "8 | 10"
+  }
+
+  CONTRACT_FUEL_TERM_REVISIONS {
+    string id PK
+    string contract_id FK
+    string effective_month "YYYY-MM"
+    float fuel_norm_l_per_100km
+    string price_mode "MONTHLY_TABLE | CONTRACT_FIXED"
+    int fixed_price_ex_vat_vnd
+  }
+
+  MONTHLY_FUEL_PRICES {
+    string billing_month PK "YYYY-MM"
+    int gasoline_ex_vat_vnd
+    int diesel_ex_vat_vnd
+  }
+
+  DRIVER_DAILY_WORKING_REPORTS {
+    string id PK
+    string report_date
+    string vehicle_id FK
+    string driver_id FK
+    string rental_pay_mode "MONTHLY | SPOT | PAY_NOW | PAY_LATER"
+    int odo_start_km
+    int odo_end_km
+    float fuel_gasoline_liters
+    float fuel_diesel_liters
+    string checklist_json "16 Daily Inspection Items"
+    string status "SUBMITTED"
+  }
+
+  DRIVER_TRIP_LEG_LOGS {
+    string id PK
+    string report_id FK
+    int leg_seq
+    string from_place
+    string to_place
+    string start_time
+    string end_time
+    int odo_start_km
+    int odo_end_km
+    int parking_toll_fee_vnd
+    int acv_airport_fee_vnd
+    int vetc_ex_vat_vnd
+  }
+
+  CUSTOMER_PROFILES ||--o{ ACCOUNTS : "has affiliated accounts (auto-R03)"
   CUSTOMER_PROFILES ||--o{ CONTRACTS : "signs 1-contract-per-car"
   CUSTOMER_PROFILES ||--o{ CORPORATE_MEMBER_REQUESTS : "receives staff requests"
   BRANCHES ||--o{ VEHICLES : "operates fleet"
   BRANCHES ||--o{ DRIVER_PROFILES : "manages drivers"
   BRANCHES ||--o{ BOOKINGS : "dispatches"
   ACCOUNTS ||--o| DRIVER_PROFILES : "extends R02 driver"
+  ACCOUNTS ||--o{ CUSTOMER_CALENDAR_SCHEDULES : "owns personal calendar"
+  CUSTOMER_CALENDAR_SCHEDULES ||--o| BOOKINGS : "1-1 linked_booking_id"
   VEHICLES ||--o| DRIVER_PROFILES : "1-1 standard pair"
   VEHICLES ||--o{ VEHICLE_MAINTENANCE_PERIODS : "locks dates"
   VEHICLES ||--o{ VEHICLE_WARMUP_SCHEDULES : "idle >= 5d warmup"
   DRIVER_PROFILES ||--o{ DRIVER_LEAVE_PERIODS : "takes leave ranges"
   CONTRACTS ||--o{ CONTRACT_ASSIGNED_ACCOUNTS : "assigns"
+  CONTRACTS ||--o| CONTRACT_BILLING_TERMS : "defines ROP billing rules"
+  CONTRACTS ||--o{ CONTRACT_FUEL_TERM_REVISIONS : "tracks Norm by effective_month"
   ACCOUNTS ||--o{ CONTRACT_ASSIGNED_ACCOUNTS : "linked to"
   CONTRACTS ||--o{ BOOKINGS : "generates CT-YYMM-XXXX"
   VEHICLES ||--o{ BOOKINGS : "assigned to"
   DRIVER_PROFILES ||--o{ BOOKINGS : "drives"
   CONTRACTS ||--o{ MONTHLY_OFF_SCHEDULES : "releases to pool"
-  VEHICLES ||--o{ DAILY_MILEAGE_SETTLEMENTS : "tracks GPS km"
-  BOOKINGS ||--o| CHAT_ROOMS : "opens 3-party room"
+  VEHICLES ||--o{ DAILY_MILEAGE_SETTLEMENTS : "tracks ODO/GPS km"
+  VEHICLES ||--o{ DRIVER_DAILY_WORKING_REPORTS : "logs daily report & 16 checks"
+  DRIVER_DAILY_WORKING_REPORTS ||--o{ DRIVER_TRIP_LEG_LOGS : "records per-leg ODO & 3 fees"
+  BOOKINGS ||--o| CHAT_ROOMS : "consolidates 3-party room"
   CHAT_ROOMS ||--o{ CHAT_MESSAGES : "contains"
   CHAT_MESSAGES ||--o{ CHAT_MESSAGE_TRANSLATIONS : "caches translations"
 ```
@@ -512,17 +588,19 @@ sequenceDiagram
   - `customer-app` (Flutter): **23 / 23 PASS**
   - `driver-app` (Flutter): **18 / 18 PASS**
 
-### 7.2. Năng lực Native Di động Đồng bộ 100% iOS & Android (`MethodChannel('vn.nori.app/launcher')`)
+### 7.2. Năng lực Native Di động Đồng bộ 100% iOS, Android & Web (`10 / 10` Năng lực — `MethodChannel('vn.nori.app/launcher')`)
 | Năng lực | iOS (`AppDelegate.swift`) | Android (`MainActivity.kt`) | Trạng thái |
 | :--- | :--- | :--- | :--- |
-| **Gọi điện & SOS** | `dialPhone` (`tel://`) + `LSApplicationQueriesSchemes` | `ACTION_DIAL` + `<queries> tel` | ✅ Đồng bộ |
-| **Mở Maps / URL** | `openUrl` (`comgooglemaps`, `https`) | `ACTION_VIEW` (`geo:`, `https:`) | ✅ Đồng bộ |
-| **Giọng nói TTS 3 ngữ** | `AVSpeechSynthesizer` + Fallback `AVPlayer` (`/api/tts`) | `TextToSpeech` + Fallback `MediaPlayer` (`/api/tts`) | ✅ Đồng bộ |
-| **Âm báo & Rung** | `AudioToolbox` (`1007` chat / `1315` điều phối + Vibrate) | `RingtoneManager` + `HapticFeedback` | ✅ Đồng bộ |
-| **Local Notification** | `UNUserNotificationCenter` (xin quyền + banner hệ thống) | `POST_NOTIFICATIONS` + `NotificationChannel("nori_alerts")` | ✅ Đồng bộ |
-| **GPS Phần cứng** | `CLLocationManager` (`NSLocationWhenInUseUsageDescription`) | `LocationManager` (`ACCESS_FINE_LOCATION` / `COARSE`) | ✅ Đồng bộ |
-| **Face ID / Vân tay** | `LAContext` (`NSFaceIDUsageDescription`) | `BiometricPrompt` (`USE_BIOMETRIC` / `USE_FINGERPRINT`) | ✅ Đồng bộ |
-| **Lưu trữ Token KV** | `Library/Application Support/` (tự migrate file cũ) | `<AppData>/files/` | ✅ Đồng bộ |
+| **1. Gọi điện & SOS** | `dialPhone` (`tel://`) + `LSApplicationQueriesSchemes` | `ACTION_DIAL` + `<queries> tel` | ✅ Đồng bộ |
+| **2. Mở Maps / URL** | `openUrl` (`comgooglemaps`, `https`) | `ACTION_VIEW` (`geo:`, `https:`) | ✅ Đồng bộ |
+| **3. Giọng nói TTS 3 ngữ** | `AVSpeechSynthesizer` + Fallback `AVPlayer` (`/api/tts`) | `TextToSpeech` + Fallback `MediaPlayer` (`/api/tts`) | ✅ Đồng bộ |
+| **4. Âm báo & Rung** | `AudioToolbox` (`1007` chat / `1315` điều phối + Vibrate) | `RingtoneManager` + `HapticFeedback` | ✅ Đồng bộ |
+| **5. Local Notification** | `UNUserNotificationCenter` (xin quyền + banner hệ thống) | `POST_NOTIFICATIONS` + `NotificationChannel("nori_alerts")` | ✅ Đồng bộ |
+| **6. GPS Phần cứng** | `CLLocationManager` (`NSLocationWhenInUseUsageDescription`) | `LocationManager` (`ACCESS_FINE_LOCATION` / `COARSE`) | ✅ Đồng bộ |
+| **7. Face ID / Vân tay** | `LAContext` (`NSFaceIDUsageDescription`) | `BiometricPrompt` (`USE_BIOMETRIC` / `USE_FINGERPRINT`) | ✅ Đồng bộ |
+| **8. Lưu trữ Token KV** | `Library/Application Support/` (tự migrate file cũ) | `<AppData>/files/` | ✅ Đồng bộ |
+| **9. Chụp & OCR Phiếu giấy** | `UIImagePickerController` + Apple Vision `VNRecognizeTextRequest` | `ACTION_IMAGE_CAPTURE` / `GET_CONTENT` + nén JPEG `<=1600px` | ✅ Đồng bộ |
+| **10. Nhập Giọng nói STT** | `SFSpeechRecognizer` + `AVAudioEngine` (`vi-VN` / `ja-JP` / `en-US`) | `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` + `RECORD_AUDIO` *(Web: `SpeechRecognition`)* | ✅ Đồng bộ |
 
 ### 7.3. Bộ Biểu đồ & Hình ảnh Minh họa mới (`docs/diagrams/` — 11 biểu đồ 2x Retina)
 - **Phân tích Hướng Chức năng, Hoạt động & Ma trận BA (Phần 2):**
@@ -548,10 +626,10 @@ sequenceDiagram
 
 ---
 
-## 8. Cập nhật Kiến trúc Mở rộng Phiên bản v1.0.12 (Build 13 — 29/12/2026)
+## 8. Cập nhật Kiến trúc Mở rộng Phiên bản v1.0.12 (Build 14 — 29/12/2026)
 
-### 8.1. Các Bảng Dữ liệu PostgreSQL & Cột Mở rộng Phase 2
-Bên cạnh 29 bảng nền tảng ở Mục 7.1, hệ thống PostgreSQL đã mở rộng đầy đủ các bảng chuyên sâu phục vụ Lịch cá nhân, Cảnh báo sáng, Cấu hình Bản đồ đa chế độ và Bộ 3 Chứng từ Thanh toán `24–23`:
+### 8.1. Quy mô 40 Bảng PostgreSQL 3NF & 47 Chỉ mục Tối ưu Phase 2
+Toàn bộ lược đồ PostgreSQL Production (`api-server/migrations_postgres/0001_init_postgres.sql`) hiện vận hành **`40 bảng 3NF`** cùng **`47 chỉ mục B-Tree / Unique`** và **`155 API routes`** (`153` Rust Axum routes + `2` Vercel Nitro Edge APIs), bao phủ đầy đủ Lịch cá nhân 1:1, Cảnh báo sáng, Cấu hình Bản đồ 3 chế độ, AI OCR Phiếu giấy và Bộ 3 Chứng từ Thanh toán `24–23`:
 - **Nhóm Lịch trình KH & Cảnh báo vận hành sáng:** `customer_calendar_schedules` (`linked_booking_id` 1:1 với `bookings`), `driver_checkins`, `morning_route_baselines`, `morning_noshow_alerts`.
 - **Nhóm Báo cáo Hoạt động Xe `24–23` & Thanh toán Hợp đồng (`/billing-reports`):**
   - `contract_billing_terms`: Điều khoản thương mại từng hợp đồng (`cca_no`, chu kỳ chốt `24–23`, giá thuê cố định, khung giờ chuẩn ngày thường & CN/Lễ, đơn giá OT, vượt Km, CN/Lễ/Qua đêm, `% VAT`).
@@ -563,21 +641,27 @@ Bên cạnh 29 bảng nền tảng ở Mục 7.1, hệ thống PostgreSQL đã m
   - `vehicles`: `inspection_expiry_date`, `fuel_type` (`GASOLINE` / `DIESEL`), `fuel_norm_l_per_100km`, `gps_device_imei`, `gps_hardware_vendor`, `gps_sim_phone`.
 
 ### 8.2. Các Module Rust Route, Tối ưu Hóa Truy vấn Dữ liệu Lớn & Tính năng Frontend Mở rộng
-- **Rust Backend (`api-server/src/routes/`):** Bổ sung `calendar.rs`, `operations.rs`, `map_engine.rs`, `billing_reports.rs`, `billing_reports_views.rs`, `app_versions.rs`, cơ chế sinh lịch `FIXED` cuốn chiếu 2 tháng + tự bù theo cầu (`ensure_fixed_contracts_for_window` với cache `O(1)` `ensured_fixed_months`), gom phòng chat 3 bên theo tài khoản đăng nhập (`upsert_three_party_chat_room`) và khử trùng lịch 2 chiều (`domain/validation.rs`).
+- **Rust Backend (`api-server/src/routes/` & `seed_operational.rs`):**
+  - Bổ sung `calendar.rs`, `operations.rs`, `map_engine.rs`, `billing_reports.rs`, `billing_reports_views.rs`, `daily_report_ocr.rs`, `app_versions.rs` và `seed_operational.rs`.
+  - **Khởi tạo All-in-One Quản lý `R03` & Duyệt tài khoản 1 chạm:** `POST /api/v1/customers` khi tạo mới khách hàng `CORP` tự động sinh kèm 1 tài khoản `R03` (`ACTIVE`) gắn thẳng với doanh nghiệp để sẵn sàng tạo Hợp đồng ngay; bổ sung `POST /api/v1/auth/accounts/{id}/approve` cho phép Admin duyệt nhanh tài khoản `PENDING` trong 1 chạm.
+  - **Hạch toán BU đổi xe / lái phụ & Chuẩn `Km contract`:** Tự động gộp ngày chạy BU vào Giấy Yêu cầu Thanh toán của Hợp đồng gốc ở góc nhìn Khách hàng (kèm chú thích `[BU: Biển số · Tên TX]`), đồng thời tách chính xác ngày công theo tài xế thực tế ở góc nhìn Lái xe; bảo toàn `monthly_km_limit = 0` cho hợp đồng `SPOT` và đồng nhất `Fuel charge` 1:1 VND trên cả 4 kênh (API, UI, PDF/DOCX, Excel).
+  - **Sinh lịch `FIXED` cuốn chiếu 2 tháng + tự bù theo cầu (`ensure_fixed_contracts_for_window` với cache `O(1)` `ensured_fixed_months`)**, gom phòng chat 3 bên theo tài khoản đăng nhập (`upsert_three_party_chat_room`) và khử trùng lịch 2 chiều (`domain/validation.rs`).
 - **Tối ưu Hóa Truy vấn SQL & Thống kê Dữ liệu Lớn trên Cloud PostgreSQL (`0001_init_postgres.sql`):**
-  - **23 Composite B-Tree Indexes chuyên dụng:** Phủ toàn bộ các trục lọc khoảng ngày, hợp đồng, khách hàng, tài xế, xe, đối soát Km và thông báo (`idx_bookings_contract_dates`, `idx_bookings_customer_dates`, `idx_bookings_requester_dates`, `idx_bookings_status_dates`, `idx_monthly_off_*`, `idx_mileage_settlements_*`, `idx_daily_working_reports_drv_date`, `idx_driver_leaves_drv_dates`, `idx_veh_maint_veh_dates`, `idx_chat_messages_room_created`, ...).
-  - **Triệt tiêu N+1 & Song song hóa `tokio::try_join!` / `JoinSet`:** Thay toàn bộ vòng lặp truy vấn từng dòng ở `/contracts`, `/drivers`, `/vehicles`, `/customers`, `/dispatch/matrix`, `/dispatch/available-*-matrix`, `/billing-reports/statement`, `/billing-reports/catalog`, `/mileage/settlements`, `/check-ins` và `/morning-alerts` bằng truy vấn lô `= ANY($1)`, gộp 7 câu đếm KPI điều phối thành 2 câu `COUNT(*) FILTER (WHERE ...)` chạy song song, giới hạn tin nhắn `/bootstrap` bằng `ROW_NUMBER() OVER (PARTITION BY room_id)` và loại bỏ các truy vấn `INSERT`/`UPDATE` dư thừa trên luồng `GET`.
-- **Web Admin (`web-admin/src/`):** Bổ sung `/billing-reports` (2 Tab góc nhìn *Khách hàng & Tài khoản con* vs *Lái xe*, 3 mẫu giấy đơn sắc chỉ xem 1:1, bộ xuất PDF A4 + Word `.docx` nhúng logo PNG `96×72` không vỡ layout + Excel `.xlsx` công thức sống), nút **`📅 Sinh lịch`** theo tháng cho HĐ `FIXED` trên `/contracts`, `/map-settings` (3 chế độ bản đồ), `/morning-alerts` (toast gom nhóm), Lưới 30 ngày `/dispatch` 4 góc nhìn (thêm *Theo Tài khoản KH*, xóa ô trực tiếp có `confirmNori`, preset `T2–T6 / T2–T7 / Cả tuần / Đến cuối tháng` và tô màu Chủ nhật & Lễ VN `2024–2030`).
+  - **47 Composite & Unique B-Tree Indexes:** Phủ toàn bộ các trục lọc khoảng ngày, hợp đồng, khách hàng, tài xế, xe, đối soát Km và thông báo (`idx_bookings_contract_dates`, `idx_bookings_customer_dates`, `idx_bookings_requester_dates`, `idx_bookings_status_dates`, `idx_monthly_off_*`, `idx_mileage_settlements_*`, `idx_daily_working_reports_drv_date`, `idx_driver_leaves_drv_dates`, `idx_veh_maint_veh_dates`, `idx_chat_messages_room_created`, ...).
+  - **Triệt tiêu N+1 & Song song hóa `tokio::try_join!` / `JoinSet`:** Thay toàn bộ vòng lặp truy vấn từng dòng ở `/contracts`, `/drivers`, `/vehicles`, `/customers`, `/dispatch/matrix`, `/dispatch/available-*-matrix`, `/billing-reports/statement`, `/billing-reports/catalog`, `/mileage/settlements`, `/check-ins` và `/morning-alerts` bằng truy vấn lô `= ANY($1)`, gộp 7 câu đếm KPI điều phối thành 2 câu `COUNT(*) FILTER (WHERE ...)` chạy song song, và giới hạn tin nhắn `/bootstrap` bằng `ROW_NUMBER() OVER (PARTITION BY room_id)`.
+- **Web Admin (`web-admin/src/`) & App Tài xế (`driver-app/`):**
+  - **Web Admin:** Bổ sung `/billing-reports` (2 Tab góc nhìn *Khách hàng & Tài khoản con* vs *Lái xe*, 3 mẫu giấy đơn sắc chỉ xem 1:1, xuất **PDF A4 / Word `.docx` / Excel `.xlsx` gọn 1 trang A4 không tràn cột, đủ viền phải và ẩn sạch Header/Footer trang giấy**), khối khởi tạo tài khoản `R03` trên `/customers/form` + tự chọn `R03` trên `/contracts/form`, nút **`✓ Duyệt ngay`** trên `/customer-accounts` & `/customers/detail`, cấu hình AI OCR trên `/settings`, `/map-settings` 3 chế độ bản đồ, và Lưới 30 ngày `/dispatch` 4 góc nhìn tô nền xanh mint dịu mắt.
+  - **App Tài xế (`v1.0.12 · Build 14`):** Đưa Phiếu Báo cáo Hàng ngày lên đầu Tab 2 (ẩn bản đồ lộ trình), mở rộng kích thước toàn bộ ô nhập tay (`>= 52px`, `Từ`/`Đến` full-width, `Giờ`/`KM` 2 cột) làm giao diện mặc định, và gom 2 công cụ **📷 Quét Ảnh Phiếu Giấy OCR** & **🎤 Nhập Nhanh Bằng Giọng Nói Tiếng Việt** vào nút gọn **`[📷🎤 Hỗ trợ]`** mở Popup tùy chọn trên thanh tiêu đề.
 
-### 8.3. Trạng thái Kiểm thử Tự động & Môi trường Production (`v1.0.12 · Build 13`)
-- **Kiểm thử tự động toàn diện (174 / 174 kịch bản PASS — 100%, 0 lỗi lint/typecheck):**
-  - `web-admin` (Vitest + Nuxt Typecheck): **80 / 80 PASS** (18 test suites)
-  - `api-server` (Rust Cargo Unit Tests): **35 / 35 PASS**
+### 8.3. Trạng thái Kiểm thử Tự động & Môi trường Production (`v1.0.12 · Build 14`)
+- **Kiểm thử tự động toàn diện (193 / 193 kịch bản PASS — 100%, 0 lỗi lint/typecheck):**
+  - `web-admin` (Vitest + Nuxt Typecheck): **85 / 85 PASS** (`19` test suites)
+  - `api-server` (Rust Cargo Unit + E2E Postgres Tests): **47 / 47 PASS** (`39` Unit + `8` E2E Postgres)
   - `customer-app` (Flutter Test + Analyze): **31 / 31 PASS** (`0` issues)
-  - `driver-app` (Flutter Test + Analyze): **28 / 28 PASS** (`0` issues)
+  - `driver-app` (Flutter Test + Analyze): **30 / 30 PASS** (`0` issues)
 - **Hệ thống Production & Gói Cài đặt Mobile hiện hành:**
   - **Web Admin:** https://nori-web-admin.vercel.app
   - **Customer Web App (PWA):** https://nori-booking-customer.vercel.app
   - **Driver Web App (PWA):** https://nori-partner-driver.vercel.app
   - **Backend Rust API & Chunked OTA:** https://nori-api-server.onrender.com
-  - **Android DeployGate (`project-jdwtu` — `v1.0.12 · Build 13`):** `com.vndriverz.nori.nori_customer` (`rev #15`) & `com.vndriverz.nori.nori_driver` (`rev #14`)
+  - **Android DeployGate (`project-jdwtu` — `v1.0.12 · Build 14`):** `com.vndriverz.nori.nori_customer` (`rev #17`) & `com.vndriverz.nori.nori_driver` (`rev #16`)
