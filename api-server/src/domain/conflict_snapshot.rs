@@ -119,7 +119,7 @@ pub struct DispatchConflictSnapshot {
     pub req_end_min: i32,
     pub buffer_min: i32,
     pub window_days: Vec<(NaiveDate, String)>,
-    maint_by_vehicle: HashMap<String, SnapshotMaintItem>,
+    maint_by_vehicle: HashMap<String, Vec<SnapshotMaintItem>>,
     insp_expired_by_vehicle: HashMap<String, SnapshotInspExpiredItem>,
     leaves_by_driver: HashMap<String, Vec<SnapshotLeaveItem>>,
     conflict_bookings: Vec<SnapshotBookingItem>,
@@ -312,11 +312,12 @@ impl DispatchConflictSnapshot {
             .map(|d| (d, d.format("%Y-%m-%d").to_string()))
             .collect();
 
-        let mut maint_by_vehicle = HashMap::new();
+        let mut maint_by_vehicle: HashMap<String, Vec<SnapshotMaintItem>> = HashMap::new();
         for m in raw.maint {
             maint_by_vehicle
                 .entry(m.vehicle_id.clone())
-                .or_insert(m);
+                .or_default()
+                .push(m);
         }
 
         let mut insp_expired_by_vehicle = HashMap::new();
@@ -608,15 +609,17 @@ impl DispatchConflictSnapshot {
 
         // 2. Vehicle Maintenance + 2b. Inspection Expiry
         if let Some(v) = vid {
-            if let Some(m) = self.maint_by_vehicle.get(v) {
-                let hits_active_day = self.window_days.iter().any(|(_, ds)| {
-                    ds.as_str() >= m.from_date.as_str() && ds.as_str() <= m.to_date.as_str()
-                });
-                if hits_active_day {
-                    return Some(format!(
-                        "Xe {} đang khóa bảo dưỡng ({}: {} → {})",
-                        m.plate_no, m.maint_type, m.from_date, m.to_date
-                    ));
+            if let Some(maints) = self.maint_by_vehicle.get(v) {
+                for m in maints {
+                    let hits_active_day = self.window_days.iter().any(|(_, ds)| {
+                        ds.as_str() >= m.from_date.as_str() && ds.as_str() <= m.to_date.as_str()
+                    });
+                    if hits_active_day {
+                        return Some(format!(
+                            "Xe {} đang khóa bảo dưỡng ({}: {} → {})",
+                            m.plate_no, m.maint_type, m.from_date, m.to_date
+                        ));
+                    }
                 }
             }
             if let Some(i) = self.insp_expired_by_vehicle.get(v) {
@@ -717,6 +720,22 @@ impl DispatchConflictSnapshot {
                 .and_then(|d| self.cal_by_driver.get(d))
                 .unwrap_or(&empty_cals);
             for cal in v_cals.iter().chain(d_cals.iter()) {
+                let hits_active_day = self
+                    .window_days
+                    .iter()
+                    .any(|(_, ds)| ds.as_str() == cal.schedule_date.as_str());
+                if !hits_active_day {
+                    continue;
+                }
+                if self.is_fixed_trip_monthly_off(
+                    "FIXED",
+                    0,
+                    cal.assigned_vehicle_id.as_deref(),
+                    cal.assigned_driver_id.as_deref(),
+                    &cal.schedule_date,
+                ) {
+                    continue;
+                }
                 if self.req_start_min < (cal.end_min + self.buffer_min)
                     && (self.req_end_min + self.buffer_min) > cal.start_min
                 {
@@ -783,6 +802,27 @@ impl DispatchConflictSnapshot {
         }
 
         None
+    }
+
+    /// Evaluates Driver / Vehicle resource conflict on one specific day `(day, day_str)`
+    /// against a pre-loaded multi-day/monthly snapshot without mutating the original window permanently.
+    pub fn check_resource_conflict_on_single_day(
+        &mut self,
+        day: NaiveDate,
+        day_str: &str,
+        vehicle_id: Option<&str>,
+        driver_id: Option<&str>,
+        customer_profile_id: Option<&str>,
+    ) -> Option<String> {
+        let prev_days = std::mem::replace(
+            &mut self.window_days,
+            vec![(day, day_str.to_string())],
+        );
+        let prev_end = std::mem::replace(&mut self.end_date, day_str.to_string());
+        let res = self.check_resource_conflict(vehicle_id, driver_id, customer_profile_id);
+        self.window_days = prev_days;
+        self.end_date = prev_end;
+        res
     }
 }
 

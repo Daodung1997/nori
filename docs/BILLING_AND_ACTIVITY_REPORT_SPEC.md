@@ -13,11 +13,14 @@
 Lái xe ghi nhận theo từng ngày vận hành (ví dụ ngày `25/11`, khách hàng `Yomiuri`, xe `Xpander 29E-440.32`, HĐ `M30-25`, lái xe `Nguyễn Phong Phú`):
 - **Khối Thông tin Nội bộ & Nhiên liệu:**
   - Phân loại thanh toán: `Thuê tháng` | `Thuê lẻ` | `TT ngay` | `TT sau`.
-  - Tổng hợp công-tơ-mét ca: `ODO Bắt đầu ca` (`19,930 km`), `ODO Kết thúc ca` (`19,975 km`), `Tổng Km hoạt động` (`45 km`).
-  - Thông tin mua nhiên liệu: `Km lúc mua nhiên liệu`, `Nơi mua nhiên liệu`, `Xăng (lít)` / `Dầu (lít)`.
-- **Khối Bảng Lộ trình & Công-tơ-mét theo từng Chặng (Multi-leg ODO):**
-  - Một ngày khách có thể đi **nhiều chặng liên tiếp** (ví dụ ngày 25/11 có 6 chặng: `96 TNV → 23 PCT` `08:00–09:00` ODO `19930 → 19943`; ... đến chặng 6 `23 PCT → T6 TCT` `16:30–20:00` ODO `19970 → 19975`).
-  - Các cột bắt buộc trên mỗi chặng: `Từ (From)` | `Đến (To)` | `Giờ Bắt đầu` | `Giờ Kết thúc` | `Chỉ số KM Bắt đầu` | `Chỉ số KM Kết thúc` | `Cự ly (Km)` | `Cầu phà, bến bãi, qua đêm` | `Ghi chú` | `Chữ ký khách hàng`.
+  - Tổng hợp công-tơ-mét phục vụ trong ngày: `ODO Bắt đầu chặng đầu` (`19,930 km`), `ODO Kết thúc chặng cuối` (`19,975 km`), và **Tổng Km phục vụ thực tế** tính chính xác theo tổng hiệu công-tơ-mét từng chuyến/chặng có khách:
+    $$\text{Tổng Km ngày} = \sum_{i=1}^{n} \max\left(0,\ \text{ODO\_Cuối}_i - \text{ODO\_Đầu}_i\right)$$
+    *(Tuyệt đối không tính gộp `max(ODO_Cuối) - min(ODO_Đầu)` để không cộng nhầm quãng đường chạy rỗng `deadhead` giữa các ca, và không cộng Km ước tính của các chuyến chưa xuất phát `WAITING`/`PICKUP`).*
+  - Thông tin mua nhiên liệu (nhận diện rõ **Loại nhiên liệu đã đổ: `⛽ Xăng (GASOLINE)` hoặc `🛢️ Dầu DO (DIESEL)`**): `Km lúc mua nhiên liệu`, `Nơi mua nhiên liệu`, `Xăng (lít)` / `Dầu (lít)` kèm huy hiệu trạng thái đã đổ nhiên liệu trên thẻ lịch sử.
+- **Khối Bảng Lộ trình, Công-tơ-mét & 3 Mục Phí theo từng Chặng (Multi-leg ODO & Per-leg Tolls):**
+  - Một ngày một hợp đồng khách hàng có thể phát sinh **nhiều chuyến/chặng liên tiếp** (`08:00–09:00`, `10:00–11:15`, `14:00–15:15`...). Khi đón khách lái xe nhập `ODO Bắt đầu` & lưu giờ đón thực tế; khi trả khách nhập `ODO Kết thúc` & lưu giờ kết thúc thực tế.
+  - Các cột chuẩn trên mỗi chặng: `Từ (From)` | `Đến (To)` | `Giờ Bắt đầu` | `Giờ Kết thúc` | `Chỉ số KM Bắt đầu` | `Chỉ số KM Kết thúc` | `Cự ly (Km = KM cuối - KM đầu)` | `Cầu phà, bến bãi, qua đêm` | `Ghi chú` | `Chữ ký khách hàng`.
+  - Trên form nhập của App Lái xe, **3 mục phí phát sinh (`Đỗ xe/Cầu phà`, `Vé sân bay ACV`, `VETC ex-VAT`) được gắn trực tiếp vào từng thẻ chặng đi** và ngăn cách rõ ràng bằng vạch kẻ đứt nét với thông tin lộ trình/ODO bên trên, sau đó hệ thống tự cộng dồn lên tổng ngày & tổng kỳ.
 - **Khối Checklist 16 Hạng mục Kiểm tra Xe Hàng ngày (2 cột × 8 dòng):**
   - **Cột trái (8 mục):** (1) Dầu máy, (2) Dầu phanh, (3) Điều hòa, (4) Dầu trợ lực tay lái, (5) Hợp đồng vận chuyển, (6) Giấy tờ xe, (7) Xe sạch và gọn gàng, (8) Gạt mưa.
   - **Cột phải (8 mục):** (9) Phanh, (10) Hệ thống đèn xe, (11) Ắc quy, (12) Nước làm mát động cơ, (13) Hợp đồng thuê xe, (14) Lốp và dụng cụ lốp, (15) Dây an toàn, (16) Nước rửa kính.
@@ -70,34 +73,47 @@ Công thức chuẩn hóa khớp 100% với chứng từ mẫu (`45,428,458 VND`
 
 ---
 
-## 2. Kết quả Tra soát Hệ thống Hiện tại (Gap Analysis)
+## 2. Kiến trúc Triển khai Thực tế trên CSDL, Rust API, Web Admin & App Lái Xe
 
-| Nhóm Nghiệp vụ | Hiện trạng trong Hệ thống NORI | Khoảng trống cần bổ sung (Gap) | Giải pháp Triển khai |
-|---|---|---|---|
-| **Điều khoản Hợp đồng (`contracts`)** | Đã có `paired_vehicle_id`, `paired_driver_id`, `fixed_start_time`, `fixed_end_time`, `monthly_km_limit`, `excess_km_rate_vnd`. | Chưa có: Số CCA (`M30-25`), kỳ chốt (`24–23`), Giá thuê cố định tháng, Định mức nhiên liệu (`L/100km`), Đơn giá OT/giờ, Đơn giá CN/Lễ/Qua đêm, Khung giờ CN/Lễ, % VAT. | Tạo bảng `contract_billing_terms` mở rộng 1-1 cho mỗi `contract_id`, kèm Modal cấu hình ngay trên màn Báo cáo & Thanh toán. |
-| **Công-tơ-mét (ODO) & Lộ trình nhiều chặng** | `vehicles.current_odo_km` lưu ODO tổng; `bookings` lưu chuyến đi & `gps_service_km`; `daily_mileage_settlements` lưu tổng Km GPS ngày. | Chưa lưu `ODO Bắt đầu -> ODO Kết thúc` của từng chặng trong ngày, chưa có cột đối soát `Deadhead Km` giữa tối hôm trước và sáng hôm sau. | Tạo bảng `driver_daily_working_reports` + `driver_trip_leg_logs`; tự động nối `ODO đầu chặng sau = ODO cuối chặng trước` và tự đối chiếu với Km GPS. |
-| **Kiểm tra xe 16 mục & Đổ nhiên liệu** | Tài xế đã có màn `Check-in Nhận ca (SCR_DRV_008)` lưu GPS App & GPS Xe. | Chưa có form tích 16 hạng mục kiểm tra kỹ thuật xe hàng ngày, thông tin đổ xăng/dầu và chữ ký xác nhận của khách/lái xe. | Bổ sung tính năng **"Phiếu Báo cáo Ngày & Kiểm tra Xe (16 mục)"** trên App Lái xe (`SCR_DRV_005`) với thao tác tích nhanh 1 chạm. |
-| **Phí Cầu đường VETC / ACV / Đỗ xe** | Chưa tách riêng phí cầu đường trong `bookings`. | Cần gắn cả 3 mục phí theo **từng chặng đi** (`Đỗ xe/Cầu phà`, `Vé sân bay ACV`, `VETC ex-VAT`), tự động cộng dồn lên ngày/tháng + bảng đối chiếu giao dịch VETC (`Sheet E`). | Bổ sung 3 cột phí trực tiếp vào từng chặng (`driver_trip_leg_logs`), tự động cộng dồn lên báo cáo ngày (`driver_daily_working_reports`) + bảng `vetc_transactions`. |
-| **Tính tiền & Xuất file Báo cáo trên Admin** | Màn `/mileage` hiện chỉ đối soát Km vượt định mức theo ngày và xuất CSV đơn giản. | Chưa có màn tổng hợp theo kỳ `24–23`, tính tiền đầy đủ công thức hợp đồng và xuất ra đúng 3 mẫu Excel/PDF của khách hàng. | Tạo menu mới **`🧾 Báo cáo & Thanh toán` (`/billing-reports`)** trên Web Admin với 3 Tab xem/sửa trực quan và bộ xuất file `.xlsx` công thức thật + In PDF A4. |
+| Tầng Kiến trúc | Thành phần / Bảng / File triển khai | Vai trò & Quy tắc Nghiệp vụ đã hoàn thiện |
+|---|---|---|
+| **CSDL PostgreSQL** | `contract_billing_terms`<br>`contract_fuel_term_revisions`<br>`monthly_fuel_prices`<br>`driver_daily_working_reports`<br>`driver_trip_leg_logs`<br>`vetc_transactions` | • Lưu điều khoản thương mại hợp đồng (số `cca_no`, chu kỳ chốt `24–23`, đơn giá thuê tháng, khung giờ chuẩn ngày thường & CN/Lễ, đơn giá OT/giờ, đơn giá vượt Km, CN/Lễ/Qua đêm, `% VAT`).<br>• Lưu lịch sử mốc hiệu lực `Norm (L/100km)` theo `effective_month` và bảng giá Xăng/Dầu trước thuế từng tháng `YYYY-MM`.<br>• Lưu phiếu báo cáo ngày (16 mục kiểm tra xe, loại nhiên liệu `GASOLINE`/`DIESEL`, số lít, nơi đổ) và chi tiết từng chặng ODO + 3 mục phí/chặng + bảng đối chiếu VETC (`Sheet E`). |
+| **Backend Rust API** | `routes/billing_reports.rs`<br>`routes/billing_reports_views.rs`<br>`routes/contracts.rs` | • Cung cấp bộ API tổng hợp theo 2 góc nhìn (`GET /api/v1/billing-reports/customer-overview`, `GET /api/v1/billing-reports/driver-overview`, `GET /api/v1/billing-reports/summary`), đồng bộ tự động từ lịch điều phối & ODO thực tế (`POST /api/v1/billing-reports/auto-sync`), và khóa cứng không cho Tài xế (`R02`) sửa phiếu của các ngày đã qua (`report_date < today` -> `409 MSG-DRV-E01`). |
+| **Web Admin (`/billing-reports`)** | `pages/billing-reports.vue`<br>`BillingPaymentRequestTab.vue`<br>`BillingCarActivityTab.vue`<br>`BillingDailyWorkingReportTab.vue`<br>`lib/billingReportExporter.ts`<br>`lib/docxDocumentBuilder.ts`<br>`lib/xlsxWorkbookBuilder.ts` | • Hiển thị **2 Tab góc nhìn nghiệp vụ** (*Xem theo Khách hàng & Tài khoản con* vs *Xem theo Lái xe*).<br>• Toàn bộ 3 biểu mẫu hiển thị ở **chế độ Chỉ xem (Strict Read-only)** với giao diện trang giấy trắng – khung viền đen đơn sắc chuẩn 1:1 theo mẫu chứng từ gốc.<br>• Xuất **PDF khổ A4** & **Word `.docx`** (nhúng logo PNG `96×72` không vỡ layout) cho Mẫu 1 & Mẫu 3; xuất **Excel `.xlsx`** công thức sống cho Mẫu 2 & trọn bộ 3 Sheet. |
+| **App Lái xe (`SCR_DRV_005`)** | `daily_working_report_sheet.dart`<br>`daily_report_history_cards.dart`<br>`daily_report_history_viewer_sheet.dart` | • Tự động đồng bộ ODO & giờ đón/trả thực tế từ bước `2. Khách trên xe` & `3. Hoàn thành` vào từng chặng của Phiếu Báo cáo Ngày.<br>• Nhập 3 mục phí theo từng chặng có vạch phân cách rõ ràng, chọn rõ `⛽ Xăng` / `🛢️ Dầu DO`, tích nhanh 16/16 mục kiểm tra xe, và chạm vào thẻ ngày cũ để mở **Popup Xem Lịch sử Phiếu Báo cáo Chỉ đọc** (không cho sửa ngày cũ). |
 
 ---
 
-## 3. Thiết kế Luồng Nhập liệu & Đối soát Tối ưu (Giảm 80% thao tác thủ công)
+## 3. Chế độ Xem 2 Góc nhìn, Nguyên tắc Tính tiền Theo Từng Hợp đồng & Quy chuẩn Xuất File
 
-1. **Bước 1 — Trên App Lái xe (`SCR_DRV_005` -> Phiếu Báo cáo Ngày):**
-   - Buổi sáng nhận xe: Lái xe bấm **"Mở Phiếu Báo cáo Công việc Hàng ngày"** → Hệ thống tự điền Biển số xe, Hợp đồng, các chặng được giao trong ngày và **mặc định tích sẵn 16/16 mục Kiểm tra xe Đạt** (nếu mục nào bất thường lái xe chỉ cần chạm bỏ tích và ghi chú).
-   - Kết thúc mỗi chặng (hoặc cuối ngày): Lái xe nhập `ODO Bắt đầu` của chặng 1 (hệ thống tự gợi ý từ `current_odo_km` của xe), nhập `ODO Kết thúc` → Cự ly tự nhảy; sang chặng 2 hệ thống tự lấy `ODO Kết thúc chặng 1` làm `ODO Bắt đầu chặng 2`.
-   - Ngay trên **từng chặng đi (`#1`, `#2`, ...)**, lái xe nhập trực tiếp **3 mục phí phát sinh của chặng đó** (`Đỗ xe/Cầu phà`, `Vé sân bay ACV`, `VETC ex-VAT`) → Hệ thống tự cộng dồn tổng 3 loại phí trong ngày. Mục **Nhật ký Đổ Nhiên liệu** (`KM lúc đổ xăng`, `Số lít xăng/dầu`, `Nơi mua NL`) được tách riêng bên dưới để tránh nhầm lẫn.
-2. **Bước 2 — Tự động Đồng bộ & Tra soát trên Backend (`/api/v1/billing-reports`):**
-   - Nếu ngày nào tài xế quên lập phiếu chi tiết nhưng có bấm chạy chuyến trên App (`WAITING -> PICKUP -> ONBOARD -> DONE`), Admin chỉ cần bấm **"🔄 Đồng bộ từ Lịch Điều phối & GPS"** → Hệ thống tự gom các chuyến trong ngày, lấy giờ đón đầu tiên – giờ trả cuối cùng, tính tự động số phút Overtime và ước tính ODO theo Km GPS.
-   - Hệ thống tự động kiểm tra cột **Chênh lệch ODO qua đêm (`Deadhead Km`)** và gắn cờ cảnh báo màu cam/đỏ nếu `ODO đầu ngày < ODO cuối ngày trước` hoặc lệch `> 35 km`.
-3. **Bước 3 — Kiểm duyệt & Xuất Hồ sơ Thanh toán trên Web Admin (`/billing-reports`):**
-   - Kế toán/Điều hành chọn Hợp đồng + Kỳ tháng (`Dec-2026` → `24/11/2026 – 23/12/2026`), nhập giá nhiên liệu kỳ đó (hoặc bấm chia ngược thuế VAT).
-   - Kiểm tra trực tiếp trên 3 Tab:
-     - **Tab 1: Giấy Yêu cầu Thanh toán (`Request of Payment`)**
-     - **Tab 2: Báo cáo Hoạt động Xe (`Details of Car Activity 24–23`)**
-     - **Tab 3: Phiếu Báo cáo Hàng ngày & Kiểm tra Xe (`Daily Working Report`)**
-   - Bấm **"📥 Xuất Excel trọn bộ (.xlsx)"** để tải file Excel chuẩn 3 Sheet (`Request`, `Details 24-23`, `E`) chứa công thức Excel sống (`=SUM(...)`, `=ROUND(...)`), hoặc xuất riêng file Excel/PDF của từng biểu mẫu để gửi khách hàng ký thanh toán.
+### 3.1. Hai Chế độ Xem Theo Tab Nghiệp vụ trên `/billing-reports`
+Để phục vụ đúng mục đích đối soát và xuất chứng từ khác nhau giữa Kế toán công nợ khách hàng và Điều hành quản lý đội lái xe, màn `/billing-reports` tách rõ thành **2 Tab chế độ xem**:
+
+1. **Tab 1 — `🏢 Xem theo Khách hàng & Tài khoản con` (`view_mode = 'customer'`):**
+   - Hiển thị đầy đủ cả **3 Biểu mẫu đối chiếu**:
+     - **Mẫu 1:** *Giấy Yêu cầu Thanh toán (`REQUEST OF PAYMENT`)*
+     - **Mẫu 2:** *Báo cáo Chi tiết Hoạt động Xe (`Details of Car Activity 24–23` & `Sheet E` VETC)*
+     - **Mẫu 3:** *Phiếu Báo cáo Công việc Hàng ngày (`DAILY WORKING REPORT` — 16 mục kiểm tra xe)*
+   - Hiển thị **Bảng tổng hợp các Hợp đồng thuộc Khách hàng lớn** và **Bảng đối chiếu chi tiết theo từng Tài khoản con (`sub_account_breakdown`)** sử dụng xe trong kỳ.
+   - **Quy tắc Bất biến — Tính Giấy Yêu cầu Thanh toán Độc lập theo Từng Hợp đồng (Per-Contract ROP):**
+     - Mỗi tờ *Giấy Yêu cầu Thanh toán (Mẫu 1)* **luôn được tính toán và phát hành riêng cho từng Hợp đồng cụ thể (`contract_id` / `cca_no`)** dựa trên đơn giá thuê cố định, hạn mức Km, khung giờ chuẩn, Norm nhiên liệu của hợp đồng đó cộng với các chuyến đi thuộc hợp đồng đó.
+     - Tài khoản Khách hàng lớn (`customer_profile_id`) chỉ hiển thị **dòng Tổng cộng của tất cả các hợp đồng con** để kế toán nắm tổng công nợ công ty, tuyệt đối không gộp trộn đơn giá của nhiều hợp đồng vào chung 1 tờ Giấy Yêu cầu Thanh toán.
+2. **Tab 2 — `👨‍✈️ Xem theo Lái xe` (`view_mode = 'driver'`):**
+   - Chỉ hiển thị **2 Biểu mẫu vận hành kỹ thuật**: **Mẫu 2 (*Báo cáo Hoạt động Xe 24–23*)** và **Mẫu 3 (*Phiếu Báo cáo Hàng ngày & Kiểm tra Xe*)** — ẩn hoàn toàn Mẫu 1 thương mại.
+   - Khi xuất Excel ở Tab Lái xe (`buildDriverActivityXlsxBytes`), hệ thống chỉ xuất gói 2 Sheet (`Details 24-23` và `E`) chuyên phục vụ chấm công giờ chạy, kiểm soát Km ODO và thanh toán vé cầu đường cho tài xế.
+
+### 3.2. Giao diện Trang giấy Đơn sắc 1:1 Chỉ xem (Read-Only) & Khóa Sửa Ngày cũ
+- **Trên Web Admin (`/billing-reports`):** Cả 3 biểu mẫu đều tuân thủ phong cách **chứng từ giấy in kế toán đơn sắc (nền trắng, chữ đen, bảng kẻ khung nét mảnh 1:1 với mẫu gốc)**, không pha màu mè và đặt hoàn toàn ở **chế độ Chỉ xem (Read-only)** — kể cả Mẫu 3 Phiếu Báo cáo Hàng ngày.
+- **Trên App Lái xe (`SCR_DRV_005`):**
+  - Lái xe chỉ được nhập/cập nhật Phiếu Báo cáo Công việc cho **ngày hiện tại (`today`)**.
+  - Với tất cả các ngày trước đó (`report_date < today`), Backend khóa cứng quyền ghi của `R02` (`409 Conflict — MSG-DRV-E01`). Khi lái xe chạm vào bất kỳ dòng nào trong mục *"📜 Lịch sử chuyến chạy & Km của tôi"*, App mở **Popup Xem Phiếu Báo cáo Ngày cũ ở chế độ Chỉ đọc (`DailyReportHistoryViewerSheet`)** hiển thị trọn vẹn các chặng ODO, phí cầu đường, loại nhiên liệu (`⛽ Xăng` / `🛢️ Dầu DO`) và 16 mục kiểm tra xe.
+
+### 3.3. Quy chuẩn Xuất File PDF A4, Word `.docx` & Excel `.xlsx` (Khóa Bố cục Logo Công ty)
+| Biểu mẫu chứng từ | Định dạng xuất hỗ trợ | Kỹ thuật đảm bảo Bố cục & Logo Công ty 1:1 không vỡ layout |
+|---|---|---|
+| **Mẫu 1 — Giấy Yêu cầu Thanh toán (`Request of Payment`)** | **PDF khổ A4** & **Word (`.docx`)** *(kèm Sheet `Request` trong bộ `.xlsx` tổng)* | • **PDF A4 (`openPrintWindowA4`):** Mở cửa sổ in chuẩn `@page { size: A4 portrait }`, sao chép stylesheet gốc, khóa cứng kích thước `<svg class="report-company-logo" width="44" height="32">` bằng CSS `!important` và ép lưới `.rop-header-grid` giữ nguyên bố cục 2 cột `1fr 250px` trên khổ giấy A4 (không bị tụt dòng bởi breakpoint `md:` của màn hình).<br>• **Word `.docx` (`docxDocumentBuilder.ts` + `docxCoreXml.ts`):** Nhúng ảnh PNG RGBA khử răng cưa `96×72 px` (`word/media/company_logo.png`) qua thẻ `<w:drawing><wp:inline>` (`noChangeAspect="1"`, kích thước EMU cố định) đặt trong ô bảng khóa độ rộng cột (`w:tblLayout w:type="fixed"`). |
+| **Mẫu 2 — Báo cáo Hoạt động Xe (`Details of Car Activity 24–23` + `Sheet E`)** | **Excel (`.xlsx`)** | • Xuất file OpenXML `.xlsx` chuẩn (`xlsxWorkbookBuilder.ts`) với **công thức Excel sống** (`=SUM(...)`, `=ROUND(...)`, `=IF(...)`) tự động tính tổng Km `Σ(KM cuối - KM đầu)`, tổng phút/giờ Overtime theo giờ hợp đồng, cột chênh lệch ODO qua đêm (`Gap Km`) và liên kết đối chiếu sang `Sheet E` (VETC). |
+| **Mẫu 3 — Phiếu Báo cáo Công việc Hàng ngày (`Daily Working Report`)** | **PDF khổ A4** & **Word (`.docx`)** | • **PDF A4:** Khóa cứng `<svg class="report-company-logo" width="36" height="26">` và lưới tiêu đề 3 cột `.dwr-header-grid` (`1.05fr 1.15fr 1.15fr`) trên khổ A4.<br>• **Word `.docx`:** Nhúng cùng `word/media/company_logo.png` tỷ lệ chuẩn trong bảng tiêu đề 3 cột kèm bảng nhật ký chặng ODO, phí cầu đường và bảng tích `☑`/`☐` 16 hạng mục kiểm tra xe. |
 
 ---
 

@@ -81,9 +81,9 @@ Qua đối chiếu từng tab `SCR_WEB_*`, `SCR_CUS_*`, `SCR_DRV_*` với 3 phâ
   - Khớp **100% (293/293 `data-testid`)**, đầy đủ 5 tab trên `SCR_WEB_004` (Lịch ngày, Đơn nháp, Lưới 30 ngày Theo Xe, Lưới 30 ngày Theo Tài xế, Xe trống theo thời gian), tách chuẩn `SCR_WEB_009-1` (Chi tiết 3 khối phẳng có 2 thanh phân trang độc lập) và `SCR_WEB_009-2` (Tạo/Sửa hỗ trợ All-in-One cho Cá nhân), Chuông thông báo `COMMON-WEB-NOTIF` quản lý Đọc/Chưa đọc không tự xóa, và Searchable Selectbox không dấu `COMMON-SELECT-SEARCH`.
 - **`customer-app/` (10 màn hình) & `driver-app/` (7 màn hình)**:
   - Phát hiện **3 điểm khác biệt tinh vi** giữa bản nháp v0.1 (`10_FLOW-TRIP` cũ) và đặc tả chi tiết v0.2 ở các tab `SCR_CUS_006`, `SCR_CUS_008`, `SCR_DRV_005` — **đã được đồng bộ ngay trên code Flutter**:
-    1. **`SCR_CUS_006` (Tab 38)**: Chuẩn hóa về 1 biểu mẫu tinh gọn thống nhất (không bắt khách tự chọn biển số xe/hình thức đặt), tự động phân luồng theo vai trò đăng nhập (`R04` → chuyển `R03` duyệt `MSG-CUS-S02`; `R03/R05` → đẩy thẳng Tab Đơn nháp & Chuông thông báo Admin `MSG-CUS-S01`).
+    1. **`SCR_CUS_006` (Tab 38)**: Ở Phase 1 chuẩn hóa biểu mẫu tinh gọn; sang **Phase 2 (`v1.0.12`)** đã nâng cấp thành **Lịch trình cá nhân kiểu Google Calendar (mặc định xem Ngày + Bottom Sheet `+ Lên lịch đi mới` tự reset form)**, cách ly tuyệt đối theo từng tài khoản cá nhân và khóa chống trùng lịch 2 chiều `1:1` (`linked_booking_id` / `source_calendar_id`).
     2. **`SCR_CUS_008` (Tab 40 — State `READONLY_FOR_STAFF`)**: Bổ sung kiểm tra phân quyền trên UI để chỉ `R03` mới thấy cặp nút `Phê duyệt / Từ chối`, còn nhân viên `R04` mở tab chỉ xem được tiến độ đơn của mình ở chế độ `View Only`.
-    3. **`SCR_DRV_005` (Tab 47 & `BR-KM-01` Phương án 2)**: Chuyển đúng về màn hình **View-Only Auto-GPS** (tự đo từ bước `2. Khách trên xe` đến `3. Hoàn thành` trên `SCR_DRV_004`, loại bỏ form bắt tài xế nhập tay ODO cuối ngày).
+    3. **`SCR_DRV_005` (Tab 47 & `BR-KM-01`)**: Tự động ghi nhận ODO & mốc giờ thực tế ngay khi tài xế chuyển bước `2. Khách trên xe` -> `3. Hoàn thành` (tính tổng Km ngày chính xác theo **`Σ (KM cuối − KM đầu)`**), tích hợp **Phiếu Báo cáo Công việc Hàng ngày (16 mục kiểm tra xe + 3 mục phí theo từng chặng + chọn Xăng/Dầu)** cho ngày hiện tại và **Popup Xem Lịch sử Phiếu Báo cáo Chỉ đọc** đối với các ngày cũ.
 
 ---
 
@@ -545,3 +545,39 @@ sequenceDiagram
 - **Android DeployGate (`daomanhdung101` · `project-jdwtu`):** `v1.0.11 (Build 13 · rev #7)` — Customer & Driver APKs
 - **iOS Ad Hoc DeployGate (`dung_dao_scsoft101` · `project-rw1co`):** `v1.0.11 (Build 13 · rev #2)` — Customer & Driver IPAs ký `Apple Distribution (K37SHU8VNB · 10 iPhones)`
 - **Local Docker Stack (`docker-compose.local.yml`):** 6 container (`:3000`, `:8081`, `:8082`, `:8088`, `:8029`, `:5438`)
+
+---
+
+## 8. Cập nhật Kiến trúc Mở rộng Phiên bản v1.0.12 (Build 13 — 29/12/2026)
+
+### 8.1. Các Bảng Dữ liệu PostgreSQL & Cột Mở rộng Phase 2
+Bên cạnh 29 bảng nền tảng ở Mục 7.1, hệ thống PostgreSQL đã mở rộng đầy đủ các bảng chuyên sâu phục vụ Lịch cá nhân, Cảnh báo sáng, Cấu hình Bản đồ đa chế độ và Bộ 3 Chứng từ Thanh toán `24–23`:
+- **Nhóm Lịch trình KH & Cảnh báo vận hành sáng:** `customer_calendar_schedules` (`linked_booking_id` 1:1 với `bookings`), `driver_checkins`, `morning_route_baselines`, `morning_noshow_alerts`.
+- **Nhóm Báo cáo Hoạt động Xe `24–23` & Thanh toán Hợp đồng (`/billing-reports`):**
+  - `contract_billing_terms`: Điều khoản thương mại từng hợp đồng (`cca_no`, chu kỳ chốt `24–23`, giá thuê cố định, khung giờ chuẩn ngày thường & CN/Lễ, đơn giá OT, vượt Km, CN/Lễ/Qua đêm, `% VAT`).
+  - `contract_fuel_term_revisions`: Lịch sử mốc hiệu lực `Norm (L/100km)` và cơ chế áp giá nhiên liệu (`MONTHLY_TABLE` / `CONTRACT_FIXED`) theo `effective_month` (`YYYY-MM`).
+  - `monthly_fuel_prices`: Bảng giá Xăng & Dầu DO trước thuế theo từng kỳ tháng `YYYY-MM`.
+  - `driver_daily_working_reports`, `driver_trip_leg_logs` & `vetc_transactions`: Lưu Phiếu Báo cáo Ngày 16 mục kiểm tra xe, nhật ký ODO từng chặng (`Σ (KM cuối − KM đầu)`), 3 mục phí gắn theo từng chặng (`Đỗ xe/Cầu phà`, `ACV`, `VETC ex-VAT`) và đối chiếu giao dịch VETC (`Sheet E`).
+- **Các cột mở rộng quan trọng trên bảng cốt lõi:**
+  - `bookings`: `odo_start_km`, `odo_end_km`, `actual_pickup_time`, `actual_dropoff_time` (ghi nhận tại bước `ONBOARD` & `DONE`).
+  - `vehicles`: `inspection_expiry_date`, `fuel_type` (`GASOLINE` / `DIESEL`), `fuel_norm_l_per_100km`, `gps_device_imei`, `gps_hardware_vendor`, `gps_sim_phone`.
+
+### 8.2. Các Module Rust Route, Tối ưu Hóa Truy vấn Dữ liệu Lớn & Tính năng Frontend Mở rộng
+- **Rust Backend (`api-server/src/routes/`):** Bổ sung `calendar.rs`, `operations.rs`, `map_engine.rs`, `billing_reports.rs`, `billing_reports_views.rs`, `app_versions.rs`, cơ chế sinh lịch `FIXED` cuốn chiếu 2 tháng + tự bù theo cầu (`ensure_fixed_contracts_for_window` với cache `O(1)` `ensured_fixed_months`), gom phòng chat 3 bên theo tài khoản đăng nhập (`upsert_three_party_chat_room`) và khử trùng lịch 2 chiều (`domain/validation.rs`).
+- **Tối ưu Hóa Truy vấn SQL & Thống kê Dữ liệu Lớn trên Cloud PostgreSQL (`0001_init_postgres.sql`):**
+  - **23 Composite B-Tree Indexes chuyên dụng:** Phủ toàn bộ các trục lọc khoảng ngày, hợp đồng, khách hàng, tài xế, xe, đối soát Km và thông báo (`idx_bookings_contract_dates`, `idx_bookings_customer_dates`, `idx_bookings_requester_dates`, `idx_bookings_status_dates`, `idx_monthly_off_*`, `idx_mileage_settlements_*`, `idx_daily_working_reports_drv_date`, `idx_driver_leaves_drv_dates`, `idx_veh_maint_veh_dates`, `idx_chat_messages_room_created`, ...).
+  - **Triệt tiêu N+1 & Song song hóa `tokio::try_join!` / `JoinSet`:** Thay toàn bộ vòng lặp truy vấn từng dòng ở `/contracts`, `/drivers`, `/vehicles`, `/customers`, `/dispatch/matrix`, `/dispatch/available-*-matrix`, `/billing-reports/statement`, `/billing-reports/catalog`, `/mileage/settlements`, `/check-ins` và `/morning-alerts` bằng truy vấn lô `= ANY($1)`, gộp 7 câu đếm KPI điều phối thành 2 câu `COUNT(*) FILTER (WHERE ...)` chạy song song, giới hạn tin nhắn `/bootstrap` bằng `ROW_NUMBER() OVER (PARTITION BY room_id)` và loại bỏ các truy vấn `INSERT`/`UPDATE` dư thừa trên luồng `GET`.
+- **Web Admin (`web-admin/src/`):** Bổ sung `/billing-reports` (2 Tab góc nhìn *Khách hàng & Tài khoản con* vs *Lái xe*, 3 mẫu giấy đơn sắc chỉ xem 1:1, bộ xuất PDF A4 + Word `.docx` nhúng logo PNG `96×72` không vỡ layout + Excel `.xlsx` công thức sống), nút **`📅 Sinh lịch`** theo tháng cho HĐ `FIXED` trên `/contracts`, `/map-settings` (3 chế độ bản đồ), `/morning-alerts` (toast gom nhóm), Lưới 30 ngày `/dispatch` 4 góc nhìn (thêm *Theo Tài khoản KH*, xóa ô trực tiếp có `confirmNori`, preset `T2–T6 / T2–T7 / Cả tuần / Đến cuối tháng` và tô màu Chủ nhật & Lễ VN `2024–2030`).
+
+### 8.3. Trạng thái Kiểm thử Tự động & Môi trường Production (`v1.0.12 · Build 13`)
+- **Kiểm thử tự động toàn diện (174 / 174 kịch bản PASS — 100%, 0 lỗi lint/typecheck):**
+  - `web-admin` (Vitest + Nuxt Typecheck): **80 / 80 PASS** (18 test suites)
+  - `api-server` (Rust Cargo Unit Tests): **35 / 35 PASS**
+  - `customer-app` (Flutter Test + Analyze): **31 / 31 PASS** (`0` issues)
+  - `driver-app` (Flutter Test + Analyze): **28 / 28 PASS** (`0` issues)
+- **Hệ thống Production & Gói Cài đặt Mobile hiện hành:**
+  - **Web Admin:** https://nori-web-admin.vercel.app
+  - **Customer Web App (PWA):** https://nori-booking-customer.vercel.app
+  - **Driver Web App (PWA):** https://nori-partner-driver.vercel.app
+  - **Backend Rust API & Chunked OTA:** https://nori-api-server.onrender.com
+  - **Android DeployGate (`project-jdwtu` — `v1.0.12 · Build 13`):** `com.vndriverz.nori.nori_customer` (`rev #15`) & `com.vndriverz.nori.nori_driver` (`rev #14`)

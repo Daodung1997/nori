@@ -136,35 +136,63 @@ async fn list_settlements(
           )
     ";
 
-    let summary_row = crate::db::query(&format!(
-        "SELECT COUNT(*) AS cnt,
-                CAST(COALESCE(SUM(CASE WHEN m.excess_km > 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS over_cnt,
-                CAST(COALESCE(SUM(COALESCE(m.adjusted_km, m.gps_km)), 0.0) AS DOUBLE PRECISION) AS sum_km,
-                CAST(COALESCE(SUM(m.excess_km), 0.0) AS DOUBLE PRECISION) AS sum_excess,
-                CAST(COALESCE(SUM(m.excess_fee_vnd), 0) AS BIGINT) AS sum_fee
-         {}",
-        where_sql
-    ))
-    .bind(&ym_prefix)
-    .bind(&ym_prefix)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&role_drv)
-    .bind(&role_drv)
-    .bind(&role_cprof)
-    .bind(&role_cprof)
-    .bind("")
-    .bind("")
-    .bind("")
-    .bind("")
-    .bind("")
-    .bind("")
-    .bind("")
-    .fetch_one(&state.db)
-    .await?;
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
 
-    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let (summary_row, total, rows) = tokio::try_join!(
+        crate::db::query(&format!(
+            "SELECT COUNT(*) AS cnt,
+                    CAST(COALESCE(SUM(CASE WHEN m.excess_km > 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS over_cnt,
+                    CAST(COALESCE(SUM(COALESCE(m.adjusted_km, m.gps_km)), 0.0) AS DOUBLE PRECISION) AS sum_km,
+                    CAST(COALESCE(SUM(m.excess_km), 0.0) AS DOUBLE PRECISION) AS sum_excess,
+                    CAST(COALESCE(SUM(m.excess_fee_vnd), 0) AS BIGINT) AS sum_fee
+             {}",
+            where_sql
+        ))
+        .bind(&ym_prefix)
+        .bind(&ym_prefix)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&br_filter)
+        .bind(&role_drv)
+        .bind(&role_drv)
+        .bind(&role_cprof)
+        .bind(&role_cprof)
+        .bind("")
+        .bind("")
+        .bind("")
+        .bind("")
+        .bind("")
+        .bind("")
+        .bind("")
+        .fetch_one(&state.db),
+        crate::db::query_scalar::<_, i64>(&format!("SELECT COUNT(*) {}", where_sql))
+            .bind(&ym_prefix)
+            .bind(&ym_prefix)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&role_drv)
+            .bind(&role_drv)
+            .bind(&role_cprof)
+            .bind(&role_cprof)
+            .bind(&mode_filter)
+            .bind(&mode_filter)
+            .bind(&mode_filter)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .fetch_one(&state.db),
+        crate::db::query(&format!(
+            "SELECT m.*, v.plate_no, da.full_name AS driver_name,
+                    COALESCE(ct.name, c.name, 'Spot / Walk-in') AS display_customer_name
+             {}
+             ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC, REPLACE(m.created_at, 'T', ' ') DESC, LENGTH(m.id) DESC, m.id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        ))
         .bind(&ym_prefix)
         .bind(&ym_prefix)
         .bind(&br_filter)
@@ -181,48 +209,17 @@ async fn list_settlements(
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
-        .fetch_one(&state.db)
-        .await?;
+        .bind(&today_iso)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+    )?;
 
     let all_records: i64 = summary_row.get("cnt");
     let over_cnt: i64 = summary_row.get("over_cnt");
     let sum_km: f64 = summary_row.get("sum_km");
     let sum_excess: f64 = summary_row.get("sum_excess");
     let sum_fee: i64 = summary_row.get("sum_fee");
-
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
-    let offset = (page - 1) * per_page;
-
-    let rows = crate::db::query(&format!(
-        "SELECT m.*, v.plate_no, da.full_name AS driver_name,
-                COALESCE(ct.name, c.name, 'Spot / Walk-in') AS display_customer_name
-         {}
-         ORDER BY CASE WHEN m.service_date = ? THEN 0 ELSE 1 END ASC, m.service_date DESC, REPLACE(m.created_at, 'T', ' ') DESC, LENGTH(m.id) DESC, m.id DESC
-         LIMIT ? OFFSET ?",
-        where_sql
-    ))
-    .bind(&ym_prefix)
-    .bind(&ym_prefix)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&role_drv)
-    .bind(&role_drv)
-    .bind(&role_cprof)
-    .bind(&role_cprof)
-    .bind(&mode_filter)
-    .bind(&mode_filter)
-    .bind(&mode_filter)
-    .bind(&kw)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&today_iso)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
 
     let items: Vec<MileageSettlementDto> = rows
         .into_iter()

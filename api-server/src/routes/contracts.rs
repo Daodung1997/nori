@@ -1,19 +1,24 @@
+use std::collections::{HashMap, HashSet};
+
 use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
     Json, Router,
 };
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::{
     auth_guard::AuthUser,
-    domain::validation::{
-        check_booking_conflicts, check_fixed_contract_pair_conflicts, dates_between,
-        detect_passenger_conflict, ensure_driver_license, next_booking_no, parse_date, parse_hhmm,
-        resolve_branch_id, validate_date_range, weekday_code, BookingConflictParams,
+    domain::{
+        conflict_snapshot::DispatchConflictSnapshot,
+        validation::{
+            check_booking_conflicts, check_fixed_contract_pair_conflicts, dates_between,
+            ensure_driver_license, next_booking_nos_batch, parse_date, parse_hhmm,
+            resolve_branch_id, validate_date_range, weekday_code, BookingConflictParams,
+        },
     },
     error::{api_ok, api_ok_msg, ApiError, SuccessEnvelope},
     state::{AppState, WsEvent},
@@ -116,195 +121,260 @@ pub struct ContractDto {
     pub active_staff_count: i64,
 }
 
+async fn hydrate_contracts_batch(
+    state: &AppState,
+    rows: Vec<sqlx::postgres::PgRow>,
+    today: NaiveDate,
+) -> Result<Vec<ContractDto>, ApiError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let contract_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let mut cprof_ids: Vec<String> = rows
+        .iter()
+        .map(|r| r.get::<String, _>("customer_profile_id"))
+        .collect();
+    cprof_ids.sort();
+    cprof_ids.dedup();
+
+    let (assigned_rows, staff_count_rows, rev_rows) = tokio::try_join!(
+        sqlx::query(
+            "SELECT ca.contract_id, a.id, a.full_name
+             FROM contract_assigned_accounts ca
+             JOIN accounts a ON a.id = ca.account_id
+             WHERE ca.contract_id = ANY($1)
+             ORDER BY ca.contract_id ASC, a.id ASC",
+        )
+        .bind(&contract_ids)
+        .fetch_all(&state.db),
+        sqlx::query(
+            "SELECT customer_profile_id, COUNT(*)::bigint AS cnt
+             FROM accounts
+             WHERE customer_profile_id = ANY($1) AND status = 'ACTIVE'
+             GROUP BY customer_profile_id",
+        )
+        .bind(&cprof_ids)
+        .fetch_all(&state.db),
+        sqlx::query(
+            "SELECT id, contract_id, effective_month, fuel_norm_l_per_100km,
+                    fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note, updated_at
+             FROM contract_fuel_term_revisions
+             WHERE contract_id = ANY($1)
+             ORDER BY contract_id ASC, effective_month DESC, id DESC",
+        )
+        .bind(&contract_ids)
+        .fetch_all(&state.db),
+    )?;
+
+    let mut assigned_by_ct: HashMap<String, (Vec<String>, Vec<AssignedUserMini>)> = HashMap::new();
+    for ar in assigned_rows {
+        let cid: String = ar.get("contract_id");
+        let uid: String = ar.get("id");
+        let uname: String = ar.get("full_name");
+        let entry = assigned_by_ct.entry(cid).or_default();
+        entry.0.push(uid.clone());
+        entry.1.push(AssignedUserMini { id: uid, name: uname });
+    }
+
+    let mut staff_cnt_by_cprof: HashMap<String, i64> = HashMap::new();
+    for sr in staff_count_rows {
+        if let Some(cpid) = sr.get::<Option<String>, _>("customer_profile_id") {
+            staff_cnt_by_cprof.insert(cpid, sr.get("cnt"));
+        }
+    }
+
+    let mut revs_by_ct: HashMap<String, Vec<ContractFuelRevisionDto>> = HashMap::new();
+    for rv in rev_rows {
+        let cid: String = rv.get("contract_id");
+        revs_by_ct
+            .entry(cid.clone())
+            .or_default()
+            .push(ContractFuelRevisionDto {
+                id: rv.get("id"),
+                contract_id: cid,
+                effective_month: rv.get("effective_month"),
+                fuel_norm_l_per_100km: rv.get("fuel_norm_l_per_100km"),
+                fuel_price_mode: normalize_fuel_price_mode(
+                    rv.try_get::<String, _>("fuel_price_mode").ok().as_deref(),
+                ),
+                fixed_fuel_price_ex_vat_vnd: rv.get("fixed_fuel_price_ex_vat_vnd"),
+                note: rv.get("note"),
+                updated_at: rv.get("updated_at"),
+            });
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let cid: String = r.get("id");
+        let rmodel: String = r.get("rental_model");
+        let sdate: String = r.get("start_date");
+        let edate: String = r.get("end_date");
+        let cprof_id: String = r.get("customer_profile_id");
+
+        let (state_code, days_rem) = if rmodel.eq_ignore_ascii_case("SPOT") {
+            ("spot".to_string(), None)
+        } else if let Ok(sd) = parse_date(&sdate) {
+            if today < sd {
+                ("upcoming".to_string(), None)
+            } else if let Ok(ed) = parse_date(&edate) {
+                let diff = (ed - today).num_days();
+                if diff < 0 {
+                    ("expired".to_string(), Some(diff))
+                } else if diff <= 30 {
+                    ("expiring".to_string(), Some(diff))
+                } else {
+                    ("active".to_string(), Some(diff))
+                }
+            } else {
+                ("active".to_string(), None)
+            }
+        } else {
+            ("active".to_string(), None)
+        };
+
+        let (assigned_ids, assigned_users) = assigned_by_ct.remove(&cid).unwrap_or_default();
+        let active_staff_count = staff_cnt_by_cprof.get(&cprof_id).copied().unwrap_or(0);
+        let fuel_revisions = revs_by_ct.remove(&cid).unwrap_or_default();
+
+        let weekdays: Vec<String> = r
+            .get::<String, _>("operating_weekdays_csv")
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let ptype: String = r.get("customer_profile_type");
+        let ctype = if ptype == "INDIVIDUAL" {
+            "individual"
+        } else {
+            "corp"
+        }
+        .to_string();
+
+        let raw_vft: String = r
+            .try_get::<String, _>("paired_vehicle_fuel_type")
+            .unwrap_or_else(|_| "GASOLINE".to_string());
+        let paired_vehicle_fuel_type = if raw_vft.trim().eq_ignore_ascii_case("DIESEL") {
+            "DIESEL".to_string()
+        } else {
+            "GASOLINE".to_string()
+        };
+        let v_seats: i64 = r.try_get::<i64, _>("paired_vehicle_seats").unwrap_or(7);
+        let fallback_v_norm = if v_seats >= 29 {
+            22.0
+        } else if v_seats >= 12 {
+            14.5
+        } else if v_seats <= 5 {
+            9.5
+        } else {
+            13.0
+        };
+        let raw_v_sug = r
+            .try_get::<f64, _>("paired_vehicle_suggested_norm")
+            .unwrap_or(0.0);
+        let paired_vehicle_suggested_norm = if raw_v_sug > 0.0 {
+            raw_v_sug
+        } else {
+            fallback_v_norm
+        };
+        let raw_ct_norm = r.try_get::<f64, _>("fuel_norm_l_per_100km").unwrap_or(0.0);
+        let fuel_norm_l_per_100km = if raw_ct_norm > 0.0 {
+            raw_ct_norm
+        } else {
+            paired_vehicle_suggested_norm
+        };
+        let fuel_price_mode = normalize_fuel_price_mode(
+            r.try_get::<String, _>("fuel_price_mode").ok().as_deref(),
+        );
+        let fixed_fuel_price_ex_vat_vnd = r
+            .try_get::<i64, _>("fixed_fuel_price_ex_vat_vnd")
+            .unwrap_or(0)
+            .max(0);
+        let fuel_terms_note = r
+            .try_get::<String, _>("fuel_terms_note")
+            .unwrap_or_default();
+
+        out.push(ContractDto {
+            id: cid,
+            customer_profile_id: cprof_id,
+            customer_code: r.get("customer_code"),
+            customer_name: r.get("customer_name"),
+            customer_type: ctype,
+            name: r.get("name"),
+            model: rmodel.to_lowercase(),
+            rental_model: rmodel,
+            start_date: sdate,
+            end_date: edate,
+            state_code,
+            days_remaining: days_rem,
+            operating_weekdays: weekdays,
+            fixed_start_time: r.get("fixed_start_time"),
+            fixed_end_time: r.get("fixed_end_time"),
+            target_dept: r.get("target_dept"),
+            approver_account_id: r.get("approver_account_id"),
+            approver_name: r.get("approver_name"),
+            paired_driver_id: r.get("paired_driver_id"),
+            paired_driver_name: r.get("paired_driver_name"),
+            paired_vehicle_id: r.get("paired_vehicle_id"),
+            paired_vehicle_plate: r.get("paired_vehicle_plate"),
+            paired_vehicle_fuel_type,
+            paired_vehicle_suggested_norm,
+            km_calc_mode: r.get("km_calc_mode"),
+            daily_km_limit: r.get("daily_km_limit"),
+            monthly_km_limit: r.get("monthly_km_limit"),
+            excess_km_rate_vnd: r.get("excess_km_rate_vnd"),
+            cca_no: r.try_get::<String, _>("cca_no").unwrap_or_default(),
+            cutoff_start_day: r.try_get::<i64, _>("cutoff_start_day").unwrap_or(1),
+            cutoff_end_day: r.try_get::<i64, _>("cutoff_end_day").unwrap_or(31),
+            base_monthly_fee_vnd: r
+                .try_get::<i64, _>("base_monthly_fee_vnd")
+                .unwrap_or(34500000),
+            overtime_hourly_rate_vnd: r
+                .try_get::<i64, _>("overtime_hourly_rate_vnd")
+                .unwrap_or(94000),
+            weekend_start_time: r
+                .try_get::<String, _>("weekend_start_time")
+                .unwrap_or_else(|_| "08:00".to_string()),
+            weekend_end_time: r
+                .try_get::<String, _>("weekend_end_time")
+                .unwrap_or_else(|_| "17:00".to_string()),
+            sunday_holiday_extra_km: r
+                .try_get::<i64, _>("sunday_holiday_extra_km")
+                .unwrap_or(100),
+            sunday_sub_day_rate_vnd: r
+                .try_get::<i64, _>("sunday_sub_day_rate_vnd")
+                .unwrap_or(1470000),
+            national_holiday_rate_vnd: r
+                .try_get::<i64, _>("national_holiday_rate_vnd")
+                .unwrap_or(1920000),
+            overnight_rate_vnd: r
+                .try_get::<i64, _>("overnight_rate_vnd")
+                .unwrap_or(520000),
+            vat_percent: r.try_get::<f64, _>("vat_percent").unwrap_or(8.0),
+            fuel_norm_l_per_100km,
+            fuel_price_mode,
+            fixed_fuel_price_ex_vat_vnd,
+            fuel_terms_note,
+            fuel_revisions,
+            contract_note: r.get("contract_note"),
+            assigned_account_ids: assigned_ids,
+            assigned_users,
+            active_staff_count,
+        });
+    }
+
+    Ok(out)
+}
+
 async fn hydrate_contract(
     state: &AppState,
     r: sqlx::postgres::PgRow,
     today: NaiveDate,
 ) -> Result<ContractDto, ApiError> {
-    let cid: String = r.get("id");
-    let rmodel: String = r.get("rental_model");
-    let sdate: String = r.get("start_date");
-    let edate: String = r.get("end_date");
-    let cprof_id: String = r.get("customer_profile_id");
-
-    let (state_code, days_rem) = if rmodel.eq_ignore_ascii_case("SPOT") {
-        ("spot".to_string(), None)
-    } else if let Ok(sd) = parse_date(&sdate) {
-        if today < sd {
-            ("upcoming".to_string(), None)
-        } else if let Ok(ed) = parse_date(&edate) {
-            let diff = (ed - today).num_days();
-            if diff < 0 {
-                ("expired".to_string(), Some(diff))
-            } else if diff <= 30 {
-                ("expiring".to_string(), Some(diff))
-            } else {
-                ("active".to_string(), Some(diff))
-            }
-        } else {
-            ("active".to_string(), None)
-        }
-    } else {
-        ("active".to_string(), None)
-    };
-
-    let assigned_rows = crate::db::query(
-        "SELECT a.id, a.full_name FROM contract_assigned_accounts ca
-         JOIN accounts a ON a.id = ca.account_id
-         WHERE ca.contract_id = ?",
-    )
-    .bind(&cid)
-    .fetch_all(&state.db)
-    .await?;
-
-    let mut assigned_ids = Vec::new();
-    let mut assigned_users = Vec::new();
-    for ar in assigned_rows {
-        let uid: String = ar.get("id");
-        let uname: String = ar.get("full_name");
-        assigned_ids.push(uid.clone());
-        assigned_users.push(AssignedUserMini { id: uid, name: uname });
-    }
-
-    let active_staff_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*) FROM accounts WHERE customer_profile_id = ? AND status = 'ACTIVE'",
-    )
-    .bind(&cprof_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let weekdays: Vec<String> = r
-        .get::<String, _>("operating_weekdays_csv")
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let ptype: String = r.get("customer_profile_type");
-    let ctype = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
-
-    let raw_vft: String = r
-        .try_get::<String, _>("paired_vehicle_fuel_type")
-        .unwrap_or_else(|_| "GASOLINE".to_string());
-    let paired_vehicle_fuel_type = if raw_vft.trim().eq_ignore_ascii_case("DIESEL") {
-        "DIESEL".to_string()
-    } else {
-        "GASOLINE".to_string()
-    };
-    let v_seats: i64 = r.try_get::<i64, _>("paired_vehicle_seats").unwrap_or(7);
-    let fallback_v_norm = if v_seats >= 29 {
-        22.0
-    } else if v_seats >= 12 {
-        14.5
-    } else if v_seats <= 5 {
-        9.5
-    } else {
-        13.0
-    };
-    let raw_v_sug = r
-        .try_get::<f64, _>("paired_vehicle_suggested_norm")
-        .unwrap_or(0.0);
-    let paired_vehicle_suggested_norm = if raw_v_sug > 0.0 {
-        raw_v_sug
-    } else {
-        fallback_v_norm
-    };
-    let raw_ct_norm = r.try_get::<f64, _>("fuel_norm_l_per_100km").unwrap_or(0.0);
-    let fuel_norm_l_per_100km = if raw_ct_norm > 0.0 {
-        raw_ct_norm
-    } else {
-        paired_vehicle_suggested_norm
-    };
-    let fuel_price_mode = normalize_fuel_price_mode(
-        r.try_get::<String, _>("fuel_price_mode").ok().as_deref(),
-    );
-    let fixed_fuel_price_ex_vat_vnd = r
-        .try_get::<i64, _>("fixed_fuel_price_ex_vat_vnd")
-        .unwrap_or(0)
-        .max(0);
-    let fuel_terms_note = r
-        .try_get::<String, _>("fuel_terms_note")
-        .unwrap_or_default();
-
-    let rev_rows = crate::db::query(
-        "SELECT id, contract_id, effective_month, fuel_norm_l_per_100km,
-                fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note, updated_at
-         FROM contract_fuel_term_revisions
-         WHERE contract_id = ?
-         ORDER BY effective_month DESC, id DESC",
-    )
-    .bind(&cid)
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
-
-    let fuel_revisions: Vec<ContractFuelRevisionDto> = rev_rows
-        .into_iter()
-        .map(|rv| ContractFuelRevisionDto {
-            id: rv.get("id"),
-            contract_id: rv.get("contract_id"),
-            effective_month: rv.get("effective_month"),
-            fuel_norm_l_per_100km: rv.get("fuel_norm_l_per_100km"),
-            fuel_price_mode: normalize_fuel_price_mode(
-                rv.try_get::<String, _>("fuel_price_mode").ok().as_deref(),
-            ),
-            fixed_fuel_price_ex_vat_vnd: rv.get("fixed_fuel_price_ex_vat_vnd"),
-            note: rv.get("note"),
-            updated_at: rv.get("updated_at"),
-        })
-        .collect();
-
-    Ok(ContractDto {
-        id: cid,
-        customer_profile_id: cprof_id,
-        customer_code: r.get("customer_code"),
-        customer_name: r.get("customer_name"),
-        customer_type: ctype,
-        name: r.get("name"),
-        model: rmodel.to_lowercase(),
-        rental_model: rmodel,
-        start_date: sdate,
-        end_date: edate,
-        state_code,
-        days_remaining: days_rem,
-        operating_weekdays: weekdays,
-        fixed_start_time: r.get("fixed_start_time"),
-        fixed_end_time: r.get("fixed_end_time"),
-        target_dept: r.get("target_dept"),
-        approver_account_id: r.get("approver_account_id"),
-        approver_name: r.get("approver_name"),
-        paired_driver_id: r.get("paired_driver_id"),
-        paired_driver_name: r.get("paired_driver_name"),
-        paired_vehicle_id: r.get("paired_vehicle_id"),
-        paired_vehicle_plate: r.get("paired_vehicle_plate"),
-        paired_vehicle_fuel_type,
-        paired_vehicle_suggested_norm,
-        km_calc_mode: r.get("km_calc_mode"),
-        daily_km_limit: r.get("daily_km_limit"),
-        monthly_km_limit: r.get("monthly_km_limit"),
-        excess_km_rate_vnd: r.get("excess_km_rate_vnd"),
-        cca_no: r.try_get::<String, _>("cca_no").unwrap_or_default(),
-        cutoff_start_day: r.try_get::<i64, _>("cutoff_start_day").unwrap_or(1),
-        cutoff_end_day: r.try_get::<i64, _>("cutoff_end_day").unwrap_or(31),
-        base_monthly_fee_vnd: r.try_get::<i64, _>("base_monthly_fee_vnd").unwrap_or(34500000),
-        overtime_hourly_rate_vnd: r.try_get::<i64, _>("overtime_hourly_rate_vnd").unwrap_or(94000),
-        weekend_start_time: r.try_get::<String, _>("weekend_start_time").unwrap_or_else(|_| "08:00".to_string()),
-        weekend_end_time: r.try_get::<String, _>("weekend_end_time").unwrap_or_else(|_| "17:00".to_string()),
-        sunday_holiday_extra_km: r.try_get::<i64, _>("sunday_holiday_extra_km").unwrap_or(100),
-        sunday_sub_day_rate_vnd: r.try_get::<i64, _>("sunday_sub_day_rate_vnd").unwrap_or(1470000),
-        national_holiday_rate_vnd: r.try_get::<i64, _>("national_holiday_rate_vnd").unwrap_or(1920000),
-        overnight_rate_vnd: r.try_get::<i64, _>("overnight_rate_vnd").unwrap_or(520000),
-        vat_percent: r.try_get::<f64, _>("vat_percent").unwrap_or(8.0),
-        fuel_norm_l_per_100km,
-        fuel_price_mode,
-        fixed_fuel_price_ex_vat_vnd,
-        fuel_terms_note,
-        fuel_revisions,
-        contract_note: r.get("contract_note"),
-        assigned_account_ids: assigned_ids,
-        assigned_users,
-        active_staff_count,
-    })
+    let mut list = hydrate_contracts_batch(state, vec![r], today).await?;
+    list.pop()
+        .ok_or_else(|| ApiError::not_found("Contract not found"))
 }
 
 async fn list_contracts(
@@ -364,7 +434,48 @@ async fn list_contracts(
           )
     ";
 
-    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let (total, rows) = tokio::try_join!(
+        crate::db::query_scalar::<_, i64>(&format!("SELECT COUNT(*) {}", where_sql))
+            .bind(&scoped_cprof)
+            .bind(&scoped_cprof)
+            .bind(&ptype_filter)
+            .bind(&ptype_filter)
+            .bind(&model_filter)
+            .bind(&model_filter)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(&today_str)
+            .bind(&st_filter)
+            .bind(&today_str)
+            .bind(&plus_30_str)
+            .bind(&st_filter)
+            .bind(&plus_30_str)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .fetch_one(&state.db),
+        crate::db::query(&format!(
+            "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
+                    v.plate_no AS paired_vehicle_plate,
+                    COALESCE(v.fuel_type, 'GASOLINE') AS paired_vehicle_fuel_type,
+                    COALESCE(v.fuel_norm_l_per_100km, 0.0) AS paired_vehicle_suggested_norm,
+                    COALESCE(v.seats, 7) AS paired_vehicle_seats,
+                    da.full_name AS paired_driver_name,
+                    ap.full_name AS approver_name
+             {}
+             ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        ))
         .bind(&scoped_cprof)
         .bind(&scoped_cprof)
         .bind(&ptype_filter)
@@ -387,57 +498,12 @@ async fn list_contracts(
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
-        .fetch_one(&state.db)
-        .await?;
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+    )?;
 
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
-    let offset = (page - 1) * per_page;
-
-    let rows = crate::db::query(&format!(
-        "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
-                v.plate_no AS paired_vehicle_plate,
-                COALESCE(v.fuel_type, 'GASOLINE') AS paired_vehicle_fuel_type,
-                COALESCE(v.fuel_norm_l_per_100km, 0.0) AS paired_vehicle_suggested_norm,
-                COALESCE(v.seats, 7) AS paired_vehicle_seats,
-                da.full_name AS paired_driver_name,
-                ap.full_name AS approver_name
-         {}
-         ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC
-         LIMIT ? OFFSET ?",
-        where_sql
-    ))
-    .bind(&scoped_cprof)
-    .bind(&scoped_cprof)
-    .bind(&ptype_filter)
-    .bind(&ptype_filter)
-    .bind(&model_filter)
-    .bind(&model_filter)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(&today_str)
-    .bind(&st_filter)
-    .bind(&today_str)
-    .bind(&plus_30_str)
-    .bind(&st_filter)
-    .bind(&plus_30_str)
-    .bind(&kw)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
-
-    let mut items = Vec::new();
-    for r in rows {
-        items.push(hydrate_contract(&state, r, today).await?);
-    }
+    let items = hydrate_contracts_batch(&state, rows, today).await?;
 
     Ok(api_ok(serde_json::json!({
         "items": items,
@@ -1061,21 +1127,26 @@ async fn create_contract(
     let mut generated_nos: Vec<String> = Vec::new();
     let mut target_ym = String::new();
     if model == "FIXED" {
+        state.invalidate_fixed_months_cache();
         let today_iso = state.active_today_iso().await;
         let today = parse_date(&today_iso).unwrap_or_else(|_| {
             NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
         });
         let ct_start = parse_date(&req.start_date)?;
         let anchor = if ct_start > today { ct_start } else { today };
-        target_ym = anchor.format("%Y-%m").to_string();
-        generated_nos = generate_monthly_bookings_internal(
-            &state,
-            &id,
-            &target_ym,
-            None,
-            true,
-        )
-        .await?;
+        let ym1 = anchor.format("%Y-%m").to_string();
+        generated_nos = generate_monthly_bookings_internal(&state, &id, &ym1, None, true).await?;
+        target_ym = ym1.clone();
+        if let Some(ym2) = next_year_month(&ym1) {
+            if let Ok(mut m2_nos) =
+                generate_monthly_bookings_internal(&state, &id, &ym2, None, true).await
+            {
+                if !m2_nos.is_empty() {
+                    target_ym = format!("{} → {}", ym1, ym2);
+                    generated_nos.append(&mut m2_nos);
+                }
+            }
+        }
     }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
@@ -1454,6 +1525,7 @@ async fn update_contract(
     }
 
     if model == "FIXED" {
+        state.invalidate_fixed_months_cache();
         let _ = sync_and_promote_fixed_contract_bookings(&state, &id).await;
     }
 
@@ -1605,21 +1677,27 @@ async fn clone_contract(
     let mut generated_nos: Vec<String> = Vec::new();
     let mut target_ym = String::new();
     if src_model.eq_ignore_ascii_case("FIXED") {
+        state.invalidate_fixed_months_cache();
         let today_iso = state.active_today_iso().await;
         let today = parse_date(&today_iso).unwrap_or_else(|_| {
             NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
         });
         let ct_start = parse_date(&sd)?;
         let anchor = if ct_start > today { ct_start } else { today };
-        target_ym = anchor.format("%Y-%m").to_string();
-        generated_nos = generate_monthly_bookings_internal(
-            &state,
-            &new_id,
-            &target_ym,
-            None,
-            true,
-        )
-        .await?;
+        let ym1 = anchor.format("%Y-%m").to_string();
+        generated_nos =
+            generate_monthly_bookings_internal(&state, &new_id, &ym1, None, true).await?;
+        target_ym = ym1.clone();
+        if let Some(ym2) = next_year_month(&ym1) {
+            if let Ok(mut m2_nos) =
+                generate_monthly_bookings_internal(&state, &new_id, &ym2, None, true).await
+            {
+                if !m2_nos.is_empty() {
+                    target_ym = format!("{} → {}", ym1, ym2);
+                    generated_nos.append(&mut m2_nos);
+                }
+            }
+        }
     }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
@@ -1710,6 +1788,141 @@ async fn delete_contract_fuel_revision(
     })))
 }
 
+pub fn next_year_month(ym: &str) -> Option<String> {
+    let parts: Vec<&str> = ym.trim().split('-').collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let y: i32 = parts[0].parse().ok()?;
+    let m: u32 = parts[1].parse().ok()?;
+    if !(1..=12).contains(&m) {
+        return None;
+    }
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    Some(format!("{:04}-{:02}", ny, nm))
+}
+
+/// Returns up to 6 `YYYY-MM` months overlapping `[from_date..to_date]` that are `>= min_ym`.
+pub fn year_months_overlapping_window(from_date: &str, to_date: &str, min_ym: &str) -> Vec<String> {
+    let Ok(sd) = parse_date(from_date) else {
+        return Vec::new();
+    };
+    let ed = parse_date(to_date).unwrap_or(sd);
+    if ed < sd {
+        return Vec::new();
+    }
+    let start_ym = format!("{:04}-{:02}", sd.year(), sd.month());
+    let end_ym = format!("{:04}-{:02}", ed.year(), ed.month());
+    let mut cur = if !min_ym.is_empty() && start_ym.as_str() < min_ym {
+        min_ym.to_string()
+    } else {
+        start_ym
+    };
+    let mut out = Vec::new();
+    while cur <= end_ym && out.len() < 6 {
+        out.push(cur.clone());
+        let Some(nx) = next_year_month(&cur) else {
+            break;
+        };
+        cur = nx;
+    }
+    out
+}
+
+/// Ensures every active/upcoming `FIXED` contract overlapping `[from_date..to_date]` (for months `>= today_ym`)
+/// has its monthly weekday bookings generated. Uses `state.ensured_fixed_months` for 0-query O(1) cache hits!
+pub async fn ensure_fixed_contracts_for_window(
+    state: &AppState,
+    from_date: &str,
+    to_date: &str,
+) -> Result<usize, ApiError> {
+    let today_iso = state.today_iso();
+    let today_ym = if today_iso.len() >= 7 {
+        &today_iso[..7]
+    } else {
+        "2026-12"
+    };
+    let candidate_months = year_months_overlapping_window(from_date, to_date, today_ym);
+    if candidate_months.is_empty() {
+        return Ok(0);
+    }
+
+    let missing_months: Vec<String> = {
+        let Ok(guard) = state.ensured_fixed_months.lock() else {
+            return Ok(0);
+        };
+        candidate_months
+            .into_iter()
+            .filter(|ym| !guard.contains(ym))
+            .collect()
+    };
+    if missing_months.is_empty() {
+        return Ok(0);
+    }
+
+    let mut total_generated = 0_usize;
+    for ym in missing_months {
+        let parts: Vec<&str> = ym.split('-').collect();
+        if parts.len() != 2 {
+            continue;
+        }
+        let Ok(y) = parts[0].parse::<i32>() else { continue };
+        let Ok(m) = parts[1].parse::<u32>() else { continue };
+        let Some(m_start) = NaiveDate::from_ymd_opt(y, m, 1) else { continue };
+        let Some(nx_start) = (if m == 12 {
+            NaiveDate::from_ymd_opt(y + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(y, m + 1, 1)
+        }) else {
+            continue;
+        };
+        let m_end = nx_start.pred_opt().unwrap_or(m_start);
+        let m_start_iso = m_start.format("%Y-%m-%d").to_string();
+        let m_end_iso = m_end.format("%Y-%m-%d").to_string();
+
+        let contract_ids: Vec<String> = crate::db::query_scalar(
+            "SELECT id FROM contracts
+             WHERE rental_model = 'FIXED'
+               AND start_date <= ?
+               AND (end_date = '' OR end_date >= ?)
+             ORDER BY id ASC",
+        )
+        .bind(&m_end_iso)
+        .bind(&m_start_iso)
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut all_ok = true;
+        for cid in contract_ids {
+            match generate_monthly_bookings_internal(state, &cid, &ym, None, true).await {
+                Ok(nos) => total_generated += nos.len(),
+                Err(_) => all_ok = false,
+            }
+        }
+
+        if all_ok {
+            if let Ok(mut guard) = state.ensured_fixed_months.lock() {
+                guard.insert(ym);
+            }
+        }
+    }
+
+    Ok(total_generated)
+}
+
+/// Ensures rolling 2-month schedules (`today_ym` and `next_month(today_ym)`, plus upcoming `FIXED` contracts
+/// starting in the next month) are generated on server boot and daily/monthly rollover.
+pub async fn ensure_fixed_contracts_rolling_2m(
+    state: &AppState,
+    today_iso: &str,
+) -> Result<usize, ApiError> {
+    let Ok(today) = parse_date(today_iso) else {
+        return Ok(0);
+    };
+    let horizon = (today + Duration::days(40)).format("%Y-%m-%d").to_string();
+    ensure_fixed_contracts_for_window(state, today_iso, &horizon).await
+}
+
 async fn generate_monthly_bookings_internal(
     state: &AppState,
     contract_id: &str,
@@ -1759,6 +1972,8 @@ async fn generate_monthly_bookings_internal(
         }
         return Err(ApiError::bad_request("MSG-CUS-E02"));
     }
+    let eff_start_iso = eff_start.format("%Y-%m-%d").to_string();
+    let eff_end_iso = eff_end.format("%Y-%m-%d").to_string();
 
     let days_csv: String = ct.get("operating_weekdays_csv");
     let allowed: Vec<String> = days_csv
@@ -1766,6 +1981,15 @@ async fn generate_monthly_bookings_internal(
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
+
+    let candidate_days: Vec<(NaiveDate, String)> = dates_between(eff_start, eff_end)
+        .into_iter()
+        .filter(|d| allowed.is_empty() || allowed.iter().any(|w| w == weekday_code(*d)))
+        .map(|d| (d, d.format("%Y-%m-%d").to_string()))
+        .collect();
+    if candidate_days.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let branch_id = match ct.get::<Option<String>, _>("vehicle_branch_id") {
         Some(bid) => bid,
@@ -1847,139 +2071,196 @@ async fn generate_monthly_bookings_internal(
         .map(|r| r.get::<String, _>("ui_lang"))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "vi".to_string());
+    let eff_pax_low = eff_passenger.trim().to_lowercase();
+    let req_acc_ref = assigned_acc_id.as_deref().unwrap_or("");
 
-    let mut generated_nos = Vec::new();
-    for day in dates_between(eff_start, eff_end) {
-        if !allowed.is_empty() && !allowed.iter().any(|w| w == weekday_code(day)) {
-            continue;
-        }
-        let day_str = day.format("%Y-%m-%d").to_string();
-
-        // 1. Skip if this contract already has an active/pending booking covering day_str
-        let exists: Option<String> = crate::db::query_scalar(
-            "SELECT id FROM bookings
-             WHERE contract_id = ?
-               AND start_date <= ? AND end_date >= ?
-               AND status NOT IN ('CANCELLED', 'REJECTED')
-             LIMIT 1",
-        )
-        .bind(contract_id)
-        .bind(&day_str)
-        .bind(&day_str)
-        .fetch_optional(&state.db)
-        .await?;
-        if exists.is_some() {
-            continue;
-        }
-
-        // 2. Skip if the passenger/assigned account already has an overlapping trip on day_str
-        let p_conflict = detect_passenger_conflict(
-            &state.db,
-            Some(&cprof_id),
-            assigned_acc_id.as_deref(),
-            Some(&eff_passenger),
-            false,
-            Some(&eff_phone),
-            &day_str,
-            &day_str,
-            &st_time,
-            &et_time,
-            None,
-        )
-        .await?;
-        if p_conflict.is_some() {
-            continue;
-        }
-
-        // 3. Determine whether vehicle/driver already has an overlapping trip vs maintenance/leave
-        let (status, color) = if vid.is_some() && did.is_some() {
-            let full_chk = check_booking_conflicts(
-                &state.db,
-                &BookingConflictParams {
-                    vehicle_id: vid.as_deref(),
-                    driver_id: did.as_deref(),
-                    customer_profile_id: Some(&cprof_id),
-                    requester_account_id: None,
-                    passenger_name: None,
-                    is_walk_in: false,
-                    guest_phone: None,
-                    contract_id: Some(contract_id),
-                    rental_type: Some(&rmodel),
-                    start_date: &day_str,
-                    end_date: &day_str,
-                    start_time: &st_time,
-                    end_time: &et_time,
-                    exclude_booking_id: None,
-                    exclude_calendar_id: None,
-                },
+    // Batch-load existing contract trips, passenger busy trips/calendars, and driver/vehicle conflict snapshot in 1 wave!
+    let (existing_ct_rows, pax_bk_rows, pax_cal_rows, mut conflict_snap_opt) = tokio::try_join!(
+        async {
+            crate::db::query(
+                "SELECT start_date, COALESCE(NULLIF(end_date, ''), start_date) AS end_date
+                 FROM bookings
+                 WHERE contract_id = ?
+                   AND NOT (COALESCE(NULLIF(end_date, ''), start_date) < ? OR start_date > ?)
+                   AND status NOT IN ('CANCELLED', 'REJECTED')",
             )
-            .await;
+            .bind(contract_id)
+            .bind(&eff_start_iso)
+            .bind(&eff_end_iso)
+            .fetch_all(&state.db)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            crate::db::query(
+                "SELECT start_date, COALESCE(NULLIF(end_date, ''), start_date) AS end_date
+                 FROM bookings
+                 WHERE status NOT IN ('CANCELLED', 'REJECTED')
+                   AND NOT (COALESCE(NULLIF(end_date, ''), start_date) < ? OR start_date > ?)
+                   AND start_time < ? AND end_time > ?
+                   AND (
+                       (? != '' AND requester_account_id = ?)
+                       OR (customer_profile_id = ? AND LOWER(TRIM(passenger_name)) = ?)
+                   )",
+            )
+            .bind(&eff_start_iso)
+            .bind(&eff_end_iso)
+            .bind(&et_time)
+            .bind(&st_time)
+            .bind(req_acc_ref)
+            .bind(req_acc_ref)
+            .bind(&cprof_id)
+            .bind(&eff_pax_low)
+            .fetch_all(&state.db)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            crate::db::query(
+                "SELECT schedule_date
+                 FROM customer_calendar_schedules
+                 WHERE status != 'CANCELLED'
+                   AND schedule_date >= ? AND schedule_date <= ?
+                   AND start_time < ? AND end_time > ?
+                   AND (
+                       (? != '' AND owner_account_id = ?)
+                       OR (customer_profile_id = ? AND LOWER(TRIM(passenger_name)) = ?)
+                   )",
+            )
+            .bind(&eff_start_iso)
+            .bind(&eff_end_iso)
+            .bind(&et_time)
+            .bind(&st_time)
+            .bind(req_acc_ref)
+            .bind(req_acc_ref)
+            .bind(&cprof_id)
+            .bind(&eff_pax_low)
+            .fetch_all(&state.db)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            if vid.is_some() && did.is_some() {
+                DispatchConflictSnapshot::load(
+                    &state.db,
+                    &eff_start_iso,
+                    &eff_end_iso,
+                    &st_time,
+                    &et_time,
+                    None,
+                )
+                .await
+                .map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+    )?;
 
-            match full_chk {
-                Ok(()) => ("CONFIRMED", "GREEN"),
-                Err(ref e)
-                    if e.detail
-                        .as_deref()
-                        .map(|d| d.contains("bảo dưỡng") || d.contains("nghỉ phép"))
-                        .unwrap_or(false) =>
+    let mut covered_dates: HashSet<String> = HashSet::new();
+    for r in existing_ct_rows {
+        let s: String = r.get("start_date");
+        let e: String = r.get("end_date");
+        for (_, d_iso) in &candidate_days {
+            if d_iso.as_str() >= s.as_str() && d_iso.as_str() <= e.as_str() {
+                covered_dates.insert(d_iso.clone());
+            }
+        }
+    }
+
+    let mut pax_busy_dates: HashSet<String> = HashSet::new();
+    for r in pax_bk_rows {
+        let s: String = r.get("start_date");
+        let e: String = r.get("end_date");
+        for (_, d_iso) in &candidate_days {
+            if d_iso.as_str() >= s.as_str() && d_iso.as_str() <= e.as_str() {
+                pax_busy_dates.insert(d_iso.clone());
+            }
+        }
+    }
+    for r in pax_cal_rows {
+        pax_busy_dates.insert(r.get::<String, _>("schedule_date"));
+    }
+
+    let mut planned_rows: Vec<(String, &'static str, &'static str)> = Vec::new();
+    for (day, day_str) in candidate_days {
+        if covered_dates.contains(&day_str) || pax_busy_dates.contains(&day_str) {
+            continue;
+        }
+        let (status, color) = if let Some(ref mut snap) = conflict_snap_opt {
+            match snap.check_resource_conflict_on_single_day(
+                day,
+                &day_str,
+                vid.as_deref(),
+                did.as_deref(),
+                Some(&cprof_id),
+            ) {
+                None => ("CONFIRMED", "GREEN"),
+                Some(ref detail)
+                    if detail.contains("bảo dưỡng") || detail.contains("nghỉ phép") =>
                 {
                     ("NEED_SUB", "YELLOW")
                 }
-                Err(_) => {
-                    // Vehicle or driver already has an overlapping trip on this date/time -> skip duplicate!
-                    continue;
-                }
+                Some(_) => continue,
             }
         } else {
             ("DRAFT", "YELLOW")
         };
-
-        let bno = next_booking_no(&state.db, "CT", &day_str).await?;
-        let bid = format!("BK-{}", Uuid::new_v4());
-
-        crate::db::query(
-            "INSERT INTO bookings (
-                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
-                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
-                start_date, end_date, start_time, end_time, requested_seats,
-                driver_id, vehicle_id, color_state, status, trip_step, payment_type,
-                route_vi, route_ja, route_en
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', 'INVOICE', ?, ?, ?)",
-        )
-        .bind(&bid)
-        .bind(&bno)
-        .bind(&branch_id)
-        .bind(contract_id)
-        .bind(&cprof_id)
-        .bind(&assigned_acc_id)
-        .bind(&rmodel)
-        .bind(&eff_passenger)
-        .bind(&eff_phone)
-        .bind(&eff_email)
-        .bind(&eff_lang)
-        .bind(&day_str)
-        .bind(&day_str)
-        .bind(&st_time)
-        .bind(&et_time)
-        .bind(seats)
-        .bind(&did)
-        .bind(&vid)
-        .bind(color)
-        .bind(status)
-        .bind(&route)
-        .bind(&route)
-        .bind(&route)
-        .execute(&state.db)
-        .await?;
-
-        generated_nos.push(bno);
+        planned_rows.push((day_str, status, color));
     }
 
-    if !generated_nos.is_empty() {
-        let _ = state.ws_tx.send(WsEvent::StateSynced {
-            collection: "bookings".to_string(),
-        });
+    if planned_rows.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let generated_nos =
+        next_booking_nos_batch(&state.db, "CT", &eff_start_iso, planned_rows.len()).await?;
+
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "INSERT INTO bookings (
+            id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+            rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+            start_date, end_date, start_time, end_time, requested_seats,
+            driver_id, vehicle_id, color_state, status, trip_step, payment_type,
+            route_vi, route_ja, route_en
+         ) ",
+    );
+    qb.push_values(
+        planned_rows.iter().zip(generated_nos.iter()),
+        |mut b, ((day_str, status, color), bno)| {
+            b.push_bind(format!("BK-{}", Uuid::new_v4()))
+                .push_bind(bno)
+                .push_bind(&branch_id)
+                .push_bind(contract_id)
+                .push_bind(&cprof_id)
+                .push_bind(&assigned_acc_id)
+                .push_bind(&rmodel)
+                .push_bind(0_i64)
+                .push_bind(&eff_passenger)
+                .push_bind(&eff_phone)
+                .push_bind(&eff_email)
+                .push_bind(&eff_lang)
+                .push_bind(day_str)
+                .push_bind(day_str)
+                .push_bind(&st_time)
+                .push_bind(&et_time)
+                .push_bind(seats)
+                .push_bind(&did)
+                .push_bind(&vid)
+                .push_bind(*color)
+                .push_bind(*status)
+                .push_bind("WAITING")
+                .push_bind("INVOICE")
+                .push_bind(&route)
+                .push_bind(&route)
+                .push_bind(&route);
+        },
+    );
+    qb.build().execute(&state.db).await?;
+
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
 
     Ok(generated_nos)
 }
@@ -2107,13 +2388,39 @@ pub async fn sync_and_promote_fixed_contract_bookings(
     }
 
     let sdate: String = ct.get("start_date");
+    let edate: String = ct.get("end_date");
+    if !edate.trim().is_empty() {
+        let _ = crate::db::query(
+            "UPDATE bookings
+             SET status = 'CANCELLED'
+             WHERE contract_id = ?
+               AND rental_type = 'FIXED'
+               AND trip_step = 'WAITING'
+               AND start_date >= ?
+               AND (start_date < ? OR start_date > ?)",
+        )
+        .bind(contract_id)
+        .bind(&today_iso)
+        .bind(&sdate)
+        .bind(&edate)
+        .execute(&state.db)
+        .await;
+    }
+
     if let (Ok(today), Ok(ct_start)) = (parse_date(&today_iso), parse_date(&sdate)) {
         let anchor = if ct_start > today { ct_start } else { today };
-        let target_ym = anchor.format("%Y-%m").to_string();
+        let ym1 = anchor.format("%Y-%m").to_string();
         if let Ok(gen_nos) =
-            generate_monthly_bookings_internal(state, contract_id, &target_ym, None, true).await
+            generate_monthly_bookings_internal(state, contract_id, &ym1, None, true).await
         {
             updated_cnt += gen_nos.len();
+        }
+        if let Some(ym2) = next_year_month(&ym1) {
+            if let Ok(gen_nos_2) =
+                generate_monthly_bookings_internal(state, contract_id, &ym2, None, true).await
+            {
+                updated_cnt += gen_nos_2.len();
+            }
         }
     }
 

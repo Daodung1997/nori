@@ -45,6 +45,13 @@ Hàm `compute_inspection_status(inspection_expiry_date, today_iso)` tính số n
    - Xe đỗ bãi không phát sinh chuyến từ `5` ngày trở lên (`idle_days >= 5`) sẽ bật cờ `needs_warmup = true` trên màn Quản lý Xe.
    - Khi Admin lập lịch nổ máy tại bãi (`POST /api/v1/vehicles/{id}/warmup`), bản ghi lưu vào `vehicle_warmup_schedules` (chỉ phục vụ đội kỹ thuật bãi xe, không đẩy nhầm thành chuyến đón khách trên App Tài xế) và đặt lại `idle_days = 0`.
 
+### 2.4. Thông số Nhiên liệu Vật lý & Liên kết Hộp đen GPS/OBD trên Master Xe
+1. **Thuộc tính Nhiên liệu Vật lý (`fuel_type` & `fuel_norm_l_per_100km`):**
+   - Mỗi xe lưu **`Loại nhiên liệu vật lý`** (`GASOLINE` — Xăng hoặc `DIESEL` — Dầu DO) và **`Định mức tiêu hao kỹ thuật gợi ý (L/100km)`**.
+   - **Nguyên tắc phân tách kế toán:** Master Xe **không lưu đơn giá tiền xăng/dầu** và không áp trực tiếp vào hóa đơn; thông số Norm trên xe chỉ đóng vai trò nhãn gợi ý ban đầu (`Gợi ý xe: 13L`) khi tạo Hợp đồng mới để tránh việc chỉnh thông số kỹ thuật xe làm nhảy số tiền chứng từ các kỳ thanh toán cũ.
+2. **Liên kết Thiết bị Định vị Hộp đen (`OBD / Blackbox GPS Linkage`):**
+   - Form Đăng ký/Sửa Xe quản lý nhóm trường liên kết phần cứng phục vụ Chế độ Bản đồ Option 2 & Option 3 (`/map-settings`): Mã `gps_device_imei`, Nhà cung cấp hộp đen (`gps_hardware_vendor`, ví dụ Vietmap / Bình Anh / Hợp Chuẩn), Số SIM data (`gps_sim_phone`) và trạng thái kết nối telemetry.
+
 ---
 
 ## 3. Quản Lý Tài Xế, Cặp Xe Tiêu Chuẩn 1:1 & Nghỉ Phép Theo Buổi (`drivers`)
@@ -102,10 +109,21 @@ flowchart TD
 | Tiêu chí | `FIXED` (Thuê tháng cố định) | `SHARED` (Thuê tháng dùng chung) | `SPOT` (Thuê theo chuyến) |
 | :--- | :--- | :--- | :--- |
 | **Cặp Xe & Tài xế (`paired_vehicle_id`, `paired_driver_id`)** | **Độc quyền cứng** trong suốt `[start_date, end_date]` vào các thứ làm việc của hợp đồng. Khách khác chỉ mượn được xe này vào ngày khách chính báo `Monthly-Off`. | Có thể gán cặp Xe/TX phục vụ công ty; hệ thống kiểm tra `check_fixed_contract_pair_conflicts` không cho 2 hợp đồng `FIXED`/`SHARED` đang hiệu lực chiếm cùng 1 Xe hoặc cùng 1 Tài xế. | Không giữ xe cố định; điều phối linh hoạt từ đội xe trống. |
-| **Tự động sinh lịch đầu tháng** | **Có** (`CT-YYMM-XXXX`) theo `operating_weekdays_csv` và `fixed_start_time..fixed_end_time`. | Không sinh cứng cả tháng; tạo chuyến khi khách lên lịch trên App hoặc gửi yêu cầu. | Không sinh tự động; đặt theo từng chuyến phát sinh. |
+| **Tự động sinh lịch cuốn chiếu & theo cầu** | **Có** (`CT-YYMM-XXXX`) theo cơ chế **Cuốn chiếu 2 tháng (`anchor_ym` + `anchor_ym + 1`)** + **Tự sinh Theo Cầu (`ensure_fixed_contracts_for_window`)** khi mở xem tháng tương lai + nút **`📅 Sinh lịch`** chọn tháng bất kỳ trên `/contracts`. | Không sinh cứng cả tháng; tạo chuyến khi khách lên lịch trên App hoặc gửi yêu cầu. | Không sinh tự động; đặt theo từng chuyến phát sinh. |
 | **Báo nghỉ xe tháng (`Monthly-Off`)** | **Có** (`SCR_CUS_005` & `/dispatch`). | Không áp dụng. | Không áp dụng. |
 | **Chế độ tính định mức Km (`km_calc_mode`)** | Hỗ trợ `DAILY` (mặc định, ví dụ `100 km/ngày`) hoặc `MONTHLY_POOL` (hạn mức gộp tháng, ví dụ `2,600 km/tháng`). | Hỗ trợ `DAILY` hoặc `MONTHLY_POOL` theo cấu hình hợp đồng. | Tính theo thỏa thuận chuyến / đơn giá hợp đồng chuyến. |
 | **Theo dõi hết hạn & Gia hạn nhanh** | Cảnh báo vàng `expiring` khi còn **`<= 30 ngày`**; đánh dấu `expired` khi quá hạn và chặn đặt lịch ngoài kỳ hạn (`MSG-CUS-E02`). Hỗ trợ nút **Nhân bản / Gia hạn (`POST /contracts/{id}/clone`)**. | Cảnh báo `<= 30 ngày`, hỗ trợ `clone` gia hạn tương tự `FIXED`. | Trạng thái `spot` linh hoạt. |
+
+### 5.1. Điều khoản Thanh toán Hợp đồng, Mốc Hiệu lực Định mức Nhiên liệu (`effective_month`) & Tự nâng cấp Lịch `FIXED`
+1. **Điều khoản Thương mại & Tính Overtime theo Hợp đồng (`contract_billing_terms`):**
+   - Mỗi Hợp đồng lưu riêng bộ thông số tính *Giấy Yêu cầu Thanh toán (`Request of Payment`)* độc lập: Số tham chiếu `cca_no` (ví dụ `M30-25`), Chu kỳ chốt kỳ thanh toán (`24–23`, `26–25`, `01–EOM`), Giá thuê cố định tháng (`base_monthly_fee_vnd`), Khung giờ làm việc tiêu chuẩn ngày thường (`08:00–20:00`) và CN/Lễ (`08:00–17:00`), Đơn giá Overtime/giờ, Đơn giá vượt Km, Phụ phí Chủ nhật / Ngày lễ / Lưu đêm công tác và thuế suất `VAT` (`8%` / `10%`).
+2. **Lịch sử Mốc Hiệu lực Norm & Cơ chế Giá Nhiên liệu (`contract_fuel_term_revisions`):**
+   - Trên Form Hợp đồng (`/contracts/form`), Admin cấu hình **`Định mức tiêu hao cam kết trên HĐ — Norm (L/100km)`**, **`Tháng bắt đầu áp dụng (effective_month YYYY-MM)`**, và **`Cơ chế áp Đơn giá Xăng/Dầu`** (`MONTHLY_TABLE` — tự động tra theo Bảng giá Xăng/Dầu trước thuế từng tháng trên `/billing-reports`, hoặc `CONTRACT_FIXED` — cố định một mức giá riêng trên hợp đồng).
+   - Khi gia hạn hợp đồng sang năm mới hoặc ký phụ lục điều chỉnh Norm, Admin chỉ cần chọn `effective_month` mới (ví dụ `2027-01`); toàn bộ Giấy Yêu cầu Thanh toán của các tháng trước đó (`2026-12` trở về trước) được bảo toàn lịch sử 100%.
+   - Toàn bộ các nhãn có kèm tag gợi ý nhập nhanh trên Form Hợp đồng được cố định chiều cao dòng đồng nhất để các ô input hai cột trái – phải luôn thẳng hàng tuyệt đối.
+3. **Tự động Nâng cấp & Sinh Lịch Điều phối Cuốn Chiếu 2 Tháng + Theo Cầu cho Hợp đồng `FIXED`:**
+   - Ngay khi tạo mới, sửa hoặc nhân bản Hợp đồng `FIXED` đã gán đủ cặp Tài xế + Xe (áp dụng cho cả khách hàng Doanh nghiệp `CORPORATE` lẫn khách hàng Cá nhân `INDIVIDUAL` như `C34`), hệ thống tự động liên kết tài khoản người dùng đại diện, nâng cấp mọi chuyến `DRAFT` thuộc hợp đồng lên `CONFIRMED` (`GREEN`) và **sinh cuốn chiếu 2 tháng kế tiếp** bằng truy vấn batch đa dòng (giữ DB gọn nhẹ, không sinh tràn hàng trăm bản ghi cả năm cùng lúc).
+   - Khi hệ thống bước sang tháng mới hoặc khi Admin mở xem bất kỳ khoảng ngày tương lai nào trên `/dispatch` / `/calendar-schedules` (hoặc bấm nút **`📅 Sinh lịch`** trên dòng hợp đồng `/contracts`), các tháng tiếp theo trong kỳ hạn `[start_date .. end_date]` được tự động sinh bổ sung tức thì và ghi nhớ trên bộ đệm RAM `AppState::ensured_fixed_months` (`O(1)`).
 
 ---
 

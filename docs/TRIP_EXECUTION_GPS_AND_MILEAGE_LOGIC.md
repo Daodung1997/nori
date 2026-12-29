@@ -20,13 +20,17 @@ stateDiagram-v2
     DONE --> [*]
 ```
 
-### Quy tắc kiểm soát chặt tại từng bước tiến trình
-1. **Nguyên tắc 1 chiều không lùi bước:** Tiến trình chỉ đi tiến (`WAITING -> PICKUP -> ONBOARD -> DONE`). Tài xế không thể tự ý quay ngược trạng thái để sửa số Km sau khi đã bấm (mọi điều chỉnh sai số nếu có do mất sóng GPS phải do Admin thực hiện có ghi lý do kiểm toán trên màn Đối soát Km).
+### Quy tắc kiểm soát chặt, Nhập ODO & Lưu Giờ Đón/Trả Thực tế tại từng bước
+1. **Nguyên tắc 1 chiều không lùi bước:** Tiến trình chỉ đi tiến (`WAITING -> PICKUP -> ONBOARD -> DONE`) thông qua thanh chuyển bước trực quan trên Tab 1 App Tài xế. Tài xế không thể tự ý quay ngược trạng thái để sửa số Km sau khi đã bấm (mọi điều chỉnh sai số nếu có do mất sóng GPS phải do Admin thực hiện có ghi lý do kiểm toán trên màn Đối soát Km).
 2. **Chỉ tài xế được phân công mới được bấm:** Backend kiểm tra `bookings.driver_id == auth.driver_id` (hoặc Admin `R01`), từ chối `403` nếu tài xế khác can thiệp.
-3. **Đồng bộ thông báo tức thì sang App Khách hàng:**
+3. **Nhập Công-tơ-mét (ODO) & Đóng dấu Giờ Thực tế Đón / Trả khách (`ONBOARD` & `DONE`):**
    - Khi chuyển sang **`PICKUP` (1. Đang đón)**: Bắn thông báo đa ngôn ngữ `DRIVER_APPROACHING` (*"📍 Tài xế đang tới điểm đón"*) kèm biển số xe & SĐT tài xế lên App Khách hàng.
-   - Khi chuyển sang **`ONBOARD` (2. Khách trên xe)**: Bắn thông báo `PASSENGER_ONBOARD` (*"🟢 Khách đã lên xe — Bắt đầu hành trình"*) và bắt đầu ghi nhận quãng đường phục vụ có khách.
-   - Khi chuyển sang **`DONE` (3. Hoàn thành)**: Ghi nhận `gps_service_km`, tự động tổng hợp vào bảng `daily_mileage_settlements`, và bắn thông báo `TRIP_COMPLETED` kèm số Km cho Khách hàng.
+   - Khi chuyển sang **`ONBOARD` (2. Khách trên xe)**: App Tài xế bật hộp thoại nhập nhanh **`ODO Lúc đón khách (KM đầu)`** (tự gợi ý từ ODO hiện tại của xe / ODO cuối chuyến trước), lưu **`odo_start_km`** và đóng dấu **`Giờ đón thực tế (`actual_pickup_time`)`** vào `bookings` đồng thời đồng bộ thẳng vào chặng tương ứng của *Phiếu Báo cáo Công việc Hàng ngày*; bắn thông báo `PASSENGER_ONBOARD` lên App Khách hàng.
+   - Khi chuyển sang **`DONE` (3. Hoàn thành)**: App Tài xế bật hộp thoại nhập **`ODO Lúc trả khách (KM cuối)`**, lưu **`odo_end_km`** và đóng dấu **`Giờ kết thúc thực tế (`actual_dropoff_time`)`**. Hệ thống tính chính xác quãng đường chuyến đi theo hiệu số `max(0, odo_end_km - odo_start_km)` (chỉ fallback sang `gps_service_km` nếu chưa có ODO), cập nhật `daily_mileage_settlements` + *Phiếu Báo cáo Ngày*, và bắn thông báo `TRIP_COMPLETED` cho Khách hàng.
+   - **Hiển thị Giờ Dự kiến & Giờ Thực tế (Không tính Overtime lẻ trên từng chuyến App):** Cả App Khách hàng và App Lái xe đều hiển thị song song giờ kế hoạch (`start_time – end_time`) và mốc giờ thực tế (`Thực tế: HH:MM -> HH:MM`) kèm ODO (`KM đầu -> KM cuối`). Hệ thống không gắn nhãn tính Overtime lẻ trên từng chuyến ngắn ở App mà lưu mốc giờ thực tế để tính Overtime chuẩn theo khung giờ làm việc trên Hợp đồng tại màn `/billing-reports`.
+4. **Thanh Cuộn Ngang Chuyển Nhanh Nhiều Chuyến Trong Ngày (`driver_today_multi_trip_strip.dart`):**
+   - Khi một tài xế phục vụ nhiều chuyến trong cùng một ngày (`2, 3, 4+` chuyến), đầu Tab 1 App Tài xế hiển thị thanh thẻ chuyển nhanh kèm tổng tiến độ (`✓ 2/4 · 46km`).
+   - Nếu số chuyến trong ngày **lớn hơn 3 (`> 3 chuyến`)**, thanh tự động kích hoạt **chế độ vuốt cuộn ngang mượt mà kèm cặp nút điều hướng `<` `>`** và tự động cuộn tới chuyến đang thực thi.
 
 ---
 
@@ -82,10 +86,14 @@ stateDiagram-v2
   - Customer App (View-Only): `customer-app/lib/screens/scr_cus_007_history.dart` (`SCR_CUS_007`)
   - Backend: `api-server/src/routes/mileage.rs` & `upsert_mileage_settlement_for_booking` (`dispatch.rs`)
 
-### 5.1. Nguyên tắc ghi nhận Km và Công thức tính Phụ thu (`BR-KM-01`)
-- **Chỉ tính Km phục vụ có khách:** Quãng đường chỉ được đo từ thời điểm tài xế bấm **`2. Khách trên xe (ONBOARD)`** đến khi bấm **`3. Hoàn thành (DONE)`** (loại bỏ hoàn toàn quãng đường xe chạy rỗng từ bãi đi đón hoặc từ điểm trả về bãi).
+### 5.1. Nguyên tắc ghi nhận Km theo Tổng Hiệu ODO `Σ (KM cuối − KM đầu)` và Công thức Phụ thu (`BR-KM-01`)
+- **Chỉ tính Km phục vụ có khách theo từng chuyến/chặng (`Σ (KM cuối − KM đầu)`):**
+  - Quãng đường chỉ được đo từ thời điểm khách lên xe (**`ONBOARD` — `odo_start_km`**) đến khi trả khách (**`DONE` — `odo_end_km`**).
+  - Khi tài xế chạy nhiều chuyến trong ngày, tổng chiều dài quãng đường phục vụ trong ngày trên cả App Tài xế, App Khách hàng và Báo cáo Admin luôn bằng **tổng hiệu số ODO của từng chuyến/chặng đã phục vụ**:
+    $$\text{Tổng Km phục vụ ngày} = \sum_{i=1}^{n} \max\left(0,\ \text{ODO\_Cuối}_i - \text{ODO\_Đầu}_i\right)$$
+  - *Nguyên tắc chống sai lệch:* Tuyệt đối **không** lấy `max(ODO_Cuối ngày) − min(ODO_Đầu ngày)` (vì sẽ cộng nhầm quãng đường xe chạy rỗng `deadhead` giữa các chuyến), và **không** cộng thêm Km dự kiến của các chuyến chưa đón khách (`WAITING` / `PICKUP`). Với chuyến chốt tự động chưa nhập ODO tay mới dùng `gps_service_km` làm giá trị dự phòng.
 - **Tổng hợp theo Ngày – Xe – Hợp đồng (`daily_mileage_settlements`):**
-  - Nếu trong 1 ngày cùng 1 xe chạy nhiều chuyến nối tiếp (`+`) cho cùng hợp đồng/khách hàng, hệ thống cộng dồn tổng `gps_service_km` của các chuyến đã `DONE` trong ngày đó thành `gps_km`.
+  - Nếu trong 1 ngày cùng 1 xe chạy nhiều chuyến nối tiếp (`+`) cho cùng hợp đồng/khách hàng, hệ thống cộng dồn tổng Km phục vụ thực tế của các chuyến đã `DONE` trong ngày đó.
   - Số Km hiệu lực tính phí:
     $$\text{effective\_km} = \begin{cases} \text{adjusted\_km} & \text{nếu Admin có điều chỉnh tay} \\ \text{gps\_km} & \text{mặc định từ GPS} \end{cases}$$
   - Số Km vượt định mức và Phí phụ thu vượt Km (VNĐ):

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query, State},
     routing::{delete, get, post},
@@ -148,18 +150,17 @@ fn build_leave_item(
     }
 }
 
-async fn hydrate_driver_item(
-    state: &AppState,
+fn map_driver_row_to_dto(
     r: sqlx::postgres::PgRow,
-) -> Result<DriverItemDto, ApiError> {
+    leaves: Vec<DriverLeaveItemDto>,
+    today_bk_veh: Option<(String, String, String)>,
+) -> DriverItemDto {
     let did: String = r.get("id");
     let dname: String = r.get("full_name");
     let dphone: String = r.get("phone");
     let bcode = r
         .get::<Option<String>, _>("branch_code")
         .unwrap_or_else(|| "HN".to_string());
-    let today_iso = state.today_iso();
-    let today = &today_iso;
 
     let csv: String = r.get("spoken_langs_csv");
     let langs: Vec<String> = csv
@@ -168,33 +169,6 @@ async fn hydrate_driver_item(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let leaves: Vec<DriverLeaveItemDto> = crate::db::query(
-        "SELECT id, from_date, to_date, session, leave_type, note
-         FROM driver_leave_periods
-         WHERE driver_id = ?
-         ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
-    )
-    .bind(&did)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|lv| {
-        build_leave_item(
-            today,
-            lv.get("id"),
-            did.clone(),
-            dname.clone(),
-            dphone.clone(),
-            bcode.clone(),
-            lv.get("from_date"),
-            lv.get("to_date"),
-            lv.get("session"),
-            lv.get("leave_type"),
-            lv.get("note"),
-        )
-    })
-    .collect();
-
     let active_leave = leaves.iter().find(|l| l.is_now).cloned();
     let upcoming_leaves: Vec<DriverLeaveItemDto> = leaves
         .iter()
@@ -202,31 +176,12 @@ async fn hydrate_driver_item(
         .cloned()
         .collect();
 
-    // Check today's assigned vehicle from active bookings, fallback to default_vehicle_id
-    let today_bk_veh = crate::db::query(
-        "SELECT v.id, v.plate_no, v.model_name
-         FROM bookings bk
-         JOIN vehicles v ON v.id = bk.vehicle_id
-         WHERE bk.driver_id = ?
-           AND bk.status IN ('CONFIRMED', 'SUB_ASSIGNED')
-           AND ? BETWEEN bk.start_date AND bk.end_date
-         ORDER BY bk.start_time ASC LIMIT 1",
-    )
-    .bind(&did)
-    .bind(today)
-    .fetch_optional(&state.db)
-    .await?;
-
     let def_veh_id: Option<String> = r.get("default_vehicle_id");
     let def_plate: Option<String> = r.get("default_vehicle_plate");
     let def_model: Option<String> = r.get("default_vehicle_model");
 
-    let (today_vid, today_plate, today_model) = if let Some(tv) = today_bk_veh {
-        (
-            Some(tv.get::<String, _>("id")),
-            Some(tv.get::<String, _>("plate_no")),
-            Some(tv.get::<String, _>("model_name")),
-        )
+    let (today_vid, today_plate, today_model) = if let Some((tv_id, tv_plate, tv_model)) = today_bk_veh {
+        (Some(tv_id), Some(tv_plate), Some(tv_model))
     } else {
         (def_veh_id.clone(), def_plate.clone(), def_model.clone())
     };
@@ -234,7 +189,7 @@ async fn hydrate_driver_item(
     let lic: String = r.get("license_class");
     let rating_num: f64 = r.get("rating");
 
-    Ok(DriverItemDto {
+    DriverItemDto {
         id: did,
         account_id: r.get("account_id"),
         name: dname.clone(),
@@ -259,7 +214,73 @@ async fn hydrate_driver_item(
         active_leave,
         upcoming_leaves,
         leaves,
-    })
+    }
+}
+
+async fn hydrate_driver_item(
+    state: &AppState,
+    r: sqlx::postgres::PgRow,
+) -> Result<DriverItemDto, ApiError> {
+    let did: String = r.get("id");
+    let dname: String = r.get("full_name");
+    let dphone: String = r.get("phone");
+    let bcode = r
+        .get::<Option<String>, _>("branch_code")
+        .unwrap_or_else(|| "HN".to_string());
+    let today_iso = state.today_iso();
+    let today = &today_iso;
+
+    let (leave_rows, today_bk_veh_row) = tokio::try_join!(
+        crate::db::query(
+            "SELECT id, from_date, to_date, session, leave_type, note
+             FROM driver_leave_periods
+             WHERE driver_id = ?
+             ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
+        )
+        .bind(&did)
+        .fetch_all(&state.db),
+        crate::db::query(
+            "SELECT v.id, v.plate_no, v.model_name
+             FROM bookings bk
+             JOIN vehicles v ON v.id = bk.vehicle_id
+             WHERE bk.driver_id = ?
+               AND bk.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+               AND ? BETWEEN bk.start_date AND bk.end_date
+             ORDER BY bk.start_time ASC LIMIT 1",
+        )
+        .bind(&did)
+        .bind(today)
+        .fetch_optional(&state.db),
+    )?;
+
+    let leaves: Vec<DriverLeaveItemDto> = leave_rows
+        .into_iter()
+        .map(|lv| {
+            build_leave_item(
+                today,
+                lv.get("id"),
+                did.clone(),
+                dname.clone(),
+                dphone.clone(),
+                bcode.clone(),
+                lv.get("from_date"),
+                lv.get("to_date"),
+                lv.get("session"),
+                lv.get("leave_type"),
+                lv.get("note"),
+            )
+        })
+        .collect();
+
+    let today_bk_veh = today_bk_veh_row.map(|tv| {
+        (
+            tv.get::<String, _>("id"),
+            tv.get::<String, _>("plate_no"),
+            tv.get::<String, _>("model_name"),
+        )
+    });
+
+    Ok(map_driver_row_to_dto(r, leaves, today_bk_veh))
 }
 
 async fn list_drivers(
@@ -321,7 +342,46 @@ async fn list_drivers(
           )
     ";
 
-    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let (total, rows) = tokio::try_join!(
+        crate::db::query_scalar::<_, i64>(&format!("SELECT COUNT(DISTINCT d.id) {}", where_sql))
+            .bind(&scoped_driver_id)
+            .bind(&scoped_driver_id)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&lic_filter)
+            .bind(&lic_filter)
+            .bind(&lang_filter)
+            .bind(&lang_like)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&st_filter)
+            .fetch_one(&state.db),
+        crate::db::query(&format!(
+            "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
+                    d.default_vehicle_id, d.rating,
+                    a.full_name, a.phone, a.email, a.ui_lang, a.status,
+                    b.code AS branch_code,
+                    v.plate_no AS default_vehicle_plate,
+                    v.model_name AS default_vehicle_model,
+                    v.seats AS default_vehicle_seats
+             {}
+             ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        ))
         .bind(&scoped_driver_id)
         .bind(&scoped_driver_id)
         .bind(&br_filter)
@@ -342,54 +402,88 @@ async fn list_drivers(
         .bind(&st_filter)
         .bind(today)
         .bind(&st_filter)
-        .fetch_one(&state.db)
-        .await?;
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+    )?;
 
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
-    let offset = (page - 1) * per_page;
+    let drv_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let (all_leave_rows, all_today_veh_rows) = if drv_ids.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        tokio::try_join!(
+            sqlx::query(
+                "SELECT id, driver_id, from_date, to_date, session, leave_type, note
+                 FROM driver_leave_periods
+                 WHERE driver_id = ANY($1)
+                 ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
+            )
+            .bind(&drv_ids)
+            .fetch_all(&state.db),
+            sqlx::query(
+                "SELECT DISTINCT ON (bk.driver_id) bk.driver_id, v.id, v.plate_no, v.model_name
+                 FROM bookings bk
+                 JOIN vehicles v ON v.id = bk.vehicle_id
+                 WHERE bk.driver_id = ANY($1)
+                   AND bk.status IN ('CONFIRMED', 'SUB_ASSIGNED')
+                   AND $2 BETWEEN bk.start_date AND bk.end_date
+                 ORDER BY bk.driver_id, bk.start_time ASC",
+            )
+            .bind(&drv_ids)
+            .bind(today)
+            .fetch_all(&state.db),
+        )?
+    };
 
-    let rows = crate::db::query(&format!(
-        "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
-                d.default_vehicle_id, d.rating,
-                a.full_name, a.phone, a.email, a.ui_lang, a.status,
-                b.code AS branch_code,
-                v.plate_no AS default_vehicle_plate,
-                v.model_name AS default_vehicle_model,
-                v.seats AS default_vehicle_seats
-         {}
-         ORDER BY REPLACE(d.created_at, 'T', ' ') DESC, LENGTH(d.id) DESC, d.id DESC
-         LIMIT ? OFFSET ?",
-        where_sql
-    ))
-    .bind(&scoped_driver_id)
-    .bind(&scoped_driver_id)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&lic_filter)
-    .bind(&lic_filter)
-    .bind(&lang_filter)
-    .bind(&lang_like)
-    .bind(&kw)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&st_filter)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
+    let mut drv_meta: HashMap<String, (String, String, String)> = HashMap::new();
+    for r in &rows {
+        drv_meta.insert(
+            r.get("id"),
+            (
+                r.get("full_name"),
+                r.get("phone"),
+                r.get::<Option<String>, _>("branch_code")
+                    .unwrap_or_else(|| "HN".to_string()),
+            ),
+        );
+    }
 
-    let mut items = Vec::new();
+    let mut leaves_by_drv: HashMap<String, Vec<DriverLeaveItemDto>> = HashMap::new();
+    for lv in all_leave_rows {
+        let did: String = lv.get("driver_id");
+        let (dname, dphone, bcode) = drv_meta
+            .get(&did)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new(), "HN".to_string()));
+        leaves_by_drv.entry(did.clone()).or_default().push(build_leave_item(
+            today,
+            lv.get("id"),
+            did,
+            dname,
+            dphone,
+            bcode,
+            lv.get("from_date"),
+            lv.get("to_date"),
+            lv.get("session"),
+            lv.get("leave_type"),
+            lv.get("note"),
+        ));
+    }
+
+    let mut today_veh_by_drv: HashMap<String, (String, String, String)> = HashMap::new();
+    for tv in all_today_veh_rows {
+        today_veh_by_drv.insert(
+            tv.get("driver_id"),
+            (tv.get("id"), tv.get("plate_no"), tv.get("model_name")),
+        );
+    }
+
+    let mut items = Vec::with_capacity(rows.len());
     for r in rows {
-        items.push(hydrate_driver_item(&state, r).await?);
+        let did: String = r.get("id");
+        let leaves = leaves_by_drv.remove(&did).unwrap_or_default();
+        let tv = today_veh_by_drv.remove(&did);
+        items.push(map_driver_row_to_dto(r, leaves, tv));
     }
 
     Ok(api_ok(serde_json::json!({

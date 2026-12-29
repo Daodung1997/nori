@@ -1,4 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
+
+static LAST_BOOTSTRAP_HEAL_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 use axum::{
     extract::{Path, Query, State},
@@ -41,7 +45,22 @@ pub fn router() -> Router<AppState> {
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let today_iso = state.active_today_iso().await;
     if !state.is_test_schema {
-        let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(&state.db, &today_iso, true).await;
+        let should_heal = LAST_BOOTSTRAP_HEAL_AT
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                let expired = guard
+                    .map(|t| t.elapsed() >= StdDuration::from_secs(120))
+                    .unwrap_or(true);
+                if expired {
+                    *guard = Some(Instant::now());
+                }
+                expired
+            })
+            .unwrap_or(false);
+        if should_heal {
+            let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(&state.db, &today_iso, true).await;
+        }
     }
 
     // Wave 1: Execute core master & child relation queries concurrently (ZERO N+1 loops!)
@@ -120,9 +139,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                     COALESCE(NULLIF(a_req.ui_lang, ''), NULLIF(b.guest_lang, ''), 'vi') AS resolved_passenger_lang,
                     COALESCE(a_req.dept_vi, '') AS dept_name,
                     COALESCE(ct.daily_km_limit, 100) AS ct_limit_km,
-                    COALESCE(cbt.overtime_hourly_rate_vnd, 94000) AS ct_ot_rate_vnd,
-                    (SELECT COUNT(*) FROM monthly_off_schedules mo
-                     WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.start_date AND b.rental_type = 'FIXED') AS moff_cnt
+                    COALESCE(cbt.overtime_hourly_rate_vnd, 94000) AS ct_ot_rate_vnd
              FROM bookings b
              LEFT JOIN contracts ct ON ct.id = b.contract_id
              LEFT JOIN contract_billing_terms cbt ON cbt.contract_id = b.contract_id
@@ -167,20 +184,22 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         )
         .fetch_all(&state.db),
         crate::db::query(
-            "SELECT m.id, m.room_id, m.sender_role, m.sender_name, m.orig_lang, m.orig_text, m.created_at,
-                    m.read_by_admin_at, m.read_by_cus_at, m.read_by_drv_at,
+            "SELECT sub.id, sub.room_id, sub.sender_role, sub.sender_name, sub.orig_lang, sub.orig_text, sub.created_at,
+                    sub.read_by_admin_at, sub.read_by_cus_at, sub.read_by_drv_at,
                     t_vi.translated_text AS tr_vi,
                     t_ja.translated_text AS tr_ja,
                     t_en.translated_text AS tr_en
-             FROM chat_messages m
-             LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = m.id AND t_vi.lang = 'vi'
-             LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = m.id AND t_ja.lang = 'ja'
-             LEFT JOIN chat_message_translations t_en ON t_en.message_id = m.id AND t_en.lang = 'en'
-             ORDER BY CASE
-                        WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN m.created_at::timestamptz
-                        WHEN m.created_at ~ '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}' THEN (m.created_at || 'Z')::timestamptz
-                        ELSE TIMESTAMPTZ '1970-01-01T00:00:00Z'
-                      END ASC, m.id ASC",
+             FROM (
+                 SELECT m.id, m.room_id, m.sender_role, m.sender_name, m.orig_lang, m.orig_text, m.created_at,
+                        m.read_by_admin_at, m.read_by_cus_at, m.read_by_drv_at,
+                        ROW_NUMBER() OVER (PARTITION BY m.room_id ORDER BY m.created_at DESC, m.id DESC) AS rn
+                 FROM chat_messages m
+             ) sub
+             LEFT JOIN chat_message_translations t_vi ON t_vi.message_id = sub.id AND t_vi.lang = 'vi'
+             LEFT JOIN chat_message_translations t_ja ON t_ja.message_id = sub.id AND t_ja.lang = 'ja'
+             LEFT JOIN chat_message_translations t_en ON t_en.message_id = sub.id AND t_en.lang = 'en'
+             WHERE sub.rn <= 60
+             ORDER BY sub.created_at ASC, sub.id ASC",
         )
         .fetch_all(&state.db),
         crate::db::query("SELECT * FROM sub_reminders ORDER BY created_at DESC")
@@ -505,7 +524,16 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
         }));
     }
 
-    // 7. Bookings
+    // 7. Bookings (O(1) Monthly-Off lookup from preloaded moff_rows)
+    let mut moff_veh_dates: HashSet<(String, String)> = HashSet::with_capacity(moff_rows.len());
+    for mo in &moff_rows {
+        let vid: String = mo.get("vehicle_id");
+        let od: String = mo.get("off_date");
+        if !vid.is_empty() && !od.is_empty() {
+            moff_veh_dates.insert((vid, od));
+        }
+    }
+
     let mut bookings = Vec::with_capacity(bk_rows.len());
     for r in bk_rows {
         let bid: String = r.get("branch_id");
@@ -594,7 +622,9 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "reqLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")).to_uppercase(),
             "colorState": r.get::<String, _>("color_state").to_lowercase(),
             "mailSent": r.get::<i64, _>("mail_sent") != 0,
-            "monthlyOff": r.get::<i64, _>("moff_cnt") > 0,
+            "monthlyOff": rtype == "fixed" && r.get::<Option<String>, _>("vehicle_id").is_some_and(|vid| {
+                moff_veh_dates.contains(&(vid, r.get::<String, _>("start_date")))
+            }),
             "kmToday": r.get::<f64, _>("gps_service_km"),
             "limitKm": r.get::<i64, _>("ct_limit_km"),
             "overtimeRateVnd": r.try_get::<i64, _>("ct_ot_rate_vnd").unwrap_or(94000),
@@ -2475,10 +2505,14 @@ async fn post_demo_reset(
         .execute(&state.db)
         .await;
     reset_and_reseed(&state.db).await?;
+    state.invalidate_fixed_months_cache();
+    crate::routes::operations::invalidate_operations_cache();
+    crate::routes::billing_reports_views::invalidate_billing_seed_cache();
     let today_iso = state.today_iso();
     if state.is_live_today_mode() {
         let _ = crate::seed_extended::ensure_live_today_operational_data(&state.db, &today_iso).await;
     }
+    let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(&state, &today_iso).await;
     let _ = state.ws_tx.send(WsEvent::DatabaseReset {
         today: today_iso,
     });
@@ -3841,6 +3875,7 @@ async fn delete_contract(
         .bind(&id)
         .execute(&state.db)
         .await?;
+    state.invalidate_fixed_months_cache();
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "customers".to_string(),
     });

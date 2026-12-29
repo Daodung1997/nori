@@ -78,7 +78,7 @@ flowchart TB
 | :-: | :--- | :--- | :--- | :--- | :--- |
 | **A1** | **Khách hàng tạo Lịch trình cá nhân / Sao chép tuần** | Ngay khi Khách (`R03`/`R04`/`R05`) bấm **Lưu lịch trình** hoặc **Sao chép tuần trước** (không cần chờ duyệt). | `customer-app`: `scr_cus_006_booking.dart` (`customer_store.dart`) | `POST /api/v1/calendar-schedules`<br>`POST /api/v1/calendar-schedules/copy-week`<br>(`routes/calendar.rs`) | Ghi `customer_calendar_schedules` (`PLANNED`) **VÀ** tự sinh `bookings` (`CONFIRMED` nếu có TX+Xe rảnh, `NEED_SUB` nếu TX/Xe bận phép/bảo dưỡng, `DRAFT` nếu chưa có TX). |
 | **A2** | **Admin tạo / xếp xe Điều phối trực tiếp** | Khi Admin (`R01`) bấm **+ Tạo điều phối**, click/kéo dải ô trên **Lưới 30 ngày**, click/kéo ô **Xe & Lái xe trống**, hoặc xếp xe cho **Đơn nháp**. | `web-admin`: `pages/dispatch.vue`, `DispatchBookingFormModal.vue` | `POST /api/v1/bookings`<br>`PUT /api/v1/bookings/{id}`<br>(`routes/dispatch.rs`) | Ghi `bookings` (`DRAFT` nếu lưu nháp; `CONFIRMED` hoặc `SUB_ASSIGNED` nếu gán đủ TX+Xe). Nếu sửa chuyến có `linked_booking_id` thì đồng bộ ngược về `customer_calendar_schedules`. |
-| **A3** | **Tự động sinh Lịch tháng từ Hợp đồng `FIXED`** | 1) Khi Admin **Tạo mới** HĐ `FIXED`<br>2) Khi Admin **Gia hạn/Clone** HĐ `FIXED`<br>3) Khi Admin bấm **Sinh lịch tháng (`YYYY-MM`)**. | `web-admin`: `pages/contracts.vue` | `POST /api/v1/contracts`<br>`POST /api/v1/contracts/{id}/clone`<br>`POST /api/v1/contracts/{id}/generate-monthly-bookings`<br>(`routes/contracts.rs`) | Hàm `generate_monthly_bookings_internal` sinh hàng loạt dòng `bookings` mã `CT-YYMM-XXXX` cho các thứ trong `operating_weekdays_csv` (`CONFIRMED` / `NEED_SUB` / `DRAFT`). |
+| **A3** | **Tự động sinh Lịch Cuốn chiếu 2 Tháng & Theo Cầu (`FIXED`)** | 1) Tạo/Sửa/Clone HĐ `FIXED` (**sinh cuốn chiếu 2 tháng**)<br>2) Server boot / bước sang ngày-tháng mới<br>3) Admin mở xem Lưới/Lịch tương lai (**On-Demand Auto-Ensure**)<br>4) Admin bấm **📅 Sinh lịch (`YYYY-MM`)**. | `web-admin`: `pages/contracts/index.vue`, `pages/dispatch.vue` | `POST /api/v1/contracts`<br>`PUT /api/v1/contracts/{id}`<br>`POST /api/v1/contracts/{id}/clone`<br>`POST /api/v1/contracts/{id}/generate-monthly-bookings`<br>`ensure_fixed_contracts_for_window` (`routes/contracts.rs`) | Sinh theo đợt **1 câu `INSERT` gộp nhiều dòng** (`CT-YYMM-XXXX`) dựa trên `DispatchConflictSnapshot` tải 1 lần cho tháng mục tiêu + bộ đệm RAM O(1) `ensured_fixed_months` giúp DB luôn nhẹ nhưng không bao giờ thiếu lịch tương lai. |
 | **A4** | **Khách gửi Yêu cầu xe chung & Quản lý `R03` duyệt** | Khi gọi API yêu cầu đặt xe doanh nghiệp (`R04` tạo -> `R03` vào duyệt). | API hỗ trợ quy trình duyệt nội bộ DN (`customer-app` `scr_cus_008_corp_approval.dart`) | `POST /api/v1/bookings/customer-request` (`dispatch.rs`)<br>`POST /api/v1/corporate/booking-requests/{id}/review` (`customers.rs`) | `R04` tạo -> `bookings` (`PENDING_CORP`).<br>`R03` bấm Duyệt -> chuyển `DRAFT` báo Admin xếp xe; Từ chối -> `REJECTED`. (`R03`/`R05` tạo -> thẳng `DRAFT`). |
 | **B1** | **Báo nghỉ Xe Hợp đồng Tháng (`Monthly-Off`)** | Khi Khách (`R03`/`R04`) hoặc Admin báo ngày không dùng xe tháng. | `customer-app`: `scr_cus_005_monthly_off.dart`<br>`web-admin`: `pages/dispatch.vue` | `POST /api/v1/monthly-off`<br>`DELETE /api/v1/monthly-off/{id}`<br>(`routes/dispatch.rs`) | Ghi `monthly_off_schedules`. Tạm ẩn chuyến `FIXED` ngày đó và đưa Xe + Tài xế sang Quỹ xe trống `MONTHLY_OFF_POOL`. |
 | **B2** | **Tạo Lịch Nghỉ phép Tài xế (`ALL` / `AM` / `PM`)** | Khi Admin thêm kỳ nghỉ phép cho Tài xế. | `web-admin`: `pages/drivers.vue` | `POST /api/v1/drivers/{id}/leaves`<br>(`routes/drivers.rs`) | Ghi `driver_leave_periods`. Tự động chuyển mọi chuyến `CONFIRMED` trùng ngày/ca của TX sang `NEED_SUB` (`YELLOW`, `is_substitute_bu = 1`). |
@@ -99,9 +99,12 @@ flowchart TB
 - **Vị trí mã nguồn:**
   - Frontend: `customer-app/lib/screens/scr_cus_006_booking.dart`, `customer-app/lib/state/customer_store.dart`
   - Backend: `api-server/src/routes/calendar.rs` (`create_calendar_schedule`, `update_calendar_schedule`, `copy_previous_week_schedules`, `delete_calendar_schedule`, `upsert_operational_booking_for_calendar`)
-- **Ai được phép tạo & Phạm vi nhìn thấy:**
+- **Ai được phép tạo & Phạm vi nhìn thấy (Chuẩn hóa Cách ly Tuyệt đối theo Từng Cá nhân):**
   - Mọi tài khoản Khách hàng (`R03` Quản lý DN, `R04` Nhân viên DN, `R05` Khách lẻ) và `R01` Admin.
-  - Người dùng trong cùng một công ty (`customer_profile_id`) chỉ nhìn thấy lịch trình của chính tài khoản mình (`account_id`); riêng Quản lý DN (`R03`) có thể truyền `include_company=true` để xem lịch tổng hợp của công ty.
+  - **Cách ly tuyệt đối lịch đi & thống kê Km theo cá nhân trên App Khách hàng:** Dù nhiều người dùng (ví dụ `Tanaka Kenji` và `Lê Thu Trang`) cùng thuộc chung một công ty lớn (`SAKURA-VN`), **Tab 1 (`Hôm nay`)**, **Tab 2 (`Lịch trình`)** và **Lịch sử Km** trên App Khách hàng chỉ hiển thị và thống kê các chuyến đi của **chính cá nhân tài khoản đang đăng nhập** (`requester_account_id == auth.sub` hoặc khớp định danh tài khoản). Các yêu cầu xe chờ duyệt của nhân viên khác trong công ty chỉ hiển thị riêng tại **Tab Phê duyệt nội bộ (`SCR_CUS_008`)** của tài khoản có quyền duyệt `R03`, không trộn vào lịch cá nhân.
+  - **Tối ưu hiển thị trên Tab 1 (`Hôm nay`) & Tab 2 (`Lịch trình`):**
+    - **Tab 1 (`Hôm nay`):** Tự động ưu tiên mở thẻ chuyến đang thực thi hiện tại (`ONBOARD` -> `PICKUP` -> chuyến sắp khởi hành gần nhất). Khối *"Các chuyến tiếp theo trong ngày"* bên dưới tự động ẩn các chuyến cũ đã hoàn thành (`trip_step != 'DONE'`), chỉ hiển thị các chuyến sắp chạy / đang điều phối.
+    - **Tab 2 (`Lịch trình`):** Mặc định mở ở **chế độ xem theo Ngày hiện tại (`Day view`)**. Nút **`+ Lên lịch đi mới`** mở Bottom Sheet đồng bộ phong cách gọn gàng như Phiếu Báo cáo Ngày của App Lái xe và **tự động reset sạch toàn bộ form** ngay sau khi lưu thành công. Toàn bộ chuyến đi của chính tài khoản khách hàng luôn hiển thị **thẻ màu Xanh cá nhân** (tuyệt đối không bị tô nhầm sang màu Đỏ *"Tài xế/Xe đã kín lịch"* vốn chỉ dành cho ca bận của người khác).
   - Tài xế (`R02`) nhìn thấy toàn bộ lịch mà khách hàng đã lên có gán `assigned_driver_id` là mình (hoặc thuộc công ty mà tài xế đang đứng cặp hợp đồng `FIXED`/`SHARED`).
 - **Quy trình xử lý khi Khách bấm "Lưu lịch trình" (Không cần phê duyệt trung gian):**
   1. **Khóa nguyên tử & Validate:** Backend giữ khóa `state.schedule_mutation_lock`, tự động suy diễn cặp `assigned_driver_id` + `assigned_vehicle_id` từ Hợp đồng đang hiệu lực của công ty khách (ưu tiên `FIXED` trước, `SHARED` sau), sau đó kiểm tra chống trùng lịch cho cả **Hành khách** và **Tài xế/Xe**.
@@ -121,12 +124,14 @@ flowchart TB
 - **Vị trí mã nguồn:**
   - Frontend: `web-admin/src/pages/dispatch.vue`, `web-admin/src/components/dispatch/DispatchBookingFormModal.vue`, `DispatchUnifiedMatrixPanel.vue`, `DispatchAvailablePoolPanel.vue`, `DispatchCheckinsAndPlansPanel.vue`
   - Backend: `api-server/src/routes/dispatch.rs` (`create_booking`, `update_booking`, `cancel_booking`, `batch_cancel_bookings`)
-- **5 Điểm chạm mở Form Tạo / Sửa Điều phối trên `/dispatch`:**
-  1. Bấm nút **`+ Tạo điều phối mới`** trên thanh công cụ.
-  2. **Click 1 ô hoặc Kéo chuột chọn một dải ngày (Drag-range)** trên tab **Lưới 30 ngày** (ở cả 4 chế độ xem: *Xe*, *Tài xế*, *Khách hàng*, *Tất cả*) -> Form tự động điền sẵn Xe / Tài xế / Khách hàng và khoảng `start_date -> end_date`.
-  3. **Click hoặc Kéo chọn dải khung giờ / dải ngày** trên tab **Xe & Lái xe trống** (chế độ *Theo giờ trong ngày `06:00–22:00`* hoặc chế độ *Lưới 30 ngày*) -> Form tự điền sẵn Xe/Tài xế trống và khung giờ đã quét chọn.
-  4. Bấm **Xếp xe** từ tab **Đơn nháp (`draft`)** để gán Xe + Tài xế cho các đơn `DRAFT` / `PENDING_CORP`.
-  5. Bấm vào mục lịch trong tab **Check-in & Lịch KH (`checkins_plans`)**: Nếu mục lịch đã có `linked_booking_id` thì mở trực tiếp Form chỉnh sửa booking đó (tránh tạo trùng đơn thứ 2!).
+- **5 Điểm chạm mở Form Tạo / Sửa Điều phối & Tối ưu Thao tác Nhanh trên `/dispatch`:**
+  1. Bấm nút **`+ Tạo điều phối mới`** trên thanh công cụ — Form hỗ trợ **dải nút chọn ngày nhanh giống Hợp đồng (`T2 – T6`, `T2 – T7`, `Cả tuần`, `Đến cuối tháng`)** kèm tùy chọn **`Trừ ngày nghỉ lễ VN`**, gửi danh sách `target_dates` đã lọc lên `POST /api/v1/bookings` để tạo hàng loạt chuyến chính xác trong 1 lần bấm.
+  2. **Click 1 ô hoặc Kéo chuột chọn một dải ngày (Drag-range)** trên tab **Lưới 30 ngày** ở **4 chế độ xem đã tối ưu hiệu năng**: **Theo Xe (`mat_veh`)**, **Theo Tài xế (`mat_drv`)**, **Theo Khách hàng (`mat_cus`)**, và **Theo Tài khoản Khách hàng (`mat_acc` — tự động gom nhóm các tài khoản con của cùng công ty nằm liền kề nhau trên dưới)** *(đã loại bỏ chế độ `"Xem tất cả"` để đảm bảo tốc độ tải tức thì)*.
+  3. **Xóa trực tiếp ô lịch ngay trên Lưới 30 ngày (`DELETE /api/v1/bookings/{id}?cell_date=YYYY-MM-DD`):** Các ô lịch đang ở trạng thái điều phối (chưa `ONBOARD`/`DONE`) có biểu tượng xóa kèm hộp thoại xác nhận riêng của hệ thống (`confirmNori`). Nếu là chuyến kéo dài nhiều ngày, xóa 1 ô ngày cụ thể sẽ tự động cắt đầu, cắt đuôi hoặc tách đôi dải ngày mà không làm mất các ngày còn lại.
+  4. **Click hoặc Kéo chọn dải khung giờ / dải ngày** trên tab **Xe & Lái xe trống** (2 chế độ tách biệt: *Xe trống* hoặc *Tài xế trống*, xem theo *Giờ trong ngày `06:00–22:00`* hoặc *Lưới 30 ngày* với thanh cuộn ngang cố định phía trên).
+  5. Bấm **Xếp xe** từ tab **Đơn nháp (`draft`)** hoặc bấm vào mục lịch trong tab **Check-in & Lịch KH (`checkins_plans`)**: Khi tạo điều phối từ mục Lịch KH chưa có `linked_booking_id`, Frontend truyền `source_calendar_id` để Backend nối thẳng khóa `1:1` vào `customer_calendar_schedules.linked_booking_id` thay vì tạo bản ghi trùng lặp.
+- **Tô màu Ngày Nghỉ Lễ Việt Nam (`2024–2030`) & Chủ Nhật đồng bộ Web + 2 App:**
+  - Toàn bộ các cột ngày Chủ nhật và ngày Nghỉ lễ chính thức của Việt Nam (Tết Dương lịch, Tết Nguyên đán, Giỗ Tổ Hùng Vương 10/3 ÂL, 30/4–1/5, Quốc khánh 2/9 và các ngày nghỉ bù giai đoạn `2024–2030` trong `vnHolidays.ts` & `vn_holidays.dart`) được bôi màu nền hồng/đỏ nhạt kèm tooltip tên ngày lễ trên Lưới 30 ngày `/dispatch`, các ô chọn ngày trên Web Admin và hộp chọn ngày tiếng Việt (`NoriVnDatePickerDialog`) / thanh lịch tuần trên cả App Khách hàng lẫn App Lái xe.
 - **Quy tắc quyết định trạng thái khi Admin bấm Lưu:**
   - `save_as_draft = true` -> Lưu `status = 'DRAFT'`, `color_state = 'YELLOW'`, xóa trắng `vehicle_id = NULL`, `driver_id = NULL`.
   - `save_as_draft = false` -> Bắt buộc phải chọn đủ `vehicle_id` và `driver_id`. Sau khi vượt qua toàn bộ bộ lọc chống trùng lặp:
@@ -134,25 +139,26 @@ flowchart TB
     - Nếu đang thay thế xe/tài xế cho chuyến `NEED_SUB` hoặc bật cờ xe BU (`is_substitute_bu = true`) -> `status = 'SUB_ASSIGNED'`, `color_state = 'YELLOW'`.
     - Tự động tạo phòng chat `TRIP_GROUP`, bắn thông báo App cho Khách + Tài xế, và gửi Email xác nhận nếu `send_email = true`.
 
-### A3. Tự động Sinh Lịch Tháng từ Hợp đồng Thuê xe Cố định (`FIXED` Contract — `SCR_WEB_011`)
+### A3. Tự động Sinh Lịch Cuốn Chiếu 2 Tháng & Theo Cầu từ Hợp đồng `FIXED` (`SCR_WEB_011`)
 - **Vị trí mã nguồn:**
-  - Frontend: `web-admin/src/pages/contracts.vue`
-  - Backend: `api-server/src/routes/contracts.rs` (`create_contract`, `clone_contract`, `generate_monthly_bookings`, `generate_monthly_bookings_internal`)
-- **3 Thời điểm kích hoạt tự động sinh lịch:**
-  1. **Ngay khi tạo mới Hợp đồng** có `rental_type = 'FIXED'` (`POST /api/v1/contracts`) -> Hệ thống tự động lấy tháng bắt đầu hợp đồng (`start_date[0..7]`) và gọi `generate_monthly_bookings_internal`.
-  2. **Ngay khi Gia hạn / Nhân bản Hợp đồng** `FIXED` (`POST /api/v1/contracts/{id}/clone`) -> Tự động sinh lịch cho tháng đầu tiên của kỳ gia hạn mới.
-  3. **Khi Admin bấm nút "Sinh lịch tháng"** (`POST /api/v1/contracts/{id}/generate-monthly-bookings` với tham số `month = "YYYY-MM"`).
-- **Thuật toán sinh chuyến chi tiết (`generate_monthly_bookings_internal`):**
-  1. Xác định khoảng ngày giao nhau giữa thời hạn hợp đồng `[contract.start_date .. contract.end_date]` và tháng mục tiêu `[YYYY-MM-01 .. YYYY-MM-cuối_tháng]`.
-  2. Lọc các ngày có thứ trong tuần nằm trong `operating_weekdays_csv` (mặc định `MON,TUE,WED,THU,FRI`).
-  3. Với từng ngày hợp lệ:
-     - Nếu ngày đó đã có chuyến gắn `contract_id` này (trừ chuyến đã hủy/từ chối) -> **Bỏ qua (`skipped_existing`)** để đảm bảo chạy lại nhiều lần không bao giờ nhân đôi dữ liệu (Idempotent).
-     - Nếu hành khách đại diện của hợp đồng đã có chuyến khác trùng khung giờ `default_start_time..default_end_time` -> **Bỏ qua**.
-     - Nếu cặp `paired_vehicle_id` + `paired_driver_id` bị vướng lịch chuyến khác -> **Bỏ qua** ngày xung đột đó.
-     - Kiểm tra kỳ bảo dưỡng xe (`vehicle_maintenance_periods`) và nghỉ phép tài xế (`driver_leave_periods`) trong ngày đó:
-       - Không có cặp Xe/TX -> Sinh chuyến `DRAFT` (`YELLOW`).
-       - Có cặp Xe/TX nhưng trùng ngày bảo dưỡng hoặc nghỉ phép -> Sinh chuyến `NEED_SUB` (`YELLOW`).
-       - Có cặp Xe/TX hoàn toàn sẵn sàng -> Sinh chuyến `CONFIRMED` (`GREEN`), mã chuyến định dạng `CT-YYMM-XXXX`.
+  - Frontend: `web-admin/src/pages/contracts/index.vue` (tích hợp nút **`📅 Sinh lịch`** + Modal chọn tháng `YYYY-MM` cho từng dòng hợp đồng `FIXED`)
+  - Backend: `api-server/src/routes/contracts.rs` (`create_contract`, `update_contract`, `clone_contract`, `generate_monthly_bookings`, `generate_monthly_bookings_internal`, `ensure_fixed_contracts_rolling_2m`, `ensure_fixed_contracts_for_window`)
+- **Kiến trúc Sinh lịch Cuốn chiếu + Tự bù Theo Cầu (Rolling 2-Month + On-Demand Window Auto-Generation):**
+  > [!TIP]
+  > Thay vì đổ cứng hàng trăm bản ghi cho cả 1–3 năm hợp đồng ngay lúc tạo làm phình bảng `bookings`, hệ thống áp dụng cơ chế **Cuốn chiếu 2 tháng (`anchor_ym` + `anchor_ym + 1`) kết hợp Tự sinh Theo Cầu (`ensure_fixed_contracts_for_window`)** có cache RAM `AppState::ensured_fixed_months`:
+  1. **Khi Tạo mới, Sửa hoặc Gia hạn/Clone Hợp đồng `FIXED`** (`POST /api/v1/contracts`, `PUT /api/v1/contracts/{id}`, `POST /api/v1/contracts/{id}/clone`):
+     - Hệ thống xóa cache `state.invalidate_fixed_months_cache()`, tự tìm tài khoản khách hàng đại diện (`resolve_booking_requester_account_id`), nâng cấp các chuyến `DRAFT` cũ lên `CONFIRMED` (`GREEN`), thu hồi các chuyến `WAITING` nằm ngoài biên ngày mới (nếu Admin thu hẹp thời hạn HĐ), và **tự động sinh cuốn chiếu 2 tháng kế tiếp** (ví dụ HĐ `C34` `2027-01-01 → 2028-01-01` sinh ngay `2027-01` và `2027-02`).
+  2. **Khi Server khởi động hoặc bước qua ngày/tháng mới (`ensure_fixed_contracts_rolling_2m`):**
+     - Tự động đảm bảo mọi hợp đồng `FIXED` đang/sắp hiệu lực luôn có sẵn đủ lịch của **tháng hiện tại và tháng kế tiếp**.
+  3. **Khi Admin hoặc Khách hàng tra cứu bất kỳ khoảng ngày tương lai nào (`ensure_fixed_contracts_for_window`):**
+     - Được gắn trực tiếp vào Lưới 30 ngày `/dispatch/matrix`, Bảng điều phối ngày `/dispatch/board`, Quỹ Xe & Lái xe trống `/dispatch/available-*-matrix`, Check-in `/check-ins` và Lịch trình `/calendar-schedules`.
+     - Nếu người dùng mở xem tháng xa trong tương lai (ví dụ `2027-03`, `2027-08`... nằm trong kỳ hạn HĐ `C34`), Backend kiểm tra `AppState::ensured_fixed_months` trong `O(1)`: nếu tháng đó chưa sinh, hệ thống tự động sinh tức thì trước khi trả dữ liệu; từ lần truy vấn thứ 2 trở đi tốn **`0` câu SQL**.
+  4. **Khi Admin chủ động bấm nút `📅 Sinh lịch` trên `/contracts`** (`POST /api/v1/contracts/{id}/generate-monthly-bookings` với `month = "YYYY-MM"`):
+     - Cho phép chọn bất kỳ tháng nào nằm trong `[start_date .. end_date]` để sinh trước theo yêu cầu vận hành và hiển thị rõ số chuyến tạo mới vs số ngày bỏ qua do đã tồn tại.
+- **Thuật toán sinh chuyến hàng loạt tối ưu Batch (`generate_monthly_bookings_internal`):**
+  1. Xác định giao thoa giữa `[contract.start_date .. contract.end_date]` và `[YYYY-MM-01 .. YYYY-MM-cuối_tháng]`, lọc theo `operating_weekdays_csv` (mặc định `MON,TUE,WED,THU,FRI`).
+  2. **Tải gom 1 đợt song song (`tokio::try_join!`)** toàn bộ chuyến hiện có của hợp đồng, lịch bận của hành khách và `DispatchConflictSnapshot` của tháng mục tiêu (thay vì lặp N+1 câu SQL theo từng ngày).
+  3. Kiểm tra xung đột trong bộ nhớ `O(1)` cho từng ngày (`check_resource_conflict_on_single_day`), cấp phát dải mã `CT-YYMM-XXXX` nguyên tử trong **1 câu SQL duy nhất (`next_booking_nos_batch`)**, và chèn toàn bộ các chuyến của tháng bằng **1 câu `INSERT` đa dòng (`QueryBuilder`)**.
 
 ### A4. Luồng Yêu cầu Đặt xe Doanh nghiệp có Phê duyệt Nội bộ (`/bookings/customer-request`)
 - **Vị trí mã nguồn:** `api-server/src/routes/dispatch.rs` (`customer_request_booking`) & `api-server/src/routes/customers.rs` (`list_corporate_approvals`, `review_booking_request`).
@@ -254,14 +260,14 @@ sequenceDiagram
 
 | Nền tảng | Màn hình / Tab | Nguồn dữ liệu đọc từ API | Điều kiện lọc hiển thị chính xác |
 | :--- | :--- | :--- | :--- |
-| **📱 App Khách hàng** | **Tab 1: Hôm nay** (`scr_cus_004_home.dart`) | `bookings` (`/customer/home` & `/state`) | Các chuyến của khách/công ty diễn ra trong ngày `today` (`start_date <= today <= end_date`, trạng thái khác `CANCELLED`/`REJECTED`). Nếu trong ngày có nhiều chuyến: thẻ chuyến đang chạy/sắp tới nhất hiển thị trên cùng kèm Bản đồ & Tài xế; **các chuyến tiếp theo trong ngày** hiển thị ở danh sách bên dưới link lịch sử chuyến. |
-| **📱 App Khách hàng** | **Tab 2: Lịch trình** (`scr_cus_006_booking.dart`) | `customer_calendar_schedules` + `driver_busy_slots` (`/calendar-schedules`) | Hiển thị toàn bộ lịch cá nhân theo Tuần / Ngày (khối lịch trải dài đúng tỷ lệ giờ `start_time -> end_time` trên trục `06:00–22:00`), kèm badge trạng thái vận hành thực tế (`Đã điều xe`, `Đang đón`, `Khách trên xe`, `Hoàn thành`, `Chờ xếp xe`, `Đã hủy`) và các khung giờ tài xế đã bận khách khác. |
+| **📱 App Khách hàng** | **Tab 1: Hôm nay** (`scr_cus_005_home.dart`) | `bookings` (`/customer/home` & `/state`) | Chỉ lấy các chuyến thuộc **đúng cá nhân tài khoản đang đăng nhập** trong ngày `today` (`start_date <= today <= end_date`, khác `CANCELLED`/`REJECTED`). Tự động ưu tiên mở thẻ chuyến đang thực thi (`ONBOARD` -> `PICKUP` -> chuyến sắp chạy gần nhất); danh sách **"Các chuyến tiếp theo trong ngày"** bên dưới chỉ hiển thị các chuyến đang điều phối (`trip_step != 'DONE'`), ẩn các chuyến cũ đã hoàn thành. |
+| **📱 App Khách hàng** | **Tab 2: Lịch trình** (`scr_cus_006_booking.dart`) | `customer_calendar_schedules` + `driver_busy_slots` (`/calendar-schedules`) | Mặc định mở chế độ **Ngày hiện tại (`Day view`)**. Chỉ hiển thị lịch cá nhân của chính tài khoản đang đăng nhập (màu Xanh cá nhân, không bao giờ tô Đỏ nhầm chuyến của mình) kèm badge trạng thái vận hành thực tế và các khung giờ Đỏ khi tài xế bận chạy cho người khác. |
 | **🚘 App Lái xe** | **Tab 1: Hôm nay** (`scr_drv_004_home.dart`) | `bookings` | Mọi chuyến có `driver_id = tài xế đang đăng nhập`, `start_date <= today <= end_date`, `status IN ('CONFIRMED', 'SUB_ASSIGNED')`, không bị `is_monthly_off` và `trip_step != 'DONE'`. |
 | **🚘 App Lái xe** | **Tab 2: Sắp tới** (`scr_drv_004_home.dart`) | `bookings` | Các chuyến đã phân công cho tài xế có `start_date > today`. |
 | **🚘 App Lái xe** | **Tab 3 (trong trang chủ): 📅 Lịch KH** | `customer_calendar_schedules` (`/calendar-schedules`) | Toàn bộ kế hoạch tuần của khách hàng gán cho tài xế đó, kèm huy hiệu **`✅ Đã vào Tab Hôm nay · #BK-... ↗`** (chạm vào nhảy thẳng sang Tab Hôm nay). |
 | **🚘 App Lái xe** | **Tab 4: Lịch sử** | `bookings` | Các chuyến của tài xế đã hoàn thành (`trip_step = 'DONE'`). |
 | **🖥️ Web Admin** | **`/dispatch` — Theo chuyến (`trip`)** | `bookings` (`/bookings`) | Danh sách toàn bộ chuyến điều phối theo bộ lọc ngày, chi nhánh, trạng thái, từ khóa (hỗ trợ chọn nhiều để hủy hàng loạt). |
-| **🖥️ Web Admin** | **`/dispatch` — Lưới 30 ngày (`matrix_30d`)** | `bookings` + `leaves` + `maintenance` + `monthly_off` + `checkins` | Ma trận 30 ngày với 4 góc nhìn chọn qua Select: **Theo Xe**, **Theo Tài xế**, **Theo Khách hàng**, hoặc **Xem tất cả**; hỗ trợ thanh cuộn ngang cố định phía trên và kéo chọn dải ô để mở Form điều phối. |
+| **🖥️ Web Admin** | **`/dispatch` — Lưới 30 ngày (`matrix_30d`)** | `bookings` + `leaves` + `maintenance` + `monthly_off` + `checkins` | Ma trận 30 ngày với **4 góc nhìn tối ưu tốc độ**: **Theo Xe (`mat_veh`)**, **Theo Tài xế (`mat_drv`)**, **Theo Khách hàng (`mat_cus`)**, và **Theo Tài khoản KH (`mat_acc`, gom nhóm theo công ty)** *(đã bỏ `"Xem tất cả"`)*; tô màu Chủ nhật & Lễ VN, thanh cuộn ngang cố định phía trên, kéo chọn dải ô để tạo lịch và bấm xóa trực tiếp ô điều phối có `confirmNori`. |
 | **🖥️ Web Admin** | **`/dispatch` — Xe & Lái xe trống (`avail_pool`)** | `/dispatch/available-vehicles` & `available-vehicles-matrix` / `available-drivers-matrix` | Gồm 2 tùy chọn tách biệt (**Xe trống** hoặc **Tài xế trống**) ở 2 chế độ xem (*Theo khung giờ hôm nay* hoặc *Lưới 30 ngày*), bao gồm cả xe rảnh tự nhiên (`IDLE_POOL`) và xe hợp đồng tháng báo nghỉ (`MONTHLY_OFF_POOL`). |
 | **🖥️ Web Admin** | **`/dispatch` — Đơn nháp (`draft`)** | `bookings` | Các đơn có `status IN ('DRAFT', 'PENDING_CORP')` đang chờ Admin gán Xe + Tài xế. |
 | **🖥️ Web Admin** | **`/dispatch` — Check-in & Lịch KH (`checkins_plans`)** | `/check-ins` + `/calendar-schedules` | Bảng điểm danh check-in sáng của đội tài xế + Danh sách lịch trình khách hàng tạo từ App (bấm vào mở Form sửa booking liên kết). |
@@ -289,7 +295,10 @@ sequenceDiagram
    - **Bước 4a (Trùng chuyến `bookings` của Xe / Tài xế):** Chặn `409` nếu giao thoa ngày & khung giờ `[start_time, end_time + turnaround_buffer_minutes]` với chuyến khác đang hiệu lực (bỏ qua các chuyến `FIXED` đã có báo nghỉ `Monthly-Off` ngày đó).
    - **Bước 4b (Trùng `customer_calendar_schedules` của Xe / Tài xế):** Chặn `409` nếu trùng lịch KH đang `PLANNED` chưa liên kết sang booking đang xét.
    - **Bước 4c (Bảo vệ độc quyền Hợp đồng `FIXED`):** Chặn `409` nếu gán Xe hoặc Tài xế đang đứng cặp trong Hợp đồng `FIXED` hiệu lực của một khách hàng khác vào ngày làm việc của hợp đồng đó (trừ khi ngày đó hợp đồng `FIXED` đã báo nghỉ `Monthly-Off`).
-   - **Bước 5 (Chống phân thân Hành khách):** Chặn `409` nếu cùng một hành khách / tài khoản đặt 2 chuyến trùng khung giờ trên cả `bookings` lẫn `customer_calendar_schedules`.
+   - **Bước 5 (Chống phân thân Hành khách & Khử trùng 2 chiều Admin ⇄ Khách tự đặt):**
+     - Mọi chuyến Admin tạo trên `/dispatch` hoặc sinh từ Hợp đồng `FIXED` đều tự động suy diễn `requester_account_id` chuẩn xác (`resolve_booking_requester_account_id` theo SĐT hành khách -> họ tên -> tài khoản đại diện của hồ sơ khách hàng).
+     - Khi Admin điều phối từ một mục Lịch KH chưa gắn booking, tham số `source_calendar_id` tự động nối `customer_calendar_schedules.linked_booking_id = booking.id` thay vì tạo lịch thứ 2.
+     - Hàm `detect_passenger_conflict` kiểm tra chéo đồng thời cả bảng `bookings` lẫn `customer_calendar_schedules` (loại trừ đúng cặp `linked_booking_id` 1:1 của nhau) và trả lỗi `409 Conflict` ngay lập tức nếu Admin tạo đè lên giờ Khách đã tự đặt hoặc Khách tự đặt đè lên giờ Admin đã điều phối.
 
 ### 8.2. Quy Tắc Sinh Mã Chuyến & Vòng Đời Trạng Thái
 

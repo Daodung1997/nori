@@ -165,7 +165,38 @@ async fn list_customers(
           )
     ";
 
-    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(*) {}", where_sql))
+    let page = q.page.unwrap_or(1).max(1);
+    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let (total, rows) = tokio::try_join!(
+        crate::db::query_scalar::<_, i64>(&format!("SELECT COUNT(*) {}", where_sql))
+            .bind(&ptype_filter)
+            .bind(&ptype_filter)
+            .bind(&model_filter)
+            .bind(&model_filter)
+            .bind(&model_filter)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .fetch_one(&state.db),
+        crate::db::query(&format!(
+            "SELECT c.*,
+                    (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
+                    (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
+                    (SELECT a.phone FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_phone,
+                    (SELECT a.email FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_email
+             {}
+             ORDER BY REPLACE(c.created_at, 'T', ' ') DESC, LENGTH(c.id) DESC, c.id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        ))
         .bind(&ptype_filter)
         .bind(&ptype_filter)
         .bind(&model_filter)
@@ -180,71 +211,49 @@ async fn list_customers(
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
-        .fetch_one(&state.db)
-        .await?;
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+    )?;
 
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
-    let offset = (page - 1) * per_page;
+    let cprof_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let all_ct_dates = if cprof_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            "SELECT customer_profile_id, rental_model, start_date, end_date
+             FROM contracts
+             WHERE customer_profile_id = ANY($1)",
+        )
+        .bind(&cprof_ids)
+        .fetch_all(&state.db)
+        .await?
+    };
 
-    let rows = crate::db::query(&format!(
-        "SELECT c.*,
-                (SELECT COUNT(*) FROM contracts ct WHERE ct.customer_profile_id = c.id) AS contract_count,
-                (SELECT COUNT(*) FROM accounts a WHERE a.customer_profile_id = c.id) AS account_count,
-                (SELECT a.phone FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_phone,
-                (SELECT a.email FROM accounts a WHERE a.customer_profile_id = c.id ORDER BY a.role ASC LIMIT 1) AS first_acc_email
-         {}
-         ORDER BY REPLACE(c.created_at, 'T', ' ') DESC, LENGTH(c.id) DESC, c.id DESC
-         LIMIT ? OFFSET ?",
-        where_sql
-    ))
-    .bind(&ptype_filter)
-    .bind(&ptype_filter)
-    .bind(&model_filter)
-    .bind(&model_filter)
-    .bind(&model_filter)
-    .bind(&kw)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
+    let mut ct_flags_by_cprof: std::collections::HashMap<String, (bool, bool)> =
+        std::collections::HashMap::new();
+    for ct in all_ct_dates {
+        let cpid: String = ct.get("customer_profile_id");
+        let (st_code, _) = compute_contract_state(
+            &ct.get::<String, _>("rental_model"),
+            &ct.get::<String, _>("start_date"),
+            &ct.get::<String, _>("end_date"),
+            today,
+        );
+        let entry = ct_flags_by_cprof.entry(cpid).or_insert((false, false));
+        if st_code == "expiring" {
+            entry.0 = true;
+        } else if st_code == "expired" {
+            entry.1 = true;
+        }
+    }
 
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(rows.len());
     for r in rows {
         let cid: String = r.get("id");
         let ptype: String = r.get("profile_type");
         let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
-
-        let ct_dates = crate::db::query(
-            "SELECT rental_model, start_date, end_date FROM contracts WHERE customer_profile_id = ?",
-        )
-        .bind(&cid)
-        .fetch_all(&state.db)
-        .await?;
-
-        let mut has_expiring = false;
-        let mut has_expired = false;
-        for ct in ct_dates {
-            let (st_code, _) = compute_contract_state(
-                &ct.get::<String, _>("rental_model"),
-                &ct.get::<String, _>("start_date"),
-                &ct.get::<String, _>("end_date"),
-                today,
-            );
-            if st_code == "expiring" {
-                has_expiring = true;
-            } else if st_code == "expired" {
-                has_expired = true;
-            }
-        }
+        let (has_expiring, has_expired) = ct_flags_by_cprof.get(&cid).copied().unwrap_or((false, false));
 
         let raw_phone: String = r.get("phone");
         let raw_email: String = r.get("email");

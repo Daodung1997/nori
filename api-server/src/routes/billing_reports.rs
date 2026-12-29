@@ -1455,8 +1455,17 @@ pub async fn build_statement_bundle(
     contract_id: &str,
     billing_month: &str,
 ) -> Result<BillingStatementBundleDto, ApiError> {
-    let mut terms =
+    let terms =
         ensure_contract_terms_hydrated_for_month(pool, contract_id, billing_month).await?;
+    build_statement_bundle_with_terms(pool, terms, billing_month).await
+}
+
+pub async fn build_statement_bundle_with_terms(
+    pool: &PgPool,
+    mut terms: ContractBillingTermsDto,
+    billing_month: &str,
+) -> Result<BillingStatementBundleDto, ApiError> {
+    let contract_id = terms.contract_id.clone();
     let (p_start, p_end, month_disp) = resolve_billing_period(
         billing_month,
         terms.cutoff_start_day,
@@ -1464,77 +1473,93 @@ pub async fn build_statement_bundle(
     );
     let p_start_iso = p_start.format("%Y-%m-%d").to_string();
     let p_end_iso = p_end.format("%Y-%m-%d").to_string();
+    let veh_id_snapshot = terms.vehicle_id.clone();
 
-    let weekdays_csv: String = crate::db::query_scalar(
-        "SELECT COALESCE(operating_weekdays_csv, '') FROM contracts WHERE id = ?",
-    )
-    .bind(contract_id)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or_default();
+    let (weekdays_csv_opt, report_rows, contract_bookings, vetc_rows) = tokio::try_join!(
+        crate::db::query_scalar::<_, String>(
+            "SELECT COALESCE(operating_weekdays_csv, '') FROM contracts WHERE id = ?",
+        )
+        .bind(&contract_id)
+        .fetch_optional(pool),
+        async {
+            if !veh_id_snapshot.is_empty() {
+                crate::db::query(
+                    "SELECT * FROM driver_daily_working_reports
+                     WHERE (contract_id = ? OR (contract_id IS NULL AND vehicle_id = ?))
+                       AND report_date >= ? AND report_date <= ?
+                     ORDER BY report_date ASC",
+                )
+                .bind(&contract_id)
+                .bind(&veh_id_snapshot)
+                .bind(&p_start_iso)
+                .bind(&p_end_iso)
+                .fetch_all(pool)
+                .await
+            } else {
+                crate::db::query(
+                    "SELECT * FROM driver_daily_working_reports
+                     WHERE contract_id = ?
+                       AND report_date >= ? AND report_date <= ?
+                     ORDER BY report_date ASC",
+                )
+                .bind(&contract_id)
+                .bind(&p_start_iso)
+                .bind(&p_end_iso)
+                .fetch_all(pool)
+                .await
+            }
+        },
+        crate::db::query(
+            "SELECT b.id, b.start_date, b.start_time, b.end_time, b.route_vi, b.passenger_name,
+                    b.gps_service_km, b.driver_id, COALESCE(b.cash_amount_vnd, 0) AS cash_amount_vnd,
+                    COALESCE(b.actual_pickup_time, '') AS actual_pickup_time,
+                    COALESCE(b.actual_dropoff_time, '') AS actual_dropoff_time,
+                    COALESCE(b.actual_pickup_location, '') AS actual_pickup_location,
+                    COALESCE(b.actual_dropoff_location, '') AS actual_dropoff_location,
+                    COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                    COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                    COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
+                    COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
+                    COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
+                    COALESCE(b.requester_account_id, '') AS req_acc_id,
+                    COALESCE(a.full_name, '') AS req_acc_name,
+                    COALESCE(da.full_name, '') AS driver_name,
+                    COALESCE(ms.adjusted_km, ms.gps_km, 0.0) AS settled_km
+             FROM bookings b
+             LEFT JOIN accounts a ON a.id = b.requester_account_id
+             LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+             LEFT JOIN accounts da ON da.id = dp.account_id
+             LEFT JOIN daily_mileage_settlements ms ON ms.service_date = b.start_date AND ms.vehicle_id = b.vehicle_id
+             WHERE b.contract_id = ?
+               AND b.start_date >= ? AND b.start_date <= ?
+               AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT', 'PENDING_CORP')
+               AND (b.trip_step IN ('PICKUP', 'ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0 OR b.gps_service_km > 0 OR COALESCE(ms.adjusted_km, ms.gps_km, 0.0) > 0)
+             ORDER BY b.start_date ASC, b.start_time ASC, b.id ASC",
+        )
+        .bind(&contract_id)
+        .bind(&p_start_iso)
+        .bind(&p_end_iso)
+        .fetch_all(pool),
+        async {
+            if !veh_id_snapshot.is_empty() {
+                crate::db::query(
+                    "SELECT * FROM vetc_transactions
+                     WHERE vehicle_id = ? AND tx_date >= ? AND tx_date <= ?
+                     ORDER BY tx_date ASC, id ASC",
+                )
+                .bind(&veh_id_snapshot)
+                .bind(&p_start_iso)
+                .bind(&p_end_iso)
+                .fetch_all(pool)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    )?;
+
+    let weekdays_csv = weekdays_csv_opt.unwrap_or_default();
     let contract_includes_sunday = weekdays_csv.to_lowercase().contains("sun");
-
-    let report_rows = if !terms.vehicle_id.is_empty() {
-        crate::db::query(
-            "SELECT * FROM driver_daily_working_reports
-             WHERE (contract_id = ? OR (contract_id IS NULL AND vehicle_id = ?))
-               AND report_date >= ? AND report_date <= ?
-             ORDER BY report_date ASC",
-        )
-        .bind(contract_id)
-        .bind(&terms.vehicle_id)
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
-        .fetch_all(pool)
-        .await?
-    } else {
-        crate::db::query(
-            "SELECT * FROM driver_daily_working_reports
-             WHERE contract_id = ?
-               AND report_date >= ? AND report_date <= ?
-             ORDER BY report_date ASC",
-        )
-        .bind(contract_id)
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
-        .fetch_all(pool)
-        .await?
-    };
-
-    // Also load actual trips (`bookings`) of this contract so trip-based charges (OT, Distance, VETC, Tolls/ACV, Spot trip fees)
-    // are always reflected even on dates where a driver hasn't manually submitted a paper sheet yet.
-    let contract_bookings = crate::db::query(
-        "SELECT b.id, b.start_date, b.start_time, b.end_time, b.route_vi, b.passenger_name,
-                b.gps_service_km, b.driver_id, COALESCE(b.cash_amount_vnd, 0) AS cash_amount_vnd,
-                COALESCE(b.actual_pickup_time, '') AS actual_pickup_time,
-                COALESCE(b.actual_dropoff_time, '') AS actual_dropoff_time,
-                COALESCE(b.actual_pickup_location, '') AS actual_pickup_location,
-                COALESCE(b.actual_dropoff_location, '') AS actual_dropoff_location,
-                COALESCE(b.odo_start_km, 0) AS odo_start_km,
-                COALESCE(b.odo_end_km, 0) AS odo_end_km,
-                COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
-                COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
-                COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
-                COALESCE(b.requester_account_id, '') AS req_acc_id,
-                COALESCE(a.full_name, '') AS req_acc_name,
-                COALESCE(da.full_name, '') AS driver_name,
-                COALESCE(ms.adjusted_km, ms.gps_km, 0.0) AS settled_km
-         FROM bookings b
-         LEFT JOIN accounts a ON a.id = b.requester_account_id
-         LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
-         LEFT JOIN accounts da ON da.id = dp.account_id
-         LEFT JOIN daily_mileage_settlements ms ON ms.service_date = b.start_date AND ms.vehicle_id = b.vehicle_id
-         WHERE b.contract_id = ?
-           AND b.start_date >= ? AND b.start_date <= ?
-           AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT', 'PENDING_CORP')
-           AND (b.trip_step IN ('PICKUP', 'ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0 OR b.gps_service_km > 0 OR COALESCE(ms.adjusted_km, ms.gps_km, 0.0) > 0)
-         ORDER BY b.start_date ASC, b.start_time ASC, b.id ASC",
-    )
-    .bind(contract_id)
-    .bind(&p_start_iso)
-    .bind(&p_end_iso)
-    .fetch_all(pool)
-    .await?;
 
     if terms.rental_model.eq_ignore_ascii_case("SPOT") && terms.base_monthly_fee_vnd == 0 {
         let spot_trip_amount: i64 = contract_bookings
@@ -1559,22 +1584,17 @@ pub async fn build_statement_bundle(
 
     let mut legs_by_report: HashMap<String, Vec<TripLegLogDto>> = HashMap::new();
     if !report_ids.is_empty() {
-        let all_legs = crate::db::query(
+        let all_legs = sqlx::query(
             "SELECT l.* FROM driver_trip_leg_logs l
-             JOIN driver_daily_working_reports r ON r.id = l.daily_report_id
-             WHERE r.report_date >= ? AND r.report_date <= ?
+             WHERE l.daily_report_id = ANY($1)
              ORDER BY l.leg_seq ASC",
         )
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
+        .bind(&report_ids)
         .fetch_all(pool)
         .await?;
 
         for lr in all_legs {
             let rid: String = lr.get("daily_report_id");
-            if !report_ids.contains(&rid) {
-                continue;
-            }
             legs_by_report.entry(rid).or_default().push(TripLegLogDto {
                 id: lr.get("id"),
                 leg_seq: lr.get("leg_seq"),
@@ -1932,21 +1952,6 @@ pub async fn build_statement_bundle(
             ));
         }
     }
-
-    let vetc_rows = if !terms.vehicle_id.is_empty() {
-        crate::db::query(
-            "SELECT * FROM vetc_transactions
-             WHERE vehicle_id = ? AND tx_date >= ? AND tx_date <= ?
-             ORDER BY tx_date ASC, id ASC",
-        )
-        .bind(&terms.vehicle_id)
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
-        .fetch_all(pool)
-        .await?
-    } else {
-        Vec::new()
-    };
 
     let vetc_transactions: Vec<VetcTransactionDto> = vetc_rows
         .into_iter()

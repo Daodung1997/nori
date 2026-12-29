@@ -1027,3 +1027,58 @@ SELECT
   COALESCE(ct.fuel_terms_note, '')
 FROM contracts ct
 ON CONFLICT (contract_id, effective_month) DO NOTHING;
+
+-- ============================================================================
+-- Statistical, Reporting, Matrix & Range-Lookup Performance Indexes (Phase 2+)
+-- ============================================================================
+CREATE INDEX IF NOT EXISTS idx_bookings_contract_dates
+  ON bookings(contract_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_customer_dates
+  ON bookings(customer_profile_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_requester_dates
+  ON bookings(requester_account_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_bookings_status_dates
+  ON bookings(status, end_date, start_date);
+
+CREATE INDEX IF NOT EXISTS idx_monthly_off_veh_date
+  ON monthly_off_schedules(vehicle_id, off_date);
+CREATE INDEX IF NOT EXISTS idx_monthly_off_drv_date
+  ON monthly_off_schedules(driver_id, off_date);
+CREATE INDEX IF NOT EXISTS idx_monthly_off_ct_date
+  ON monthly_off_schedules(contract_id, off_date);
+CREATE INDEX IF NOT EXISTS idx_monthly_off_date
+  ON monthly_off_schedules(off_date);
+
+CREATE INDEX IF NOT EXISTS idx_mileage_settlements_date
+  ON daily_mileage_settlements(service_date DESC);
+CREATE INDEX IF NOT EXISTS idx_mileage_settlements_veh_date
+  ON daily_mileage_settlements(vehicle_id, service_date);
+CREATE INDEX IF NOT EXISTS idx_mileage_settlements_ct_date
+  ON daily_mileage_settlements(contract_id, service_date);
+CREATE INDEX IF NOT EXISTS idx_mileage_settlements_drv_date
+  ON daily_mileage_settlements(driver_id, service_date);
+
+CREATE INDEX IF NOT EXISTS idx_contracts_customer_model
+  ON contracts(customer_profile_id, rental_model);
+CREATE INDEX IF NOT EXISTS idx_contracts_model_dates
+  ON contracts(rental_model, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_contracts_paired_veh
+  ON contracts(paired_vehicle_id);
+CREATE INDEX IF NOT EXISTS idx_contracts_paired_drv
+  ON contracts(paired_driver_id);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_cprof_role_status
+  ON accounts(customer_profile_id, role, status);
+CREATE INDEX IF NOT EXISTS idx_driver_leaves_drv_dates
+  ON driver_leave_periods(driver_id, from_date, to_date);
+CREATE INDEX IF NOT EXISTS idx_veh_maint_veh_dates
+  ON vehicle_maintenance_periods(vehicle_id, from_date, to_date);
+CREATE INDEX IF NOT EXISTS idx_daily_working_reports_drv_date
+  ON driver_daily_working_reports(driver_id, report_date);
+
+CREATE INDEX IF NOT EXISTS idx_web_notifs_ref_key
+  ON web_notifications(ref_key);
+CREATE INDEX IF NOT EXISTS idx_web_notifs_read_created
+  ON web_notifications(is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_room_created
+  ON chat_messages(room_id, created_at DESC);

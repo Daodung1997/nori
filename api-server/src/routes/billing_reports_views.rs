@@ -22,6 +22,12 @@ use axum::{
 };
 
 static LIVE_BILLING_SEED_DONE: AtomicBool = AtomicBool::new(false);
+static BILLING_TERMS_BACKFILLED: AtomicBool = AtomicBool::new(false);
+
+pub fn invalidate_billing_seed_cache() {
+    LIVE_BILLING_SEED_DONE.store(false, Ordering::Relaxed);
+    BILLING_TERMS_BACKFILLED.store(false, Ordering::Relaxed);
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillingContractBriefDto {
@@ -503,15 +509,115 @@ pub async fn batch_load_all_contract_terms_for_month(
     billing_month: &str,
 ) -> Result<Vec<ContractBillingTermsDto>, ApiError> {
     let target_ym = crate::routes::contracts::normalize_year_month(Some(billing_month), "2026-12");
-    let monthly_prices = load_monthly_fuel_prices(pool).await?;
 
-    let rev_rows = crate::db::query(
-        "SELECT contract_id, effective_month, fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note
-         FROM contract_fuel_term_revisions
-         ORDER BY contract_id ASC, effective_month DESC",
-    )
-    .fetch_all(pool)
-    .await?;
+    if !BILLING_TERMS_BACKFILLED.load(Ordering::Relaxed) {
+        crate::db::query(
+            "INSERT INTO contract_billing_terms (
+                contract_id, cca_no, cutoff_start_day, cutoff_end_day, fuel_type,
+                fuel_norm_l_per_100km, fuel_price_ex_vat_vnd,
+                schedule_label, monthly_km_quota, excess_km_rate_vnd,
+                weekday_start_time, weekday_end_time,
+                vendor_address, vendor_tel_fax
+             )
+             SELECT
+                ct.id,
+                CASE WHEN COALESCE(BTRIM(ct.cca_no), '') != '' THEN BTRIM(ct.cca_no)
+                     WHEN ct.id = 'C-M30-25' THEN 'M30-25'
+                     ELSE 'CCA-' || ct.id END,
+                CASE WHEN ct.id = 'C-M30-25' THEN 24 ELSE GREATEST(1, LEAST(28, COALESCE(ct.cutoff_start_day, 1))) END,
+                CASE WHEN ct.id = 'C-M30-25' THEN 23 ELSE GREATEST(1, LEAST(31, COALESCE(ct.cutoff_end_day, 31))) END,
+                CASE WHEN UPPER(BTRIM(COALESCE(v.fuel_type, 'GASOLINE'))) = 'DIESEL' THEN 'DIESEL' ELSE 'GASOLINE' END,
+                CASE WHEN COALESCE(ct.fuel_norm_l_per_100km, 0) > 0 THEN ct.fuel_norm_l_per_100km
+                     WHEN COALESCE(v.fuel_norm_l_per_100km, 0) > 0 THEN v.fuel_norm_l_per_100km
+                     WHEN COALESCE(v.seats, 7) >= 29 THEN 22.0
+                     WHEN COALESCE(v.seats, 7) >= 12 THEN 14.5
+                     WHEN COALESCE(v.seats, 7) <= 5 THEN 9.5
+                     ELSE 13.0 END,
+                CASE WHEN UPPER(BTRIM(COALESCE(v.fuel_type, 'GASOLINE'))) = 'DIESEL' THEN 17850
+                     ELSE 20843 END,
+                CASE WHEN COALESCE(BTRIM(ct.fixed_schedule_vi), '') = '' THEN 'Hà Nội - Hà Nội'
+                     ELSE BTRIM(SPLIT_PART(ct.fixed_schedule_vi, '(', 1)) END,
+                COALESCE(NULLIF(ct.monthly_km_limit, 0), 2200),
+                CASE WHEN COALESCE(ct.excess_km_rate_vnd, 0) > 0 THEN ct.excess_km_rate_vnd ELSE 9400 END,
+                CASE WHEN COALESCE(BTRIM(ct.fixed_start_time), '') = '' THEN '08:00' ELSE BTRIM(ct.fixed_start_time) END,
+                CASE WHEN COALESCE(BTRIM(ct.fixed_end_time), '') = '' THEN '20:00' ELSE BTRIM(ct.fixed_end_time) END,
+                'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
+                'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133'
+             FROM contracts ct
+             LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+             LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+             ON CONFLICT (contract_id) DO NOTHING",
+        )
+        .execute(pool)
+        .await?;
+        BILLING_TERMS_BACKFILLED.store(true, Ordering::Relaxed);
+    }
+
+    let (monthly_prices, rev_rows, rows) = tokio::try_join!(
+        load_monthly_fuel_prices(pool),
+        async {
+            crate::db::query(
+                "SELECT contract_id, effective_month, fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note
+                 FROM contract_fuel_term_revisions
+                 ORDER BY contract_id ASC, effective_month DESC",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(ApiError::from)
+        },
+        async {
+            crate::db::query(
+                "SELECT ct.id, ct.customer_profile_id, ct.name, ct.rental_model, ct.operating_weekdays_csv,
+                        ct.fixed_start_time, ct.fixed_end_time,
+                        ct.km_calc_mode, ct.daily_km_limit, ct.monthly_km_limit, ct.excess_km_rate_vnd,
+                        COALESCE(ct.cca_no, '') AS ct_cca_no,
+                        COALESCE(ct.cutoff_start_day, 1) AS ct_cutoff_start_day,
+                        COALESCE(ct.cutoff_end_day, 31) AS ct_cutoff_end_day,
+                        COALESCE(ct.base_monthly_fee_vnd, 34500000) AS ct_base_monthly_fee_vnd,
+                        COALESCE(ct.overtime_hourly_rate_vnd, 94000) AS ct_overtime_hourly_rate_vnd,
+                        COALESCE(ct.weekend_start_time, '08:00') AS ct_weekend_start_time,
+                        COALESCE(ct.weekend_end_time, '17:00') AS ct_weekend_end_time,
+                        COALESCE(ct.sunday_holiday_extra_km, 100) AS ct_sunday_holiday_extra_km,
+                        COALESCE(ct.sunday_sub_day_rate_vnd, 1470000) AS ct_sunday_sub_day_rate_vnd,
+                        COALESCE(ct.national_holiday_rate_vnd, 1920000) AS ct_national_holiday_rate_vnd,
+                        COALESCE(ct.overnight_rate_vnd, 520000) AS ct_overnight_rate_vnd,
+                        COALESCE(ct.vat_percent, 8.0) AS ct_vat_percent,
+                        COALESCE(ct.fuel_norm_l_per_100km, 0.0) AS ct_fuel_norm,
+                        COALESCE(ct.fuel_price_mode, 'MONTHLY_TABLE') AS ct_fuel_price_mode,
+                        COALESCE(ct.fixed_fuel_price_ex_vat_vnd, 0) AS ct_fixed_fuel_price,
+                        COALESCE(ct.fuel_terms_note, '') AS ct_fuel_terms_note,
+                        cp.name AS customer_name,
+                        COALESCE(v.id, '') AS vehicle_id,
+                        COALESCE(v.plate_no, '') AS plate_no,
+                        COALESCE(v.model_name, '') AS vehicle_model,
+                        COALESCE(v.seats, 7) AS vehicle_seats,
+                        COALESCE(v.fuel_type, 'GASOLINE') AS veh_fuel_type,
+                        COALESCE(v.fuel_norm_l_per_100km, 0.0) AS veh_fuel_norm,
+                        COALESCE(dp.id, '') AS driver_id,
+                        COALESCE(da.full_name, '') AS driver_name,
+                        COALESCE(tr.cca_no, CASE WHEN ct.id = 'C-M30-25' THEN 'M30-25' ELSE 'CCA-' || ct.id END) AS tr_cca_no,
+                        COALESCE(tr.cutoff_start_day, CASE WHEN ct.id = 'C-M30-25' THEN 24 ELSE 1 END) AS tr_cutoff_start_day,
+                        COALESCE(tr.cutoff_end_day, CASE WHEN ct.id = 'C-M30-25' THEN 23 ELSE 31 END) AS tr_cutoff_end_day,
+                        COALESCE(tr.schedule_label, CASE WHEN COALESCE(BTRIM(ct.fixed_schedule_vi), '') = '' THEN 'Hà Nội - Hà Nội' ELSE BTRIM(SPLIT_PART(ct.fixed_schedule_vi, '(', 1)) END) AS schedule_label,
+                        COALESCE(tr.vendor_company_en, 'LOGITEM VIETNAM NORTH SERVICE CO., LTD') AS vendor_company_en,
+                        COALESCE(tr.vendor_company_vi, 'CÔNG TY TNHH DỊCH VỤ LOGITEM VIỆT NAM MIỀN BẮC') AS vendor_company_vi,
+                        COALESCE(tr.vendor_address, 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam') AS vendor_address,
+                        COALESCE(tr.vendor_tel_fax, 'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133') AS vendor_tel_fax,
+                        COALESCE(tr.chief_accountant_name, 'N.P.Mai') AS chief_accountant_name,
+                        COALESCE(tr.author_name, 'N.D.Linh') AS author_name
+                 FROM contracts ct
+                 JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
+                 LEFT JOIN contract_billing_terms tr ON tr.contract_id = ct.id
+                 LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+                 LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+                 LEFT JOIN accounts da ON da.id = dp.account_id
+                 ORDER BY CASE WHEN ct.id = 'C-M30-25' THEN 0 WHEN ct.id IN ('C01', 'C02', 'C03', 'C04') THEN 1 WHEN ct.rental_model = 'FIXED' THEN 2 ELSE 3 END ASC, ct.id ASC",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(ApiError::from)
+        }
+    )?;
 
     #[derive(Clone)]
     struct RevSnap {
@@ -534,96 +640,6 @@ pub async fn batch_load_all_contract_terms_for_month(
             note: rv.get("note"),
         });
     }
-
-    crate::db::query(
-        "INSERT INTO contract_billing_terms (
-            contract_id, cca_no, cutoff_start_day, cutoff_end_day, fuel_type,
-            fuel_norm_l_per_100km, fuel_price_ex_vat_vnd,
-            schedule_label, monthly_km_quota, excess_km_rate_vnd,
-            weekday_start_time, weekday_end_time,
-            vendor_address, vendor_tel_fax
-         )
-         SELECT
-            ct.id,
-            CASE WHEN COALESCE(BTRIM(ct.cca_no), '') != '' THEN BTRIM(ct.cca_no)
-                 WHEN ct.id = 'C-M30-25' THEN 'M30-25'
-                 ELSE 'CCA-' || ct.id END,
-            CASE WHEN ct.id = 'C-M30-25' THEN 24 ELSE GREATEST(1, LEAST(28, COALESCE(ct.cutoff_start_day, 1))) END,
-            CASE WHEN ct.id = 'C-M30-25' THEN 23 ELSE GREATEST(1, LEAST(31, COALESCE(ct.cutoff_end_day, 31))) END,
-            CASE WHEN UPPER(BTRIM(COALESCE(v.fuel_type, 'GASOLINE'))) = 'DIESEL' THEN 'DIESEL' ELSE 'GASOLINE' END,
-            CASE WHEN COALESCE(ct.fuel_norm_l_per_100km, 0) > 0 THEN ct.fuel_norm_l_per_100km
-                 WHEN COALESCE(v.fuel_norm_l_per_100km, 0) > 0 THEN v.fuel_norm_l_per_100km
-                 WHEN COALESCE(v.seats, 7) >= 29 THEN 22.0
-                 WHEN COALESCE(v.seats, 7) >= 12 THEN 14.5
-                 WHEN COALESCE(v.seats, 7) <= 5 THEN 9.5
-                 ELSE 13.0 END,
-            CASE WHEN UPPER(BTRIM(COALESCE(v.fuel_type, 'GASOLINE'))) = 'DIESEL' THEN 17850
-                 ELSE 20843 END,
-            CASE WHEN COALESCE(BTRIM(ct.fixed_schedule_vi), '') = '' THEN 'Hà Nội - Hà Nội'
-                 ELSE BTRIM(SPLIT_PART(ct.fixed_schedule_vi, '(', 1)) END,
-            COALESCE(NULLIF(ct.monthly_km_limit, 0), 2200),
-            CASE WHEN COALESCE(ct.excess_km_rate_vnd, 0) > 0 THEN ct.excess_km_rate_vnd ELSE 9400 END,
-            CASE WHEN COALESCE(BTRIM(ct.fixed_start_time), '') = '' THEN '08:00' ELSE BTRIM(ct.fixed_start_time) END,
-            CASE WHEN COALESCE(BTRIM(ct.fixed_end_time), '') = '' THEN '20:00' ELSE BTRIM(ct.fixed_end_time) END,
-            'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
-            'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133'
-         FROM contracts ct
-         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
-         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
-         ON CONFLICT (contract_id) DO NOTHING",
-    )
-    .execute(pool)
-    .await?;
-
-    let rows = crate::db::query(
-        "SELECT ct.id, ct.customer_profile_id, ct.name, ct.rental_model, ct.operating_weekdays_csv,
-                ct.fixed_start_time, ct.fixed_end_time,
-                ct.km_calc_mode, ct.daily_km_limit, ct.monthly_km_limit, ct.excess_km_rate_vnd,
-                COALESCE(ct.cca_no, '') AS ct_cca_no,
-                COALESCE(ct.cutoff_start_day, 1) AS ct_cutoff_start_day,
-                COALESCE(ct.cutoff_end_day, 31) AS ct_cutoff_end_day,
-                COALESCE(ct.base_monthly_fee_vnd, 34500000) AS ct_base_monthly_fee_vnd,
-                COALESCE(ct.overtime_hourly_rate_vnd, 94000) AS ct_overtime_hourly_rate_vnd,
-                COALESCE(ct.weekend_start_time, '08:00') AS ct_weekend_start_time,
-                COALESCE(ct.weekend_end_time, '17:00') AS ct_weekend_end_time,
-                COALESCE(ct.sunday_holiday_extra_km, 100) AS ct_sunday_holiday_extra_km,
-                COALESCE(ct.sunday_sub_day_rate_vnd, 1470000) AS ct_sunday_sub_day_rate_vnd,
-                COALESCE(ct.national_holiday_rate_vnd, 1920000) AS ct_national_holiday_rate_vnd,
-                COALESCE(ct.overnight_rate_vnd, 520000) AS ct_overnight_rate_vnd,
-                COALESCE(ct.vat_percent, 8.0) AS ct_vat_percent,
-                COALESCE(ct.fuel_norm_l_per_100km, 0.0) AS ct_fuel_norm,
-                COALESCE(ct.fuel_price_mode, 'MONTHLY_TABLE') AS ct_fuel_price_mode,
-                COALESCE(ct.fixed_fuel_price_ex_vat_vnd, 0) AS ct_fixed_fuel_price,
-                COALESCE(ct.fuel_terms_note, '') AS ct_fuel_terms_note,
-                cp.name AS customer_name,
-                COALESCE(v.id, '') AS vehicle_id,
-                COALESCE(v.plate_no, '') AS plate_no,
-                COALESCE(v.model_name, '') AS vehicle_model,
-                COALESCE(v.seats, 7) AS vehicle_seats,
-                COALESCE(v.fuel_type, 'GASOLINE') AS veh_fuel_type,
-                COALESCE(v.fuel_norm_l_per_100km, 0.0) AS veh_fuel_norm,
-                COALESCE(dp.id, '') AS driver_id,
-                COALESCE(da.full_name, '') AS driver_name,
-                tr.cca_no AS tr_cca_no,
-                tr.cutoff_start_day AS tr_cutoff_start_day,
-                tr.cutoff_end_day AS tr_cutoff_end_day,
-                tr.schedule_label,
-                tr.vendor_company_en,
-                tr.vendor_company_vi,
-                tr.vendor_address,
-                tr.vendor_tel_fax,
-                tr.chief_accountant_name,
-                tr.author_name
-         FROM contracts ct
-         JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
-         JOIN contract_billing_terms tr ON tr.contract_id = ct.id
-         LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
-         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
-         LEFT JOIN accounts da ON da.id = dp.account_id
-         ORDER BY CASE WHEN ct.id = 'C-M30-25' THEN 0 WHEN ct.id IN ('C01', 'C02', 'C03', 'C04') THEN 1 WHEN ct.rental_model = 'FIXED' THEN 2 ELSE 3 END ASC, ct.id ASC",
-    )
-    .fetch_all(pool)
-    .await?;
 
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
@@ -809,7 +825,77 @@ pub async fn get_billing_catalog(
         let _ = ensure_live_billing_seed_once(&state.db).await;
     }
 
-    let contracts = batch_load_all_contract_terms(&state.db).await?;
+    let (contracts, sub_rows, cp_rows, drv_rows, driven_veh_rows, monthly_fuel_prices) =
+        tokio::try_join!(
+            batch_load_all_contract_terms(&state.db),
+            async {
+                crate::db::query(
+                    "SELECT id, customer_profile_id, full_name, role, COALESCE(dept_vi, '') AS dept_vi, email, phone
+                     FROM accounts
+                     WHERE role IN ('R03', 'R04', 'R05')
+                       AND UPPER(status) != 'LOCKED'
+                       AND customer_profile_id IS NOT NULL
+                     ORDER BY CASE role WHEN 'R03' THEN 0 WHEN 'R04' THEN 1 ELSE 2 END ASC, full_name ASC",
+                )
+                .fetch_all(&state.db)
+                .await
+                .map_err(ApiError::from)
+            },
+            async {
+                crate::db::query(
+                    "SELECT id, code, name, profile_type
+                     FROM customer_profiles
+                     ORDER BY CASE
+                        WHEN id = 'CP-YOMIURI' THEN 0
+                        WHEN id = 'CP-01' THEN 1
+                        WHEN id IN ('CP-02', 'CP-03') THEN 2
+                        WHEN profile_type = 'CORP' THEN 3
+                        ELSE 4
+                     END ASC, id ASC",
+                )
+                .fetch_all(&state.db)
+                .await
+                .map_err(ApiError::from)
+            },
+            async {
+                crate::db::query(
+                    "SELECT dp.id AS driver_id, a.full_name AS driver_name, a.phone, dp.license_class,
+                            COALESCE(br.code, 'HN') AS branch_code,
+                            COALESCE(v.id, '') AS default_vehicle_id,
+                            COALESCE(v.plate_no, '') AS default_plate_no,
+                            COALESCE(v.model_name, '') AS default_vehicle_model,
+                            CAST(COALESCE((SELECT COUNT(*) FROM driver_daily_working_reports r WHERE r.driver_id = dp.id), 0) AS BIGINT) AS report_count
+                     FROM driver_profiles dp
+                     JOIN accounts a ON a.id = dp.account_id
+                     LEFT JOIN branches br ON br.id = dp.branch_id
+                     LEFT JOIN vehicles v ON v.id = COALESCE(dp.today_vehicle_id, dp.default_vehicle_id)
+                     WHERE UPPER(a.status) != 'LOCKED'
+                     ORDER BY report_count DESC,
+                              CASE WHEN dp.id IN ('D01', 'D05', 'D02', 'D03') THEN 0 ELSE 1 END ASC,
+                              dp.id ASC",
+                )
+                .fetch_all(&state.db)
+                .await
+                .map_err(ApiError::from)
+            },
+            async {
+                crate::db::query(
+                    "SELECT DISTINCT r.driver_id, r.vehicle_id, COALESCE(v.plate_no, r.vehicle_id) AS plate_no,
+                            COALESCE(v.model_name, '') AS vehicle_model,
+                            COALESCE(r.contract_id, '') AS contract_id,
+                            COALESCE(cp.name, '') AS customer_name
+                     FROM driver_daily_working_reports r
+                     LEFT JOIN vehicles v ON v.id = r.vehicle_id
+                     LEFT JOIN contracts ct ON ct.id = r.contract_id
+                     LEFT JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
+                     WHERE r.driver_id IS NOT NULL AND r.vehicle_id != ''",
+                )
+                .fetch_all(&state.db)
+                .await
+                .map_err(ApiError::from)
+            },
+            load_monthly_fuel_prices(&state.db),
+        )?;
 
     let mut contracts_by_customer: HashMap<String, Vec<BillingContractBriefDto>> = HashMap::new();
     let mut contracts_by_driver: HashMap<String, Vec<BillingDriverVehicleOptionDto>> = HashMap::new();
@@ -844,17 +930,6 @@ pub async fn get_billing_catalog(
         }
     }
 
-    let sub_rows = crate::db::query(
-        "SELECT id, customer_profile_id, full_name, role, COALESCE(dept_vi, '') AS dept_vi, email, phone
-         FROM accounts
-         WHERE role IN ('R03', 'R04', 'R05')
-           AND UPPER(status) != 'LOCKED'
-           AND customer_profile_id IS NOT NULL
-         ORDER BY CASE role WHEN 'R03' THEN 0 WHEN 'R04' THEN 1 ELSE 2 END ASC, full_name ASC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
     let mut subs_by_customer: HashMap<String, Vec<BillingSubAccountOptionDto>> = HashMap::new();
     for sr in sub_rows {
         let cp_id: String = sr.get("customer_profile_id");
@@ -870,20 +945,6 @@ pub async fn get_billing_catalog(
                 phone: sr.get("phone"),
             });
     }
-
-    let cp_rows = crate::db::query(
-        "SELECT id, code, name, profile_type
-         FROM customer_profiles
-         ORDER BY CASE
-            WHEN id = 'CP-YOMIURI' THEN 0
-            WHEN id = 'CP-01' THEN 1
-            WHEN id IN ('CP-02', 'CP-03') THEN 2
-            WHEN profile_type = 'CORP' THEN 3
-            ELSE 4
-         END ASC, id ASC",
-    )
-    .fetch_all(&state.db)
-    .await?;
 
     let mut customers = Vec::with_capacity(cp_rows.len());
     for cr in cp_rows {
@@ -915,40 +976,6 @@ pub async fn get_billing_catalog(
         };
         (prio, c.customer_id.clone())
     });
-
-    let drv_rows = crate::db::query(
-        "SELECT dp.id AS driver_id, a.full_name AS driver_name, a.phone, dp.license_class,
-                COALESCE(br.code, 'HN') AS branch_code,
-                COALESCE(v.id, '') AS default_vehicle_id,
-                COALESCE(v.plate_no, '') AS default_plate_no,
-                COALESCE(v.model_name, '') AS default_vehicle_model,
-                CAST(COALESCE((SELECT COUNT(*) FROM driver_daily_working_reports r WHERE r.driver_id = dp.id), 0) AS BIGINT) AS report_count
-         FROM driver_profiles dp
-         JOIN accounts a ON a.id = dp.account_id
-         LEFT JOIN branches br ON br.id = dp.branch_id
-         LEFT JOIN vehicles v ON v.id = COALESCE(dp.today_vehicle_id, dp.default_vehicle_id)
-         WHERE UPPER(a.status) != 'LOCKED'
-         ORDER BY report_count DESC,
-                  CASE WHEN dp.id IN ('D01', 'D05', 'D02', 'D03') THEN 0 ELSE 1 END ASC,
-                  dp.id ASC",
-    )
-    .fetch_all(&state.db)
-    .await?;
-
-    // Also inspect distinct vehicles actually driven in driver_daily_working_reports so multi-car drivers list every vehicle
-    let driven_veh_rows = crate::db::query(
-        "SELECT DISTINCT r.driver_id, r.vehicle_id, COALESCE(v.plate_no, r.vehicle_id) AS plate_no,
-                COALESCE(v.model_name, '') AS vehicle_model,
-                COALESCE(r.contract_id, '') AS contract_id,
-                COALESCE(cp.name, '') AS customer_name
-         FROM driver_daily_working_reports r
-         LEFT JOIN vehicles v ON v.id = r.vehicle_id
-         LEFT JOIN contracts ct ON ct.id = r.contract_id
-         LEFT JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
-         WHERE r.driver_id IS NOT NULL AND r.vehicle_id != ''",
-    )
-    .fetch_all(&state.db)
-    .await?;
 
     for dvr in driven_veh_rows {
         let did: String = dvr.get("driver_id");
@@ -998,7 +1025,6 @@ pub async fn get_billing_catalog(
         });
     }
 
-    let monthly_fuel_prices = load_monthly_fuel_prices(&state.db).await?;
     Ok(api_ok(BillingCatalogDto {
         customers,
         drivers,
@@ -1118,17 +1144,45 @@ async fn annotate_and_summarize_sub_accounts(
         return Ok(Vec::new());
     }
 
-    let sub_rows = crate::db::query(
-        "SELECT id, full_name, role, COALESCE(dept_vi, '') AS dept_vi
-         FROM accounts
-         WHERE customer_profile_id = ?
-           AND role IN ('R03', 'R04', 'R05')
-           AND UPPER(status) != 'LOCKED'
-         ORDER BY CASE role WHEN 'R03' THEN 0 WHEN 'R04' THEN 1 ELSE 2 END ASC, full_name ASC",
-    )
-    .bind(customer_id)
-    .fetch_all(pool)
-    .await?;
+    let (sub_rows, bk_rows, assigned_opt) = tokio::try_join!(
+        crate::db::query(
+            "SELECT id, full_name, role, COALESCE(dept_vi, '') AS dept_vi
+             FROM accounts
+             WHERE customer_profile_id = ?
+               AND role IN ('R03', 'R04', 'R05')
+               AND UPPER(status) != 'LOCKED'
+             ORDER BY CASE role WHEN 'R03' THEN 0 WHEN 'R04' THEN 1 ELSE 2 END ASC, full_name ASC",
+        )
+        .bind(customer_id)
+        .fetch_all(pool),
+        crate::db::query(
+            "SELECT b.id, COALESCE(b.requester_account_id, '') AS req_acc_id,
+                    COALESCE(a.full_name, b.passenger_name, '') AS pax_name
+             FROM bookings b
+             LEFT JOIN accounts a ON a.id = b.requester_account_id
+             WHERE b.customer_profile_id = ?
+               AND b.start_date >= ? AND b.start_date <= ?",
+        )
+        .bind(customer_id)
+        .bind(p_start_iso)
+        .bind(p_end_iso)
+        .fetch_all(pool),
+        async {
+            if !default_contract_id.is_empty() {
+                crate::db::query(
+                    "SELECT caa.account_id, a.full_name
+                     FROM contract_assigned_accounts caa
+                     JOIN accounts a ON a.id = caa.account_id
+                     WHERE caa.contract_id = ?",
+                )
+                .bind(default_contract_id)
+                .fetch_all(pool)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    )?;
 
     let mut sub_meta: Vec<(String, String, String, String)> = Vec::with_capacity(sub_rows.len());
     for sr in sub_rows {
@@ -1139,21 +1193,6 @@ async fn annotate_and_summarize_sub_accounts(
             sr.get("dept_vi"),
         ));
     }
-
-    // Load bookings in period for this customer to map booking_id -> requester_account_id
-    let bk_rows = crate::db::query(
-        "SELECT b.id, COALESCE(b.requester_account_id, '') AS req_acc_id,
-                COALESCE(a.full_name, b.passenger_name, '') AS pax_name
-         FROM bookings b
-         LEFT JOIN accounts a ON a.id = b.requester_account_id
-         WHERE b.customer_profile_id = ?
-           AND b.start_date >= ? AND b.start_date <= ?",
-    )
-    .bind(customer_id)
-    .bind(p_start_iso)
-    .bind(p_end_iso)
-    .fetch_all(pool)
-    .await?;
 
     let mut bk_map: HashMap<String, BookingAccountHint> = HashMap::new();
     for br in bk_rows {
@@ -1171,22 +1210,8 @@ async fn annotate_and_summarize_sub_accounts(
         }
     }
 
-    // Check single contract_assigned_accounts fallback
-    let single_assigned_acc: Option<(String, String)> = if !default_contract_id.is_empty() {
-        let assigned = crate::db::query(
-            "SELECT caa.account_id, a.full_name
-             FROM contract_assigned_accounts caa
-             JOIN accounts a ON a.id = caa.account_id
-             WHERE caa.contract_id = ?",
-        )
-        .bind(default_contract_id)
-        .fetch_all(pool)
-        .await?;
-        if assigned.len() == 1 {
-            Some((assigned[0].get("account_id"), assigned[0].get("full_name")))
-        } else {
-            None
-        }
+    let single_assigned_acc: Option<(String, String)> = if assigned_opt.len() == 1 {
+        Some((assigned_opt[0].get("account_id"), assigned_opt[0].get("full_name")))
     } else {
         None
     };
@@ -1508,36 +1533,28 @@ async fn merge_multi_reports_into_days(
     p_start: NaiveDate,
     p_end: NaiveDate,
 ) -> Result<Vec<DailyActivityRowDto>, ApiError> {
-    let p_start_iso = p_start.format("%Y-%m-%d").to_string();
-    let p_end_iso = p_end.format("%Y-%m-%d").to_string();
-
-    let report_ids: HashSet<String> = report_rows
+    let report_id_list: Vec<String> = report_rows
         .iter()
         .map(|r| r.get::<String, _>("id"))
         .collect();
 
     let mut legs_by_report: HashMap<String, Vec<TripLegLogDto>> = HashMap::new();
-    if !report_ids.is_empty() {
-        let all_legs = crate::db::query(
+    if !report_id_list.is_empty() {
+        let all_legs = sqlx::query(
             "SELECT l.*, COALESCE(b.requester_account_id, '') AS req_acc_id,
                     COALESCE(a.full_name, '') AS req_acc_name
              FROM driver_trip_leg_logs l
-             JOIN driver_daily_working_reports r ON r.id = l.daily_report_id
              LEFT JOIN bookings b ON b.id = l.booking_id
              LEFT JOIN accounts a ON a.id = b.requester_account_id
-             WHERE r.report_date >= ? AND r.report_date <= ?
+             WHERE l.daily_report_id = ANY($1)
              ORDER BY l.leg_seq ASC",
         )
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
+        .bind(&report_id_list)
         .fetch_all(pool)
         .await?;
 
         for lr in all_legs {
             let rid: String = lr.get("daily_report_id");
-            if !report_ids.contains(&rid) {
-                continue;
-            }
             let req_id: String = lr.get("req_acc_id");
             let req_name: String = lr.get("req_acc_name");
             legs_by_report.entry(rid).or_default().push(TripLegLogDto {
@@ -1913,8 +1930,10 @@ pub async fn build_flexible_statement_bundle(
         .filter(|s| !s.is_empty())
         .unwrap_or("2026-12");
 
-    let all_contracts = batch_load_all_contract_terms_for_month(pool, billing_month).await?;
-    let monthly_prices = load_monthly_fuel_prices(pool).await?;
+    let (all_contracts, monthly_prices) = tokio::try_join!(
+        batch_load_all_contract_terms_for_month(pool, billing_month),
+        load_monthly_fuel_prices(pool),
+    )?;
 
     // ===================== MODE B: DRIVER VIEW (Mẫu 2 & Mẫu 3) =====================
     if view_mode == "driver" {
@@ -2021,32 +2040,98 @@ pub async fn build_flexible_statement_bundle(
         let p_start_iso = p_start.format("%Y-%m-%d").to_string();
         let p_end_iso = p_end.format("%Y-%m-%d").to_string();
 
-        let report_rows = if let Some(vf) = vehicle_filter {
+        let (report_rows, bk_fallback, all_vetc) = tokio::try_join!(
+            async {
+                if let Some(vf) = vehicle_filter {
+                    crate::db::query(
+                        "SELECT * FROM driver_daily_working_reports
+                         WHERE driver_id = ? AND vehicle_id = ?
+                           AND report_date >= ? AND report_date <= ?
+                         ORDER BY report_date ASC",
+                    )
+                    .bind(driver_id)
+                    .bind(vf)
+                    .bind(&p_start_iso)
+                    .bind(&p_end_iso)
+                    .fetch_all(pool)
+                    .await
+                } else {
+                    crate::db::query(
+                        "SELECT * FROM driver_daily_working_reports
+                         WHERE driver_id = ?
+                           AND report_date >= ? AND report_date <= ?
+                         ORDER BY report_date ASC, vehicle_id ASC",
+                    )
+                    .bind(driver_id)
+                    .bind(&p_start_iso)
+                    .bind(&p_end_iso)
+                    .fetch_all(pool)
+                    .await
+                }
+            },
+            async {
+                if let Some(vf) = vehicle_filter {
+                    crate::db::query(
+                        "SELECT b.id, b.start_date, b.route_vi, b.passenger_name, b.gps_service_km,
+                                COALESCE(NULLIF(b.actual_pickup_time, ''), b.start_time) AS eff_start_time,
+                                COALESCE(NULLIF(b.actual_dropoff_time, ''), b.end_time) AS eff_end_time,
+                                COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                                COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                                COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
+                                COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
+                                COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
+                                COALESCE(b.requester_account_id, '') AS req_acc_id,
+                                COALESCE(a.full_name, '') AS req_acc_name
+                         FROM bookings b
+                         LEFT JOIN accounts a ON a.id = b.requester_account_id
+                         WHERE b.driver_id = ? AND b.vehicle_id = ?
+                           AND b.start_date >= ? AND b.start_date <= ?
+                           AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
+                           AND (b.trip_step IN ('ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0)
+                         ORDER BY b.start_date ASC, b.start_time ASC",
+                    )
+                    .bind(driver_id)
+                    .bind(vf)
+                    .bind(&p_start_iso)
+                    .bind(&p_end_iso)
+                    .fetch_all(pool)
+                    .await
+                } else {
+                    crate::db::query(
+                        "SELECT b.id, b.start_date, b.route_vi, b.passenger_name, b.gps_service_km,
+                                COALESCE(NULLIF(b.actual_pickup_time, ''), b.start_time) AS eff_start_time,
+                                COALESCE(NULLIF(b.actual_dropoff_time, ''), b.end_time) AS eff_end_time,
+                                COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                                COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                                COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
+                                COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
+                                COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
+                                COALESCE(b.requester_account_id, '') AS req_acc_id,
+                                COALESCE(a.full_name, '') AS req_acc_name
+                         FROM bookings b
+                         LEFT JOIN accounts a ON a.id = b.requester_account_id
+                         WHERE b.driver_id = ?
+                           AND b.start_date >= ? AND b.start_date <= ?
+                           AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
+                           AND (b.trip_step IN ('ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0)
+                         ORDER BY b.start_date ASC, b.start_time ASC",
+                    )
+                    .bind(driver_id)
+                    .bind(&p_start_iso)
+                    .bind(&p_end_iso)
+                    .fetch_all(pool)
+                    .await
+                }
+            },
             crate::db::query(
-                "SELECT * FROM driver_daily_working_reports
-                 WHERE driver_id = ? AND vehicle_id = ?
-                   AND report_date >= ? AND report_date <= ?
-                 ORDER BY report_date ASC",
+                "SELECT * FROM vetc_transactions
+                 WHERE tx_date >= ? AND tx_date <= ?
+                 ORDER BY tx_date ASC, id ASC",
             )
-            .bind(driver_id)
-            .bind(vf)
             .bind(&p_start_iso)
             .bind(&p_end_iso)
-            .fetch_all(pool)
-            .await?
-        } else {
-            crate::db::query(
-                "SELECT * FROM driver_daily_working_reports
-                 WHERE driver_id = ?
-                   AND report_date >= ? AND report_date <= ?
-                 ORDER BY report_date ASC, vehicle_id ASC",
-            )
-            .bind(driver_id)
-            .bind(&p_start_iso)
-            .bind(&p_end_iso)
-            .fetch_all(pool)
-            .await?
-        };
+            .fetch_all(pool),
+        )?;
 
         let mut driven_vehicles: Vec<String> = Vec::new();
         for r in &report_rows {
@@ -2061,59 +2146,6 @@ pub async fn build_flexible_statement_bundle(
         if vehicle_filter.is_none() && driven_vehicles.len() > 1 {
             terms.plate_no = format!("{} (+{} xe)", terms.plate_no, driven_vehicles.len() - 1);
         }
-
-        let bk_fallback = if let Some(vf) = vehicle_filter {
-            crate::db::query(
-                "SELECT b.id, b.start_date, b.route_vi, b.passenger_name, b.gps_service_km,
-                        COALESCE(NULLIF(b.actual_pickup_time, ''), b.start_time) AS eff_start_time,
-                        COALESCE(NULLIF(b.actual_dropoff_time, ''), b.end_time) AS eff_end_time,
-                        COALESCE(b.odo_start_km, 0) AS odo_start_km,
-                        COALESCE(b.odo_end_km, 0) AS odo_end_km,
-                        COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
-                        COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
-                        COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
-                        COALESCE(b.requester_account_id, '') AS req_acc_id,
-                        COALESCE(a.full_name, '') AS req_acc_name
-                 FROM bookings b
-                 LEFT JOIN accounts a ON a.id = b.requester_account_id
-                 WHERE b.driver_id = ? AND b.vehicle_id = ?
-                   AND b.start_date >= ? AND b.start_date <= ?
-                   AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
-                   AND (b.trip_step IN ('ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0)
-                 ORDER BY b.start_date ASC, b.start_time ASC",
-            )
-            .bind(driver_id)
-            .bind(vf)
-            .bind(&p_start_iso)
-            .bind(&p_end_iso)
-            .fetch_all(pool)
-            .await?
-        } else {
-            crate::db::query(
-                "SELECT b.id, b.start_date, b.route_vi, b.passenger_name, b.gps_service_km,
-                        COALESCE(NULLIF(b.actual_pickup_time, ''), b.start_time) AS eff_start_time,
-                        COALESCE(NULLIF(b.actual_dropoff_time, ''), b.end_time) AS eff_end_time,
-                        COALESCE(b.odo_start_km, 0) AS odo_start_km,
-                        COALESCE(b.odo_end_km, 0) AS odo_end_km,
-                        COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
-                        COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
-                        COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
-                        COALESCE(b.requester_account_id, '') AS req_acc_id,
-                        COALESCE(a.full_name, '') AS req_acc_name
-                 FROM bookings b
-                 LEFT JOIN accounts a ON a.id = b.requester_account_id
-                 WHERE b.driver_id = ?
-                   AND b.start_date >= ? AND b.start_date <= ?
-                   AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
-                   AND (b.trip_step IN ('ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0)
-                 ORDER BY b.start_date ASC, b.start_time ASC",
-            )
-            .bind(driver_id)
-            .bind(&p_start_iso)
-            .bind(&p_end_iso)
-            .fetch_all(pool)
-            .await?
-        };
 
         let activity_days = merge_multi_reports_into_days(
             pool,
@@ -2130,16 +2162,6 @@ pub async fn build_flexible_statement_bundle(
             .filter(|d| !d.work_start_time.is_empty() || d.distance_km > 0)
             .map(|d| d.date_iso.clone())
             .collect();
-
-        let all_vetc = crate::db::query(
-            "SELECT * FROM vetc_transactions
-             WHERE tx_date >= ? AND tx_date <= ?
-             ORDER BY tx_date ASC, id ASC",
-        )
-        .bind(&p_start_iso)
-        .bind(&p_end_iso)
-        .fetch_all(pool)
-        .await?;
 
         let vetc_transactions: Vec<VetcTransactionDto> = all_vetc
             .into_iter()
@@ -2239,26 +2261,44 @@ pub async fn build_flexible_statement_bundle(
         let mut contract_summaries: Vec<CustomerContractBillingSummaryDto> =
             Vec::with_capacity(customer_contracts.len());
 
-        for ct in &customer_contracts {
-            let mut b = crate::routes::billing_reports::build_statement_bundle(
-                pool,
-                &ct.contract_id,
-                billing_month,
-            )
-            .await?;
-            let p_s = b.calculation.period_start_iso.clone();
-            let p_e = b.calculation.period_end_iso.clone();
-            let subs = annotate_and_summarize_sub_accounts(
-                pool,
-                &resolved_customer_id,
-                &ct.contract_id,
-                &b.terms,
-                &p_s,
-                &p_e,
-                &mut b.activity_days,
-            )
-            .await?;
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, ct) in customer_contracts.iter().cloned().enumerate() {
+            let pool_c = pool.clone();
+            let cust_c = resolved_customer_id.clone();
+            let bm_c = billing_month.to_string();
+            join_set.spawn(async move {
+                let cid = ct.contract_id.clone();
+                let mut b =
+                    crate::routes::billing_reports::build_statement_bundle_with_terms(
+                        &pool_c, ct, &bm_c,
+                    )
+                    .await?;
+                let p_s = b.calculation.period_start_iso.clone();
+                let p_e = b.calculation.period_end_iso.clone();
+                let subs = annotate_and_summarize_sub_accounts(
+                    &pool_c,
+                    &cust_c,
+                    &cid,
+                    &b.terms,
+                    &p_s,
+                    &p_e,
+                    &mut b.activity_days,
+                )
+                .await?;
+                Ok::<(usize, BillingStatementBundleDto, Vec<SubAccountUsageSummaryDto>), ApiError>((
+                    idx, b, subs,
+                ))
+            });
+        }
 
+        let mut indexed_results = Vec::with_capacity(customer_contracts.len());
+        while let Some(res) = join_set.join_next().await {
+            let item = res.map_err(|e| ApiError::internal(format!("billing task join: {}", e)))??;
+            indexed_results.push(item);
+        }
+        indexed_results.sort_by_key(|(idx, _, _)| *idx);
+
+        for (_, b, subs) in indexed_results {
             let c = &b.calculation;
             let trip_surcharges = c.overtime_charge_vnd
                 + c.excess_km_charge_vnd

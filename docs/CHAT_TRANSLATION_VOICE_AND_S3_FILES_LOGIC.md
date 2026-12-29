@@ -31,15 +31,16 @@ flowchart TB
     ADM <--> R3
 ```
 
-### Quy tắc Khởi tạo Phòng & Đặt tên Phòng Động (`build_perspective_title`)
-1. **Tự động khởi tạo phòng (`ensure_role_default_chat_rooms` & Khi chốt chuyến):**
-   - Mỗi Khách hàng luôn có sẵn 1 phòng hỗ trợ riêng `CUS_ADMIN` với Tổ điều phối; mỗi Tài xế luôn có sẵn 1 phòng `DRV_ADMIN` với Tổ điều phối.
-   - Mỗi khi một chuyến xe được chốt (`CONFIRMED` hoặc `SUB_ASSIGNED` từ Bảng điều phối hoặc từ Lịch trình App Khách hàng), hệ thống tự động tạo phòng `TRIP_GROUP` gắn với `booking_id` đó (`ROOM-TRIP-<id>`).
-2. **Tiêu đề phòng thông minh theo góc nhìn người đang mở:**
-   - Cùng một phòng `TRIP_GROUP` của chuyến `#BK-2612-0110` (Khách *Tanaka*, Tài xế *Hùng*):
-     - **Admin mở xem:** `#BK-2612-0110 · Tanaka & Hùng`
-     - **Khách hàng mở xem:** `#BK-2612-0110 · Hùng & Admin`
-     - **Tài xế mở xem:** `#BK-2612-0110 · Tanaka & Admin`
+### Quy tắc Gom Nhóm Phòng Chat 3 Bên Gọn Theo Tài Khoản Đăng Nhập & Đặt Tên Động (`upsert_three_party_chat_room`)
+1. **Gom gọn phòng chat 3 bên theo cặp `(Tài khoản Khách hàng – Tài xế – Admin)` chống tràn danh sách chọn nhóm:**
+   - Mỗi tài khoản Khách hàng luôn có sẵn 1 phòng hỗ trợ riêng 1-1 `CUS_ADMIN` với Tổ điều phối; mỗi Tài xế luôn có sẵn 1 phòng 1-1 `DRV_ADMIN` với Tổ điều phối.
+   - **Cơ chế gom nhóm thông minh (`upsert_three_party_chat_room`):** Khi một tài khoản khách hàng đi nhiều chuyến trong ngày (hoặc xuyên suốt hợp đồng tháng) với cùng một lái xe, hệ thống **không tạo tràn lan hàng chục phòng chat theo từng mã chuyến lẻ**, mà tự động quy tụ về **1 phòng chat 3 bên duy nhất (`TRIP_GROUP`) cho mỗi tổ hợp `(Admin – Tài xế – Tài khoản Khách hàng đăng nhập)`** (`ROOM-3P-<customer_account_id>-<driver_id>`).
+   - **Ví dụ vận hành thực tế:** Nếu tài khoản *Tanaka Kenji* có 5 chuyến đi trong ngày do 2 lái xe khác nhau (*Nguyễn Văn Hùng* và *Trần Quốc Bảo*) phục vụ, ô chọn nhóm chat chỉ hiển thị gọn đúng **2 nhóm 3 bên** tương ứng với 2 lái xe đó (cộng với 1 kênh `Admin – Khách hàng`). Việc gom nhóm được tính theo **từng tài khoản đăng nhập cá nhân (`customer_account_id`)** chứ không gộp chung cả công ty khách hàng lớn, đảm bảo hội thoại riêng tư giữa từng hành khách với tài xế phục vụ mình.
+2. **Tiêu đề phòng trực quan theo góc nhìn người đang mở (`build_perspective_title`):**
+   - Cùng một phòng nhóm 3 bên giữa Khách *Tanaka Kenji*, Tài xế *Nguyễn Văn Hùng* và *Admin*:
+     - **Admin mở xem:** `Nhóm 3 bên: Tanaka Kenji & TX Nguyễn Văn Hùng`
+     - **Khách hàng mở xem:** `Nhóm 3 bên: TX Nguyễn Văn Hùng & Điều phối Admin`
+     - **Tài xế mở xem:** `Nhóm 3 bên: KH Tanaka Kenji & Điều phối Admin`
    - Nếu chuyến xe đang chạy bằng xe/tài xế thay thế (`is_substitute_bu = true`), tiêu đề tự động gắn hậu tố **`(BU)`** để cả 3 bên nhận biết ngay.
 3. **Theo dõi Trạng thái Đã xem chi tiết từng bên:**
    - Hiển thị rõ dưới chân mỗi tin nhắn thời điểm các bên đã đọc (ví dụ: `✓ Đã xem 14:06 · KH chưa đọc` hoặc `✓ TX đã đọc 14:08`), cập nhật tức thì qua `POST /api/v1/chat/rooms/{id}/read` và WebSocket.

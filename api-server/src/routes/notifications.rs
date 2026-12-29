@@ -1,3 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
+
 use axum::{
     extract::{Path, Query, State},
     routing::{get, patch, post},
@@ -7,6 +11,9 @@ use chrono::Duration;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+
+static LEGACY_NOTIF_ROUTES_MIGRATED: AtomicBool = AtomicBool::new(false);
+static LAST_NOTIF_3DAY_SYNC_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 use crate::{
     auth_guard::AuthUser,
@@ -81,19 +88,43 @@ fn format_notif_vn_time(iso_ts: &str) -> String {
 }
 
 async fn sync_upcoming_3day_alerts(state: &AppState) -> Result<(), ApiError> {
-    crate::db::query(
-        "UPDATE web_notifications
-         SET target_route = REPLACE(
-             REPLACE(
-                 REPLACE(target_route, '/scr_web_004', '/dispatch'),
-                 '/scr_web_006', '/vehicles'
-             ),
-             '/scr_web_007', '/drivers'
-         )
-         WHERE target_route LIKE '/scr_web_%'",
-    )
-    .execute(&state.db)
-    .await?;
+    if !state.is_test_schema {
+        let should_run = LAST_NOTIF_3DAY_SYNC_AT
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                let expired = guard
+                    .map(|t| t.elapsed() >= StdDuration::from_secs(60))
+                    .unwrap_or(true);
+                if expired {
+                    *guard = Some(Instant::now());
+                }
+                expired
+            })
+            .unwrap_or(true);
+        if !should_run {
+            return Ok(());
+        }
+    }
+
+    if !LEGACY_NOTIF_ROUTES_MIGRATED.load(Ordering::Relaxed) {
+        crate::db::query(
+            "UPDATE web_notifications
+             SET target_route = REPLACE(
+                 REPLACE(
+                     REPLACE(target_route, '/scr_web_004', '/dispatch'),
+                     '/scr_web_006', '/vehicles'
+                 ),
+                 '/scr_web_007', '/drivers'
+             )
+             WHERE target_route LIKE '/scr_web_%'",
+        )
+        .execute(&state.db)
+        .await?;
+        if !state.is_test_schema {
+            LEGACY_NOTIF_ROUTES_MIGRATED.store(true, Ordering::Relaxed);
+        }
+    }
 
     let today_iso = state.active_today_iso().await;
     let Ok(today) = parse_date(&today_iso) else {
@@ -272,17 +303,6 @@ async fn list_notifications(
     sync_upcoming_3day_alerts(&state).await?;
 
     let filter = q.filter.unwrap_or_else(|| "all".to_string()).to_lowercase();
-    let total_all: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*) FROM web_notifications WHERE target_route != ''",
-    )
-    .fetch_one(&state.db)
-    .await?;
-    let unread_total: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*) FROM web_notifications WHERE target_route != '' AND is_read = 0",
-    )
-    .fetch_one(&state.db)
-    .await?;
-
     let filter_read: i64 = match filter.as_str() {
         "unread" => 0,
         "read" => 1,
@@ -293,21 +313,32 @@ async fn list_notifications(
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
 
-    let rows = crate::db::query(
-        "SELECT id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en,
-                target_route, is_read, read_at, created_at
-         FROM web_notifications
-         WHERE target_route != ''
-           AND (? = -1 OR is_read = ?)
-         ORDER BY is_read ASC, created_at DESC, id DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(filter_read)
-    .bind(filter_read)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
+    let (counts_row, rows) = tokio::try_join!(
+        crate::db::query(
+            "SELECT COUNT(*) AS total_all,
+                    COUNT(*) FILTER (WHERE is_read = 0) AS unread_total
+             FROM web_notifications
+             WHERE target_route != ''",
+        )
+        .fetch_one(&state.db),
+        crate::db::query(
+            "SELECT id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en,
+                    target_route, is_read, read_at, created_at
+             FROM web_notifications
+             WHERE target_route != ''
+               AND (? = -1 OR is_read = ?)
+             ORDER BY is_read ASC, created_at DESC, id DESC
+             LIMIT ? OFFSET ?",
+        )
+        .bind(filter_read)
+        .bind(filter_read)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+    )?;
+
+    let total_all: i64 = counts_row.get("total_all");
+    let unread_total: i64 = counts_row.get("unread_total");
 
     let items: Vec<WebNotificationDto> = rows
         .into_iter()

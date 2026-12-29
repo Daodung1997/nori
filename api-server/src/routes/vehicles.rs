@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::{
     extract::{Path, Query, State},
     routing::{delete, get, post},
@@ -6,6 +9,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
+
+static VEHICLE_INSPECTION_DEFAULTS_READY: AtomicBool = AtomicBool::new(false);
 
 use crate::{
     auth_guard::AuthUser,
@@ -177,7 +182,11 @@ pub fn compute_inspection_status(expiry_iso: &str, today_iso: &str) -> (Option<i
 async fn ensure_vehicle_inspection_defaults(
     pool: &sqlx::PgPool,
     today_iso: &str,
+    use_process_cache: bool,
 ) -> Result<(), ApiError> {
+    if use_process_cache && VEHICLE_INSPECTION_DEFAULTS_READY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let Ok(today_d) = chrono::NaiveDate::parse_from_str(today_iso.trim(), "%Y-%m-%d") else {
         return Ok(());
     };
@@ -187,6 +196,9 @@ async fn ensure_vehicle_inspection_defaults(
     .fetch_all(pool)
     .await?;
     if unset_rows.is_empty() {
+        if use_process_cache {
+            VEHICLE_INSPECTION_DEFAULTS_READY.store(true, Ordering::Relaxed);
+        }
         return Ok(());
     }
     for r in unset_rows {
@@ -216,6 +228,9 @@ async fn ensure_vehicle_inspection_defaults(
         .execute(pool)
         .await?;
     }
+    if use_process_cache {
+        VEHICLE_INSPECTION_DEFAULTS_READY.store(true, Ordering::Relaxed);
+    }
     Ok(())
 }
 
@@ -227,45 +242,20 @@ fn norm_maint_kind(raw: &str) -> String {
     }
 }
 
-async fn hydrate_vehicle_item(
-    state: &AppState,
+fn map_vehicle_row_to_dto(
     r: sqlx::postgres::PgRow,
+    maints: Vec<MaintPeriodItem>,
+    today: &str,
     idle_threshold: i64,
-) -> Result<VehicleItemDto, ApiError> {
+) -> VehicleItemDto {
     let vid: String = r.get("id");
-    let today_iso = state.today_iso();
-    let today = &today_iso;
-
-    let maints: Vec<MaintPeriodItem> = crate::db::query(
-        "SELECT id, maint_type, from_date, to_date, note
-         FROM vehicle_maintenance_periods
-         WHERE vehicle_id = ?
-         ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
-    )
-    .bind(&vid)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|m| {
-        let mt: String = m.get("maint_type");
-        MaintPeriodItem {
-            id: m.get("id"),
-            maint_kind: norm_maint_kind(&mt),
-            maint_type: mt,
-            from: m.get("from_date"),
-            to: m.get("to_date"),
-            note: m.get("note"),
-        }
-    })
-    .collect();
-
     let active_maint = maints
         .iter()
-        .find(|m| today.as_str() >= m.from.as_str() && today.as_str() <= m.to.as_str())
+        .find(|m| today >= m.from.as_str() && today <= m.to.as_str())
         .cloned();
     let next_maint = maints
         .iter()
-        .find(|m| m.to.as_str() >= today.as_str())
+        .find(|m| m.to.as_str() >= today)
         .cloned();
 
     let plate: String = r.get("plate_no");
@@ -340,7 +330,7 @@ async fn hydrate_vehicle_item(
     let gps_linkage_status =
         compute_gps_linkage_status(&gps_provider, &gps_device_id, &last_gps_source).to_string();
 
-    Ok(VehicleItemDto {
+    VehicleItemDto {
         id: vid,
         branch: r.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
         branch_id: r.get("branch_id"),
@@ -377,7 +367,41 @@ async fn hydrate_vehicle_item(
         active_maint,
         next_maint,
         maint_periods: maints,
+    }
+}
+
+async fn hydrate_vehicle_item(
+    state: &AppState,
+    r: sqlx::postgres::PgRow,
+    idle_threshold: i64,
+) -> Result<VehicleItemDto, ApiError> {
+    let vid: String = r.get("id");
+    let today_iso = state.today_iso();
+
+    let maints: Vec<MaintPeriodItem> = crate::db::query(
+        "SELECT id, maint_type, from_date, to_date, note
+         FROM vehicle_maintenance_periods
+         WHERE vehicle_id = ?
+         ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
+    )
+    .bind(&vid)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|m| {
+        let mt: String = m.get("maint_type");
+        MaintPeriodItem {
+            id: m.get("id"),
+            maint_kind: norm_maint_kind(&mt),
+            maint_type: mt,
+            from: m.get("from_date"),
+            to: m.get("to_date"),
+            note: m.get("note"),
+        }
     })
+    .collect();
+
+    Ok(map_vehicle_row_to_dto(r, maints, &today_iso, idle_threshold))
 }
 
 async fn list_vehicles(
@@ -415,7 +439,7 @@ async fn list_vehicles(
     let kw_like = format!("%{}%", kw);
     let today_iso = state.today_iso();
     let today = &today_iso;
-    ensure_vehicle_inspection_defaults(&state.db, today).await?;
+    ensure_vehicle_inspection_defaults(&state.db, today, !state.is_test_schema).await?;
     let plus_30d_iso = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d")
         .map(|d| (d + chrono::Duration::days(30)).format("%Y-%m-%d").to_string())
         .unwrap_or_else(|_| today.clone());
@@ -462,7 +486,61 @@ async fn list_vehicles(
           )
     ";
 
-    let total: i64 = crate::db::query_scalar(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(10).clamp(1, 200);
+    let offset = (page - 1) * per_page;
+
+    let (total, rows, idle_rows_opt, insp_rows) = tokio::try_join!(
+        crate::db::query_scalar::<_, i64>(&format!("SELECT COUNT(DISTINCT v.id) {}", where_sql))
+            .bind(&scoped_driver_id)
+            .bind(&scoped_driver_id)
+            .bind(&scoped_driver_id)
+            .bind(&scoped_driver_id)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&br_filter)
+            .bind(&kw)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&kw_like)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&st_filter)
+            .bind(idle_threshold)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&st_filter)
+            .bind(today)
+            .bind(&plus_30d_iso)
+            .bind(&st_filter)
+            .bind(&plus_30d_iso)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .bind(&st_filter)
+            .fetch_one(&state.db),
+        crate::db::query(&format!(
+            "SELECT sub.* FROM (
+                SELECT DISTINCT ON (v.id) v.*, b.code AS branch_code,
+                       d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
+                {}
+                ORDER BY v.id ASC
+             ) sub
+             ORDER BY
+                CASE
+                  WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN 0
+                  WHEN COALESCE(sub.inspection_expiry_date, '') > ? AND sub.inspection_expiry_date <= ? THEN 1
+                  ELSE 2
+                END ASC,
+                CASE WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN sub.inspection_expiry_date END ASC,
+                REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        ))
         .bind(&scoped_driver_id)
         .bind(&scoped_driver_id)
         .bind(&scoped_driver_id)
@@ -493,124 +571,109 @@ async fn list_vehicles(
         .bind(&st_filter)
         .bind(&st_filter)
         .bind(&st_filter)
-        .fetch_one(&state.db)
+        .bind(today)
+        .bind(today)
+        .bind(&plus_30d_iso)
+        .bind(&plus_30d_iso)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db),
+        async {
+            if auth.0.role == "R01" {
+                crate::db::query(
+                    "SELECT v.id, v.plate_no, v.model_name, v.idle_days
+                     FROM vehicles v
+                     WHERE v.idle_days >= ?
+                       AND NOT EXISTS (
+                           SELECT 1 FROM vehicle_maintenance_periods mp
+                           WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
+                       )
+                     ORDER BY v.idle_days DESC",
+                )
+                .bind(idle_threshold)
+                .bind(today)
+                .fetch_all(&state.db)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if auth.0.role == "R01" {
+                crate::db::query(
+                    "SELECT v.id, v.plate_no, v.model_name, v.inspection_expiry_date,
+                            COALESCE(b.code, 'HN') AS branch_code,
+                            EXISTS (
+                                SELECT 1 FROM web_notifications wn
+                                WHERE wn.ref_key = ('VEH_INSP_30D:' || v.id || ':' || v.inspection_expiry_date)
+                            ) AS notif_exists
+                     FROM vehicles v
+                     LEFT JOIN branches b ON b.id = v.branch_id
+                     WHERE COALESCE(v.inspection_expiry_date, '') != ''
+                       AND v.inspection_expiry_date <= ?
+                       AND (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
+                     ORDER BY v.inspection_expiry_date ASC, v.id ASC",
+                )
+                .bind(&plus_30d_iso)
+                .bind(&br_filter)
+                .bind(&br_filter)
+                .bind(&br_filter)
+                .fetch_all(&state.db)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    )?;
+
+    let veh_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let mut maints_by_veh: HashMap<String, Vec<MaintPeriodItem>> = HashMap::new();
+    if !veh_ids.is_empty() {
+        let all_maints = sqlx::query(
+            "SELECT id, vehicle_id, maint_type, from_date, to_date, note
+             FROM vehicle_maintenance_periods
+             WHERE vehicle_id = ANY($1)
+             ORDER BY REPLACE(created_at, 'T', ' ') DESC, from_date DESC, LENGTH(id) DESC, id DESC",
+        )
+        .bind(&veh_ids)
+        .fetch_all(&state.db)
         .await?;
 
-    let page = query.page.unwrap_or(1).max(1);
-    let per_page = query.per_page.unwrap_or(10).clamp(1, 200);
-    let offset = (page - 1) * per_page;
-
-    let rows = crate::db::query(&format!(
-        "SELECT sub.* FROM (
-            SELECT DISTINCT ON (v.id) v.*, b.code AS branch_code,
-                   d.id AS paired_driver_id, a.full_name AS paired_driver_name, a.phone AS paired_driver_phone
-            {}
-            ORDER BY v.id ASC
-         ) sub
-         ORDER BY
-            CASE
-              WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN 0
-              WHEN COALESCE(sub.inspection_expiry_date, '') > ? AND sub.inspection_expiry_date <= ? THEN 1
-              ELSE 2
-            END ASC,
-            CASE WHEN COALESCE(sub.inspection_expiry_date, '') != '' AND sub.inspection_expiry_date <= ? THEN sub.inspection_expiry_date END ASC,
-            REPLACE(sub.created_at, 'T', ' ') DESC, LENGTH(sub.id) DESC, sub.id DESC
-         LIMIT ? OFFSET ?",
-        where_sql
-    ))
-    .bind(&scoped_driver_id)
-    .bind(&scoped_driver_id)
-    .bind(&scoped_driver_id)
-    .bind(&scoped_driver_id)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&br_filter)
-    .bind(&kw)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&kw_like)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&st_filter)
-    .bind(idle_threshold)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(&plus_30d_iso)
-    .bind(&st_filter)
-    .bind(&plus_30d_iso)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(&st_filter)
-    .bind(today)
-    .bind(today)
-    .bind(&plus_30d_iso)
-    .bind(&plus_30d_iso)
-    .bind(per_page)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await?;
-
-    let mut items = Vec::new();
-    for r in rows {
-        items.push(hydrate_vehicle_item(&state, r, idle_threshold).await?);
+        for m in all_maints {
+            let vid: String = m.get("vehicle_id");
+            let mt: String = m.get("maint_type");
+            maints_by_veh.entry(vid).or_default().push(MaintPeriodItem {
+                id: m.get("id"),
+                maint_kind: norm_maint_kind(&mt),
+                maint_type: mt,
+                from: m.get("from_date"),
+                to: m.get("to_date"),
+                note: m.get("note"),
+            });
+        }
     }
 
-    let idle_vehicles: Vec<serde_json::Value> = if auth.0.role == "R01" {
-        let idle_rows = crate::db::query(
-            "SELECT v.id, v.plate_no, v.model_name, v.idle_days
-             FROM vehicles v
-             WHERE v.idle_days >= ?
-               AND NOT EXISTS (
-                   SELECT 1 FROM vehicle_maintenance_periods mp
-                   WHERE mp.vehicle_id = v.id AND ? BETWEEN mp.from_date AND mp.to_date
-               )
-             ORDER BY v.idle_days DESC",
-        )
-        .bind(idle_threshold)
-        .bind(today)
-        .fetch_all(&state.db)
-        .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let vid: String = r.get("id");
+        let maints = maints_by_veh.remove(&vid).unwrap_or_default();
+        items.push(map_vehicle_row_to_dto(r, maints, today, idle_threshold));
+    }
 
-        idle_rows
-            .into_iter()
-            .map(|ir| {
-                serde_json::json!({
-                    "id": ir.get::<String, _>("id"),
-                    "plate": ir.get::<String, _>("plate_no"),
-                    "model": ir.get::<String, _>("model_name"),
-                    "idleDays": ir.get::<i64, _>("idle_days"),
-                })
+    let idle_vehicles: Vec<serde_json::Value> = idle_rows_opt
+        .into_iter()
+        .map(|ir| {
+            serde_json::json!({
+                "id": ir.get::<String, _>("id"),
+                "plate": ir.get::<String, _>("plate_no"),
+                "model": ir.get::<String, _>("model_name"),
+                "idleDays": ir.get::<i64, _>("idle_days"),
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
+        })
+        .collect();
 
     let (inspection_alerts, inspection_due_count, inspection_soon_count) = if auth.0.role == "R01" {
-        let insp_rows = crate::db::query(
-            "SELECT v.id, v.plate_no, v.model_name, v.inspection_expiry_date, COALESCE(b.code, 'HN') AS branch_code
-             FROM vehicles v
-             LEFT JOIN branches b ON b.id = v.branch_id
-             WHERE COALESCE(v.inspection_expiry_date, '') != ''
-               AND v.inspection_expiry_date <= ?
-               AND (? = '' OR UPPER(b.code) = ? OR UPPER(v.branch_id) = ?)
-             ORDER BY v.inspection_expiry_date ASC, v.id ASC",
-        )
-        .bind(&plus_30d_iso)
-        .bind(&br_filter)
-        .bind(&br_filter)
-        .bind(&br_filter)
-        .fetch_all(&state.db)
-        .await?;
-
-        let mut alerts_out = Vec::new();
+        let mut alerts_out = Vec::with_capacity(insp_rows.len());
         let mut due_cnt = 0_i64;
         let mut soon_cnt = 0_i64;
         for ir in insp_rows {
@@ -619,6 +682,7 @@ async fn list_vehicles(
             let model: String = ir.get("model_name");
             let exp: String = ir.get("inspection_expiry_date");
             let br_code: String = ir.get("branch_code");
+            let notif_exists: bool = ir.try_get("notif_exists").unwrap_or(false);
             let (days_left_opt, st) = compute_inspection_status(&exp, today);
             let days_left = days_left_opt.unwrap_or(0);
             if st == "DUE" {
@@ -626,44 +690,46 @@ async fn list_vehicles(
             } else if st == "EXPIRING_SOON" {
                 soon_cnt += 1;
             }
-            let ref_key = format!("VEH_INSP_30D:{}:{}", vid, exp);
-            let (title_vi, title_ja, title_en) = if days_left <= 0 {
-                (
-                    format!("🚨 Xe {} ({}) đã đến hạn đăng kiểm ({})", plate, model, exp),
-                    format!("🚨 車両 {} ({}) 車検期限到来 ({})", plate, model, exp),
-                    format!("🚨 Vehicle {} ({}) inspection due ({})", plate, model, exp),
+            if !notif_exists {
+                let ref_key = format!("VEH_INSP_30D:{}:{}", vid, exp);
+                let (title_vi, title_ja, title_en) = if days_left <= 0 {
+                    (
+                        format!("🚨 Xe {} ({}) đã đến hạn đăng kiểm ({})", plate, model, exp),
+                        format!("🚨 車両 {} ({}) 車検期限到来 ({})", plate, model, exp),
+                        format!("🚨 Vehicle {} ({}) inspection due ({})", plate, model, exp),
+                    )
+                } else {
+                    (
+                        format!(
+                            "⚠️ Xe {} ({}) sắp hết hạn đăng kiểm sau {} ngày ({})",
+                            plate, model, days_left, exp
+                        ),
+                        format!(
+                            "⚠️ 車両 {} ({}) 車検満了まで残り{}日 ({})",
+                            plate, model, days_left, exp
+                        ),
+                        format!(
+                            "⚠️ Vehicle {} ({}) inspection expires in {} days ({})",
+                            plate, model, days_left, exp
+                        ),
+                    )
+                };
+                let _ = crate::db::query(
+                    "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
+                     VALUES (?, 'INSPECTION_EXPIRY', ?, ?, ?, ?, ?, ?, '/vehicles', ?)
+                     ON CONFLICT (ref_key) DO NOTHING",
                 )
-            } else {
-                (
-                    format!(
-                        "⚠️ Xe {} ({}) sắp hết hạn đăng kiểm sau {} ngày ({})",
-                        plate, model, days_left, exp
-                    ),
-                    format!(
-                        "⚠️ 車両 {} ({}) 車検満了まで残り{}日 ({})",
-                        plate, model, days_left, exp
-                    ),
-                    format!(
-                        "⚠️ Vehicle {} ({}) inspection expires in {} days ({})",
-                        plate, model, days_left, exp
-                    ),
-                )
-            };
-            let _ = crate::db::query(
-                "INSERT INTO web_notifications (id, notif_type, title_vi, title_ja, title_en, desc_vi, desc_ja, desc_en, target_route, ref_key)
-                 VALUES (?, 'INSPECTION_EXPIRY', ?, ?, ?, ?, ?, ?, '/vehicles', ?)
-                 ON CONFLICT (ref_key) DO NOTHING",
-            )
-            .bind(format!("NTF-{}", Uuid::new_v4()))
-            .bind(&title_vi)
-            .bind(&title_ja)
-            .bind(&title_en)
-            .bind(format!("Chi nhánh {} · Hạn đăng kiểm: {}", br_code, exp))
-            .bind(format!("拠点 {} · 車検満了日: {}", br_code, exp))
-            .bind(format!("Branch {} · Inspection expiry: {}", br_code, exp))
-            .bind(&ref_key)
-            .execute(&state.db)
-            .await;
+                .bind(format!("NTF-{}", Uuid::new_v4()))
+                .bind(&title_vi)
+                .bind(&title_ja)
+                .bind(&title_en)
+                .bind(format!("Chi nhánh {} · Hạn đăng kiểm: {}", br_code, exp))
+                .bind(format!("拠点 {} · 車検満了日: {}", br_code, exp))
+                .bind(format!("Branch {} · Inspection expiry: {}", br_code, exp))
+                .bind(&ref_key)
+                .execute(&state.db)
+                .await;
+            }
 
             alerts_out.push(serde_json::json!({
                 "id": vid,

@@ -136,6 +136,15 @@
               </td>
               <td class="whitespace-nowrap">
                 <div class="flex gap-1.5 flex-nowrap">
+                  <button
+                    v-if="c.model === 'fixed' && c.state_code !== 'expired'"
+                    type="button"
+                    class="btn btn-sm"
+                    :title="bi('Sinh thêm lịch điều phối theo tháng', '月間配車を追加生成', 'Generate monthly trips')"
+                    @click="openGenMonthModal(c)"
+                  >
+                    📅 {{ bi('Sinh lịch', '月間配車', 'Gen Month') }}
+                  </button>
                   <NuxtLink :to="`/contracts/form?id=${c.id}`" class="btn btn-sm">
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
                   </NuxtLink>
@@ -154,6 +163,57 @@
         v-model:page-size="pageSize"
         :total="totalCount"
       />
+    </div>
+
+    <div
+      v-if="genModalContract"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      @click.self="genModalContract = null"
+    >
+      <div class="card w-full max-w-md p-5 shadow-xl">
+        <div class="flex items-center justify-between border-b border-[var(--nr-border)] pb-3 mb-4">
+          <h3 class="text-base font-bold">
+            📅 {{ bi('Sinh lịch điều phối theo tháng', '月間固定配車の生成', 'Generate Monthly Fixed Schedule') }}
+          </h3>
+          <button type="button" class="btn btn-sm" @click="genModalContract = null">✕</button>
+        </div>
+
+        <div class="text-xs leading-relaxed mb-3 p-2.5 rounded bg-slate-50 border border-[var(--nr-border)]">
+          <div><b>{{ genModalContract.id }}</b> — {{ genModalContract.name }}</div>
+          <div class="muted mt-0.5">
+            {{ bi('Hiệu lực HĐ:', '契約期間:', 'Period:') }}
+            <b>{{ genModalContract.start_date }} → {{ genModalContract.end_date }}</b>
+          </div>
+          <div class="muted mt-0.5">
+            💡 {{ bi('Hệ thống tự động sinh cuốn chiếu 2 tháng gần nhất và tự sinh khi xem Lưới 30 ngày các tháng tương lai. Bạn cũng có thể chủ động sinh trước tháng bất kỳ tại đây.', '直近2ヶ月分および30日グリッド参照時に自動生成されますが、任意の月を事前生成することも可能です。', 'The system auto-generates a rolling 2-month window and on-demand when viewing future 30-day grids. You can also pre-generate any specific month here.') }}
+          </div>
+        </div>
+
+        <div class="field mb-4">
+          <label class="font-semibold">{{ bi('Chọn tháng cần sinh lịch (YYYY-MM)', '対象月を選択 (YYYY-MM)', 'Target Month (YYYY-MM)') }}</label>
+          <input
+            v-model="genTargetYm"
+            type="month"
+            class="input"
+            :min="genModalContract.start_date ? genModalContract.start_date.slice(0, 7) : undefined"
+            :max="genModalContract.end_date ? genModalContract.end_date.slice(0, 7) : undefined"
+          >
+        </div>
+
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn" :disabled="genLoading" @click="genModalContract = null">
+            {{ bi('Đóng', '閉じる', 'Close') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="genLoading || !genTargetYm"
+            @click="submitGenMonthly"
+          >
+            {{ genLoading ? bi('Đang sinh...', '生成中...', 'Generating...') : bi('⚡ Sinh lịch tháng này', '⚡ この月の配車を生成', '⚡ Generate Month') }}
+          </button>
+        </div>
+      </div>
     </div>
   </main>
 </template>
@@ -206,6 +266,64 @@ const filterStatus = ref('')
 const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
+
+const genModalContract = ref<ContractRowDto | null>(null)
+const genTargetYm = ref('')
+const genLoading = ref(false)
+
+function openGenMonthModal(c: ContractRowDto): void {
+  genModalContract.value = c
+  const now = new Date()
+  const nextM = new Date(now.getFullYear(), now.getMonth() + 1, 1)
+  const defaultYm = `${nextM.getFullYear()}-${String(nextM.getMonth() + 1).padStart(2, '0')}`
+  const minYm = c.start_date ? c.start_date.slice(0, 7) : defaultYm
+  const maxYm = c.end_date ? c.end_date.slice(0, 7) : '2099-12'
+  genTargetYm.value = defaultYm < minYm ? minYm : (defaultYm > maxYm ? maxYm : defaultYm)
+}
+
+async function submitGenMonthly(): Promise<void> {
+  if (!genModalContract.value || !genTargetYm.value) return
+  genLoading.value = true
+  try {
+    const cid = genModalContract.value.id
+    const ym = genTargetYm.value
+    const { status, envelope } = await apiRequest<{
+      generated_count: number
+    }>(`/contracts/${encodeURIComponent(cid)}/generate-monthly-bookings`, {
+      method: 'POST',
+      body: { year_month: ym }
+    })
+    if (status === 200 && envelope.ok && envelope.data) {
+      const cnt = envelope.data.generated_count
+      if (cnt > 0) {
+        toast(
+          bi(
+            `Đã sinh thêm ${cnt} chuyến cố định cho HĐ ${cid} trong tháng ${ym}.`,
+            `契約 ${cid} の ${ym} 分として ${cnt} 件の固定配車を生成しました。`,
+            `Generated ${cnt} fixed trips for contract ${cid} in ${ym}.`
+          ),
+          'Success'
+        )
+      } else {
+        toast(
+          bi(
+            `Tháng ${ym} của HĐ ${cid} đã có đủ lịch (không có ngày mới cần sinh thêm).`,
+            `契約 ${cid} の ${ym} 分は既に作成済みです。`,
+            `Schedule for ${cid} in ${ym} is already up to date.`
+          ),
+          'Info'
+        )
+      }
+      genModalContract.value = null
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    genLoading.value = false
+  }
+}
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -261,9 +379,9 @@ onMounted(() => {
   if ((route.query.saved === '1' || route.query.saved_contract === '1') && genCnt > 0) {
     toast(
       bi(
-        `Đã tạo hợp đồng mới và tự động sinh ${genCnt} chuyến cố định trong tháng ${genYm}.`,
+        `Đã tạo hợp đồng mới và tự động sinh cuốn chiếu ${genCnt} chuyến cố định (${genYm}).`,
         `新規契約を作成し、${genYm}の固定配車を${genCnt}件自動生成しました。`,
-        `Created contract and auto-generated ${genCnt} fixed trips for ${genYm}.`
+        `Created contract and auto-generated ${genCnt} rolling fixed trips (${genYm}).`
       ),
       'Success'
     )

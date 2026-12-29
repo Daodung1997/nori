@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -128,6 +128,7 @@ pub struct AppState {
     pub demo_today: String,
     pub is_test_schema: bool,
     pub last_live_seeded_date: Arc<Mutex<String>>,
+    pub ensured_fixed_months: Arc<Mutex<HashSet<String>>>,
     pub schedule_mutation_lock: Arc<tokio::sync::Mutex<()>>,
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,
@@ -181,8 +182,19 @@ impl AppState {
                 if let Ok(mut g) = self.last_live_seeded_date.lock() {
                     *g = today.clone();
                 }
+                self.invalidate_fixed_months_cache();
+                let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(self, &today)
+                    .await;
             }
         }
         today
+    }
+
+    /// Clears the in-memory `YYYY-MM` cache of auto-generated `FIXED` contract months
+    /// whenever a `FIXED` contract is created, edited, cloned, or deleted.
+    pub fn invalidate_fixed_months_cache(&self) {
+        if let Ok(mut set) = self.ensured_fixed_months.lock() {
+            set.clear();
+        }
     }
 }

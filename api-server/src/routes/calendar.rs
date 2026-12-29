@@ -1,3 +1,8 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
+
 use axum::{
     extract::{Path, Query, State},
     routing::{get, post, put},
@@ -7,6 +12,9 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+
+static WEEKLY_CALENDAR_SEED_READY: AtomicBool = AtomicBool::new(false);
+static LAST_CALENDAR_READ_HEAL_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 use crate::{
     auth_guard::{AuthUser, Claims},
@@ -297,12 +305,22 @@ pub async fn resolve_assigned_driver_for_account(
 
 /// Seeds realistic personal weekly calendar itineraries once (when table is empty) for demo accounts
 /// so both Customer App and Driver App immediately showcase weekly planning + strict per-user privacy.
-async fn ensure_initial_weekly_calendar_seed(pool: &PgPool, today_iso: &str) -> Result<(), ApiError> {
+async fn ensure_initial_weekly_calendar_seed(
+    pool: &PgPool,
+    today_iso: &str,
+    use_process_cache: bool,
+) -> Result<(), ApiError> {
+    if use_process_cache && WEEKLY_CALENDAR_SEED_READY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let total_existing: i64 =
         crate::db::query_scalar("SELECT COUNT(*) FROM customer_calendar_schedules")
             .fetch_one(pool)
             .await?;
     if total_existing > 0 {
+        if use_process_cache {
+            WEEKLY_CALENDAR_SEED_READY.store(true, Ordering::Relaxed);
+        }
         return Ok(());
     }
 
@@ -1620,27 +1638,105 @@ async fn query_driver_busy_slots_for_customer(
 
     let mut slots = Vec::new();
 
-    // 1. Active bookings on assigned driver / vehicle
-    let bk_rows = crate::db::query(
-        "SELECT id, booking_no, requester_account_id, rental_type, is_substitute_bu,
-                vehicle_id, driver_id, start_date, end_date, start_time, end_time
-         FROM bookings
-         WHERE status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB')
-           AND NOT (COALESCE(NULLIF(end_date, ''), start_date) < ? OR start_date > ?)
-           AND (
-             (? IS NOT NULL AND driver_id = ?)
-             OR (? IS NOT NULL AND vehicle_id = ?)
-           )
-         ORDER BY start_date ASC, start_time ASC",
-    )
-    .bind(win_from)
-    .bind(win_to)
-    .bind(did)
-    .bind(did)
-    .bind(vid)
-    .bind(vid)
-    .fetch_all(pool)
-    .await?;
+    // Batch-load bookings, other unlinked calendars, driver leaves, vehicle maints, and monthly-offs in 1 parallel wave!
+    let (bk_rows, other_cals, leaves, maints, moff_rows) = tokio::try_join!(
+        crate::db::query(
+            "SELECT id, booking_no, requester_account_id, rental_type, is_substitute_bu,
+                    vehicle_id, driver_id, start_date, end_date, start_time, end_time
+             FROM bookings
+             WHERE status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB')
+               AND NOT (COALESCE(NULLIF(end_date, ''), start_date) < ? OR start_date > ?)
+               AND (
+                 (? IS NOT NULL AND driver_id = ?)
+                 OR (? IS NOT NULL AND vehicle_id = ?)
+               )
+             ORDER BY start_date ASC, start_time ASC",
+        )
+        .bind(win_from)
+        .bind(win_to)
+        .bind(did)
+        .bind(did)
+        .bind(vid)
+        .bind(vid)
+        .fetch_all(pool),
+        crate::db::query(
+            "SELECT schedule_date, start_time, end_time
+             FROM customer_calendar_schedules
+             WHERE status != 'CANCELLED'
+               AND owner_account_id != ?
+               AND linked_booking_id IS NULL
+               AND schedule_date >= ?
+               AND schedule_date <= ?
+               AND (
+                 (? IS NOT NULL AND assigned_driver_id = ?)
+                 OR (? IS NOT NULL AND assigned_vehicle_id = ?)
+               )",
+        )
+        .bind(owner_account_id)
+        .bind(win_from)
+        .bind(win_to)
+        .bind(did)
+        .bind(did)
+        .bind(vid)
+        .bind(vid)
+        .fetch_all(pool),
+        async {
+            if let Some(d) = did {
+                crate::db::query(
+                    "SELECT session, from_date, to_date
+                     FROM driver_leave_periods
+                     WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
+                )
+                .bind(d)
+                .bind(win_from)
+                .bind(win_to)
+                .fetch_all(pool)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if let Some(v) = vid {
+                crate::db::query(
+                    "SELECT maint_type, from_date, to_date
+                     FROM vehicle_maintenance_periods
+                     WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?)",
+                )
+                .bind(v)
+                .bind(win_from)
+                .bind(win_to)
+                .fetch_all(pool)
+                .await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        crate::db::query(
+            "SELECT vehicle_id, driver_id, off_date
+             FROM monthly_off_schedules
+             WHERE off_date >= ? AND off_date <= ?",
+        )
+        .bind(win_from)
+        .bind(win_to)
+        .fetch_all(pool),
+    )?;
+
+    let mut moff_veh_dates: HashSet<(String, String)> = HashSet::new();
+    let mut moff_drv_dates: HashSet<(String, String)> = HashSet::new();
+    for mo in moff_rows {
+        let od: String = mo.get("off_date");
+        if let Some(mv) = mo.get::<Option<String>, _>("vehicle_id") {
+            if !mv.is_empty() {
+                moff_veh_dates.insert((mv, od.clone()));
+            }
+        }
+        if let Some(md) = mo.get::<Option<String>, _>("driver_id") {
+            if !md.is_empty() {
+                moff_drv_dates.insert((md, od));
+            }
+        }
+    }
 
     for r in bk_rows {
         let bid: String = r.get("id");
@@ -1667,16 +1763,15 @@ async fn query_driver_busy_slots_for_customer(
         let lim = b_ed.min(ed);
         while cur <= lim {
             let d_iso = cur.format("%Y-%m-%d").to_string();
-            if !is_fixed_booking_suspended_on_day(
-                pool,
-                &rtype,
-                is_bu,
-                b_vid.as_deref(),
-                b_did.as_deref(),
-                &d_iso,
-            )
-            .await?
-            {
+            let suspended = rtype.eq_ignore_ascii_case("FIXED")
+                && is_bu == 0
+                && (b_vid
+                    .as_ref()
+                    .is_some_and(|v| moff_veh_dates.contains(&(v.clone(), d_iso.clone())))
+                    || b_did
+                        .as_ref()
+                        .is_some_and(|d| moff_drv_dates.contains(&(d.clone(), d_iso.clone()))));
+            if !suspended {
                 slots.push(DriverBusySlotDto {
                     date: d_iso,
                     start_time: st.clone(),
@@ -1691,30 +1786,6 @@ async fn query_driver_busy_slots_for_customer(
         }
     }
 
-    // 2. Unlinked calendar schedules of other users on the same driver / vehicle
-    let other_cals = crate::db::query(
-        "SELECT schedule_date, start_time, end_time
-         FROM customer_calendar_schedules
-         WHERE status != 'CANCELLED'
-           AND owner_account_id != ?
-           AND linked_booking_id IS NULL
-           AND schedule_date >= ?
-           AND schedule_date <= ?
-           AND (
-             (? IS NOT NULL AND assigned_driver_id = ?)
-             OR (? IS NOT NULL AND assigned_vehicle_id = ?)
-           )",
-    )
-    .bind(owner_account_id)
-    .bind(win_from)
-    .bind(win_to)
-    .bind(did)
-    .bind(did)
-    .bind(vid)
-    .bind(vid)
-    .fetch_all(pool)
-    .await?;
-
     for oc in other_cals {
         slots.push(DriverBusySlotDto {
             date: oc.get("schedule_date"),
@@ -1726,76 +1797,48 @@ async fn query_driver_busy_slots_for_customer(
         });
     }
 
-    // 3. Driver leave periods
-    if let Some(d) = did {
-        let leaves = crate::db::query(
-            "SELECT session, from_date, to_date
-             FROM driver_leave_periods
-             WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
-        )
-        .bind(d)
-        .bind(win_from)
-        .bind(win_to)
-        .fetch_all(pool)
-        .await?;
-
-        for lv in leaves {
-            let sess: String = lv.get("session");
-            let (st, et) = match sess.as_str() {
-                "AM" => ("00:00", "12:00"),
-                "PM" => ("12:00", "23:59"),
-                _ => ("00:00", "23:59"),
-            };
-            let Ok(lsd) = parse_date(&lv.get::<String, _>("from_date")) else { continue };
-            let Ok(led) = parse_date(&lv.get::<String, _>("to_date")) else { continue };
-            let mut cur = lsd.max(sd);
-            let lim = led.min(ed);
-            while cur <= lim {
-                slots.push(DriverBusySlotDto {
-                    date: cur.format("%Y-%m-%d").to_string(),
-                    start_time: st.to_string(),
-                    end_time: et.to_string(),
-                    slot_kind: "DRIVER_LEAVE".to_string(),
-                    booking_id: None,
-                    booking_no: sess.clone(),
-                });
-                let Some(nx) = cur.succ_opt() else { break };
-                cur = nx;
-            }
+    for lv in leaves {
+        let sess: String = lv.get("session");
+        let (st, et) = match sess.as_str() {
+            "AM" => ("00:00", "12:00"),
+            "PM" => ("12:00", "23:59"),
+            _ => ("00:00", "23:59"),
+        };
+        let Ok(lsd) = parse_date(&lv.get::<String, _>("from_date")) else { continue };
+        let Ok(led) = parse_date(&lv.get::<String, _>("to_date")) else { continue };
+        let mut cur = lsd.max(sd);
+        let lim = led.min(ed);
+        while cur <= lim {
+            slots.push(DriverBusySlotDto {
+                date: cur.format("%Y-%m-%d").to_string(),
+                start_time: st.to_string(),
+                end_time: et.to_string(),
+                slot_kind: "DRIVER_LEAVE".to_string(),
+                booking_id: None,
+                booking_no: sess.clone(),
+            });
+            let Some(nx) = cur.succ_opt() else { break };
+            cur = nx;
         }
     }
 
-    // 4. Vehicle maintenance periods
-    if let Some(v) = vid {
-        let maints = crate::db::query(
-            "SELECT maint_type, from_date, to_date
-             FROM vehicle_maintenance_periods
-             WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?)",
-        )
-        .bind(v)
-        .bind(win_from)
-        .bind(win_to)
-        .fetch_all(pool)
-        .await?;
-
-        for mt in maints {
-            let mtype: String = mt.get("maint_type");
-            let Ok(msd) = parse_date(&mt.get::<String, _>("from_date")) else { continue };
-            let Ok(med) = parse_date(&mt.get::<String, _>("to_date")) else { continue };
-            let mut cur = msd.max(sd);
-            let lim = med.min(ed);
-            while cur <= lim {
-                slots.push(DriverBusySlotDto {
-                    date: cur.format("%Y-%m-%d").to_string(),
-                    start_time: "00:00".to_string(),
-                    end_time: "23:59".to_string(),
-                    slot_kind: "VEHICLE_MAINT".to_string(),
-                    booking_id: None,
-                    booking_no: mtype.clone(),
-                });
-                let Some(nx) = cur.succ_opt() else { break };
-                cur = nx;
-            }
+    for mt in maints {
+        let mtype: String = mt.get("maint_type");
+        let Ok(msd) = parse_date(&mt.get::<String, _>("from_date")) else { continue };
+        let Ok(med) = parse_date(&mt.get::<String, _>("to_date")) else { continue };
+        let mut cur = msd.max(sd);
+        let lim = med.min(ed);
+        while cur <= lim {
+            slots.push(DriverBusySlotDto {
+                date: cur.format("%Y-%m-%d").to_string(),
+                start_time: "00:00".to_string(),
+                end_time: "23:59".to_string(),
+                slot_kind: "VEHICLE_MAINT".to_string(),
+                booking_id: None,
+                booking_no: mtype.clone(),
+            });
+            let Some(nx) = cur.succ_opt() else { break };
+            cur = nx;
         }
     }
 
@@ -1808,11 +1851,35 @@ async fn list_calendar_schedules(
     Query(q): Query<CalendarQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let today_iso = state.active_today_iso().await;
-    ensure_initial_weekly_calendar_seed(&state.db, &today_iso).await?;
-    let _ = heal_unlinked_calendar_schedules(&state.db, &today_iso, !state.is_test_schema).await?;
+    ensure_initial_weekly_calendar_seed(&state.db, &today_iso, !state.is_test_schema).await?;
+    let should_heal = state.is_test_schema
+        || LAST_CALENDAR_READ_HEAL_AT
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                let expired = guard
+                    .map(|t| t.elapsed() >= StdDuration::from_secs(90))
+                    .unwrap_or(true);
+                if expired {
+                    *guard = Some(Instant::now());
+                }
+                expired
+            })
+            .unwrap_or(false);
+    if should_heal {
+        let _ = heal_unlinked_calendar_schedules(&state.db, &today_iso, !state.is_test_schema).await?;
+    }
 
     let eff_from = q.from.as_deref().or(q.from_date.as_deref());
     let eff_to = q.to.as_deref().or(q.to_date.as_deref());
+    if let Some(f) = eff_from {
+        let _ = crate::routes::contracts::ensure_fixed_contracts_for_window(
+            &state,
+            f,
+            eff_to.unwrap_or(f),
+        )
+        .await;
+    }
 
     let items = query_schedules_for_claims(
         &state.db,

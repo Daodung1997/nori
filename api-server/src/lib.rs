@@ -180,7 +180,7 @@ pub async fn init_state_with_schema(
     let _ = sqlx::raw_sql("DISCARD PLANS").execute(&migration_pool).await;
     migration_pool.close().await;
 
-    let max_conns = if isolated_schema.is_some() { 2 } else { 10 };
+    let max_conns = if isolated_schema.is_some() { 2 } else { 18 };
     let pool = PgPoolOptions::new()
         .max_connections(max_conns)
         .connect_with(opts)
@@ -310,6 +310,7 @@ pub async fn init_state_with_schema(
         demo_today,
         is_test_schema,
         last_live_seeded_date: Arc::new(std::sync::Mutex::new(initial_seeded_date)),
+        ensured_fixed_months: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         schedule_mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
         ws_tx,
         translator,
@@ -317,6 +318,8 @@ pub async fn init_state_with_schema(
     };
 
     if isolated_schema.is_none() {
+        let boot_today = app_state.today_iso();
+        let _ = routes::contracts::ensure_fixed_contracts_rolling_2m(&app_state, &boot_today).await;
         routes::operations::spawn_morning_noshow_scheduler(app_state.clone());
         domain::s3_storage::spawn_chat_attachment_retention_cleaner(app_state.db.clone());
     }

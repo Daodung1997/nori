@@ -303,6 +303,39 @@ pub async fn next_booking_no(
     Ok(format!("{}-{}-{:04}", prefix, yymm, seq))
 }
 
+/// Atomically reserves `count` consecutive monthly booking codes (`CT-YYMM-XXXX` / `BK-YYMM-XXXX`)
+/// in a single round-trip instead of N sequential sequence queries.
+pub async fn next_booking_nos_batch(
+    pool: &PgPool,
+    prefix: &str,
+    start_date: &str,
+    count: usize,
+) -> Result<Vec<String>, ApiError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let d = parse_date(start_date)?;
+    let yymm = format!("{:02}{:02}", d.year() % 100, d.month());
+    let cnt = count as i64;
+
+    let end_seq: i64 = crate::db::query_scalar(
+        "INSERT INTO booking_sequences (prefix, yymm, last_seq) VALUES (?, ?, ?)
+         ON CONFLICT (prefix, yymm) DO UPDATE SET last_seq = booking_sequences.last_seq + ?
+         RETURNING last_seq",
+    )
+    .bind(prefix)
+    .bind(&yymm)
+    .bind(cnt)
+    .bind(cnt)
+    .fetch_one(pool)
+    .await?;
+
+    let start_seq = (end_seq - cnt + 1).max(1);
+    Ok((start_seq..=end_seq)
+        .map(|seq| format!("{}-{}-{:04}", prefix, yymm, seq))
+        .collect())
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BookingConflictParams<'a> {
     pub vehicle_id: Option<&'a str>,

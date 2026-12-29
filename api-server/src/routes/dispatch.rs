@@ -209,128 +209,80 @@ async fn compute_dispatch_kpi(
     target_date: &str,
     branch_filter: Option<&str>,
 ) -> Result<DispatchKpiDto, ApiError> {
-    let active_trips: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE NOT (b.end_date < ? OR b.start_date > ?)
-           AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
-           AND NOT (
-               b.rental_type = 'FIXED'
-               AND EXISTS (
-                   SELECT 1 FROM monthly_off_schedules mo
-                   WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ?
-               )
-           )
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(target_date)
-    .bind(target_date)
-    .bind(target_date)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
+    let (bk_kpi_row, over_km_today) = tokio::try_join!(
+        crate::db::query(
+            "SELECT
+                COUNT(*) FILTER (
+                    WHERE NOT (b.end_date < ? OR b.start_date > ?)
+                      AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                      AND NOT (
+                          b.rental_type = 'FIXED'
+                          AND EXISTS (
+                              SELECT 1 FROM monthly_off_schedules mo
+                              WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ?
+                          )
+                      )
+                ) AS active_trips,
+                COUNT(*) FILTER (
+                    WHERE NOT (b.end_date < ? OR b.start_date > ?)
+                      AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                      AND b.rental_type = 'FIXED'
+                      AND EXISTS (
+                          SELECT 1 FROM monthly_off_schedules mo
+                          WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ?
+                      )
+                ) AS monthly_off_count,
+                COUNT(*) FILTER (WHERE b.status = 'DRAFT') AS draft_count,
+                COUNT(*) FILTER (WHERE b.status = 'NEED_SUB') AS need_sub_count,
+                COUNT(*) FILTER (WHERE b.status = 'PENDING_CORP') AS pending_corp_count,
+                COUNT(*) FILTER (
+                    WHERE b.end_date < ?
+                      AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP')
+                      AND UPPER(b.trip_step) != 'DONE'
+                      AND NOT (
+                          b.rental_type = 'FIXED'
+                          AND EXISTS (
+                              SELECT 1 FROM monthly_off_schedules mo
+                              WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.end_date
+                          )
+                      )
+                ) AS overdue_count
+             FROM bookings b
+             LEFT JOIN branches br ON br.id = b.branch_id
+             WHERE (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
+        )
+        .bind(target_date)
+        .bind(target_date)
+        .bind(target_date)
+        .bind(target_date)
+        .bind(target_date)
+        .bind(target_date)
+        .bind(target_date)
+        .bind(branch_filter)
+        .bind(branch_filter)
+        .bind(branch_filter)
+        .fetch_one(&state.db),
+        crate::db::query_scalar::<_, i64>(
+            "SELECT COUNT(*)
+             FROM daily_mileage_settlements m
+             JOIN vehicles v ON v.id = m.vehicle_id
+             LEFT JOIN branches br ON br.id = v.branch_id
+             WHERE m.service_date = ? AND m.excess_km > 0.0
+               AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(v.branch_id) = UPPER(?))",
+        )
+        .bind(target_date)
+        .bind(branch_filter)
+        .bind(branch_filter)
+        .bind(branch_filter)
+        .fetch_one(&state.db),
+    )?;
 
-    let monthly_off_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE NOT (b.end_date < ? OR b.start_date > ?)
-           AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
-           AND b.rental_type = 'FIXED'
-           AND EXISTS (
-               SELECT 1 FROM monthly_off_schedules mo
-               WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ?
-           )
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(target_date)
-    .bind(target_date)
-    .bind(target_date)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
-
-    let draft_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE b.status = 'DRAFT'
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
-
-    let need_sub_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE b.status = 'NEED_SUB'
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
-
-    let pending_corp_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE b.status = 'PENDING_CORP'
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
-
-    let over_km_today: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM daily_mileage_settlements m
-         JOIN vehicles v ON v.id = m.vehicle_id
-         LEFT JOIN branches br ON br.id = v.branch_id
-         WHERE m.service_date = ? AND m.excess_km > 0.0
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(v.branch_id) = UPPER(?))",
-    )
-    .bind(target_date)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
-
-    let overdue_count: i64 = crate::db::query_scalar(
-        "SELECT COUNT(*)
-         FROM bookings b
-         LEFT JOIN branches br ON br.id = b.branch_id
-         WHERE b.end_date < ?
-           AND b.status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'PENDING_CORP')
-           AND UPPER(b.trip_step) != 'DONE'
-           AND NOT (
-               b.rental_type = 'FIXED'
-               AND EXISTS (
-                   SELECT 1 FROM monthly_off_schedules mo
-                   WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = b.end_date
-               )
-           )
-           AND (? IS NULL OR UPPER(br.code) = UPPER(?) OR UPPER(b.branch_id) = UPPER(?))",
-    )
-    .bind(target_date)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .bind(branch_filter)
-    .fetch_one(&state.db)
-    .await?;
+    let active_trips: i64 = bk_kpi_row.get("active_trips");
+    let monthly_off_count: i64 = bk_kpi_row.get("monthly_off_count");
+    let draft_count: i64 = bk_kpi_row.get("draft_count");
+    let need_sub_count: i64 = bk_kpi_row.get("need_sub_count");
+    let pending_corp_count: i64 = bk_kpi_row.get("pending_corp_count");
+    let overdue_count: i64 = bk_kpi_row.get("overdue_count");
 
     Ok(DispatchKpiDto {
         active_trips,
@@ -738,7 +690,6 @@ async fn query_paginated_bookings(
         filter_type,
         search_kw,
     );
-    let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
     let offset = (page - 1) * per_page;
     let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
@@ -750,15 +701,12 @@ async fn query_paginated_bookings(
                 COALESCE(c.driver_notes_en, '') AS driver_notes_en,
                 v.plate_no, v.model_name AS vehicle_model,
                 da.full_name AS driver_name, da.phone AS driver_phone,
-                (SELECT dci.checkin_time FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ",
+                dci_lat.checkin_time AS driver_checkin_time,
+                dci_lat.app_address AS driver_checkin_app_address,
+                dci_lat.vehicle_address AS driver_checkin_vehicle_address,
+                (SELECT mo.id FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ",
     );
     list_qb
-        .push_bind(target_date)
-        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_time, (SELECT dci.app_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ")
-        .push_bind(target_date)
-        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_app_address, (SELECT dci.vehicle_address FROM driver_checkins dci WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ")
-        .push_bind(target_date)
-        .push(" ORDER BY dci.checkin_time DESC LIMIT 1) AS driver_checkin_vehicle_address, (SELECT mo.id FROM monthly_off_schedules mo WHERE mo.vehicle_id = b.vehicle_id AND mo.off_date = ")
         .push_bind(target_date)
         .push(" LIMIT 1) AS moff_id, (SELECT COUNT(*) FROM driver_leave_periods dl WHERE dl.driver_id = b.driver_id AND NOT (dl.to_date < ")
         .push_bind(target_date)
@@ -779,7 +727,14 @@ async fn query_paginated_bookings(
          LEFT JOIN customer_profiles c ON c.id = b.customer_profile_id
          LEFT JOIN vehicles v ON v.id = b.vehicle_id
          LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
-         LEFT JOIN accounts da ON da.id = dp.account_id");
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         LEFT JOIN LATERAL (
+             SELECT dci.checkin_time, dci.app_address, dci.vehicle_address
+             FROM driver_checkins dci
+             WHERE dci.driver_id = b.driver_id AND dci.checkin_date = ")
+        .push_bind(target_date)
+        .push(" ORDER BY dci.checkin_time DESC LIMIT 1
+         ) dci_lat ON TRUE");
 
     push_booking_filters(
         &mut list_qb,
@@ -801,7 +756,10 @@ async fn query_paginated_bookings(
         .push(" OFFSET ")
         .push_bind(offset);
 
-    let rows = list_qb.build().fetch_all(&state.db).await?;
+    let (total, rows) = tokio::try_join!(
+        count_qb.build_query_scalar::<i64>().fetch_one(&state.db),
+        list_qb.build().fetch_all(&state.db),
+    )?;
     let items: Vec<BookingDto> = rows
         .into_iter()
         .map(|r| {
@@ -845,18 +803,21 @@ async fn get_dispatch_board(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(50).clamp(1, 200);
 
-    let kpi = compute_dispatch_kpi(&state, &date, branch_filter).await?;
-    let (items, total) = query_paginated_bookings(
-        &state,
-        false,
-        &date,
-        branch_filter,
-        filter_type,
-        search_kw,
-        page,
-        per_page,
-    )
-    .await?;
+    let _ = crate::routes::contracts::ensure_fixed_contracts_for_window(&state, &date, &date).await;
+
+    let (kpi, (items, total)) = tokio::try_join!(
+        compute_dispatch_kpi(&state, &date, branch_filter),
+        query_paginated_bookings(
+            &state,
+            false,
+            &date,
+            branch_filter,
+            filter_type,
+            search_kw,
+            page,
+            per_page,
+        ),
+    )?;
 
     Ok(api_ok(serde_json::json!({
         "date": date,
@@ -898,18 +859,19 @@ async fn get_dispatch_drafts(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
 
-    let kpi = compute_dispatch_kpi(&state, &date, branch_filter).await?;
-    let (items, total) = query_paginated_bookings(
-        &state,
-        true,
-        &date,
-        branch_filter,
-        filter_type,
-        search_kw,
-        page,
-        per_page,
-    )
-    .await?;
+    let (kpi, (items, total)) = tokio::try_join!(
+        compute_dispatch_kpi(&state, &date, branch_filter),
+        query_paginated_bookings(
+            &state,
+            true,
+            &date,
+            branch_filter,
+            filter_type,
+            search_kw,
+            page,
+            per_page,
+        ),
+    )?;
 
     Ok(api_ok(serde_json::json!({
         "date": date,
@@ -966,6 +928,8 @@ async fn get_dispatch_matrix(
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(10).clamp(1, 100);
     let offset = (page - 1) * per_page;
+
+    let _ = crate::routes::contracts::ensure_fixed_contracts_for_window(&state, &start_str, &end_str).await;
 
     let kpi = compute_dispatch_kpi(&state, kpi_date, branch_filter).await?;
 
@@ -2017,11 +1981,8 @@ async fn get_dispatch_matrix(
                 .push_bind(pat)
                 .push(")");
         }
-        let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
-
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "SELECT d.id, d.license_class, d.spoken_langs_csv, d.gps_lat, d.gps_lng, d.gps_address,
-                    d.default_vehicle_id, a.full_name, a.phone, br.code AS branch_code, v.plate_no
+            "SELECT d.*, a.full_name, a.phone, br.code AS branch_code, v.plate_no
              FROM driver_profiles d
              JOIN accounts a ON a.id = d.account_id
              LEFT JOIN branches br ON br.id = d.branch_id
@@ -2053,9 +2014,105 @@ async fn get_dispatch_matrix(
             .push(" OFFSET ")
             .push_bind(offset);
 
-        let drivers = list_qb.build().fetch_all(&state.db).await?;
-        let mut rows_json = Vec::new();
+        let (total, drivers) = tokio::try_join!(
+            count_qb.build_query_scalar::<i64>().fetch_one(&state.db),
+            list_qb.build().fetch_all(&state.db),
+        )?;
 
+        let drv_ids: Vec<String> = drivers.iter().map(|r| r.get::<String, _>("id")).collect();
+        let (all_leaves, all_bks, all_moffs, all_ci_rows) = if drv_ids.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        } else {
+            tokio::try_join!(
+                sqlx::query(
+                    "SELECT driver_id, leave_type, session, from_date, to_date
+                     FROM driver_leave_periods
+                     WHERE driver_id = ANY($1) AND NOT (to_date < $2 OR from_date > $3)",
+                )
+                .bind(&drv_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT b.id, b.booking_no, b.driver_id, b.passenger_name, b.rental_type, b.status,
+                            COALESCE(b.trip_step, 'WAITING') AS trip_step,
+                            b.color_state, b.mail_sent, b.start_date, b.end_date,
+                            b.start_time, b.end_time, b.vehicle_id,
+                            v.plate_no
+                     FROM bookings b
+                     LEFT JOIN vehicles v ON v.id = b.vehicle_id
+                     WHERE b.driver_id = ANY($1)
+                       AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                       AND NOT (b.end_date < $2 OR b.start_date > $3)
+                     ORDER BY b.start_time ASC, b.booking_no ASC",
+                )
+                .bind(&drv_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT driver_id, vehicle_id, off_date
+                     FROM monthly_off_schedules
+                     WHERE off_date >= $1 AND off_date <= $2",
+                )
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT driver_id, checkin_date, checkin_time, app_address, vehicle_address
+                     FROM driver_checkins
+                     WHERE driver_id = ANY($1) AND ((checkin_date >= $2 AND checkin_date <= $3) OR checkin_date = $4)
+                     ORDER BY checkin_time ASC",
+                )
+                .bind(&drv_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .bind(kpi_date)
+                .fetch_all(&state.db),
+            )?
+        };
+
+        let mut leaves_by_drv: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+        for lv in all_leaves {
+            let did: String = lv.get("driver_id");
+            leaves_by_drv.entry(did).or_default().push(lv);
+        }
+
+        let mut bks_by_drv: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+        for bk in all_bks {
+            if let Some(did) = bk.get::<Option<String>, _>("driver_id") {
+                bks_by_drv.entry(did).or_default().push(bk);
+            }
+        }
+
+        let mut drv_moff_set: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        let mut veh_moff_set: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for mo in all_moffs {
+            let od: String = mo.get("off_date");
+            if let Some(did) = mo.get::<Option<String>, _>("driver_id") {
+                drv_moff_set.insert((did, od.clone()));
+            }
+            if let Some(vid) = mo.get::<Option<String>, _>("vehicle_id") {
+                veh_moff_set.insert((vid, od));
+            }
+        }
+
+        let mut ci_by_drv_date: HashMap<(String, String), (String, String, String)> =
+            HashMap::new();
+        for cr in all_ci_rows {
+            ci_by_drv_date.insert(
+                (cr.get("driver_id"), cr.get("checkin_date")),
+                (
+                    cr.get("checkin_time"),
+                    cr.get("app_address"),
+                    cr.get("vehicle_address"),
+                ),
+            );
+        }
+
+        let mut rows_json = Vec::with_capacity(drivers.len());
         for drv in drivers {
             let did: String = drv.get("id");
             let langs_csv: String = drv.get("spoken_langs_csv");
@@ -2065,121 +2122,58 @@ async fn get_dispatch_matrix(
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            let leaves = crate::db::query(
-                "SELECT leave_type, session, from_date, to_date
-                 FROM driver_leave_periods
-                 WHERE driver_id = ? AND NOT (to_date < ? OR from_date > ?)",
-            )
-            .bind(&did)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
-
-            let bks = crate::db::query(
-                "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
-                        COALESCE(b.trip_step, 'WAITING') AS trip_step,
-                        b.color_state, b.mail_sent, b.start_date, b.end_date,
-                        b.start_time, b.end_time, b.vehicle_id,
-                        v.plate_no
-                 FROM bookings b
-                 LEFT JOIN vehicles v ON v.id = b.vehicle_id
-                 WHERE b.driver_id = ?
-                   AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
-                   AND NOT (b.end_date < ? OR b.start_date > ?)
-                 ORDER BY b.start_time ASC, b.booking_no ASC",
-            )
-            .bind(&did)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
-
-            let moffs: Vec<String> = crate::db::query_scalar(
-                "SELECT off_date FROM monthly_off_schedules
-                 WHERE driver_id = ? AND off_date >= ? AND off_date <= ?",
-            )
-            .bind(&did)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
-
-            let ci_rows = crate::db::query(
-                "SELECT checkin_date, checkin_time, app_address, vehicle_address
-                 FROM driver_checkins
-                 WHERE driver_id = ? AND ((checkin_date >= ? AND checkin_date <= ?) OR checkin_date = ?)
-                 ORDER BY checkin_time ASC",
-            )
-            .bind(&did)
-            .bind(&start_str)
-            .bind(&end_str)
-            .bind(kpi_date)
-            .fetch_all(&state.db)
-            .await?;
-
-            let mut ci_by_date: HashMap<String, (String, String, String)> = HashMap::new();
-            for cr in ci_rows {
-                ci_by_date.insert(
-                    cr.get::<String, _>("checkin_date"),
-                    (
-                        cr.get::<String, _>("checkin_time"),
-                        cr.get::<String, _>("app_address"),
-                        cr.get::<String, _>("vehicle_address"),
-                    ),
-                );
-            }
-            let today_ci = ci_by_date.get(kpi_date).cloned();
+            let leaves = leaves_by_drv.get(&did);
+            let bks = bks_by_drv.get(&did);
+            let today_ci = ci_by_drv_date
+                .get(&(did.clone(), kpi_date.to_string()))
+                .cloned();
 
             let mut cells = Vec::with_capacity(day_list.len());
             for day in &day_list {
-                let leave_hit = leaves.iter().find(|lv| {
-                    let f: String = lv.get("from_date");
-                    let t: String = lv.get("to_date");
-                    day.as_str() >= f.as_str() && day.as_str() <= t.as_str()
+                let leave_hit = leaves.and_then(|lvs| {
+                    lvs.iter().find(|lv| {
+                        let f: String = lv.get("from_date");
+                        let t: String = lv.get("to_date");
+                        day.as_str() >= f.as_str() && day.as_str() <= t.as_str()
+                    })
                 });
 
                 let mut day_trips = Vec::new();
-                for bk in &bks {
-                    let bs: String = bk.get("start_date");
-                    let be: String = bk.get("end_date");
-                    if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
-                        continue;
-                    }
-                    let rtype: String = bk.get("rental_type");
-                    let vid: Option<String> = bk.get("vehicle_id");
-                    if rtype == "FIXED" {
-                        if let Some(ref v_id) = vid {
-                            let v_moff: i64 = crate::db::query_scalar(
-                                "SELECT COUNT(*) FROM monthly_off_schedules WHERE vehicle_id = ? AND off_date = ?",
-                            )
-                            .bind(v_id)
-                            .bind(day)
-                            .fetch_one(&state.db)
-                            .await?;
-                            if v_moff > 0 {
-                                continue;
+                if let Some(drv_bks) = bks {
+                    for bk in drv_bks {
+                        let bs: String = bk.get("start_date");
+                        let be: String = bk.get("end_date");
+                        if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
+                            continue;
+                        }
+                        let rtype: String = bk.get("rental_type");
+                        let vid: Option<String> = bk.get("vehicle_id");
+                        if rtype == "FIXED" {
+                            if let Some(ref v_id) = vid {
+                                if veh_moff_set.contains(&(v_id.clone(), day.clone())) {
+                                    continue;
+                                }
                             }
                         }
+                        day_trips.push(serde_json::json!({
+                            "id": bk.get::<String, _>("id"),
+                            "bookingNo": bk.get::<String, _>("booking_no"),
+                            "passenger": bk.get::<String, _>("passenger_name"),
+                            "type": map_ui_rental_type(&rtype),
+                            "status": bk.get::<String, _>("status").to_lowercase(),
+                            "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
+                            "colorState": bk.get::<String, _>("color_state").to_lowercase(),
+                            "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                            "startDate": bk.get::<String, _>("start_date"),
+                            "endDate": bk.get::<String, _>("end_date"),
+                            "start": bk.get::<String, _>("start_time"),
+                            "end": bk.get::<String, _>("end_time"),
+                            "vehiclePlate": bk.get::<Option<String>, _>("plate_no").unwrap_or_default(),
+                        }));
                     }
-                    day_trips.push(serde_json::json!({
-                        "id": bk.get::<String, _>("id"),
-                        "bookingNo": bk.get::<String, _>("booking_no"),
-                        "passenger": bk.get::<String, _>("passenger_name"),
-                        "type": map_ui_rental_type(&rtype),
-                        "status": bk.get::<String, _>("status").to_lowercase(),
-                        "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
-                        "colorState": bk.get::<String, _>("color_state").to_lowercase(),
-                        "mailSent": bk.get::<i64, _>("mail_sent") != 0,
-                        "startDate": bk.get::<String, _>("start_date"),
-                        "endDate": bk.get::<String, _>("end_date"),
-                        "start": bk.get::<String, _>("start_time"),
-                        "end": bk.get::<String, _>("end_time"),
-                        "vehiclePlate": bk.get::<Option<String>, _>("plate_no").unwrap_or_default(),
-                    }));
                 }
 
-                let is_moff = moffs.iter().any(|d| d == day);
+                let is_moff = drv_moff_set.contains(&(did.clone(), day.clone()));
                 let cell_state = if leave_hit.is_some() {
                     "LEAVE".to_string()
                 } else if let Some(first) = day_trips.first() {
@@ -2200,7 +2194,7 @@ async fn get_dispatch_matrix(
                     })
                 });
 
-                let day_ci = ci_by_date.get(day);
+                let day_ci = ci_by_drv_date.get(&(did.clone(), day.clone()));
                 let uncheckin_alert = !day_trips.is_empty()
                     && day_ci.is_none()
                     && day.as_str() <= today_iso.as_str();
@@ -2285,7 +2279,6 @@ async fn get_dispatch_matrix(
                 .push_bind(pat)
                 .push(")");
         }
-        let total: i64 = count_qb.build_query_scalar().fetch_one(&state.db).await?;
 
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT sub.* FROM (
@@ -2322,94 +2315,129 @@ async fn get_dispatch_matrix(
             .push(" OFFSET ")
             .push_bind(offset);
 
-        let vehicles = list_qb.build().fetch_all(&state.db).await?;
-        let mut rows_json = Vec::new();
+        let (total, vehicles) = tokio::try_join!(
+            count_qb.build_query_scalar::<i64>().fetch_one(&state.db),
+            list_qb.build().fetch_all(&state.db),
+        )?;
 
+        let veh_ids: Vec<String> = vehicles.iter().map(|r| r.get::<String, _>("id")).collect();
+        let (all_maints, all_moffs, all_bks) = if veh_ids.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            tokio::try_join!(
+                sqlx::query(
+                    "SELECT vehicle_id, maint_type, from_date, to_date
+                     FROM vehicle_maintenance_periods
+                     WHERE vehicle_id = ANY($1) AND NOT (to_date < $2 OR from_date > $3)",
+                )
+                .bind(&veh_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT vehicle_id, off_date
+                     FROM monthly_off_schedules
+                     WHERE vehicle_id = ANY($1) AND off_date >= $2 AND off_date <= $3",
+                )
+                .bind(&veh_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT b.id, b.booking_no, b.vehicle_id, b.passenger_name, b.rental_type, b.status,
+                            COALESCE(b.trip_step, 'WAITING') AS trip_step,
+                            b.color_state, b.mail_sent, b.start_date, b.end_date,
+                            b.start_time, b.end_time,
+                            da.full_name AS driver_name
+                     FROM bookings b
+                     LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+                     LEFT JOIN accounts da ON da.id = dp.account_id
+                     WHERE b.vehicle_id = ANY($1)
+                       AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
+                       AND NOT (b.end_date < $2 OR b.start_date > $3)
+                     ORDER BY b.start_time ASC, b.booking_no ASC",
+                )
+                .bind(&veh_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+            )?
+        };
+
+        let mut maints_by_veh: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+        for m in all_maints {
+            let vid: String = m.get("vehicle_id");
+            maints_by_veh.entry(vid).or_default().push(m);
+        }
+
+        let mut veh_moff_set: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for mo in all_moffs {
+            let vid: String = mo.get("vehicle_id");
+            let od: String = mo.get("off_date");
+            veh_moff_set.insert((vid, od));
+        }
+
+        let mut bks_by_veh: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+        for bk in all_bks {
+            if let Some(vid) = bk.get::<Option<String>, _>("vehicle_id") {
+                bks_by_veh.entry(vid).or_default().push(bk);
+            }
+        }
+
+        let mut rows_json = Vec::with_capacity(vehicles.len());
         for veh in vehicles {
             let vid: String = veh.get("id");
-            let maints = crate::db::query(
-                "SELECT maint_type, from_date, to_date
-                 FROM vehicle_maintenance_periods
-                 WHERE vehicle_id = ? AND NOT (to_date < ? OR from_date > ?)",
-            )
-            .bind(&vid)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
-
-            let moffs: Vec<String> = crate::db::query_scalar(
-                "SELECT off_date FROM monthly_off_schedules
-                 WHERE vehicle_id = ? AND off_date >= ? AND off_date <= ?",
-            )
-            .bind(&vid)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
-
-            let bks = crate::db::query(
-                "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
-                        COALESCE(b.trip_step, 'WAITING') AS trip_step,
-                        b.color_state, b.mail_sent, b.start_date, b.end_date,
-                        b.start_time, b.end_time,
-                        da.full_name AS driver_name
-                 FROM bookings b
-                 LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
-                 LEFT JOIN accounts da ON da.id = dp.account_id
-                 WHERE b.vehicle_id = ?
-                   AND b.status NOT IN ('DRAFT', 'REJECTED', 'CANCELLED')
-                   AND NOT (b.end_date < ? OR b.start_date > ?)
-                 ORDER BY b.start_time ASC, b.booking_no ASC",
-            )
-            .bind(&vid)
-            .bind(&start_str)
-            .bind(&end_str)
-            .fetch_all(&state.db)
-            .await?;
+            let maints = maints_by_veh.get(&vid);
+            let bks = bks_by_veh.get(&vid);
 
             let mut cells = Vec::with_capacity(day_list.len());
             for day in &day_list {
-                let maint_hit = maints.iter().find(|m| {
-                    let f: String = m.get("from_date");
-                    let t: String = m.get("to_date");
-                    day.as_str() >= f.as_str() && day.as_str() <= t.as_str()
+                let maint_hit = maints.and_then(|ms| {
+                    ms.iter().find(|m| {
+                        let f: String = m.get("from_date");
+                        let t: String = m.get("to_date");
+                        day.as_str() >= f.as_str() && day.as_str() <= t.as_str()
+                    })
                 });
-                let is_moff = moffs.iter().any(|d| d == day);
+                let is_moff = veh_moff_set.contains(&(vid.clone(), day.clone()));
 
                 let day_trips: Vec<serde_json::Value> = bks
-                    .iter()
-                    .filter(|bk| {
-                        let bs: String = bk.get("start_date");
-                        let be: String = bk.get("end_date");
-                        if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
-                            return false;
-                        }
-                        let rtype: String = bk.get("rental_type");
-                        if rtype == "FIXED" && is_moff {
-                            return false;
-                        }
-                        true
+                    .map(|list| {
+                        list.iter()
+                            .filter(|bk| {
+                                let bs: String = bk.get("start_date");
+                                let be: String = bk.get("end_date");
+                                if day.as_str() < bs.as_str() || day.as_str() > be.as_str() {
+                                    return false;
+                                }
+                                let rtype: String = bk.get("rental_type");
+                                if rtype == "FIXED" && is_moff {
+                                    return false;
+                                }
+                                true
+                            })
+                            .map(|bk| {
+                                let rtype: String = bk.get("rental_type");
+                                serde_json::json!({
+                                    "id": bk.get::<String, _>("id"),
+                                    "bookingNo": bk.get::<String, _>("booking_no"),
+                                    "passenger": bk.get::<String, _>("passenger_name"),
+                                    "type": map_ui_rental_type(&rtype),
+                                    "status": bk.get::<String, _>("status").to_lowercase(),
+                                    "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
+                                    "colorState": bk.get::<String, _>("color_state").to_lowercase(),
+                                    "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                                    "startDate": bk.get::<String, _>("start_date"),
+                                    "endDate": bk.get::<String, _>("end_date"),
+                                    "start": bk.get::<String, _>("start_time"),
+                                    "end": bk.get::<String, _>("end_time"),
+                                    "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
+                                })
+                            })
+                            .collect()
                     })
-                    .map(|bk| {
-                        let rtype: String = bk.get("rental_type");
-                        serde_json::json!({
-                            "id": bk.get::<String, _>("id"),
-                            "bookingNo": bk.get::<String, _>("booking_no"),
-                            "passenger": bk.get::<String, _>("passenger_name"),
-                            "type": map_ui_rental_type(&rtype),
-                            "status": bk.get::<String, _>("status").to_lowercase(),
-                            "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
-                            "colorState": bk.get::<String, _>("color_state").to_lowercase(),
-                            "mailSent": bk.get::<i64, _>("mail_sent") != 0,
-                            "startDate": bk.get::<String, _>("start_date"),
-                            "endDate": bk.get::<String, _>("end_date"),
-                            "start": bk.get::<String, _>("start_time"),
-                            "end": bk.get::<String, _>("end_time"),
-                            "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
-                        })
-                    })
-                    .collect();
+                    .unwrap_or_default();
 
                 let cell_state = if maint_hit.is_some() {
                     "RED".to_string()
@@ -2512,6 +2540,7 @@ async fn find_available_vehicles(
         .filter(|s| !s.is_empty());
     let search_kw = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
     validate_date_range(sd, ed)?;
+    let _ = crate::routes::contracts::ensure_fixed_contracts_for_window(&state, sd, ed).await;
 
     let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
         "SELECT sub.* FROM (
