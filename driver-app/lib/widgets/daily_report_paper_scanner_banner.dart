@@ -263,16 +263,11 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       key: const ValueKey('crd_drv_paper_ocr_scanner'),
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(10.5),
+      padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFFECFDF5), Color(0xFFF0F9FF)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+        color: const Color(0xFFECFDF5),
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: NoriColors.tealBorder, width: 1.3),
+        border: Border.all(color: NoriColors.tealBorder, width: 1.25),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -288,12 +283,12 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   store.bi(
-                    '📷 Quét Ảnh Phiếu Giấy Báo Cáo Hàng Ngày (Tự điền nhanh)',
-                    '📷 手書き「運転日報」用紙を撮影・読取（自動入力）',
-                    '📷 Scan Paper Daily Working Report (Auto-Fill Form)',
+                    '📷 Quét Ảnh Phiếu Giấy (Tự điền nhanh)',
+                    '📷 手書き「運転日報」用紙を撮影・読取',
+                    '📷 Scan Paper Report (Auto-Fill)',
                   ),
                   style: const TextStyle(
-                    fontSize: 12.4,
+                    fontSize: 12.6,
                     fontWeight: FontWeight.w900,
                     color: NoriColors.tealDark,
                   ),
@@ -304,22 +299,22 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             store.bi(
-              'Dành cho tài xế ghi sổ giấy: Chụp thẳng mặt phiếu hoặc chọn ảnh có sẵn để hệ thống tự đọc các dòng Từ/Đến, Giờ đi/đến, KM đầu/cuối và điền sẵn vào form bên dưới.',
-              '手書き日報をご使用の方向け：用紙を撮影または画像を選択すると、区間・時刻・開始/終了ODOを読み取り自動入力します。',
-              'For paper logbooks: Snap a photo or pick an existing image to auto-fill route legs, start/end times, and ODO readings below.',
+              'Chụp thẳng mặt phiếu giấy hoặc chọn ảnh có sẵn để hệ thống tự đọc Từ/Đến, Giờ đi/đến và KM đầu/cuối.',
+              '用紙を撮影または画像を選択すると、区間・時刻・開始/終了ODOを読み取り自動入力します。',
+              'Snap a photo or pick an image to auto-fill route legs, start/end times, and ODO readings.',
             ),
             style: const TextStyle(
-              fontSize: 11.2,
+              fontSize: 11.4,
               color: NoriColors.textSub,
               height: 1.35,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           Row(
             children: [
               Expanded(
                 child: SizedBox(
-                  height: 35,
+                  height: 38,
                   child: FilledButton.icon(
                     key: const ValueKey('btn_drv_capture_paper_photo'),
                     onPressed: scanning ? null : onCaptureCamera,
@@ -336,7 +331,7 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 11.6,
+                        fontSize: 11.8,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -346,7 +341,7 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: SizedBox(
-                  height: 35,
+                  height: 38,
                   child: OutlinedButton.icon(
                     key: const ValueKey('btn_drv_pick_paper_photo'),
                     onPressed: scanning ? null : onPickGallery,
@@ -365,7 +360,7 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 11.6,
+                        fontSize: 11.8,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -374,9 +369,70 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
               ),
             ],
           ),
-          if (scanning) ...[
-            const SizedBox(height: 9),
-            Row(
+        ],
+      ),
+    );
+  }
+}
+
+/// Slim, zero-default-height status strip shown above manual inputs ONLY while
+/// an OCR scan / voice session is active or right after auto-fill succeeded.
+class DailyReportAssistActivityBar extends StatelessWidget {
+  const DailyReportAssistActivityBar({
+    super.key,
+    required this.store,
+    required this.scanningPaper,
+    required this.scannedPreviewBytes,
+    required this.scannedFileName,
+    required this.scanSummaryText,
+    required this.scanEngineLabel,
+    required this.scanWarnings,
+    required this.onDismissScanSummary,
+    required this.voiceListening,
+    required this.activeVoiceLabel,
+    required this.liveVoiceTranscript,
+    required this.voiceAppliedSummary,
+    required this.onStopVoice,
+    required this.onDismissVoiceSummary,
+  });
+
+  final DriverStore store;
+  final bool scanningPaper;
+  final Uint8List? scannedPreviewBytes;
+  final String scannedFileName;
+  final String scanSummaryText;
+  final String scanEngineLabel;
+  final List<String> scanWarnings;
+  final VoidCallback onDismissScanSummary;
+
+  final bool voiceListening;
+  final String activeVoiceLabel;
+  final String liveVoiceTranscript;
+  final String voiceAppliedSummary;
+  final VoidCallback onStopVoice;
+  final VoidCallback onDismissVoiceSummary;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPaperStatus = scanningPaper || scanSummaryText.isNotEmpty;
+    final hasVoiceStatus = voiceListening || voiceAppliedSummary.isNotEmpty;
+    if (!hasPaperStatus && !hasVoiceStatus) {
+      return const SizedBox.shrink();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (scanningPaper)
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8.5),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: NoriColors.tealBorder),
+            ),
+            child: Row(
               children: [
                 const SizedBox(
                   width: 15,
@@ -395,7 +451,7 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
                       '🔍 Reading trip legs, times & ODO digits from paper photo...',
                     ),
                     style: const TextStyle(
-                      fontSize: 11.4,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w800,
                       color: NoriColors.tealDark,
                     ),
@@ -403,87 +459,515 @@ class DailyReportPaperScannerBanner extends StatelessWidget {
                 ),
               ],
             ),
-          ],
-          if (!scanning && scanSummaryText.isNotEmpty) ...[
-            const SizedBox(height: 9),
-            Container(
-              key: const ValueKey('lbl_drv_ocr_scan_result'),
-              padding: const EdgeInsets.all(8.5),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: NoriColors.tealBorder),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (scannedPreviewBytes != null) ...[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Image.memory(
-                        scannedPreviewBytes!,
-                        key: const ValueKey('img_drv_scanned_paper_preview'),
-                        width: 48,
-                        height: 48,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
-                          width: 48,
-                          height: 48,
-                          color: const Color(0xFFE2E8F0),
-                          alignment: Alignment.center,
-                          child: const Icon(
-                            Icons.receipt_long_rounded,
-                            size: 20,
-                            color: NoriColors.tealDark,
-                          ),
+          ),
+        if (!scanningPaper && scanSummaryText.isNotEmpty)
+          Container(
+            key: const ValueKey('lbl_drv_ocr_scan_result'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: NoriColors.tealBorder),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (scannedPreviewBytes != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Image.memory(
+                      scannedPreviewBytes!,
+                      key: const ValueKey('img_drv_scanned_paper_preview'),
+                      width: 38,
+                      height: 38,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 38,
+                        height: 38,
+                        color: const Color(0xFFE2E8F0),
+                        alignment: Alignment.center,
+                        child: const Icon(
+                          Icons.receipt_long_rounded,
+                          size: 18,
+                          color: NoriColors.tealDark,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        scanSummaryText,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF065F46),
+                        ),
+                      ),
+                      if (scanEngineLabel.isNotEmpty) ...[
+                        const SizedBox(height: 2),
                         Text(
-                          scanSummaryText,
+                          '⚡ $scanEngineLabel${scannedFileName.isNotEmpty ? ' · $scannedFileName' : ''}',
                           style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF065F46),
+                            fontSize: 10.6,
+                            fontWeight: FontWeight.w700,
+                            color: NoriColors.textSub,
                           ),
                         ),
-                        if (scanEngineLabel.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            '⚡ $scanEngineLabel${scannedFileName.isNotEmpty ? ' · $scannedFileName' : ''}',
-                            style: const TextStyle(
-                              fontSize: 10.6,
-                              fontWeight: FontWeight.w700,
-                              color: NoriColors.textSub,
-                            ),
-                          ),
-                        ],
-                        for (final w in scanWarnings) ...[
-                          const SizedBox(height: 3),
-                          Text(
-                            '⚠️ $w',
-                            style: const TextStyle(
-                              fontSize: 10.8,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFB45309),
-                            ),
-                          ),
-                        ],
                       ],
+                      for (final w in scanWarnings) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          '⚠️ $w',
+                          style: const TextStyle(
+                            fontSize: 10.8,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFB45309),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  onPressed: onDismissScanSummary,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: NoriColors.textSub,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (voiceListening)
+          Container(
+            key: const ValueKey('lbl_drv_voice_live_status'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: const Color(0xFFEF4444), width: 1.3),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 17,
+                  color: Color(0xFFDC2626),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '🔴 ${activeVoiceLabel.isNotEmpty ? "[$activeVoiceLabel] " : ""}${liveVoiceTranscript.isNotEmpty ? "«$liveVoiceTranscript»" : store.bi("Đang nghe... Hãy nói rõ vào micro", "マイクに向かって話してください...", "Listening... Speak clearly")}',
+                    style: const TextStyle(
+                      fontSize: 11.8,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFFB91C1C),
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 6),
+                SizedBox(
+                  height: 28,
+                  child: FilledButton(
+                    onPressed: onStopVoice,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFDC2626),
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                    ),
+                    child: Text(
+                      store.bi('Dừng', '停止', 'Stop'),
+                      style: const TextStyle(
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ],
-      ),
+          ),
+        if (!voiceListening && voiceAppliedSummary.isNotEmpty)
+          Container(
+            key: const ValueKey('lbl_drv_voice_fill_result'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F9FF),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: const Color(0xFF7DD3FC)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    voiceAppliedSummary,
+                    style: const TextStyle(
+                      fontSize: 11.6,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF0C4A6E),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  onPressed: onDismissVoiceSummary,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: NoriColors.textSub,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
+}
+
+/// Opens a compact modal popup presenting the 2 input-support tools
+/// (1. Paper Photo OCR Scan, 2. Vietnamese Voice Input) so the main report
+/// sheet stays clean and defaults directly to manual input.
+Future<void> showDailyReportInputAssistPopup(
+  BuildContext context, {
+  required DriverStore store,
+  required bool scanningPaper,
+  required int legCount,
+  required int initialLegIndex,
+  required VoidCallback onCaptureCamera,
+  required VoidCallback onPickGallery,
+  required ValueChanged<int> onStartSmartVoice,
+  required ValueChanged<int> onOpenPhraseDialog,
+}) {
+  var selectedLegIdx =
+      (initialLegIndex >= 0 && initialLegIndex < legCount) ? initialLegIndex : 0;
+
+  return showDialog<void>(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (ctx, setPopupState) => Dialog(
+        key: const ValueKey('dlg_drv_input_assist_popup'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(15, 13, 12, 15),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 19,
+                      color: NoriColors.tealDark,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        store.bi(
+                          'Hỗ trợ nhập nhanh Báo cáo',
+                          '運転日報 かんたん入力サポート',
+                          'Quick Input Assist Options',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w900,
+                          color: NoriColors.tealDark,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('btn_drv_close_input_assist_popup'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(dialogCtx).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6, bottom: 10),
+                  child: Text(
+                    store.bi(
+                      'Chọn công cụ tự điền bên dưới (mặc định bạn vẫn nhập/chỉnh tay trực tiếp trên form):',
+                      '自動入力ツールを選択してください（フォーム上で直接手入力・修正も可能です）：',
+                      'Choose an auto-fill tool below (manual form editing remains the default):',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 11.8,
+                      color: NoriColors.textSub,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                DailyReportPaperScannerBanner(
+                  store: store,
+                  scanning: scanningPaper,
+                  scannedPreviewBytes: null,
+                  scannedFileName: '',
+                  scanSummaryText: '',
+                  scanEngineLabel: '',
+                  scanWarnings: const [],
+                  onCaptureCamera: () {
+                    Navigator.of(dialogCtx).pop();
+                    onCaptureCamera();
+                  },
+                  onPickGallery: () {
+                    Navigator.of(dialogCtx).pop();
+                    onPickGallery();
+                  },
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  key: const ValueKey('crd_drv_voice_assistant_banner'),
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F9FF),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: const Color(0xFF7DD3FC),
+                      width: 1.25,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.mic_rounded,
+                            size: 18,
+                            color: Color(0xFF0369A1),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              store.bi(
+                                '🎤 Nhập Nhanh Bằng Giọng Nói',
+                                '🎤 音声スピード入力（一括読み上げ）',
+                                '🎤 Voice Quick Input',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12.6,
+                                fontWeight: FontWeight.w900,
+                                color: Color(0xFF0C4A6E),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        store.bi(
+                          'VD đọc: "Từ Đào Tấn đến KCN Thăng Long, 7 giờ 30 đến 11 giờ 30, km đầu 45200 km cuối 45262, cầu phà 30 nghìn".',
+                          '例：「ダオタンからタンロン工業団地、7時30分から11時30分、開始45200 終了45262」と話して自動入力。',
+                          'Example: "Từ Đào Tấn đến KCN Thăng Long, 7 giờ 30 đến 11 giờ 30, km đầu 45200 km cuối 45262, cầu phà 30 nghìn".',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 11.4,
+                          color: NoriColors.textSub,
+                          height: 1.35,
+                        ),
+                      ),
+                      if (legCount > 0) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              store.bi('Điền vào:', '対象:', 'Fill into:'),
+                              style: const TextStyle(
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF0C4A6E),
+                              ),
+                            ),
+                            for (var i = 0; i < legCount; i++)
+                              InkWell(
+                                key: ValueKey('chip_drv_voice_target_$i'),
+                                borderRadius: BorderRadius.circular(7),
+                                onTap: () =>
+                                    setPopupState(() => selectedLegIdx = i),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selectedLegIdx == i
+                                        ? const Color(0xFF0284C7)
+                                        : Colors.white,
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(
+                                      color: const Color(0xFF0284C7),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    store.bi(
+                                      'Chặng #${i + 1}',
+                                      '区間 #${i + 1}',
+                                      'Leg #${i + 1}',
+                                    ),
+                                    style: TextStyle(
+                                      fontSize: 11.2,
+                                      fontWeight: FontWeight.w800,
+                                      color: selectedLegIdx == i
+                                          ? Colors.white
+                                          : const Color(0xFF0369A1),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            InkWell(
+                              key: const ValueKey('chip_drv_voice_target_new'),
+                              borderRadius: BorderRadius.circular(7),
+                              onTap: () =>
+                                  setPopupState(() => selectedLegIdx = -1),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: selectedLegIdx == -1
+                                      ? const Color(0xFF0284C7)
+                                      : Colors.white,
+                                  borderRadius: BorderRadius.circular(7),
+                                  border: Border.all(
+                                    color: const Color(0xFF0284C7),
+                                  ),
+                                ),
+                                child: Text(
+                                  store.bi('+ Chặng mới', '+ 新規区間', '+ New Leg'),
+                                  style: TextStyle(
+                                    fontSize: 11.2,
+                                    fontWeight: FontWeight.w800,
+                                    color: selectedLegIdx == -1
+                                        ? Colors.white
+                                        : const Color(0xFF0369A1),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 9),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: SizedBox(
+                              height: 38,
+                              child: FilledButton.icon(
+                                key: const ValueKey('btn_drv_voice_smart_fill'),
+                                onPressed: () {
+                                  final target = selectedLegIdx;
+                                  Navigator.of(dialogCtx).pop();
+                                  onStartSmartVoice(target);
+                                },
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0284C7),
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 9),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.mic, size: 16),
+                                label: Text(
+                                  store.bi(
+                                    'Đọc cả chặng',
+                                    '音声で一括入力',
+                                    'Speak Full Leg',
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.8,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 2,
+                            child: SizedBox(
+                              height: 38,
+                              child: OutlinedButton.icon(
+                                key: const ValueKey(
+                                  'btn_drv_voice_phrase_dialog',
+                                ),
+                                onPressed: () {
+                                  final target = selectedLegIdx;
+                                  Navigator.of(dialogCtx).pop();
+                                  onOpenPhraseDialog(target);
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: const Color(0xFF0369A1),
+                                  side: const BorderSide(
+                                    color: Color(0xFF0284C7),
+                                    width: 1.2,
+                                  ),
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 8),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                  Icons.keyboard_voice_outlined,
+                                  size: 15.5,
+                                ),
+                                label: Text(
+                                  store.bi(
+                                    'Nhập câu đọc',
+                                    '文で入力',
+                                    'Dictate Box',
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.6,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

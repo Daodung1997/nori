@@ -18,6 +18,7 @@ export function escDocxXml(raw: string): string {
 export interface DocxRunSpec {
   text?: string
   rawXml?: string
+  tab?: boolean
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -26,11 +27,20 @@ export interface DocxRunSpec {
   breakBefore?: boolean
 }
 
+export interface DocxTabStopSpec {
+  posTwip: number
+  val?: 'left' | 'right' | 'center'
+}
+
 export interface DocxParaSpec {
   align?: 'left' | 'center' | 'right' | 'both'
   spaceBeforeTwip?: number
   spaceAfterTwip?: number
+  lineTwip?: number
+  lineRule?: 'auto' | 'exact' | 'atLeast'
   indentLeftTwip?: number
+  keepNext?: boolean
+  tabStops?: DocxTabStopSpec[]
   runs: DocxRunSpec[]
 }
 
@@ -53,12 +63,16 @@ export interface DocxCellSpec {
   padBottomTwip?: number
   padLeftTwip?: number
   padRightTwip?: number
-  paragraphs: DocxParaSpec[]
+  noWrap?: boolean
+  paragraphs?: DocxParaSpec[]
+  rawInnerXml?: string
 }
 
 export interface DocxRowSpec {
   heightTwip?: number
+  heightRule?: 'atLeast' | 'exact'
   isHeader?: boolean
+  cantSplit?: boolean
   cells: DocxCellSpec[]
 }
 
@@ -66,6 +80,7 @@ export interface DocxTableSpec {
   widthDxa: number
   colWidthsDxa: number[]
   defaultBorders?: 'allSingle' | 'none'
+  defaultCellPad?: { top?: number, bottom?: number, left?: number, right?: number }
   rows: DocxRowSpec[]
 }
 
@@ -77,21 +92,35 @@ export function rXml(r: DocxRunSpec): string {
   if (r.bold) props.push('<w:b/><w:bCs/>')
   if (r.italic) props.push('<w:i/><w:iCs/>')
   if (r.underline) props.push('<w:u w:val="single"/>')
-  const sz = r.sizeHalfPt || 21
+  const sz = r.sizeHalfPt || 20
   props.push(`<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>`)
   if (r.colorHex) props.push(`<w:color w:val="${r.colorHex.replace(/^#/, '')}"/>`)
   const br = r.breakBefore ? '<w:br/>' : ''
+  if (r.tab) {
+    return `<w:r><w:rPr>${props.join('')}</w:rPr>${br}<w:tab/></w:r>`
+  }
   return `<w:r><w:rPr>${props.join('')}</w:rPr>${br}<w:t xml:space="preserve">${escDocxXml(r.text || '')}</w:t></w:r>`
 }
 
 export function pXml(p: DocxParaSpec): string {
   const pProps: string[] = []
+  if (p.keepNext) {
+    pProps.push('<w:keepNext/>')
+  }
+  if (p.tabStops && p.tabStops.length > 0) {
+    const tabs = p.tabStops
+      .map(t => `<w:tab w:val="${t.val || 'left'}" w:pos="${t.posTwip}"/>`)
+      .join('')
+    pProps.push(`<w:tabs>${tabs}</w:tabs>`)
+  }
   if (p.align && p.align !== 'left') {
     pProps.push(`<w:jc w:val="${p.align}"/>`)
   }
   const before = p.spaceBeforeTwip ?? 0
-  const after = p.spaceAfterTwip ?? 24
-  pProps.push(`<w:spacing w:before="${before}" w:after="${after}" w:line="252" w:lineRule="auto"/>`)
+  const after = p.spaceAfterTwip ?? 12
+  const line = p.lineTwip ?? 236
+  const lineRule = p.lineRule ?? 'auto'
+  pProps.push(`<w:spacing w:before="${before}" w:after="${after}" w:line="${line}" w:lineRule="${lineRule}"/>`)
   if (p.indentLeftTwip && p.indentLeftTwip > 0) {
     pProps.push(`<w:ind w:left="${p.indentLeftTwip}"/>`)
   }
@@ -105,7 +134,10 @@ function borderEdgeXml(edge: string, kind: 'none' | 'single' | 'double', sz: num
   return `<w:${edge} w:val="single" w:sz="${sz}" w:space="0" w:color="0F172A"/>`
 }
 
-export function tcXml(c: DocxCellSpec): string {
+export function tcXml(
+  c: DocxCellSpec,
+  defPad?: { top?: number, bottom?: number, left?: number, right?: number }
+): string {
   const props: string[] = []
   if (c.widthDxa) props.push(`<w:tcW w:w="${c.widthDxa}" w:type="dxa"/>`)
   if (c.gridSpan && c.gridSpan > 1) props.push(`<w:gridSpan w:val="${c.gridSpan}"/>`)
@@ -123,15 +155,21 @@ export function tcXml(c: DocxCellSpec): string {
   if (c.fillHex) {
     props.push(`<w:shd w:val="clear" w:color="auto" w:fill="${c.fillHex.replace(/^#/, '')}"/>`)
   }
-  const pt = c.padTopTwip ?? 40
-  const pb = c.padBottomTwip ?? 40
-  const pl = c.padLeftTwip ?? 85
-  const pr = c.padRightTwip ?? 85
+  if (c.noWrap) props.push('<w:noWrap/>')
+  const pt = c.padTopTwip ?? defPad?.top ?? 24
+  const pb = c.padBottomTwip ?? defPad?.bottom ?? 24
+  const pl = c.padLeftTwip ?? defPad?.left ?? 70
+  const pr = c.padRightTwip ?? defPad?.right ?? 70
   props.push(
     `<w:tcMar><w:top w:w="${pt}" w:type="dxa"/><w:left w:w="${pl}" w:type="dxa"/><w:bottom w:w="${pb}" w:type="dxa"/><w:right w:w="${pr}" w:type="dxa"/></w:tcMar>`
   )
   if (c.vAlign) props.push(`<w:vAlign w:val="${c.vAlign}"/>`)
-  const paras = c.paragraphs.length ? c.paragraphs.map(pXml).join('') : pXml({ runs: [] })
+  if (c.rawInnerXml) {
+    const minTrailingPara = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:r></w:p>'
+    return `<w:tc><w:tcPr>${props.join('')}</w:tcPr>${c.rawInnerXml}${minTrailingPara}</w:tc>`
+  }
+  const pList = c.paragraphs || []
+  const paras = pList.length ? pList.map(pXml).join('') : pXml({ spaceAfterTwip: 0, runs: [] })
   return `<w:tc><w:tcPr>${props.join('')}</w:tcPr>${paras}</w:tc>`
 }
 
@@ -154,22 +192,38 @@ export function tblXml(t: DocxTableSpec): string {
         <w:insideV w:val="single" w:sz="6" w:space="0" w:color="0F172A"/>
       </w:tblBorders>`
 
+  const defTop = t.defaultCellPad?.top ?? 24
+  const defBot = t.defaultCellPad?.bottom ?? 24
+  const defLeft = t.defaultCellPad?.left ?? 70
+  const defRight = t.defaultCellPad?.right ?? 70
+
   const grid = t.colWidthsDxa.map(w => `<w:gridCol w:w="${w}"/>`).join('')
   const rows = t.rows
     .map((r) => {
       const trPrParts: string[] = []
       if (r.isHeader) trPrParts.push('<w:tblHeader/>')
-      if (r.heightTwip) trPrParts.push(`<w:trHeight w:val="${r.heightTwip}" w:hRule="atLeast"/>`)
+      if (r.cantSplit !== false) trPrParts.push('<w:cantSplit/>')
+      if (r.heightTwip) {
+        const hRule = r.heightRule || 'atLeast'
+        trPrParts.push(`<w:trHeight w:val="${r.heightTwip}" w:hRule="${hRule}"/>`)
+      }
       const trPr = trPrParts.length ? `<w:trPr>${trPrParts.join('')}</w:trPr>` : ''
-      return `<w:tr>${trPr}${r.cells.map(tcXml).join('')}</w:tr>`
+      return `<w:tr>${trPr}${r.cells.map(c => tcXml(c, t.defaultCellPad)).join('')}</w:tr>`
     })
     .join('')
 
   return `<w:tbl>
     <w:tblPr>
       <w:tblW w:w="${t.widthDxa}" w:type="dxa"/>
-      <w:tblLayout w:type="fixed"/>
+      <w:tblInd w:w="0" w:type="dxa"/>
       ${tblBorders}
+      <w:tblLayout w:type="fixed"/>
+      <w:tblCellMar>
+        <w:top w:w="${defTop}" w:type="dxa"/>
+        <w:left w:w="${defLeft}" w:type="dxa"/>
+        <w:bottom w:w="${defBot}" w:type="dxa"/>
+        <w:right w:w="${defRight}" w:type="dxa"/>
+      </w:tblCellMar>
     </w:tblPr>
     <w:tblGrid>${grid}</w:tblGrid>
     ${rows}
@@ -326,8 +380,8 @@ export function packDocxArchive(bodyInnerXml: string, landscape: boolean): Uint8
     ? '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>'
     : '<w:pgSz w:w="11906" w:h="16838" w:orient="portrait"/>'
   const pgMar = landscape
-    ? '<w:pgMar w:top="560" w:right="560" w:bottom="560" w:left="560" w:header="280" w:footer="280" w:gutter="0"/>'
-    : '<w:pgMar w:top="680" w:right="680" w:bottom="680" w:left="680" w:header="300" w:footer="300" w:gutter="0"/>'
+    ? '<w:pgMar w:top="420" w:right="500" w:bottom="380" w:left="500" w:header="0" w:footer="0" w:gutter="0"/>'
+    : '<w:pgMar w:top="520" w:right="700" w:bottom="480" w:left="700" w:header="0" w:footer="0" w:gutter="0"/>'
 
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

@@ -27,6 +27,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -41,11 +42,13 @@ class MainActivity : FlutterActivity() {
         private const val REQ_CODE_LOCATION = 2002
         private const val REQ_CODE_PICK_CHAT_FILE = 2003
         private const val REQ_CODE_PICK_REPORT_IMAGE = 2004
+        private const val REQ_CODE_VOICE_INPUT = 2005
     }
 
     private var pendingChatFileResult: MethodChannel.Result? = null
     private var pendingChatMultiMode: Boolean = false
     private var pendingReportImageResult: MethodChannel.Result? = null
+    private var pendingVoiceInputResult: MethodChannel.Result? = null
 
     private fun downscaleImageBytesToJpeg(rawBytes: ByteArray, maxDim: Int = 1600): ByteArray {
         return try {
@@ -417,6 +420,23 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {
                 cb.success(null)
             }
+        } else if (requestCode == REQ_CODE_VOICE_INPUT) {
+            val cb = pendingVoiceInputResult
+            pendingVoiceInputResult = null
+            if (cb == null) return
+            if (resultCode != RESULT_OK || data == null) {
+                cb.success(null)
+                return
+            }
+            try {
+                val spoken = data
+                    .getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+                    ?.trim()
+                cb.success(if (spoken.isNullOrEmpty()) null else spoken)
+            } catch (_: Exception) {
+                cb.success(null)
+            }
         }
     }
 
@@ -777,6 +797,40 @@ class MainActivity : FlutterActivity() {
                         pendingReportImageResult = null
                         result.success(null)
                     }
+                }
+                "startVoiceRecognition" -> {
+                    val lang = (call.argument<String>("lang") ?: "vi").trim().lowercase()
+                    val prompt = (call.argument<String>("prompt") ?: "").trim()
+                    val bcp47 = when {
+                        lang.startsWith("ja") -> "ja-JP"
+                        lang.startsWith("en") -> "en-US"
+                        else -> "vi-VN"
+                    }
+                    pendingVoiceInputResult?.success(null)
+                    pendingVoiceInputResult = result
+                    try {
+                        val voiceIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                            )
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, bcp47)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, bcp47)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                            if (prompt.isNotEmpty()) {
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+                            }
+                        }
+                        startActivityForResult(voiceIntent, REQ_CODE_VOICE_INPUT)
+                    } catch (_: Exception) {
+                        pendingVoiceInputResult = null
+                        result.success("__UNSUPPORTED__")
+                    }
+                }
+                "stopVoiceRecognition" -> {
+                    pendingVoiceInputResult?.success(null)
+                    pendingVoiceInputResult = null
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }

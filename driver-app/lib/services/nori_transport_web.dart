@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 abstract interface class NoriWsSubscription {
   void close();
@@ -869,6 +870,167 @@ extension type _JSCanvasCtx2D._(JSObject _) implements JSObject {
 
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
+
+String? testMockVoiceTranscript;
+final List<({String langCode, String prompt})> testVoiceRequests =
+    <({String langCode, String prompt})>[];
+
+JSObject? _activeWebSpeechRec;
+Completer<String?>? _activeWebSpeechCompleter;
+Timer? _activeWebSpeechTimer;
+
+JSFunction? _resolveWebSpeechCtor() {
+  try {
+    final std = globalContext['SpeechRecognition'];
+    if (std != null && std.isA<JSFunction>()) {
+      return std as JSFunction;
+    }
+    final wk = globalContext['webkitSpeechRecognition'];
+    if (wk != null && wk.isA<JSFunction>()) {
+      return wk as JSFunction;
+    }
+  } catch (_) {}
+  return null;
+}
+
+bool get isPlatformVoiceRecognitionSupported =>
+    testMockVoiceTranscript != null || _resolveWebSpeechCtor() != null;
+
+void stopPlatformVoiceRecognition() {
+  _activeWebSpeechTimer?.cancel();
+  _activeWebSpeechTimer = null;
+  final rec = _activeWebSpeechRec;
+  _activeWebSpeechRec = null;
+  if (rec != null) {
+    try {
+      rec.callMethod('stop'.toJS);
+    } catch (_) {}
+  }
+}
+
+Future<String?> requestPlatformVoiceRecognition({
+  required String langCode,
+  String prompt = '',
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  testVoiceRequests.add((langCode: langCode, prompt: prompt));
+  if (testMockVoiceTranscript != null) {
+    final spoken = testMockVoiceTranscript!;
+    onPartialTranscript?.call(spoken);
+    return spoken;
+  }
+
+  final ctor = _resolveWebSpeechCtor();
+  if (ctor == null) {
+    return '__UNSUPPORTED__';
+  }
+
+  stopPlatformVoiceRecognition();
+
+  final normLang = langCode.trim().toLowerCase().startsWith('ja')
+      ? 'ja-JP'
+      : (langCode.trim().toLowerCase().startsWith('en') ? 'en-US' : 'vi-VN');
+
+  final completer = Completer<String?>();
+  _activeWebSpeechCompleter = completer;
+  var latestTranscript = '';
+
+  void finishOnce(String? value) {
+    _activeWebSpeechTimer?.cancel();
+    _activeWebSpeechTimer = null;
+    _activeWebSpeechRec = null;
+    if (identical(_activeWebSpeechCompleter, completer)) {
+      _activeWebSpeechCompleter = null;
+    }
+    if (!completer.isCompleted) {
+      completer.complete(value);
+    }
+  }
+
+  try {
+    final rec = ctor.callAsConstructor<JSObject>();
+    _activeWebSpeechRec = rec;
+    rec['lang'] = normLang.toJS;
+    rec['interimResults'] = true.toJS;
+    rec['continuous'] = false.toJS;
+    rec['maxAlternatives'] = 1.toJS;
+
+    rec['onresult'] = ((JSObject ev) {
+      try {
+        final resultsAny = ev['results'];
+        if (resultsAny == null || !resultsAny.isA<JSObject>()) return;
+        final resultsObj = resultsAny as JSObject;
+        final lenAny = resultsObj['length'];
+        final len =
+            (lenAny != null && lenAny.isA<JSNumber>()) ? (lenAny as JSNumber).toDartInt : 0;
+        final buf = StringBuffer();
+        var sawFinal = false;
+        for (var i = 0; i < len; i++) {
+          final itemAny = resultsObj['$i'];
+          if (itemAny == null || !itemAny.isA<JSObject>()) continue;
+          final itemObj = itemAny as JSObject;
+          final isFinAny = itemObj['isFinal'];
+          if (isFinAny != null && isFinAny.isA<JSBoolean>() && (isFinAny as JSBoolean).toDart) {
+            sawFinal = true;
+          }
+          final alt0Any = itemObj['0'];
+          if (alt0Any != null && alt0Any.isA<JSObject>()) {
+            final trAny = (alt0Any as JSObject)['transcript'];
+            if (trAny != null && trAny.isA<JSString>()) {
+              final seg = (trAny as JSString).toDart.trim();
+              if (seg.isNotEmpty) {
+                if (buf.isNotEmpty) buf.write(' ');
+                buf.write(seg);
+              }
+            }
+          }
+        }
+        final combined = buf.toString().trim();
+        if (combined.isNotEmpty) {
+          latestTranscript = combined;
+          onPartialTranscript?.call(combined);
+        }
+        if (sawFinal && latestTranscript.isNotEmpty) {
+          try {
+            rec.callMethod('stop'.toJS);
+          } catch (_) {}
+          finishOnce(latestTranscript);
+        }
+      } catch (_) {}
+    }).toJS;
+
+    rec['onerror'] = ((JSObject ev) {
+      try {
+        final errAny = ev['error'];
+        final errCode = (errAny != null && errAny.isA<JSString>())
+            ? (errAny as JSString).toDart.toLowerCase()
+            : '';
+        if (errCode.contains('not-allowed') || errCode.contains('permission')) {
+          finishOnce('__DENIED__');
+          return;
+        }
+      } catch (_) {}
+      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
+    }).toJS;
+
+    rec['onend'] = ((JSObject _) {
+      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
+    }).toJS;
+
+    _activeWebSpeechTimer = Timer(const Duration(seconds: 12), () {
+      try {
+        rec.callMethod('stop'.toJS);
+      } catch (_) {}
+      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
+    });
+
+    rec.callMethod('start'.toJS);
+  } catch (_) {
+    finishOnce('__UNSUPPORTED__');
+  }
+
+  return completer.future;
+}
 
 Future<({String fileName, String contentType, String dataBase64})?>
     _readJsBlobFile(_JSBlobFile file) {

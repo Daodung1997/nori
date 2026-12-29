@@ -214,8 +214,9 @@ function buildWorksheetXml(sheet: XlsxSheetInput): string {
   ${colsXml}
   <sheetData>${rowsXml}</sheetData>
   ${mergesXml}
-  <pageMargins left="0.45" right="0.45" top="0.5" bottom="0.5" header="0.25" footer="0.25"/>
+  <pageMargins left="0.45" right="0.45" top="0.5" bottom="0.5" header="0" footer="0"/>
   <pageSetup paperSize="9" orientation="${orient}" fitToWidth="1" fitToHeight="0"/>
+  <headerFooter/>
 </worksheet>`
 }
 

@@ -45,6 +45,10 @@
 	<string>Cho phép NORI Partner chọn ảnh từ thư viện iPhone để gửi hình ảnh điểm đón, hóa đơn cầu đường và tài liệu vào nhóm chat chuyến đi.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Cho phép NORI Partner chụp ảnh thực tế tại điểm đón hoặc chứng từ chuyến đi để gửi cho khách hàng và tổ điều phối.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Cho phép NORI Partner sử dụng micro để tài xế đọc nhanh thông tin chặng đi, giờ làm việc và chỉ số công-tơ-mét bằng giọng nói.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Cho phép NORI Partner nhận dạng giọng nói tiếng Việt để tự động điền vào Phiếu Báo cáo Công việc Hàng ngày.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

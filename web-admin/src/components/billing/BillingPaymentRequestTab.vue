@@ -114,11 +114,16 @@
       </div>
 
       <!-- Main 3-Column Black-Bordered Table matching `IMG_20261228_110004.jpg` -->
-      <div class="overflow-x-auto">
-        <table class="rop-table w-full border-collapse border border-black text-[12.5px]">
+      <div class="rop-table-wrap overflow-x-auto">
+        <table class="rop-table w-full table-fixed border-collapse border border-black text-[12.5px]">
+          <colgroup>
+            <col style="width: 13%;" />
+            <col style="width: 64%;" />
+            <col style="width: 23%;" />
+          </colgroup>
           <thead>
             <tr class="bg-white">
-              <th class="border border-black px-2.5 py-1.5 w-[112px] text-center font-normal">
+              <th class="border border-black px-2 py-1.5 text-center font-normal">
                 <div>Date</div>
                 <div>Ngày, tháng</div>
               </th>
@@ -126,7 +131,7 @@
                 <div>Specifications</div>
                 <div>Nội dung chi tiết</div>
               </th>
-              <th class="border border-black px-3 py-1.5 w-[178px] text-center font-normal">
+              <th class="border border-black px-3 py-1.5 text-center font-normal">
                 <div>Amount</div>
                 <div>Tổng cộng</div>
               </th>
@@ -184,7 +189,7 @@
                 <div class="rop-fuel-line flex flex-wrap justify-between gap-2">
                   <span>o. Fuel charge</span>
                   <span>
-                    [({{ fmtDotNum(fuelBasisKm) }} km x {{ calc.fuel_norm_l_per_100km }}/100) x &nbsp; {{ fmtNum(calc.fuel_price_ex_vat_vnd) }} &nbsp;<span class="italic">VND</span>]
+                    [({{ fmtNum(fuelBasisKm) }} km x {{ calc.fuel_norm_l_per_100km }}/100) x &nbsp; {{ fmtNum(calc.fuel_price_ex_vat_vnd) }} &nbsp;<span class="italic">VND</span>]
                   </span>
                 </div>
               </td>
@@ -199,33 +204,11 @@
             <!-- 4 Indented Fuel Breakdown Rows -->
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
-              <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
-                  <span class="col-span-6 italic">{{ calc.monthly_km_quota > 0 ? 'Km contract' : 'Km actual trips' }}</span>
-                  <span class="col-span-3 text-right tabular-nums">{{ fuelBasisKm }}</span>
-                  <span class="col-span-3 pl-2">km</span>
-                </div>
-              </td>
-              <td class="border-x border-black px-3 py-0.5" />
-            </tr>
-            <tr>
-              <td class="border-x border-black px-2.5 py-0.5" />
-              <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
-                  <span class="col-span-6 italic">Norm</span>
-                  <span class="col-span-3 text-right tabular-nums">{{ calc.fuel_norm_l_per_100km }}</span>
-                  <span class="col-span-3 pl-2">L/100km</span>
-                </div>
-              </td>
-              <td class="border-x border-black px-3 py-0.5" />
-            </tr>
-            <tr>
-              <td class="border-x border-black px-2.5 py-0.5" />
-              <td class="border-x border-black px-3 py-0.5 pl-8">
-                <div class="rop-fuel-subgrid grid grid-cols-12 max-w-[390px]">
-                  <span class="col-span-6 italic">Consumtion fuel</span>
-                  <span class="col-span-3 text-right tabular-nums">{{ calc.fuel_consumption_liters }}</span>
-                  <span class="col-span-3 pl-2">L/month</span>
+              <td class="border-x border-black px-3 py-0.5">
+                <div class="rop-fuel-subgrid grid items-baseline max-w-[430px]" style="grid-template-columns: 195px 85px 1fr;">
+                  <span class="pl-6 italic">{{ calc.monthly_km_quota > 0 ? 'Km contract' : 'Km actual trips' }}</span>
+                  <span class="text-right tabular-nums">{{ fmtNum(fuelBasisKm) }}</span>
+                  <span class="pl-2.5">km</span>
                 </div>
               </td>
               <td class="border-x border-black px-3 py-0.5" />
@@ -233,10 +216,32 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-fuel-price-grid grid grid-cols-12 max-w-[445px]">
-                  <span class="col-span-6">Fuel price on {{ calc.billing_month_display.replace('-', '.') }}</span>
-                  <span class="col-span-2 text-right tabular-nums">{{ fmtNum(calc.fuel_price_ex_vat_vnd) }}</span>
-                  <span class="col-span-4 pl-3">VND/L ({{ fuelLabelLower }})</span>
+                <div class="rop-fuel-subgrid grid items-baseline max-w-[430px]" style="grid-template-columns: 195px 85px 1fr;">
+                  <span class="pl-6 italic">Norm</span>
+                  <span class="text-right tabular-nums">{{ calc.fuel_norm_l_per_100km }}</span>
+                  <span class="pl-2.5">L/100km</span>
+                </div>
+              </td>
+              <td class="border-x border-black px-3 py-0.5" />
+            </tr>
+            <tr>
+              <td class="border-x border-black px-2.5 py-0.5" />
+              <td class="border-x border-black px-3 py-0.5">
+                <div class="rop-fuel-subgrid grid items-baseline max-w-[430px]" style="grid-template-columns: 195px 85px 1fr;">
+                  <span class="pl-6 italic">Consumtion fuel</span>
+                  <span class="text-right tabular-nums">{{ calc.fuel_consumption_liters }}</span>
+                  <span class="pl-2.5">L/month</span>
+                </div>
+              </td>
+              <td class="border-x border-black px-3 py-0.5" />
+            </tr>
+            <tr>
+              <td class="border-x border-black px-2.5 py-0.5" />
+              <td class="border-x border-black px-3 py-0.5">
+                <div class="rop-fuel-price-grid grid items-baseline max-w-[430px]" style="grid-template-columns: 195px 85px 1fr;">
+                  <span>Fuel price on {{ calc.billing_month_display.replace('-', '.') }}</span>
+                  <span class="text-right tabular-nums">{{ fmtNum(calc.fuel_price_ex_vat_vnd) }}</span>
+                  <span class="pl-2.5">VND/L ({{ fuelLabelLower }})</span>
                 </div>
               </td>
               <td class="border-x border-black px-3 py-0.5" />
@@ -246,9 +251,9 @@
             <tr>
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
-                  <span class="col-span-5">o. Over time :</span>
-                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
+                <div class="rop-rate-grid grid items-baseline max-w-[445px]" style="grid-template-columns: 195px 1fr;">
+                  <span>o. Over time :</span>
+                  <span class="rop-rate-rhs flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.overtime_hourly_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_overtime_hours.toFixed(2) }}</span>
@@ -268,9 +273,9 @@
             <tr v-if="calc.excess_km > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
-                  <span class="col-span-5">o. Over distance :</span>
-                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
+                <div class="rop-rate-grid grid items-baseline max-w-[445px]" style="grid-template-columns: 195px 1fr;">
+                  <span>o. Over distance :</span>
+                  <span class="rop-rate-rhs flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.excess_km_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ fmtNum(calc.excess_km) }}</span>
@@ -289,9 +294,9 @@
             <tr v-if="calc.total_sunday_sub_days > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
-                  <span class="col-span-5">o. Sunday &amp; substitute :</span>
-                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
+                <div class="rop-rate-grid grid items-baseline max-w-[445px]" style="grid-template-columns: 195px 1fr;">
+                  <span>o. Sunday &amp; substitute :</span>
+                  <span class="rop-rate-rhs flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.sunday_sub_day_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_sunday_sub_days.toFixed(1) }}</span>
@@ -310,9 +315,9 @@
             <tr v-if="calc.total_national_holiday_days > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
-                  <span class="col-span-5">o. National days :</span>
-                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
+                <div class="rop-rate-grid grid items-baseline max-w-[445px]" style="grid-template-columns: 195px 1fr;">
+                  <span>o. National days :</span>
+                  <span class="rop-rate-rhs flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.national_holiday_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_national_holiday_days.toFixed(1) }}</span>
@@ -331,9 +336,9 @@
             <tr v-if="calc.total_overnight_nights > 0">
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5">
-                <div class="rop-rate-grid grid grid-cols-12 items-baseline max-w-[470px]">
-                  <span class="col-span-5">o. Over night :</span>
-                  <span class="rop-rate-rhs col-span-7 flex justify-between tabular-nums">
+                <div class="rop-rate-grid grid items-baseline max-w-[445px]" style="grid-template-columns: 195px 1fr;">
+                  <span>o. Over night :</span>
+                  <span class="rop-rate-rhs flex justify-between tabular-nums">
                     <span>{{ fmtNum(calc.overnight_rate_vnd) }} VND</span>
                     <span>x</span>
                     <span>{{ calc.total_overnight_nights }}</span>
@@ -506,10 +511,6 @@ const displayVendorTelFax = computed(() =>
 
 function fmtNum(val: number): string {
   return Math.round(val || 0).toLocaleString('en-US')
-}
-
-function fmtDotNum(val: number): string {
-  return Math.round(val || 0).toLocaleString('de-DE')
 }
 
 function printPaymentRequestPdf(): void {

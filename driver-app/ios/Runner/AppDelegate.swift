@@ -4,6 +4,7 @@ import CoreLocation
 import Flutter
 import LocalAuthentication
 import PhotosUI
+import Speech
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -27,6 +28,12 @@ import Vision
   private var pendingChatFileResult: FlutterResult?
   private var pendingChatMultiMode: Bool = false
   private var pendingReportOcrMode: Bool = false
+  private var speechAudioEngine: AVAudioEngine?
+  private var speechRecRequest: SFSpeechAudioBufferRecognitionRequest?
+  private var speechRecTask: SFSpeechRecognitionTask?
+  private var pendingVoiceResult: FlutterResult?
+  private var voiceSilenceTimer: DispatchWorkItem?
+  private var latestIosTranscript: String = ""
 
   override func application(
     _ application: UIApplication,
@@ -873,8 +880,117 @@ import Vision
         let preferCamera = (args?["preferCamera"] as? Bool) ?? false
         self.presentIosReportImagePicker(preferCamera: preferCamera, result: result)
 
+      case "startVoiceRecognition":
+        let args = call.arguments as? [String: Any]
+        let lang = ((args?["lang"] as? String) ?? "vi").lowercased()
+        let bcp47 = lang.hasPrefix("ja") ? "ja-JP" : (lang.hasPrefix("en") ? "en-US" : "vi-VN")
+        self.startIosVoiceRecognition(localeId: bcp47, result: result)
+
+      case "stopVoiceRecognition":
+        self.finishIosVoiceRecognition(overrideValue: nil)
+        result(true)
+
       default:
         result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func finishIosVoiceRecognition(overrideValue: String?) {
+    voiceSilenceTimer?.cancel()
+    voiceSilenceTimer = nil
+    if let engine = speechAudioEngine, engine.isRunning {
+      engine.stop()
+      engine.inputNode.removeTap(onBus: 0)
+    }
+    speechRecRequest?.endAudio()
+    speechRecTask?.cancel()
+    speechRecRequest = nil
+    speechRecTask = nil
+    speechAudioEngine = nil
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    if let cb = pendingVoiceResult {
+      pendingVoiceResult = nil
+      let finalVal = overrideValue ?? (latestIosTranscript.isEmpty ? nil : latestIosTranscript)
+      latestIosTranscript = ""
+      DispatchQueue.main.async {
+        cb(finalVal)
+      }
+    }
+  }
+
+  private func startIosVoiceRecognition(localeId: String, result: @escaping FlutterResult) {
+    finishIosVoiceRecognition(overrideValue: nil)
+    SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+      guard let self = self else { return }
+      guard authStatus == .authorized else {
+        DispatchQueue.main.async { result("__DENIED__") }
+        return
+      }
+      AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+        guard let self = self else { return }
+        guard granted else {
+          DispatchQueue.main.async { result("__DENIED__") }
+          return
+        }
+        DispatchQueue.main.async {
+          guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)),
+                recognizer.isAvailable else {
+            result("__UNSUPPORTED__")
+            return
+          }
+          self.pendingVoiceResult = result
+          self.latestIosTranscript = ""
+          do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            let engine = AVAudioEngine()
+            let req = SFSpeechAudioBufferRecognitionRequest()
+            req.shouldReportPartialResults = true
+            self.speechAudioEngine = engine
+            self.speechRecRequest = req
+
+            let inputNode = engine.inputNode
+            let fmt = inputNode.outputFormat(forBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
+              req.append(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+
+            let maxTimeout = DispatchWorkItem { [weak self] in
+              self?.finishIosVoiceRecognition(overrideValue: nil)
+            }
+            self.voiceSilenceTimer = maxTimeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9.0, execute: maxTimeout)
+
+            self.speechRecTask = recognizer.recognitionTask(with: req) { [weak self] res, err in
+              guard let self = self else { return }
+              if let res = res {
+                let txt = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !txt.isEmpty {
+                  self.latestIosTranscript = txt
+                }
+                if res.isFinal {
+                  self.finishIosVoiceRecognition(overrideValue: nil)
+                  return
+                }
+                self.voiceSilenceTimer?.cancel()
+                let pauseWork = DispatchWorkItem { [weak self] in
+                  self?.finishIosVoiceRecognition(overrideValue: nil)
+                }
+                self.voiceSilenceTimer = pauseWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: pauseWork)
+              }
+              if err != nil {
+                self.finishIosVoiceRecognition(overrideValue: nil)
+              }
+            }
+          } catch {
+            self.finishIosVoiceRecognition(overrideValue: "__UNSUPPORTED__")
+          }
+        }
       }
     }
   }

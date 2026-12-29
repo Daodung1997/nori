@@ -144,6 +144,118 @@
           >
         </div>
 
+        <!-- Auto-Provisioned Initial Corporate Manager Account (Role R03) for New Corporate Customers -->
+        <div
+          v-if="form.type === 'corp' && !isEditMode"
+          class="field full rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-3.5"
+          data-testid="sec_corp_initial_manager"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#99F6E4]">
+            <div>
+              <div class="text-[13.5px] font-extrabold text-[#0F766E]">
+                🔑 {{ bi('Tài khoản Quản lý Doanh nghiệp khởi tạo (Vai trò R03 · Đang hoạt động)', '初期法人管理者アカウント自動作成（ロールR03・有効）', 'Initial Corporate Manager Account (Role R03 · Active)') }}
+              </div>
+              <div class="text-[11.5px] text-[#115E59] mt-0.5">
+                {{ bi(
+                  'Tự động tạo kèm 01 tài khoản quyền Quản lý (R03) gắn với doanh nghiệp để có thể đăng ký Hợp đồng ngay. Để trống hệ thống sẽ tự cấp thông tin mặc định theo Mã DN.',
+                  '保存時に法人管理者(R03)アカウントを1件自動作成し、すぐに契約登録できるようにします。空欄の場合は企業コードから初期値を自動採番します。',
+                  'Automatically provisions 1 active R03 Manager account linked to this company so contracts can be created right away. Leave blank to auto-generate defaults.'
+                ) }}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm !h-7 !px-2.5 !text-[11.5px] !bg-white !border-[#14B8A6] !text-[#0F766E]"
+              data-testid="btn_autofill_corp_mgr"
+              @click="fillSuggestedCorpManager"
+            >
+              ⚡ {{ bi('Gợi ý nhanh theo Mã DN', '企業コードから自動入力', 'Quick-fill from Code') }}
+            </button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label>{{ bi('Họ tên Người quản lý (R03)', '管理者氏名 (R03)', 'Manager Full Name (R03)') }}</label>
+              <input
+                v-model="form.managerName"
+                class="input !bg-white"
+                data-testid="inp_corp_mgr_name"
+                :placeholder="bi(`VD: Quản lý ${form.name.trim() || 'Doanh nghiệp'}`, '例: 総務部 管理者', 'e.g. Admin Manager')"
+                maxlength="100"
+              >
+            </div>
+            <div class="field">
+              <label>{{ bi('Phòng ban / Chức vụ', '部署・役職', 'Department / Title') }}</label>
+              <input
+                v-model="form.managerDept"
+                class="input !bg-white"
+                data-testid="inp_corp_mgr_dept"
+                :placeholder="bi('Phòng Hành chính - Quản lý', '総務・車両管理担当', 'Admin & Fleet Manager')"
+                maxlength="100"
+              >
+            </div>
+            <div class="field">
+              <label>{{ bi('SĐT đăng nhập App Quản lý', '管理者電話番号', 'Manager Login Phone') }}</label>
+              <input
+                v-model="form.phone"
+                class="input !bg-white"
+                :class="{ invalid: Boolean(err('phone')) }"
+                data-testid="inp_corp_mgr_phone"
+                :placeholder="bi('090xxxxxxx (Để trống tự cấp SĐT)', '090xxxxxxx（空欄で自動採番）', '090xxxxxxx (Blank = auto-assign)')"
+                maxlength="11"
+                @input="onIndContactInput('phone')"
+                @blur="touch('phone')"
+              >
+              <div v-if="err('phone')" class="field-error">{{ err('phone') }}</div>
+            </div>
+            <div class="field">
+              <label>{{ bi('Email nhận thông tin tài khoản', '管理者メールアドレス', 'Manager Email') }}</label>
+              <input
+                v-model="form.email"
+                type="email"
+                class="input !bg-white"
+                :class="{ invalid: Boolean(err('email')) }"
+                data-testid="inp_corp_mgr_email"
+                :placeholder="bi('manager@company.vn (Để trống tự cấp)', 'manager@company.vn（空欄で自動生成）', 'manager@company.vn (Blank = auto)')"
+                maxlength="100"
+                @input="onIndContactInput('email')"
+                @blur="touch('email')"
+              >
+              <div v-if="err('email')" class="field-error">{{ err('email') }}</div>
+            </div>
+            <div class="field full">
+              <div class="flex items-center justify-between gap-2">
+                <label>{{ bi('Mật khẩu khởi tạo TK Quản lý', '初期パスワード', 'Initial Manager Password') }}</label>
+                <button
+                  type="button"
+                  class="text-[11.5px] font-bold text-[#0F766E] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                  data-testid="btn_gen_corp_pw"
+                  @click="fillRandomIndPassword"
+                >
+                  🎲 {{ bi('Tự sinh mật khẩu', '自動生成', 'Auto-generate') }}
+                </button>
+              </div>
+              <div class="nr-pw-wrap">
+                <input
+                  v-model="form.initialPassword"
+                  :type="showIndPw ? 'text' : 'password'"
+                  class="input !bg-white !pr-10"
+                  :class="{ invalid: Boolean(err('initialPassword')) }"
+                  data-testid="inp_corp_initial_password"
+                  :placeholder="bi('Để trống hệ thống tự sinh mật khẩu chuẩn bảo mật', '空欄の場合は自動生成', 'Leave blank to auto-generate secure password')"
+                  maxlength="64"
+                  @input="touch('initialPassword')"
+                  @blur="touch('initialPassword')"
+                >
+                <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showIndPw = !showIndPw">
+                  {{ showIndPw ? '🙈' : '👁' }}
+                </button>
+              </div>
+              <div v-if="err('initialPassword')" class="field-error">{{ err('initialPassword') }}</div>
+            </div>
+          </div>
+        </div>
+
         <div class="field full">
           <label>{{ bi('Địa chỉ', '住所', 'Address') }}</label>
           <input
@@ -348,6 +460,8 @@ const form = reactive({
   name: '',
   phone: '',
   email: '',
+  managerName: '',
+  managerDept: 'Phòng Hành chính - Quản lý',
   initialPassword: '',
   contact: '',
   address: '',
@@ -427,15 +541,19 @@ const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = u
           : !/^[0-9]{9,11}$/.test(cleanPhone)
             ? msgText('MSG-COM-E04')
             : '')
-      : '',
+      : (isCorp && !isEditMode.value && phone && !/^[0-9]{9,11}$/.test(cleanPhone)
+          ? msgText('MSG-COM-E04')
+          : ''),
     email: isInd
       ? (!email
           ? msgText('MSG-COM-E02', ['Email', 'メールアドレス', 'Email'])
           : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
             ? msgText('MSG-COM-E03')
             : '')
-      : '',
-    initialPassword: isInd && !isEditMode.value && (form.autoUser || form.autoContract) && initPw && !isValidPassword(initPw)
+      : (isCorp && !isEditMode.value && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+          ? msgText('MSG-COM-E03')
+          : ''),
+    initialPassword: !isEditMode.value && (isCorp || form.autoUser || form.autoContract) && initPw && !isValidPassword(initPw)
       ? msgText('MSG-AUTH-E05')
       : '',
     conLimit: isInd && !isEditMode.value && form.autoContract && (Number(form.conLimit) || 0) <= 0
@@ -495,6 +613,24 @@ function fillRandomIndPassword(): void {
   touch('initialPassword')
 }
 
+function fillSuggestedCorpManager(): void {
+  const rawCode = (form.code.trim() || 'corp').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'corp'
+  const compLabel = form.name.trim() || form.code.trim().toUpperCase() || 'Doanh nghiệp'
+  if (!form.managerName.trim()) {
+    form.managerName = `Quản lý ${compLabel}`
+  }
+  if (!form.managerDept.trim()) {
+    form.managerDept = 'Phòng Hành chính - Quản lý'
+  }
+  if (!form.email.trim()) {
+    form.email = `manager.${rawCode}@corp.nori-car.vn`
+    onIndContactInput('email')
+  }
+  if (!form.initialPassword) {
+    fillRandomIndPassword()
+  }
+}
+
 function onIndContactInput(f: 'phone' | 'email'): void {
   touch(f)
   scheduleRemoteUniqueCheck(
@@ -537,6 +673,10 @@ async function saveProfile(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       customer_profile_id?: string
       created_account_id?: string | null
+      created_account_role?: string | null
+      created_account_name?: string | null
+      created_account_phone?: string | null
+      recipient_email?: string | null
       email_delivery_status?: string | null
       id?: string
     }>(path, {
@@ -546,8 +686,10 @@ async function saveProfile(): Promise<void> {
         code,
         name,
         contact_info: contact,
-        phone: type === 'individual' ? phone : undefined,
-        email: type === 'individual' ? email : undefined,
+        phone: (!isEditMode.value || type === 'individual') ? (phone || undefined) : undefined,
+        email: (!isEditMode.value || type === 'individual') ? (email || undefined) : undefined,
+        manager_full_name: type === 'corp' && !isEditMode.value ? (form.managerName.trim() || undefined) : undefined,
+        manager_dept_vi: type === 'corp' && !isEditMode.value ? (form.managerDept.trim() || undefined) : undefined,
         address: form.address.trim(),
         general_note: form.note.trim(),
         driver_notes_vi: driverNotes,
@@ -570,7 +712,25 @@ async function saveProfile(): Promise<void> {
     const profileId = envelope.data.customer_profile_id || envelope.data.id || existing?.id
     const accountId = envelope.data.created_account_id
     if (!isEditMode.value && accountId) {
-      toastAccountEmailNotice(email, envelope.data.email_delivery_status)
+      if (type === 'corp') {
+        const mgrLabel = envelope.data.created_account_name || form.managerName.trim() || name
+        const mgrPhone = envelope.data.created_account_phone || phone
+        const mgrEmail = envelope.data.recipient_email || email
+        if (email && envelope.data.email_delivery_status) {
+          toastAccountEmailNotice(mgrEmail, envelope.data.email_delivery_status)
+        } else {
+          toast(
+            bi(
+              `✅ Đã tạo KH Doanh nghiệp kèm TK Quản lý (R03): ${mgrLabel} (${mgrPhone} · ${mgrEmail})`,
+              `✅ 法人顧客と管理者(R03)アカウントを作成しました: ${mgrLabel} (${mgrPhone})`,
+              `✅ Created Corporate Customer & R03 Manager Account: ${mgrLabel} (${mgrPhone})`
+            ),
+            'Success'
+          )
+        }
+      } else {
+        toastAccountEmailNotice(email, envelope.data.email_delivery_status)
+      }
     }
 
     if (autoContract && profileId) {

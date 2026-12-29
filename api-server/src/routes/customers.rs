@@ -571,8 +571,139 @@ pub struct UpsertCustomerReq {
     pub driver_notes_en: Option<String>,
     #[serde(default)]
     pub create_individual_account: bool,
+    #[serde(default)]
+    pub manager_full_name: Option<String>,
+    #[serde(default)]
+    pub manager_dept_vi: Option<String>,
+    #[serde(default)]
+    pub skip_initial_corp_manager: bool,
     pub initial_password: Option<String>,
     pub ui_lang: Option<String>,
+}
+
+fn extract_contact_person_name(contact_info: &str) -> Option<String> {
+    let raw = contact_info.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let first_seg = raw
+        .split(['·', '|', '/', ';'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let cleaned: String = first_seg
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect::<String>()
+        .trim_matches(|c: char| c.is_whitespace() || c == '-' || c == ':' || c == ',')
+        .trim()
+        .to_string();
+    if cleaned.chars().count() >= 2 && !cleaned.contains('@') {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+fn extract_phone_candidate_from_text(text: &str) -> Option<String> {
+    let mut run = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            run.push(ch);
+        } else if (ch == ' ' || ch == '-' || ch == '.') && !run.is_empty() {
+            continue;
+        } else {
+            if (9..=11).contains(&run.len()) && run.starts_with('0') {
+                return Some(run);
+            }
+            run.clear();
+        }
+    }
+    if (9..=11).contains(&run.len()) && run.starts_with('0') {
+        Some(run)
+    } else {
+        None
+    }
+}
+
+async fn resolve_or_generate_corp_manager_phone(
+    pool: &sqlx::PgPool,
+    explicit_phone: Option<&str>,
+    contact_info: Option<&str>,
+) -> Result<String, ApiError> {
+    if let Some(p) = explicit_phone.map(str::trim).filter(|s| !s.is_empty()) {
+        return normalize_phone(p);
+    }
+    if let Some(cand) = contact_info.and_then(extract_phone_candidate_from_text) {
+        if let Ok(norm) = normalize_phone(&cand) {
+            let exists: Option<String> =
+                crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
+                    .bind(&norm)
+                    .fetch_optional(pool)
+                    .await?;
+            if exists.is_none() {
+                return Ok(norm);
+            }
+        }
+    }
+    let base_count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM accounts")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(100);
+    for step in 0..10_000_i64 {
+        let num = 98_100_000_i64 + ((base_count + step) % 899_999);
+        let candidate = format!("0{}", num);
+        let exists: Option<String> =
+            crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
+                .bind(&candidate)
+                .fetch_optional(pool)
+                .await?;
+        if exists.is_none() {
+            return Ok(candidate);
+        }
+    }
+    Err(ApiError::bad_request("MSG-COM-E04"))
+}
+
+async fn resolve_or_generate_corp_manager_email(
+    pool: &sqlx::PgPool,
+    corp_code: &str,
+    explicit_email: Option<&str>,
+) -> Result<String, ApiError> {
+    if let Some(e) = explicit_email.map(str::trim).filter(|s| !s.is_empty()) {
+        return normalize_email(e);
+    }
+    let mut slug: String = corp_code
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches('-');
+    let safe_slug = if slug.is_empty() { "corp" } else { slug };
+    for idx in 0..1_000_u32 {
+        let candidate = if idx == 0 {
+            format!("manager.{}@corp.nori-car.vn", safe_slug)
+        } else {
+            format!("manager.{}.{}@corp.nori-car.vn", safe_slug, idx + 1)
+        };
+        let exists: Option<String> =
+            crate::db::query_scalar("SELECT id FROM accounts WHERE LOWER(email) = ? LIMIT 1")
+                .bind(&candidate)
+                .fetch_optional(pool)
+                .await?;
+        if exists.is_none() {
+            return Ok(candidate);
+        }
+    }
+    Err(ApiError::bad_request("MSG-COM-E03"))
 }
 
 async fn create_customer(
@@ -613,6 +744,9 @@ async fn create_customer(
     let dn_en = req.driver_notes_en.as_deref().unwrap_or(dn_vi);
 
     let mut created_acc_id: Option<String> = None;
+    let mut created_acc_role: Option<String> = None;
+    let mut created_acc_name: Option<String> = None;
+    let mut created_acc_phone: Option<String> = None;
     let mut email_delivery_status: Option<String> = None;
     let mut recipient_email_out: Option<String> = None;
 
@@ -685,6 +819,128 @@ async fn create_customer(
         email_delivery_status = Some(mail.delivery_status);
         recipient_email_out = Some(email);
         created_acc_id = Some(acc_id);
+        created_acc_role = Some("R05".to_string());
+        created_acc_name = Some(req.name.trim().to_string());
+        created_acc_phone = Some(phone);
+    } else if ptype == "CORP" && !req.skip_initial_corp_manager {
+        let mgr_name = req
+            .manager_full_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| req.contact_info.as_deref().and_then(extract_contact_person_name))
+            .unwrap_or_else(|| format!("Quản lý {}", req.name.trim()));
+        let custom_dept = req
+            .manager_dept_vi
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (dept_vi, dept_ja, dept_en) = match custom_dept {
+            Some(d) => (d, d, d),
+            None => (
+                "Phòng Hành chính - Quản lý",
+                "総務・車両管理担当",
+                "Admin & Fleet Manager",
+            ),
+        };
+        let phone = resolve_or_generate_corp_manager_phone(
+            &state.db,
+            req.phone.as_deref(),
+            req.contact_info.as_deref(),
+        )
+        .await?;
+        let email = resolve_or_generate_corp_manager_email(
+            &state.db,
+            &code,
+            req.email.as_deref(),
+        )
+        .await?;
+        let init_pw = match req.initial_password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => custom.to_string(),
+            None => crate::domain::validation::generate_initial_password(),
+        };
+        validate_password_level1(&init_pw)?;
+        ensure_account_unique(&state.db, None, &phone, &email, None).await?;
+
+        let stored_contact = match req.contact_info.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(c) => c.to_string(),
+            None => format!("{} · {}", mgr_name, phone),
+        };
+
+        crate::db::query(
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&prof_id)
+        .bind(ptype)
+        .bind(&code)
+        .bind(req.name.trim())
+        .bind(&stored_contact)
+        .bind(&phone)
+        .bind(&email)
+        .bind(req.address.as_deref().unwrap_or(""))
+        .bind(req.general_note.as_deref().unwrap_or(""))
+        .bind(dn_vi)
+        .bind(dn_ja)
+        .bind(dn_en)
+        .execute(&state.db)
+        .await?;
+
+        let acc_id = next_account_id_for_role(&state.db, "R03").await?;
+        let pw_hash = hash_password(&init_pw)?;
+        let lang = match req.ui_lang.as_deref() {
+            Some("ja") => "ja",
+            Some("en") => "en",
+            _ => "vi",
+        };
+
+        crate::db::query(
+            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+             VALUES (?, 'R03', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+        )
+        .bind(&acc_id)
+        .bind(&phone)
+        .bind(&email)
+        .bind(&pw_hash)
+        .bind(&mgr_name)
+        .bind(&prof_id)
+        .bind(dept_vi)
+        .bind(dept_ja)
+        .bind(dept_en)
+        .bind(lang)
+        .execute(&state.db)
+        .await?;
+
+        let has_explicit_email = req
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        if has_explicit_email {
+            let login_key = format!("{} / {}", phone, email);
+            let mail = send_and_log_email(
+                &state.db,
+                "EML_AUTH_003",
+                &email,
+                lang,
+                &acc_id,
+                &[
+                    ("full_name", &mgr_name),
+                    ("login_key", &login_key),
+                    ("temp_password", &init_pw),
+                ],
+            )
+            .await?;
+            email_delivery_status = Some(mail.delivery_status);
+        }
+
+        recipient_email_out = Some(email);
+        created_acc_id = Some(acc_id);
+        created_acc_role = Some("R03".to_string());
+        created_acc_name = Some(mgr_name);
+        created_acc_phone = Some(phone);
     } else {
         crate::db::query(
             "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
@@ -709,6 +965,11 @@ async fn create_customer(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "customerProfiles".to_string(),
     });
+    if created_acc_id.is_some() {
+        let _ = state.ws_tx.send(WsEvent::StateSynced {
+            collection: "users".to_string(),
+        });
+    }
 
     Ok(api_ok_msg(
         "MSG-COM-S01",
@@ -716,6 +977,9 @@ async fn create_customer(
             "customer_profile_id": prof_id,
             "code": code,
             "created_account_id": created_acc_id,
+            "created_account_role": created_acc_role,
+            "created_account_name": created_acc_name,
+            "created_account_phone": created_acc_phone,
             "email_delivery_status": email_delivery_status,
             "recipient_email": recipient_email_out
         }),
@@ -2113,5 +2377,31 @@ async fn review_booking_request(
             "MSG-CUS-S07",
             serde_json::json!({ "booking_id": booking_id, "status": "REJECTED" }),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_contact_person_name, extract_phone_candidate_from_text};
+
+    #[test]
+    fn extracts_corporate_contact_name_and_phone_for_initial_r03_manager() {
+        assert_eq!(
+            extract_contact_person_name("Nguyễn Văn A · 0901234567"),
+            Some("Nguyễn Văn A".to_string())
+        );
+        assert_eq!(
+            extract_contact_person_name("Trần Minh Tuấn - 0987 654 321"),
+            Some("Trần Minh Tuấn".to_string())
+        );
+        assert_eq!(extract_contact_person_name(""), None);
+        assert_eq!(
+            extract_phone_candidate_from_text("Nguyễn Văn A · 0901234567"),
+            Some("0901234567".to_string())
+        );
+        assert_eq!(
+            extract_phone_candidate_from_text("Tel: 0987-654-321 (ext 12)"),
+            Some("0987654321".to_string())
+        );
     }
 }

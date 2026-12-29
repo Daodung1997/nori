@@ -374,6 +374,64 @@ String resolveWebAwareBaseUrl(String configured) {
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
 
+String? testMockVoiceTranscript;
+final List<({String langCode, String prompt})> testVoiceRequests =
+    <({String langCode, String prompt})>[];
+
+bool get isPlatformVoiceRecognitionSupported =>
+    testMockVoiceTranscript != null ||
+    (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS));
+
+void stopPlatformVoiceRecognition() {
+  if (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS)) {
+    unawaited(
+      _kLauncherChannel
+          .invokeMethod<bool>('stopVoiceRecognition')
+          .catchError((_) => false),
+    );
+  }
+}
+
+Future<String?> requestPlatformVoiceRecognition({
+  required String langCode,
+  String prompt = '',
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  testVoiceRequests.add((langCode: langCode, prompt: prompt));
+  if (testMockVoiceTranscript != null) {
+    final spoken = testMockVoiceTranscript!;
+    onPartialTranscript?.call(spoken);
+    return spoken;
+  }
+  if (isFlutterTestEnv || !(Platform.isAndroid || Platform.isIOS)) {
+    return '__UNSUPPORTED__';
+  }
+  try {
+    final normLang = langCode.trim().toLowerCase().startsWith('ja')
+        ? 'ja'
+        : (langCode.trim().toLowerCase().startsWith('en') ? 'en' : 'vi');
+    final res = await _kLauncherChannel
+        .invokeMethod<String>(
+          'startVoiceRecognition',
+          <String, dynamic>{
+            'lang': normLang,
+            'prompt': prompt,
+          },
+        )
+        .timeout(const Duration(seconds: 18), onTimeout: () => null);
+    final trimmed = res?.trim();
+    if (trimmed != null &&
+        trimmed.isNotEmpty &&
+        trimmed != '__UNSUPPORTED__' &&
+        trimmed != '__DENIED__') {
+      onPartialTranscript?.call(trimmed);
+    }
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  } catch (_) {
+    return '__UNSUPPORTED__';
+  }
+}
+
 Future<
     ({
       String fileName,

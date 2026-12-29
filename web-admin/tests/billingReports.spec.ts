@@ -982,7 +982,20 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     }
 
     // 3. Validate PDF Print HTML for both reports locks SVG width/height attributes & A4 multi-column header CSS
-    const ropTab = mount(BillingPaymentRequestTab, { props: { bundle } })
+    const ropTab = mount(BillingPaymentRequestTab, {
+      props: {
+        bundle: {
+          ...bundle,
+          bank_accounts: [
+            { bank_line: 'A/C No at MIZUHO BANK, LTD - Hanoi Branch (SWIFT code: MHCBVNVX)', account_line: 'VND: H15-795-019072' },
+            { bank_line: 'A/C No at VIETCOMBANK-Hoan Kiem Branch (SWIFT code: BFTVVNVX)', account_line: 'VND: 0301000393968' },
+            { bank_line: 'A/C No at MUFG, LTD - Hanoi Branch (SWIFT code: BOTKVNV5)', account_line: 'VND: 541125' },
+            { bank_line: 'A/C No at SUMITOMO MITSUI BANKING CORPORATION - Hanoi Branch (SWIFT code: SMBCVNVX)', account_line: 'VND: 10085201' },
+            { bank_line: 'A/C No at BIDV So giao dich 1 Branch (SWIFT code: BIDVVNVX)', account_line: 'VND: 8600426686' }
+          ]
+        }
+      }
+    })
     const dwrTab = mount(BillingDailyWorkingReportTab, {
       props: { bundle, selectedDateIso: '2026-11-25' }
     })
@@ -998,12 +1011,12 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(dwrLogo.attributes('height')).toBe('26')
 
     const ropPrintDoc = buildPrintWindowHtmlDocument(
-      'Request_of_Payment',
+      'Request_of_Payment_M30-25_Dec-2026',
       ropTab.find('[data-testid="paper_request_of_payment"]').element.innerHTML,
       false
     )
     const dwrPrintDoc = buildPrintWindowHtmlDocument(
-      'Daily_Working_Report',
+      'Daily_Working_Report_29E-440.32_2026-11-25',
       dwrTab.find('[data-testid="paper_daily_working_report"]').element.innerHTML,
       true
     )
@@ -1011,10 +1024,142 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(ropPrintDoc).toContain('max-width: 44px !important;')
     expect(ropPrintDoc).toContain('.rop-header-grid')
     expect(ropPrintDoc).toContain('grid-template-columns: 66% 32% !important;')
+    expect(ropPrintDoc).toContain('margin: 0mm !important;')
+    expect(ropPrintDoc).toContain('grid-column: auto !important;')
+    expect(ropPrintDoc).toContain('overflow: visible !important;')
+    expect(ropPrintDoc).toContain('table-layout: fixed !important;')
 
+    expect(dwrPrintDoc).toContain('margin: 0mm !important;')
     expect(dwrPrintDoc).toContain('svg.report-company-logo.report-company-logo--sm')
     expect(dwrPrintDoc).toContain('max-width: 36px !important;')
     expect(dwrPrintDoc).toContain('.dwr-header-grid')
-    expect(dwrPrintDoc).toContain('grid-template-columns: 43% 32% 23% !important;')
+    expect(dwrPrintDoc).toContain('grid-template-columns: 42% 29% 28% !important;')
+
+    const scratchDir = resolve(
+      '/home/dungdao/.gemini/antigravity/brain/67eb62be-197a-42bf-aad0-fd2d4c7d63a6/scratch'
+    )
+    mkdirSync(scratchDir, { recursive: true })
+    writeFileSync(resolve(scratchDir, 'verify_print_rop_raw.html'), ropPrintDoc)
+    writeFileSync(resolve(scratchDir, 'verify_print_dwr_raw.html'), dwrPrintDoc)
+  })
+
+  it('guarantees zero horizontal/vertical overflow in DOCX XML and exact Km contract + Fuel charge parity across UI, DOCX, and XLSX', () => {
+    const base = createSampleStatementBundle()
+    // Stress-test decimal Norm (8.6 L/100km on Camry C01: 2,200 / 100 * 8.6 = 189.2 L * 20,843 = 3,943,495.6 -> 3,943,496 VND)
+    // AND all 4 optional surcharges + 5 bank accounts simultaneously
+    const fiveBanks = [
+      { bank_line: 'A/C No at MIZUHO BANK, LTD - Hanoi Branch (SWIFT code: MHCBVNVX)', account_line: 'VND: H15-795-019072' },
+      { bank_line: 'A/C No at VIETCOMBANK - Thang Long Branch (SWIFT code: BFTVVNVX)', account_line: 'VND: 0491-000-198822' },
+      { bank_line: 'A/C No at MUFG BANK, LTD - Hanoi Branch (SWIFT code: BOTKVNVX)', account_line: 'VND: 100-029384-001' },
+      { bank_line: 'A/C No at SUMITOMO MITSUI BANKING CORP - Hanoi Branch (SMBC)', account_line: 'VND: 3001-098712-004' },
+      { bank_line: 'A/C No at BIDV - Cau Giay Branch (SWIFT code: BIDVVNVX)', account_line: 'VND: 2151-000-3847561' }
+    ]
+    const extremeBundle: BillingStatementBundleDto = {
+      ...base,
+      bank_accounts: fiveBanks,
+      terms: {
+        ...base.terms,
+        contract_id: 'C01',
+        cca_no: 'CCA-C01',
+        customer_name: 'SAKURA ELECTRONICS VIETNAM CO., LTD',
+        plate_no: '29LD-321.10',
+        vehicle_model: 'TOYOTA CAMRY 2.5Q',
+        monthly_km_quota: 2200,
+        fuel_norm_l_per_100km: 8.6,
+        fuel_price_ex_vat_vnd: 20843
+      },
+      calculation: {
+        ...base.calculation,
+        monthly_km_quota: 2200,
+        effective_km_quota: 2400,
+        total_actual_km: 2650,
+        excess_km: 250,
+        excess_km_rate_vnd: 9400,
+        excess_km_charge_vnd: 2350000,
+        fuel_norm_l_per_100km: 8.6,
+        fuel_consumption_liters: 189.2,
+        fuel_price_ex_vat_vnd: 20843,
+        fuel_charge_vnd: 3943496,
+        total_sunday_sub_days: 1,
+        sunday_sub_charge_vnd: 1470000,
+        total_national_holiday_days: 1,
+        national_holiday_charge_vnd: 1920000,
+        total_overnight_nights: 2,
+        overnight_charge_vnd: 1040000
+      }
+    }
+
+    const ropTab = mount(BillingPaymentRequestTab, { props: { bundle: extremeBundle } })
+    const uiText = ropTab.text()
+    expect(uiText).toContain('Km contract')
+    expect(uiText).toContain('2,200')
+    expect(uiText).toContain('8.6')
+    expect(uiText).toContain('189.2')
+    expect(uiText).toContain('3,943,496')
+
+    const extremeRopDocx = buildPaymentRequestDocxBytes(extremeBundle)
+    const extremeRopXml = new TextDecoder().decode(extremeRopDocx)
+    expect(extremeRopXml).toContain('Km contract')
+    expect(extremeRopXml).toContain('[(2,200 km x 8.6/100) x 20,843 ')
+    expect(extremeRopXml).toContain('3,943,496')
+    expect(extremeRopXml).toContain('o. Over distance :')
+    expect(extremeRopXml).toContain('o. Sunday &amp; substitute :')
+    expect(extremeRopXml).toContain('o. National days :')
+    expect(extremeRopXml).toContain('o. Over night :')
+
+    // Every table width in Portrait DOCX must fit inside 10,506 dxa printable width
+    const portraitWidths = Array.from(extremeRopXml.matchAll(/<w:tblW w:w="(\d+)" w:type="dxa"\/>/g)).map(m => Number(m[1]))
+    expect(portraitWidths.length).toBeGreaterThanOrEqual(3)
+    for (const w of portraitWidths) {
+      expect(w).toBeLessThanOrEqual(10506)
+    }
+
+    // SPOT contract (monthly_km_quota = 0) falls back cleanly to "Km actual trips" & actual trip distance
+    const spotBundle: BillingStatementBundleDto = {
+      ...extremeBundle,
+      terms: { ...extremeBundle.terms, rental_model: 'SPOT', monthly_km_quota: 0 },
+      calculation: {
+        ...extremeBundle.calculation,
+        monthly_km_quota: 0,
+        total_actual_km: 410,
+        fuel_norm_l_per_100km: 8.6,
+        fuel_consumption_liters: 35.26,
+        fuel_charge_vnd: 734924
+      }
+    }
+    const spotRopXml = new TextDecoder().decode(buildPaymentRequestDocxBytes(spotBundle))
+    expect(spotRopXml).toContain('Km actual trips')
+    expect(spotRopXml).toContain('[(410 km x 8.6/100) x 20,843 ')
+    expect(spotRopXml).toContain('734,924')
+
+    // Excel formula parity check (ROUND(C26/100*C27,2) and ROUND(C28*ROUND(C29,0),0))
+    const extremeXlsxXml = new TextDecoder().decode(buildMonthlyBillingXlsxBytes(extremeBundle))
+    expect(extremeXlsxXml).toContain('<f>ROUND(C26/100*C27,2)</f><v>189.2</v>')
+    expect(extremeXlsxXml).toContain('<f>ROUND(C28*ROUND(C29,0),0)</f><v>3943496</v>')
+
+    // Landscape DOCX check: zero-padding outer wrapper & every table width <= 15,838 dxa printable width
+    const buDay: DailyActivityRowDto = {
+      ...base.activity_days[0]!,
+      plate_no: '30K-778.99',
+      vehicle_model: 'Toyota Camry 2.0G',
+      is_substitute_vehicle: true,
+      driver_name: 'Đỗ Văn Sơn (Lái thay)'
+    }
+    const buDwrDocx = buildDailyWorkingReportDocxBytes(extremeBundle.terms, buDay)
+    const buDwrXml = new TextDecoder().decode(buDwrDocx)
+    expect(buDwrXml).toContain('30K-778.99 (BU thay 29LD-321.10)')
+    expect(buDwrXml).toContain('<w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>')
+    const landscapeWidths = Array.from(buDwrXml.matchAll(/<w:tblW w:w="(\d+)" w:type="dxa"\/>/g)).map(m => Number(m[1]))
+    expect(landscapeWidths.length).toBeGreaterThanOrEqual(4)
+    for (const w of landscapeWidths) {
+      expect(w).toBeLessThanOrEqual(15838)
+    }
+
+    const scratchDir = resolve(
+      '/home/dungdao/.gemini/antigravity/brain/67eb62be-197a-42bf-aad0-fd2d4c7d63a6/scratch'
+    )
+    mkdirSync(scratchDir, { recursive: true })
+    writeFileSync(resolve(scratchDir, 'verify_request_of_payment_extreme.docx'), extremeRopDocx)
+    writeFileSync(resolve(scratchDir, 'verify_daily_working_report_bu.docx'), buDwrDocx)
   })
 })

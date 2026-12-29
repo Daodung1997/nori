@@ -603,7 +603,9 @@ function onCusTypeChange(): void {
 function onProfileChange(): void {
   const p = selectedProfileObj.value
   form.approverId = matchingApprovers.value.length === 1 ? matchingApprovers.value[0]!.id : ''
-  form.assignedUserIds = p && p.type === 'individual' && p.primaryUserId ? [p.primaryUserId] : []
+  form.assignedUserIds = p && p.type === 'individual' && p.primaryUserId
+    ? [p.primaryUserId]
+    : (matchingCustomerUsers.value.length === 1 ? [matchingCustomerUsers.value[0]!.id] : [])
   autoFillTitle()
 }
 

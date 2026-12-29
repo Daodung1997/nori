@@ -595,7 +595,7 @@ pub async fn batch_load_all_contract_terms_for_month(
                         COALESCE(v.plate_no, '') AS plate_no,
                         COALESCE(v.model_name, '') AS vehicle_model,
                         COALESCE(v.seats, 7) AS vehicle_seats,
-                        COALESCE(v.fuel_type, 'GASOLINE') AS veh_fuel_type,
+                        COALESCE(v.fuel_type, tr.fuel_type, 'GASOLINE') AS veh_fuel_type,
                         COALESCE(v.fuel_norm_l_per_100km, 0.0) AS veh_fuel_norm,
                         COALESCE(dp.id, '') AS driver_id,
                         COALESCE(da.full_name, '') AS driver_name,

@@ -8,6 +8,8 @@ import '../core/theme/nori_driver_theme.dart';
 import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
 import 'daily_report_paper_scanner_banner.dart';
+import 'daily_report_spacious_widgets.dart';
+import 'daily_report_voice_assistant.dart';
 
 class _EditableLegItem {
   _EditableLegItem({
@@ -149,7 +151,7 @@ class DailyWorkingReportSheet extends StatefulWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (_) => FractionallySizedBox(
-        heightFactor: 0.92,
+        heightFactor: 0.94,
         child: DailyWorkingReportSheet(
           store: store,
           vehicleId: vehicleId,
@@ -174,7 +176,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   };
 
   String _rentalPayMode = 'MONTHLY';
-  String _selectedFuelType = 'GASOLINE'; // 'GASOLINE' (Xăng) | 'DIESEL' (Dầu DO)
+  String _selectedFuelType = 'GASOLINE';
   bool _remoteReadOnly = false;
   final TextEditingController _refuelOdoCtrl = TextEditingController();
   final TextEditingController _refuelStationCtrl = TextEditingController();
@@ -191,6 +193,12 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   String _scanEngineLabel = '';
   List<String> _scanWarnings = const [];
 
+  bool _voiceListening = false;
+  String _activeVoiceSlot = '';
+  String _activeVoiceLabel = '';
+  String _liveVoiceTranscript = '';
+  String _voiceAppliedSummary = '';
+
   DriverStore get store => widget.store;
   String get _effectiveDateIso =>
       (widget.targetDateIso != null && widget.targetDateIso!.trim().isNotEmpty)
@@ -200,6 +208,11 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
       widget.forceReadOnly ||
       _remoteReadOnly ||
       (_effectiveDateIso.compareTo(NoriI18n.todayIso) < 0);
+  String get _voiceLangCode => switch (store.lang) {
+        AppLang.ja => 'ja',
+        AppLang.en => 'en',
+        AppLang.vi => 'vi',
+      };
 
   @override
   void initState() {
@@ -219,6 +232,258 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
     } else if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
       unawaited(_hydrateExistingReport());
     }
+  }
+
+  Future<void> _startVoiceForSingleField({
+    required String slotId,
+    required String fieldLabel,
+    required TextEditingController ctrl,
+    required DailyReportVoiceFieldKind kind,
+    ValueChanged<String>? afterApplied,
+  }) async {
+    if (_isReadOnly) return;
+    if (_voiceListening) {
+      stopPlatformVoiceRecognition();
+      if (_activeVoiceSlot == slotId) {
+        setState(() {
+          _voiceListening = false;
+          _activeVoiceSlot = '';
+          _activeVoiceLabel = '';
+        });
+        return;
+      }
+    }
+
+    setState(() {
+      _voiceListening = true;
+      _activeVoiceSlot = slotId;
+      _activeVoiceLabel = fieldLabel;
+      _liveVoiceTranscript = '';
+    });
+
+    final spoken = await requestPlatformVoiceRecognition(
+      langCode: _voiceLangCode,
+      prompt: fieldLabel,
+      onPartialTranscript: (partial) {
+        if (mounted) {
+          setState(() => _liveVoiceTranscript = partial);
+        }
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _voiceListening = false;
+      _activeVoiceSlot = '';
+      _activeVoiceLabel = '';
+    });
+
+    if (spoken == '__DENIED__') {
+      store.emitToast(
+        store.bi(
+          '⚠️ Chưa cấp quyền Micro. Vui lòng bật quyền Micro cho trình duyệt / ứng dụng.',
+          '⚠️ マイク権限が許可されていません。設定からマイクを許可してください。',
+          '⚠️ Microphone permission denied. Enable microphone access in settings.',
+        ),
+        forceType: NoriMsgType.error,
+      );
+      return;
+    }
+    if (spoken == '__UNSUPPORTED__') {
+      await _openVoicePhraseDialogAndApply(targetLegIndex: 0);
+      return;
+    }
+    if (spoken == null || spoken.trim().isEmpty) return;
+
+    final normalized = normalizeVoiceForSingleField(spoken, kind);
+    if (normalized.isEmpty) return;
+    setState(() {
+      ctrl.text = normalized;
+      _liveVoiceTranscript = spoken.trim();
+      _voiceAppliedSummary = store.bi(
+        '✅ Đã điền bằng giọng nói vào [$fieldLabel]: $normalized',
+        '✅ [$fieldLabel] に音声入力しました: $normalized',
+        '✅ Voice filled [$fieldLabel]: $normalized',
+      );
+    });
+    afterApplied?.call(normalized);
+  }
+
+  Future<void> _toggleSmartVoiceForLeg({int? targetLegIndex}) async {
+    if (_isReadOnly) return;
+    final slotKey = targetLegIndex != null ? 'full_leg_$targetLegIndex' : 'full_smart';
+    if (_voiceListening) {
+      stopPlatformVoiceRecognition();
+      setState(() {
+        _voiceListening = false;
+        _activeVoiceSlot = '';
+        _activeVoiceLabel = '';
+      });
+      return;
+    }
+
+    final label = targetLegIndex != null
+        ? store.bi('Chặng #${targetLegIndex + 1}', '区間 #${targetLegIndex + 1}', 'Leg #${targetLegIndex + 1}')
+        : store.bi('Đọc cả chặng & chi phí', '区間・費用一括', 'Full Leg & Fees');
+
+    setState(() {
+      _voiceListening = true;
+      _activeVoiceSlot = slotKey;
+      _activeVoiceLabel = label;
+      _liveVoiceTranscript = '';
+    });
+
+    final spoken = await requestPlatformVoiceRecognition(
+      langCode: _voiceLangCode,
+      prompt: label,
+      onPartialTranscript: (partial) {
+        if (mounted) {
+          setState(() => _liveVoiceTranscript = partial);
+        }
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _voiceListening = false;
+      _activeVoiceSlot = '';
+      _activeVoiceLabel = '';
+    });
+
+    if (spoken == '__DENIED__') {
+      store.emitToast(
+        store.bi(
+          '⚠️ Chưa cấp quyền Micro. Vui lòng cho phép Micro hoặc bấm «Nhập câu đọc».',
+          '⚠️ マイク権限が拒否されました。マイクを許可するか「文で一括入力」をご利用ください。',
+          '⚠️ Microphone permission denied. Grant mic access or use Dictate Box.',
+        ),
+        forceType: NoriMsgType.error,
+      );
+      return;
+    }
+    if (spoken == '__UNSUPPORTED__') {
+      await _openVoicePhraseDialogAndApply(targetLegIndex: targetLegIndex);
+      return;
+    }
+    if (spoken == null || spoken.trim().isEmpty) return;
+
+    _applyParsedSpokenPhrase(spoken.trim(), targetLegIndex: targetLegIndex);
+  }
+
+  Future<void> _openVoicePhraseDialogAndApply({int? targetLegIndex}) async {
+    if (_isReadOnly) return;
+    final phrase = await showVoicePhraseInputDialog(context, store: store);
+    if (!mounted || phrase == null || phrase.trim().isEmpty) return;
+    _applyParsedSpokenPhrase(phrase.trim(), targetLegIndex: targetLegIndex);
+  }
+
+  int get _defaultVoiceTargetLegIndex {
+    for (var i = 0; i < _legs.length; i++) {
+      if (_legs[i].fromCtrl.text.trim().isEmpty ||
+          _legs[i].toCtrl.text.trim().isEmpty) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  void _applyParsedSpokenPhrase(String phrase, {int? targetLegIndex}) {
+    final parsed = parseSpokenDailyReportCommand(phrase);
+    if (!parsed.hasAnyField) {
+      setState(() {
+        _noteCtrl.text = _noteCtrl.text.trim().isEmpty
+            ? phrase
+            : '${_noteCtrl.text.trim()}; $phrase';
+        _liveVoiceTranscript = phrase;
+        _voiceAppliedSummary = store.bi(
+          '📝 Chưa nhận diện rõ cấu trúc Từ/Đến/KM — đã lưu nguyên văn vào ô Ghi chú thêm.',
+          '📝 区間/ODO形式が検出されなかったため備考欄へ反映しました。',
+          '📝 Saved spoken sentence into Additional Notes.',
+        );
+      });
+      return;
+    }
+
+    if (_legs.isEmpty || targetLegIndex == -1) {
+      _addNextChainedLeg();
+    }
+    final resolvedIdx = targetLegIndex == -1
+        ? (_legs.length - 1)
+        : (targetLegIndex != null &&
+                targetLegIndex >= 0 &&
+                targetLegIndex < _legs.length)
+            ? targetLegIndex
+            : _defaultVoiceTargetLegIndex;
+    final leg = _legs[resolvedIdx.clamp(0, _legs.length - 1)];
+    final idx = resolvedIdx.clamp(0, _legs.length - 1);
+    final appliedParts = <String>[];
+
+    setState(() {
+      if (parsed.fromPlace != null && parsed.fromPlace!.isNotEmpty) {
+        leg.fromCtrl.text = parsed.fromPlace!;
+        appliedParts.add('Từ: ${parsed.fromPlace}');
+      }
+      if (parsed.toPlace != null && parsed.toPlace!.isNotEmpty) {
+        leg.toCtrl.text = parsed.toPlace!;
+        appliedParts.add('Đến: ${parsed.toPlace}');
+      }
+      if (parsed.startTime != null) {
+        leg.startCtrl.text = parsed.startTime!;
+        appliedParts.add('Giờ đi: ${parsed.startTime}');
+      }
+      if (parsed.endTime != null) {
+        leg.endCtrl.text = parsed.endTime!;
+        appliedParts.add('Giờ đến: ${parsed.endTime}');
+      }
+      if (parsed.odoStartKm != null && parsed.odoStartKm! > 0) {
+        leg.odoStartCtrl.text = '${parsed.odoStartKm}';
+        appliedParts.add('KM đầu: ${parsed.odoStartKm}');
+      }
+      if (parsed.odoEndKm != null && parsed.odoEndKm! > 0) {
+        leg.odoEndCtrl.text = '${parsed.odoEndKm}';
+        appliedParts.add('KM cuối: ${parsed.odoEndKm}');
+      }
+      if (parsed.parkingFeeVnd != null && parsed.parkingFeeVnd! > 0) {
+        leg.parkingCtrl.text = '${parsed.parkingFeeVnd}';
+        appliedParts.add('Cầu phà/Đỗ xe: ${parsed.parkingFeeVnd} đ');
+      }
+      if (parsed.acvFeeVnd != null && parsed.acvFeeVnd! > 0) {
+        leg.acvCtrl.text = '${parsed.acvFeeVnd}';
+        appliedParts.add('ACV: ${parsed.acvFeeVnd} đ');
+      }
+      if (parsed.vetcFeeVnd != null && parsed.vetcFeeVnd! > 0) {
+        leg.vetcCtrl.text = '${parsed.vetcFeeVnd}';
+        appliedParts.add('VETC: ${parsed.vetcFeeVnd} đ');
+      }
+      if (parsed.fuelType != null) {
+        _selectedFuelType = parsed.fuelType!;
+      }
+      if (parsed.fuelLiters != null && parsed.fuelLiters! > 0) {
+        _fuelLitersCtrl.text =
+            parsed.fuelLiters == parsed.fuelLiters!.roundToDouble()
+                ? '${parsed.fuelLiters!.toInt()}'
+                : parsed.fuelLiters!.toStringAsFixed(1);
+        appliedParts.add('Nhiên liệu: ${_fuelLitersCtrl.text} L');
+      }
+      if (parsed.refuelOdoKm != null && parsed.refuelOdoKm! > 0) {
+        _refuelOdoCtrl.text = '${parsed.refuelOdoKm}';
+      }
+      if (parsed.refuelStation != null && parsed.refuelStation!.isNotEmpty) {
+        _refuelStationCtrl.text = parsed.refuelStation!;
+        appliedParts.add('Trạm: ${parsed.refuelStation}');
+      }
+
+      _liveVoiceTranscript = phrase;
+      _voiceAppliedSummary =
+          '✅ Chặng #${idx + 1}: ${appliedParts.join(' · ')}';
+    });
+
+    store.emitToast(
+      store.bi(
+        '🎤 Đã tự động điền thông tin giọng nói vào Chặng #${idx + 1}!',
+        '🎤 音声認識結果を区間 #${idx + 1} に自動入力しました！',
+        '🎤 Voice input applied to Leg #${idx + 1}!',
+      ),
+      forceType: NoriMsgType.success,
+    );
   }
 
   Future<void> _pickAndScanPaperPhoto({required bool preferCamera}) async {
@@ -263,8 +528,9 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   }
 
   void _applyScannedOcrData(Map<String, dynamic> data) {
-    final rawLegs =
-        data['legs'] is List ? (data['legs'] as List).whereType<Map>().toList() : const <Map>[];
+    final rawLegs = data['legs'] is List
+        ? (data['legs'] as List).whereType<Map>().toList()
+        : const <Map>[];
     final warnings = data['warnings_vi'] is List
         ? (data['warnings_vi'] as List).map((e) => e.toString()).toList()
         : const <String>[];
@@ -298,17 +564,13 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
       }
 
       final noteStr = (data['note'] ?? '').toString().trim();
-      if (noteStr.isNotEmpty) {
-        _noteCtrl.text = noteStr;
-      }
+      if (noteStr.isNotEmpty) _noteCtrl.text = noteStr;
 
       if (data['checklist'] is Map) {
         final rawChk = data['checklist'] as Map;
         for (final e in rawChk.entries) {
           final k = e.key.toString();
-          if (_checklist.containsKey(k)) {
-            _checklist[k] = e.value == true;
-          }
+          if (_checklist.containsKey(k)) _checklist[k] = e.value == true;
         }
       }
 
@@ -336,19 +598,17 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
       _scanEngineLabel = (data['engine_label_vi'] ?? '').toString();
       _scanWarnings = warnings;
-      if (rawLegs.isNotEmpty) {
-        _scanSummaryText = store.bi(
-          '✅ Đã điền tự động ${_legs.length} chặng từ ảnh phiếu giấy ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Hãy kiểm tra lại trước khi bấm Ký & Gửi!',
-          '✅ 用紙画像から ${_legs.length} 区間（$_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd）を自動入力しました。確認して提出してください！',
-          '✅ Auto-filled ${_legs.length} legs from paper photo ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Review before submitting!',
-        );
-      } else {
-        _scanSummaryText = store.bi(
-          '⚠️ Đã tải ảnh nhưng chưa bóc tách rõ dòng chặng đi. Bạn có thể chụp lại thẳng mặt giấy hoặc chỉnh tay bên dưới.',
-          '⚠️ 画像を読み込みましたが区間行が不鮮明です。正面から再撮影するか手入力してください。',
-          '⚠️ Image loaded, but table rows were unclear. Retake upright or edit manually below.',
-        );
-      }
+      _scanSummaryText = rawLegs.isNotEmpty
+          ? store.bi(
+              '✅ Đã điền tự động ${_legs.length} chặng từ ảnh phiếu giấy ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Hãy kiểm tra lại trước khi bấm Ký & Gửi!',
+              '✅ 用紙画像から ${_legs.length} 区間（$_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd）を自動入力しました。確認して提出してください！',
+              '✅ Auto-filled ${_legs.length} legs from paper photo ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Review before submitting!',
+            )
+          : store.bi(
+              '⚠️ Đã tải ảnh nhưng chưa bóc tách rõ dòng chặng đi. Bạn có thể chụp lại thẳng mặt giấy hoặc chỉnh tay bên dưới.',
+              '⚠️ 画像を読み込みましたが区間行が不鮮明です。正面から再撮影するか手入力してください。',
+              '⚠️ Image loaded, but table rows were unclear. Retake upright or edit manually below.',
+            );
     });
 
     if (rawLegs.isNotEmpty) {
@@ -441,9 +701,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
       );
       if (!mounted || data == null) return;
       setState(() {
-        if (data['read_only'] == true) {
-          _remoteReadOnly = true;
-        }
+        if (data['read_only'] == true) _remoteReadOnly = true;
         final vehFuel =
             (data['vehicle_fuel_type'] ?? '').toString().toUpperCase();
         final activeFuel =
@@ -480,14 +738,10 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
         if (data['note'] != null) {
           _noteCtrl.text = (data['note'] ?? '').toString();
         }
-
         if (data['checklist'] is Map) {
-          final rawChk = data['checklist'] as Map;
-          for (final e in rawChk.entries) {
+          for (final e in (data['checklist'] as Map).entries) {
             final k = e.key.toString();
-            if (_checklist.containsKey(k)) {
-              _checklist[k] = e.value == true;
-            }
+            if (_checklist.containsKey(k)) _checklist[k] = e.value == true;
           }
         }
 
@@ -522,15 +776,9 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
             );
           }
           if (_legs.isNotEmpty) {
-            if (sumP == 0 && pFee > 0) {
-              _legs.first.parkingCtrl.text = '$pFee';
-            }
-            if (sumA == 0 && aFee > 0) {
-              _legs.first.acvCtrl.text = '$aFee';
-            }
-            if (sumV == 0 && vFee > 0) {
-              _legs.first.vetcCtrl.text = '$vFee';
-            }
+            if (sumP == 0 && pFee > 0) _legs.first.parkingCtrl.text = '$pFee';
+            if (sumA == 0 && aFee > 0) _legs.first.acvCtrl.text = '$aFee';
+            if (sumV == 0 && vFee > 0) _legs.first.vetcCtrl.text = '$vFee';
           }
         } else if (_legs.isNotEmpty) {
           if (pFee > 0) _legs.first.parkingCtrl.text = '$pFee';
@@ -545,6 +793,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
   @override
   void dispose() {
+    stopPlatformVoiceRecognition();
     for (final l in _legs) {
       l.dispose();
     }
@@ -601,24 +850,25 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
     return maxOe;
   }
 
-  /// Strictly sums `(KM cuối - KM đầu)` across every served leg (pickup → dropoff),
-  /// NEVER `last.odoEnd - first.odoStart` (which wrongly includes empty deadhead km between trips)!
   int get _computedTotalKm =>
       _legs.fold<int>(0, (sum, l) => sum + _legDeltaKm(l)).clamp(0, 999999);
 
   int get _computedTotalParking => _legs.fold<int>(
         0,
-        (sum, l) => sum + (int.tryParse(l.parkingCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+        (sum, l) =>
+            sum + (int.tryParse(l.parkingCtrl.text.trim()) ?? 0).clamp(0, 999999999),
       );
 
   int get _computedTotalAcv => _legs.fold<int>(
         0,
-        (sum, l) => sum + (int.tryParse(l.acvCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+        (sum, l) =>
+            sum + (int.tryParse(l.acvCtrl.text.trim()) ?? 0).clamp(0, 999999999),
       );
 
   int get _computedTotalVetc => _legs.fold<int>(
         0,
-        (sum, l) => sum + (int.tryParse(l.vetcCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+        (sum, l) =>
+            sum + (int.tryParse(l.vetcCtrl.text.trim()) ?? 0).clamp(0, 999999999),
       );
 
   int get _passedChecklistCount =>
@@ -716,12 +966,398 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
     }
   }
 
-  String _itemLabel(({String key, String vi, String ja, String en}) item) {
-    return switch (store.lang) {
-      AppLang.ja => item.ja,
-      AppLang.en => item.en,
-      AppLang.vi => item.vi,
-    };
+  Widget _buildSpaciousLegCard(int idx) {
+    final leg = _legs[idx];
+    final fromLabel = store.bi('Từ (Điểm xuất phát / Đón khách)', '出発地 (From)', 'From (Origin)');
+    final toLabel = store.bi('Đến (Điểm đến / Trả khách)', '到着地 (To)', 'To (Destination)');
+    final startLabel = store.bi('Giờ đi (HH:mm)', '開始時刻', 'Start Time');
+    final endLabel = store.bi('Giờ đến (HH:mm)', '終了時刻', 'End Time');
+    final odoStartLabel = store.bi('KM đầu (ODO)', '開始メーター', 'Start ODO');
+    final odoEndLabel = store.bi('KM cuối (ODO)', '終了メーター', 'End ODO');
+    final parkingLabel = store.bi('Đỗ xe / Cầu phà', '駐車・橋代', 'Parking / Toll');
+    final acvLabel = store.bi('Vé sân bay ACV', '空港ACV', 'ACV Airport');
+    final vetcLabel = store.bi('Phí cao tốc VETC (chưa VAT)', '高速VETC (税抜)', 'VETC Toll (ex-VAT)');
+    final isLegVoiceActive = _voiceListening && _activeVoiceSlot == 'full_leg_$idx';
+
+    return Container(
+      key: ValueKey('crd_drv_report_leg_$idx'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFCBD5E1), width: 1.25),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A0F172A),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Leg Header Bar (Wrap guarantees zero horizontal overflow on narrow phones & Ahem test font)
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+                    decoration: BoxDecoration(
+                      color: NoriColors.tealDark,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      '#${idx + 1}',
+                      style: const TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    key: ValueKey('lbl_drv_leg_delta_km_$idx'),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+                    decoration: BoxDecoration(
+                      color: NoriColors.tealLight,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: NoriColors.tealBorder),
+                    ),
+                    child: Text(
+                      '${_legDeltaKm(leg)} km',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        color: NoriColors.tealDark,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!_isReadOnly)
+                    SizedBox(
+                      height: 32,
+                      child: OutlinedButton.icon(
+                        key: ValueKey('btn_drv_voice_leg_$idx'),
+                        onPressed: () =>
+                            _toggleSmartVoiceForLeg(targetLegIndex: idx),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: isLegVoiceActive
+                              ? const Color(0xFFFEF2F2)
+                              : const Color(0xFFF0F9FF),
+                          foregroundColor: isLegVoiceActive
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFF0369A1),
+                          side: BorderSide(
+                            color: isLegVoiceActive
+                                ? const Color(0xFFEF4444)
+                                : const Color(0xFF7DD3FC),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        icon: Icon(
+                          isLegVoiceActive
+                              ? Icons.stop_circle_outlined
+                              : Icons.mic_rounded,
+                          size: 15,
+                        ),
+                        label: Text(
+                          isLegVoiceActive
+                              ? store.bi('Dừng', '停止', 'Stop')
+                              : store.bi('Đọc chặng', '音声', 'Voice'),
+                          style: const TextStyle(
+                            fontSize: 11.4,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_legs.length > 1 && !_isReadOnly) ...[
+                    const SizedBox(width: 2),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      tooltip: store.bi('Xóa chặng', '削除', 'Delete leg'),
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 19,
+                        color: NoriColors.danger,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          final removed = _legs.removeAt(idx);
+                          removed.dispose();
+                        });
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Full-width Origin & Destination (52px tall each so long addresses never truncate!)
+          NoriSpaciousReportField(
+            fieldKey: ValueKey('inp_drv_leg_from_$idx'),
+            voiceButtonKey: ValueKey('btn_voice_leg_from_$idx'),
+            controller: leg.fromCtrl,
+            label: fromLabel,
+            readOnly: _isReadOnly,
+            isVoiceListening: _activeVoiceSlot == 'leg_from_$idx',
+            onVoiceTap: () => _startVoiceForSingleField(
+              slotId: 'leg_from_$idx',
+              fieldLabel: fromLabel,
+              ctrl: leg.fromCtrl,
+              kind: DailyReportVoiceFieldKind.place,
+            ),
+          ),
+          const SizedBox(height: 9),
+          NoriSpaciousReportField(
+            fieldKey: ValueKey('inp_drv_leg_to_$idx'),
+            voiceButtonKey: ValueKey('btn_voice_leg_to_$idx'),
+            controller: leg.toCtrl,
+            label: toLabel,
+            readOnly: _isReadOnly,
+            isVoiceListening: _activeVoiceSlot == 'leg_to_$idx',
+            onVoiceTap: () => _startVoiceForSingleField(
+              slotId: 'leg_to_$idx',
+              fieldLabel: toLabel,
+              ctrl: leg.toCtrl,
+              kind: DailyReportVoiceFieldKind.place,
+            ),
+          ),
+          const SizedBox(height: 9),
+
+          // 2x2 Spacious Grid for Start/End Time & Start/End ODO (2x wider than old 4-in-1 row!)
+          Row(
+            children: [
+              Expanded(
+                child: NoriSpaciousReportField(
+                  fieldKey: ValueKey('inp_drv_leg_start_$idx'),
+                  voiceButtonKey: ValueKey('btn_voice_leg_start_$idx'),
+                  controller: leg.startCtrl,
+                  label: startLabel,
+                  readOnly: _isReadOnly,
+                  isVoiceListening: _activeVoiceSlot == 'leg_start_$idx',
+                  onVoiceTap: () => _startVoiceForSingleField(
+                    slotId: 'leg_start_$idx',
+                    fieldLabel: startLabel,
+                    ctrl: leg.startCtrl,
+                    kind: DailyReportVoiceFieldKind.timeHm,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: NoriSpaciousReportField(
+                  fieldKey: ValueKey('inp_drv_leg_end_$idx'),
+                  voiceButtonKey: ValueKey('btn_voice_leg_end_$idx'),
+                  controller: leg.endCtrl,
+                  label: endLabel,
+                  readOnly: _isReadOnly,
+                  isVoiceListening: _activeVoiceSlot == 'leg_end_$idx',
+                  onVoiceTap: () => _startVoiceForSingleField(
+                    slotId: 'leg_end_$idx',
+                    fieldLabel: endLabel,
+                    ctrl: leg.endCtrl,
+                    kind: DailyReportVoiceFieldKind.timeHm,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Expanded(
+                child: NoriSpaciousReportField(
+                  fieldKey: ValueKey('inp_drv_leg_odo_start_$idx'),
+                  voiceButtonKey: ValueKey('btn_voice_leg_odo_start_$idx'),
+                  controller: leg.odoStartCtrl,
+                  label: odoStartLabel,
+                  readOnly: _isReadOnly,
+                  numeric: true,
+                  isVoiceListening: _activeVoiceSlot == 'leg_odo_start_$idx',
+                  onChanged: (_) => setState(() {}),
+                  onVoiceTap: () => _startVoiceForSingleField(
+                    slotId: 'leg_odo_start_$idx',
+                    fieldLabel: odoStartLabel,
+                    ctrl: leg.odoStartCtrl,
+                    kind: DailyReportVoiceFieldKind.odometerKm,
+                    afterApplied: (_) => setState(() {}),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: NoriSpaciousReportField(
+                  fieldKey: ValueKey('inp_drv_leg_odo_end_$idx'),
+                  voiceButtonKey: ValueKey('btn_voice_leg_odo_end_$idx'),
+                  controller: leg.odoEndCtrl,
+                  label: odoEndLabel,
+                  readOnly: _isReadOnly,
+                  numeric: true,
+                  isVoiceListening: _activeVoiceSlot == 'leg_odo_end_$idx',
+                  onChanged: (val) => _chainNextLegStartOdo(idx, val),
+                  onVoiceTap: () => _startVoiceForSingleField(
+                    slotId: 'leg_odo_end_$idx',
+                    fieldLabel: odoEndLabel,
+                    ctrl: leg.odoEndCtrl,
+                    kind: DailyReportVoiceFieldKind.odometerKm,
+                    afterApplied: (val) => _chainNextLegStartOdo(idx, val),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Separated Per-Leg Toll / ACV / VETC Fee Box (2 + 1 Wide Layout)
+          Container(
+            key: ValueKey('div_drv_leg_fee_section_$idx'),
+            padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFCBD5E1)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.receipt_long_rounded,
+                      size: 15,
+                      color: NoriColors.tealDark,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        store.bi(
+                          'Phí cầu đường · sân bay · đỗ xe chặng #${idx + 1} (VND)',
+                          '区間 #${idx + 1} 通行料・空港ACV・駐車代 (VND)',
+                          'Leg #${idx + 1} Toll · ACV · Parking Fees (VND)',
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w800,
+                          color: NoriColors.tealDark,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: Color(0xFFCBD5E1),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    Expanded(
+                      child: NoriSpaciousReportField(
+                        fieldKey: ValueKey('inp_drv_leg_parking_$idx'),
+                        voiceButtonKey: ValueKey('btn_voice_leg_parking_$idx'),
+                        controller: leg.parkingCtrl,
+                        label: parkingLabel,
+                        readOnly: _isReadOnly,
+                        numeric: true,
+                        isVoiceListening: _activeVoiceSlot == 'leg_parking_$idx',
+                        onChanged: (_) => setState(() {}),
+                        onVoiceTap: () => _startVoiceForSingleField(
+                          slotId: 'leg_parking_$idx',
+                          fieldLabel: parkingLabel,
+                          ctrl: leg.parkingCtrl,
+                          kind: DailyReportVoiceFieldKind.currencyVnd,
+                          afterApplied: (_) => setState(() {}),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: NoriSpaciousReportField(
+                        fieldKey: ValueKey('inp_drv_leg_acv_$idx'),
+                        voiceButtonKey: ValueKey('btn_voice_leg_acv_$idx'),
+                        controller: leg.acvCtrl,
+                        label: acvLabel,
+                        readOnly: _isReadOnly,
+                        numeric: true,
+                        isVoiceListening: _activeVoiceSlot == 'leg_acv_$idx',
+                        onChanged: (_) => setState(() {}),
+                        onVoiceTap: () => _startVoiceForSingleField(
+                          slotId: 'leg_acv_$idx',
+                          fieldLabel: acvLabel,
+                          ctrl: leg.acvCtrl,
+                          kind: DailyReportVoiceFieldKind.currencyVnd,
+                          afterApplied: (_) => setState(() {}),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                NoriSpaciousReportField(
+                  fieldKey: ValueKey('inp_drv_leg_vetc_$idx'),
+                  voiceButtonKey: ValueKey('btn_voice_leg_vetc_$idx'),
+                  controller: leg.vetcCtrl,
+                  label: vetcLabel,
+                  readOnly: _isReadOnly,
+                  numeric: true,
+                  isVoiceListening: _activeVoiceSlot == 'leg_vetc_$idx',
+                  onChanged: (_) => setState(() {}),
+                  onVoiceTap: () => _startVoiceForSingleField(
+                    slotId: 'leg_vetc_$idx',
+                    fieldLabel: vetcLabel,
+                    ctrl: leg.vetcCtrl,
+                    kind: DailyReportVoiceFieldKind.currencyVnd,
+                    afterApplied: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _chainNextLegStartOdo(int idx, String val) {
+    if (idx + 1 < _legs.length && val.trim().isNotEmpty) {
+      final nextStart = _legs[idx + 1].odoStartCtrl.text.trim();
+      if (nextStart.isEmpty || nextStart == '0') {
+        _legs[idx + 1].odoStartCtrl.text = val.trim();
+      }
+    }
+    setState(() {});
   }
 
   @override
@@ -735,7 +1371,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
           children: [
             // Header
             Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+              padding: const EdgeInsets.fromLTRB(14, 11, 8, 10),
               decoration: const BoxDecoration(
                 color: NoriColors.tealLight,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
@@ -753,6 +1389,8 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                             '📝 運転日報・車両日常点検表',
                             '📝 DAILY WORKING REPORT',
                           ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w900,
@@ -762,8 +1400,10 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                         const SizedBox(height: 2),
                         Text(
                           '📅 $_effectiveDateIso · 🚘 ${widget.plateNo} · 👤 ${store.currentDriver.name}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 11.8,
                             fontWeight: FontWeight.w700,
                             color: NoriColors.textSub,
                           ),
@@ -771,9 +1411,81 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                       ],
                     ),
                   ),
+                  if (!_isReadOnly) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: store.bi(
+                        'Hỗ trợ nhập nhanh (Quét ảnh phiếu giấy / Giọng nói)',
+                        '入力サポート（用紙読取・音声入力）',
+                        'Quick Input Assist (Scan Paper / Voice)',
+                      ),
+                      child: SizedBox(
+                        height: 34,
+                        child: OutlinedButton(
+                          key: const ValueKey(
+                            'btn_drv_open_input_assist_popup',
+                          ),
+                          onPressed: () => showDailyReportInputAssistPopup(
+                            context,
+                            store: store,
+                            scanningPaper: _scanningPaper,
+                            legCount: _legs.length,
+                            initialLegIndex: _defaultVoiceTargetLegIndex,
+                            onCaptureCamera: () =>
+                                _pickAndScanPaperPhoto(preferCamera: true),
+                            onPickGallery: () =>
+                                _pickAndScanPaperPhoto(preferCamera: false),
+                            onStartSmartVoice: (legIdx) =>
+                                _toggleSmartVoiceForLeg(targetLegIndex: legIdx),
+                            onOpenPhraseDialog: (legIdx) =>
+                                _openVoicePhraseDialogAndApply(
+                              targetLegIndex: legIdx,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: NoriColors.tealDark,
+                            side: const BorderSide(
+                              color: NoriColors.teal,
+                              width: 1.3,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.document_scanner_outlined,
+                                size: 15,
+                                color: NoriColors.tealDark,
+                              ),
+                              const SizedBox(width: 2),
+                              const Icon(
+                                Icons.mic_none_rounded,
+                                size: 15.5,
+                                color: Color(0xFF0284C7),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                store.bi('Hỗ trợ', '補助', 'Assist'),
+                                style: const TextStyle(
+                                  fontSize: 11.8,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close, size: 20),
+                    icon: const Icon(Icons.close, size: 22),
                   ),
                 ],
               ),
@@ -783,7 +1495,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -792,8 +1504,8 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                         key: const ValueKey('lbl_drv_report_readonly_banner'),
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
+                          horizontal: 11,
+                          vertical: 9,
                         ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFFFBEB),
@@ -807,29 +1519,50 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                             '🔒 Read-Only History ($_effectiveDateIso) — Past date reports cannot be modified.',
                           ),
                           style: const TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12,
                             fontWeight: FontWeight.w800,
                             color: Color(0xFF92400E),
                           ),
                         ),
                       ),
                     if (!_isReadOnly)
-                      DailyReportPaperScannerBanner(
+                      DailyReportAssistActivityBar(
                         store: store,
-                        scanning: _scanningPaper,
+                        scanningPaper: _scanningPaper,
                         scannedPreviewBytes: _scannedPreviewBytes,
                         scannedFileName: _scannedFileName,
                         scanSummaryText: _scanSummaryText,
                         scanEngineLabel: _scanEngineLabel,
                         scanWarnings: _scanWarnings,
-                        onCaptureCamera: () =>
-                            _pickAndScanPaperPhoto(preferCamera: true),
-                        onPickGallery: () =>
-                            _pickAndScanPaperPhoto(preferCamera: false),
+                        onDismissScanSummary: () => setState(() {
+                          _scanSummaryText = '';
+                          _scanEngineLabel = '';
+                          _scanWarnings = const [];
+                        }),
+                        voiceListening: _voiceListening,
+                        activeVoiceLabel: _activeVoiceLabel,
+                        liveVoiceTranscript: _liveVoiceTranscript,
+                        voiceAppliedSummary: _voiceAppliedSummary,
+                        onStopVoice: () {
+                          stopPlatformVoiceRecognition();
+                          setState(() {
+                            _voiceListening = false;
+                            _activeVoiceSlot = '';
+                            _activeVoiceLabel = '';
+                          });
+                        },
+                        onDismissVoiceSummary: () => setState(() {
+                          _voiceAppliedSummary = '';
+                          _liveVoiceTranscript = '';
+                        }),
                       ),
+
                     // 1. Rental Mode + Live ODO Summary Strip
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF8FAFC),
                         borderRadius: BorderRadius.circular(10),
@@ -846,7 +1579,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                               value: _rentalPayMode,
                               isDense: true,
                               style: const TextStyle(
-                                fontSize: 12,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w800,
                                 color: NoriColors.text,
                               ),
@@ -893,7 +1626,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                             ),
                             key: const ValueKey('lbl_drv_report_total_km'),
                             style: const TextStyle(
-                              fontSize: 12,
+                              fontSize: 12.6,
                               fontWeight: FontWeight.w900,
                               color: NoriColors.tealDark,
                             ),
@@ -903,7 +1636,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                     ),
                     const SizedBox(height: 12),
 
-                    // 2. Multi-Leg Odometer Table
+                    // 2. Multi-Leg Odometer Cards
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -915,7 +1648,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                               '🛣️ 1. Trip Legs & Odometer (${_legs.length})',
                             ),
                             style: const TextStyle(
-                              fontSize: 12.8,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w800,
                               color: NoriColors.text,
                             ),
@@ -925,258 +1658,31 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                           TextButton.icon(
                             key: const ValueKey('btn_drv_add_report_leg'),
                             onPressed: _addNextChainedLeg,
-                            icon: const Icon(Icons.add_circle_outline, size: 16),
+                            icon: const Icon(Icons.add_circle_outline, size: 18),
                             label: Text(
                               store.bi('Thêm chặng', '区間追加', 'Add Leg'),
                               style: const TextStyle(
-                                fontSize: 11.8,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
                           ),
                       ],
                     ),
+                    const SizedBox(height: 4),
                     for (var idx = 0; idx < _legs.length; idx++)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: NoriColors.border),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  '#${idx + 1}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                    color: NoriColors.tealDark,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].fromCtrl,
-                                    store.bi('Từ (From)', '出発地', 'From'),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].toCtrl,
-                                    store.bi('Đến (To)', '到着地', 'To'),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  key: ValueKey('lbl_drv_leg_delta_km_$idx'),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: NoriColors.tealLight,
-                                    borderRadius: BorderRadius.circular(7),
-                                    border: Border.all(
-                                      color: NoriColors.tealBorder,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    '${_legDeltaKm(_legs[idx])} km',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w900,
-                                      color: NoriColors.tealDark,
-                                    ),
-                                  ),
-                                ),
-                                if (_legs.length > 1 && !_isReadOnly)
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(
-                                      Icons.delete_outline,
-                                      size: 17,
-                                      color: NoriColors.danger,
-                                    ),
-                                    onPressed: () {
-                                      setState(() {
-                                        final removed = _legs.removeAt(idx);
-                                        removed.dispose();
-                                      });
-                                    },
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].startCtrl,
-                                    store.bi('Giờ đi', '開始', 'Start'),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].endCtrl,
-                                    store.bi('Giờ đến', '終了', 'End'),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].odoStartCtrl,
-                                    'KM đầu',
-                                    numeric: true,
-                                    onChanged: (_) => setState(() {}),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: _miniField(
-                                    _legs[idx].odoEndCtrl,
-                                    'KM cuối',
-                                    numeric: true,
-                                    onChanged: (val) {
-                                      if (idx + 1 < _legs.length &&
-                                          val.trim().isNotEmpty) {
-                                        final nextStart = _legs[idx + 1]
-                                            .odoStartCtrl
-                                            .text
-                                            .trim();
-                                        if (nextStart.isEmpty ||
-                                            nextStart == '0') {
-                                          _legs[idx + 1].odoStartCtrl.text =
-                                              val.trim();
-                                        }
-                                      }
-                                      setState(() {});
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 9),
-                            Container(
-                              key: ValueKey('div_drv_leg_fee_section_$idx'),
-                              padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF8FAFC),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: const Color(0xFFCBD5E1),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.receipt_long_rounded,
-                                        size: 13.5,
-                                        color: NoriColors.tealDark,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Flexible(
-                                        child: Text(
-                                          store.bi(
-                                            'Phí cầu đường · sân bay · đỗ xe chặng #${idx + 1} (VND)',
-                                            '区間 #${idx + 1} 通行料・空港ACV・駐車代 (VND)',
-                                            'Leg #${idx + 1} Toll · ACV · Parking Fees (VND)',
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 10.8,
-                                            fontWeight: FontWeight.w800,
-                                            color: NoriColors.tealDark,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      const Expanded(
-                                        child: Divider(
-                                          height: 1,
-                                          thickness: 1,
-                                          color: Color(0xFFCBD5E1),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 7),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: _miniField(
-                                          _legs[idx].parkingCtrl,
-                                          store.bi(
-                                            'Đỗ xe/Cầu phà',
-                                            '駐車・橋代',
-                                            'Parking/Toll',
-                                          ),
-                                          fieldKey: ValueKey(
-                                            'inp_drv_leg_parking_$idx',
-                                          ),
-                                          numeric: true,
-                                          filledWhite: true,
-                                          onChanged: (_) => setState(() {}),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                        child: _miniField(
-                                          _legs[idx].acvCtrl,
-                                          store.bi(
-                                            'Vé sân bay ACV',
-                                            '空港ACV',
-                                            'ACV Airport',
-                                          ),
-                                          fieldKey: ValueKey(
-                                            'inp_drv_leg_acv_$idx',
-                                          ),
-                                          numeric: true,
-                                          filledWhite: true,
-                                          onChanged: (_) => setState(() {}),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                        child: _miniField(
-                                          _legs[idx].vetcCtrl,
-                                          'VETC (ex-VAT)',
-                                          fieldKey: ValueKey(
-                                            'inp_drv_leg_vetc_$idx',
-                                          ),
-                                          numeric: true,
-                                          filledWhite: true,
-                                          onChanged: (_) => setState(() {}),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _buildSpaciousLegCard(idx),
 
                     Container(
                       key: const ValueKey('lbl_drv_legs_fee_summary'),
-                      margin: const EdgeInsets.only(bottom: 10),
+                      margin: const EdgeInsets.only(bottom: 14),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
+                        horizontal: 12,
+                        vertical: 9,
                       ),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(9),
                         border: Border.all(color: NoriColors.tealBorder),
                       ),
                       child: Text(
@@ -1186,298 +1692,60 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                           '💳 ${_legs.length}-Leg Fee Total — Parking: $_computedTotalParking · ACV: $_computedTotalAcv · VETC: $_computedTotalVetc',
                         ),
                         style: const TextStyle(
-                          fontSize: 11.3,
+                          fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: NoriColors.tealDark,
                         ),
                       ),
                     ),
 
-                    // 3. Fuel Refueling Log (Explicit Gasoline vs Diesel Toggle!)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            store.bi(
-                              '⛽ 2. Nhật ký Đổ Nhiên liệu (Phân biệt Xăng / Dầu)',
-                              '⛽ 2. 本日の給油記録（ガソリン / 軽油）',
-                              '⛽ 2. Fuel Refueling Log (Gasoline / Diesel)',
-                            ),
-                            style: const TextStyle(
-                              fontSize: 12.8,
-                              fontWeight: FontWeight.w800,
-                              color: NoriColors.text,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: InkWell(
-                            key: const ValueKey('btn_drv_fuel_gasoline'),
-                            onTap: _isReadOnly
-                                ? null
-                                : () => setState(
-                                      () => _selectedFuelType = 'GASOLINE',
-                                    ),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 7.5,
-                                horizontal: 8,
-                              ),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: _selectedFuelType == 'GASOLINE'
-                                    ? const Color(0xFFECFDF5)
-                                    : const Color(0xFFF8FAFC),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _selectedFuelType == 'GASOLINE'
-                                      ? NoriColors.teal
-                                      : NoriColors.border,
-                                  width:
-                                      _selectedFuelType == 'GASOLINE' ? 1.6 : 1,
-                                ),
-                              ),
-                              child: Text(
-                                store.bi(
-                                  '${_selectedFuelType == 'GASOLINE' ? '✓ ' : ''}⛽ Đổ Xăng (RON 95)',
-                                  '${_selectedFuelType == 'GASOLINE' ? '✓ ' : ''}⛽ ガソリン',
-                                  '${_selectedFuelType == 'GASOLINE' ? '✓ ' : ''}⛽ Gasoline',
-                                ),
-                                style: TextStyle(
-                                  fontSize: 11.8,
-                                  fontWeight: FontWeight.w800,
-                                  color: _selectedFuelType == 'GASOLINE'
-                                      ? NoriColors.tealDark
-                                      : NoriColors.textSub,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: InkWell(
-                            key: const ValueKey('btn_drv_fuel_diesel'),
-                            onTap: _isReadOnly
-                                ? null
-                                : () => setState(
-                                      () => _selectedFuelType = 'DIESEL',
-                                    ),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 7.5,
-                                horizontal: 8,
-                              ),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: _selectedFuelType == 'DIESEL'
-                                    ? const Color(0xFFFFFBEB)
-                                    : const Color(0xFFF8FAFC),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _selectedFuelType == 'DIESEL'
-                                      ? const Color(0xFFD97706)
-                                      : NoriColors.border,
-                                  width:
-                                      _selectedFuelType == 'DIESEL' ? 1.6 : 1,
-                                ),
-                              ),
-                              child: Text(
-                                store.bi(
-                                  '${_selectedFuelType == 'DIESEL' ? '✓ ' : ''}🛢️ Đổ Dầu DO (Diesel)',
-                                  '${_selectedFuelType == 'DIESEL' ? '✓ ' : ''}🛢️ 軽油 (ディーゼル)',
-                                  '${_selectedFuelType == 'DIESEL' ? '✓ ' : ''}🛢️ Diesel (DO)',
-                                ),
-                                style: TextStyle(
-                                  fontSize: 11.8,
-                                  fontWeight: FontWeight.w800,
-                                  color: _selectedFuelType == 'DIESEL'
-                                      ? const Color(0xFF92400E)
-                                      : NoriColors.textSub,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _miniField(
-                            _refuelOdoCtrl,
-                            store.bi('KM lúc đổ', '給油時ODO', 'Refuel ODO'),
-                            numeric: true,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _miniField(
-                            _fuelLitersCtrl,
-                            _selectedFuelType == 'DIESEL'
-                                ? store.bi(
-                                    'Số lít Dầu DO',
-                                    '軽油給油量(L)',
-                                    'Diesel (L)',
-                                  )
-                                : store.bi(
-                                    'Số lít Xăng',
-                                    'ガソリン量(L)',
-                                    'Gasoline (L)',
-                                  ),
-                            fieldKey: const ValueKey('inp_drv_fuel_liters'),
-                            numeric: true,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _miniField(
-                            _refuelStationCtrl,
-                            store.bi('Cây xăng / Nơi mua', '給油所', 'Station'),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // 4. 16-Item Daily Vehicle Inspection Checklist (2 columns x 8 rows)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            store.bi(
-                              '🔧 3. Kiểm tra xe hàng ngày ($_passedChecklistCount/16 đạt)',
-                              '🔧 3. 日常車両点検（$_passedChecklistCount/16 合格）',
-                              '🔧 3. Daily Vehicle Check ($_passedChecklistCount/16 OK)',
-                            ),
-                            style: const TextStyle(
-                              fontSize: 12.8,
-                              fontWeight: FontWeight.w800,
-                              color: NoriColors.text,
-                            ),
-                          ),
-                        ),
-                        if (!_isReadOnly)
-                          TextButton(
-                            onPressed: () {
-                              setState(() {
-                                for (final k in _checklist.keys.toList()) {
-                                  _checklist[k] = true;
-                                }
-                              });
-                            },
-                            child: Text(
-                              store.bi('Chọn đủ 16/16', '全て合格', 'Check All 16'),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: NoriColors.border),
+                    // 3. Fuel Refueling + 16-Item Checklist + Signature & Notes
+                    DailyReportFuelAndChecklistSection(
+                      store: store,
+                      isReadOnly: _isReadOnly,
+                      selectedFuelType: _selectedFuelType,
+                      onSelectFuelType: (ft) =>
+                          setState(() => _selectedFuelType = ft),
+                      refuelOdoCtrl: _refuelOdoCtrl,
+                      fuelLitersCtrl: _fuelLitersCtrl,
+                      refuelStationCtrl: _refuelStationCtrl,
+                      passengerSignCtrl: _passengerSignCtrl,
+                      noteCtrl: _noteCtrl,
+                      checklistItems: DailyWorkingReportSheet.checklist16Items,
+                      checklistValues: _checklist,
+                      passedChecklistCount: _passedChecklistCount,
+                      onToggleChecklistKey: (k) {
+                        setState(() {
+                          _checklist[k] = !(_checklist[k] ?? true);
+                        });
+                      },
+                      onCheckAll16: () {
+                        setState(() {
+                          for (final k in _checklist.keys.toList()) {
+                            _checklist[k] = true;
+                          }
+                        });
+                      },
+                      activeVoiceSlot: _activeVoiceSlot,
+                      onVoiceForField: ({
+                        required slotId,
+                        required fieldLabel,
+                        required ctrl,
+                        required kind,
+                      }) =>
+                          _startVoiceForSingleField(
+                        slotId: slotId,
+                        fieldLabel: fieldLabel,
+                        ctrl: ctrl,
+                        kind: kind,
                       ),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final item
-                              in DailyWorkingReportSheet.checklist16Items)
-                            SizedBox(
-                              width: 158,
-                              child: InkWell(
-                                onTap: _isReadOnly
-                                    ? null
-                                    : () {
-                                        setState(() {
-                                          _checklist[item.key] =
-                                              !(_checklist[item.key] ?? true);
-                                        });
-                                      },
-                                borderRadius: BorderRadius.circular(6),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 3,
-                                    horizontal: 4,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        (_checklist[item.key] ?? true)
-                                            ? Icons.check_box_rounded
-                                            : Icons.warning_amber_rounded,
-                                        size: 17,
-                                        color: (_checklist[item.key] ?? true)
-                                            ? NoriColors.teal
-                                            : NoriColors.warning,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Expanded(
-                                        child: Text(
-                                          _itemLabel(item),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 11.2,
-                                            fontWeight: FontWeight.w700,
-                                            color: NoriColors.text,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _miniField(
-                            _passengerSignCtrl,
-                            store.bi(
-                              'Chữ ký / Tên khách xác nhận',
-                              '乗客確認サイン・氏名',
-                              'Passenger Confirmation Name',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: _miniField(
-                            _noteCtrl,
-                            store.bi('Ghi chú thêm', '備考', 'Notes'),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ),
             ),
 
-            // Submit Footer
+            // Submit Footer (48px tall primary CTA)
             Container(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
               decoration: const BoxDecoration(
@@ -1486,7 +1754,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
               ),
               child: SizedBox(
                 width: double.infinity,
-                height: 42,
+                height: 48,
                 child: FilledButton.icon(
                   key: const ValueKey('btn_drv_submit_daily_working_report'),
                   onPressed: _isReadOnly
@@ -1496,14 +1764,14 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                     backgroundColor:
                         _isReadOnly ? NoriColors.textSecondary : NoriColors.teal,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                   ),
                   icon: Icon(
                     _isReadOnly
                         ? Icons.lock_clock_rounded
                         : Icons.assignment_turned_in_rounded,
-                    size: 18,
+                    size: 19,
                   ),
                   label: Text(
                     _isReadOnly
@@ -1520,7 +1788,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                                 '📤 Sign & Submit Daily Working Report',
                               ),
                     style: const TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.8,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -1529,33 +1797,6 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _miniField(
-    TextEditingController ctrl,
-    String label, {
-    Key? fieldKey,
-    bool numeric = false,
-    bool filledWhite = false,
-    ValueChanged<String>? onChanged,
-  }) {
-    return TextField(
-      key: fieldKey,
-      controller: ctrl,
-      readOnly: _isReadOnly,
-      keyboardType: numeric ? TextInputType.number : TextInputType.text,
-      onChanged: onChanged,
-      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(fontSize: 10.5),
-        isDense: true,
-        filled: filledWhite,
-        fillColor: filledWhite ? Colors.white : null,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(7)),
       ),
     );
   }

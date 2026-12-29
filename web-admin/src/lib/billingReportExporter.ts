@@ -362,7 +362,7 @@ export function buildMonthlyBillingXlsxBytes(
     {
       row: 25,
       col: 9,
-      formula: 'ROUND((C26/100)*C27*ROUND(C29,0),0)',
+      formula: 'ROUND(C28*ROUND(C29,0),0)',
       value: ropCalc.fuel_charge_vnd,
       style: 'currencyBold'
     },
@@ -373,7 +373,7 @@ export function buildMonthlyBillingXlsxBytes(
     { row: 27, col: 3, value: ropCalc.fuel_norm_l_per_100km, style: 'currency' },
     { row: 27, col: 4, value: 'L/100km' },
     { row: 28, col: 2, value: '    Consumption fuel' },
-    { row: 28, col: 3, formula: 'C26/100*C27', value: ropCalc.fuel_consumption_liters, style: 'currency' },
+    { row: 28, col: 3, formula: 'ROUND(C26/100*C27,2)', value: ropCalc.fuel_consumption_liters, style: 'borderDecimal2' },
     { row: 28, col: 4, value: 'L/month' },
     { row: 29, col: 2, value: `Fuel price on ${ropCalc.billing_month_display}` },
     { row: 29, col: 3, value: ropCalc.fuel_price_ex_vat_vnd, style: 'yellowCurrency' },
@@ -853,7 +853,11 @@ export function buildPrintWindowHtmlDocument(
   <title>${safeTitle}</title>
   ${headStylesHtml}
   <style>
-    @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: ${landscape ? '8mm' : '10mm'}; }
+    /* margin: 0mm on @page forces Chrome, Edge, Safari, and Firefox to suppress all browser paper headers (date/title) and footers (URL/about:blank/page x/y) */
+    @page {
+      size: A4 ${landscape ? 'landscape' : 'portrait'};
+      margin: 0mm !important;
+    }
     * { box-sizing: border-box; }
     html, body {
       background: #ffffff !important;
@@ -866,14 +870,36 @@ export function buildPrintWindowHtmlDocument(
     body {
       font-family: ${landscape ? '"Times New Roman", Times, serif' : 'Arial, "Helvetica Neue", Helvetica, sans-serif'};
       padding: 6px;
-      font-size: ${landscape ? '11.2px' : '12px'};
-      line-height: 1.35;
+      font-size: ${landscape ? '11px' : '12px'};
+      line-height: 1.34;
     }
     .print-sheet-root {
       width: 100%;
-      max-width: ${landscape ? '100%' : '780px'};
+      max-width: ${landscape ? '100%' : '794px'};
       margin: 0 auto;
+      padding: ${landscape ? '7mm 8.5mm' : '9mm 11mm'} !important;
       color: #000000;
+      overflow: visible !important;
+    }
+    /* Prevent overflow-x-auto scroll wrappers from clipping the outer 1px collapsed right border in Chromium PDF */
+    .overflow-x-auto,
+    .rop-table-wrap,
+    .dwr-left-panel,
+    .dwr-right-panel {
+      overflow: visible !important;
+      min-width: 0 !important;
+    }
+    /* Reset any Tailwind col-span-* rules inside explicit print grids so items never spill into implicit columns */
+    .rop-header-grid > *,
+    .dwr-header-grid > *,
+    .split-grid > *,
+    .rop-fuel-subgrid > *,
+    .rop-fuel-price-grid > *,
+    .rop-rate-grid > *,
+    .sig-grid-4 > *,
+    .sig-grid-2 > * {
+      grid-column: auto !important;
+      min-width: 0 !important;
     }
     /* Lock company logo dimensions strictly so inline SVG can NEVER expand to 100% page width */
     svg.report-company-logo {
@@ -919,16 +945,17 @@ export function buildPrintWindowHtmlDocument(
     }
     .dwr-header-grid {
       display: grid !important;
-      grid-template-columns: 43% 32% 23% !important;
-      gap: 1% !important;
+      grid-template-columns: 42% 29% 28% !important;
+      gap: 0.5% !important;
       align-items: end !important;
       margin-bottom: 6px !important;
     }
     .split-grid {
       display: grid !important;
-      grid-template-columns: 73% 26% !important;
+      grid-template-columns: 71% 28% !important;
       gap: 1% !important;
       align-items: start !important;
+      width: 100% !important;
     }
     .dwr-paymode-grid {
       display: grid !important;
@@ -944,6 +971,7 @@ export function buildPrintWindowHtmlDocument(
       justify-content: space-between !important;
       align-items: center !important;
       gap: 6px !important;
+      flex-wrap: nowrap !important;
     }
     .report-chk-box {
       display: inline-flex !important;
@@ -959,34 +987,70 @@ export function buildPrintWindowHtmlDocument(
     }
     .rop-fuel-subgrid {
       display: grid !important;
-      grid-template-columns: 50% 25% 25% !important;
-      max-width: 390px !important;
-      padding-left: 24px !important;
+      grid-template-columns: 185px 82px 1fr !important;
+      max-width: 420px !important;
+      align-items: baseline !important;
+    }
+    .rop-fuel-subgrid > span:first-child {
+      padding-left: 20px !important;
     }
     .rop-fuel-price-grid {
       display: grid !important;
-      grid-template-columns: 50% 18% 32% !important;
-      max-width: 445px !important;
+      grid-template-columns: 185px 82px 1fr !important;
+      max-width: 420px !important;
+      align-items: baseline !important;
     }
     .rop-rate-grid {
       display: grid !important;
-      grid-template-columns: 42% 58% !important;
+      grid-template-columns: 185px 1fr !important;
       align-items: baseline !important;
-      max-width: 470px !important;
+      max-width: 435px !important;
     }
     .rop-rate-rhs {
       display: flex !important;
       justify-content: space-between !important;
       align-items: baseline !important;
+      gap: 6px !important;
     }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 2.5px 5px; vertical-align: middle; }
-    .rop-table, .dwr-table { border: 1px solid #000000 !important; }
-    .rop-table th, .dwr-table th { border: 1px solid #000000 !important; background: #ffffff !important; text-align: center; }
-    .rop-table td { border-left: 1px solid #000000 !important; border-right: 1px solid #000000 !important; }
-    .rop-total-row td { border-bottom: 1px solid #000000 !important; }
+    table {
+      width: 100% !important;
+      table-layout: fixed !important;
+      border-collapse: collapse !important;
+    }
+    th, td {
+      padding: 2.5px 5px;
+      vertical-align: middle;
+      overflow-wrap: break-word;
+    }
+    .rop-table,
+    .dwr-table {
+      border: 1.2px solid #000000 !important;
+    }
+    .rop-table th,
+    .dwr-table th {
+      border: 1px solid #000000 !important;
+      background: #ffffff !important;
+      text-align: center;
+    }
+    .rop-table td {
+      border-left: 1px solid #000000 !important;
+      border-right: 1px solid #000000 !important;
+    }
+    .rop-table th:last-child,
+    .rop-table td:last-child,
+    .dwr-table th:last-child,
+    .dwr-table td:last-child {
+      border-right: 1.2px solid #000000 !important;
+    }
+    .rop-total-row td { border-bottom: 1.2px solid #000000 !important; }
     .dwr-table td { border: 1px solid #000000 !important; }
-    .dwr-chk-table { margin-top: -1px !important; }
+    .dwr-chk-table {
+      margin-top: -1px !important;
+      font-size: 10.2px !important;
+    }
+    .dwr-chk-table td {
+      padding: 2px 3px !important;
+    }
     .dwr-data-row { height: 24px; }
     .rop-spacer-cell { height: 88px !important; }
     .rop-title-block { text-align: center; padding: 14px 0 10px 0; }

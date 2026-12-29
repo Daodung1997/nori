@@ -1050,7 +1050,14 @@ async fn create_contract(
     };
     let kmode = match req.km_calc_mode.as_deref() {
         Some("MONTHLY_POOL") => "MONTHLY_POOL",
-        _ => "DAILY",
+        Some("DAILY") => "DAILY",
+        _ => {
+            if model == "SPOT" {
+                "DAILY"
+            } else {
+                "MONTHLY_POOL"
+            }
+        }
     };
     let days_csv = req
         .operating_weekdays
@@ -1090,10 +1097,13 @@ async fn create_contract(
 
     let daily_lim = req.daily_km_limit.unwrap_or(100).max(1);
     let std_days = standard_working_days_for_weekdays(&days_csv);
-    let monthly_lim = req
-        .monthly_km_limit
-        .filter(|m| *m > 0)
-        .unwrap_or(daily_lim * std_days);
+    let monthly_lim = if model == "SPOT" && !kmode.eq_ignore_ascii_case("MONTHLY_POOL") {
+        0
+    } else {
+        req.monthly_km_limit
+            .filter(|m| *m > 0)
+            .unwrap_or(daily_lim * std_days)
+    };
     let excess_rate = req.excess_km_rate_vnd.unwrap_or(12000).max(0);
     let cca_no = req
         .cca_no

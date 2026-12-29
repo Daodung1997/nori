@@ -121,11 +121,23 @@
         </div>
       </div>
 
-      <!-- Main 2-Panel Split matching `IMG_20261228_110042.jpg`: LEFT (73%) = 10-Col Bordered Table | RIGHT (27%) = For Logitem Use -->
+      <!-- Main 2-Panel Split matching `IMG_20261228_110042.jpg`: LEFT (~71%) = 10-Col Bordered Table | RIGHT (~28%) = For Logitem Use -->
       <div class="split-grid grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
-        <!-- LEFT PANEL (9/12 on xl -> ~73%): Exact 10-Column Read-Only Paper Table (13 rows total) -->
-        <div class="xl:col-span-9 overflow-x-auto">
-          <table class="dwr-table w-full border-collapse border border-black text-[12px]">
+        <!-- LEFT PANEL: Exact 10-Column Read-Only Paper Table (13 rows total) -->
+        <div class="dwr-left-panel xl:col-span-9 overflow-x-auto min-w-0">
+          <table class="dwr-table dwr-main-table w-full table-fixed border-collapse border border-black text-[12px]">
+            <colgroup>
+              <col style="width: 15.5%;" />
+              <col style="width: 15.5%;" />
+              <col style="width: 7.4%;" />
+              <col style="width: 7.4%;" />
+              <col style="width: 8.8%;" />
+              <col style="width: 8.8%;" />
+              <col style="width: 6.4%;" />
+              <col style="width: 12.2%;" />
+              <col style="width: 9.0%;" />
+              <col style="width: 9.0%;" />
+            </colgroup>
             <thead>
               <tr class="bg-white text-center font-bold">
                 <th class="border border-black px-1.5 py-1" colspan="2">
@@ -140,30 +152,30 @@
                   <div>Indicator</div>
                   <div class="font-semibold">Chỉ số KM</div>
                 </th>
-                <th class="border border-black px-1 py-1 w-[54px]" rowspan="2">
+                <th class="border border-black px-1 py-1" rowspan="2">
                   <div>Total Km</div>
                   <div class="font-semibold mt-1">Cự ly</div>
                 </th>
-                <th class="border border-black px-1.5 py-1 w-[124px]" rowspan="2">
+                <th class="border border-black px-1 py-1" rowspan="2">
                   <div class="leading-tight font-semibold">Car parking, bridge toll fee, over night</div>
                   <div class="leading-tight font-semibold mt-0.5">Cầu phà, bến bãi,qua đêm</div>
                 </th>
-                <th class="border border-black px-1 py-1 w-[62px]" rowspan="2">
+                <th class="border border-black px-1 py-1" rowspan="2">
                   <div>Note</div>
                   <div class="font-semibold mt-1">Ghi chú</div>
                 </th>
-                <th class="border border-black px-1.5 py-1 w-[84px]" rowspan="2">
+                <th class="border border-black px-1 py-1" rowspan="2">
                   <div>Signature</div>
                   <div class="font-semibold mt-1">Chữ ký</div>
                 </th>
               </tr>
               <tr class="bg-white text-center text-[11.5px] font-semibold">
-                <th class="border border-black px-1.5 py-1 w-[135px]">From(Từ)</th>
-                <th class="border border-black px-1.5 py-1 w-[135px]">To(Đến)</th>
-                <th class="border border-black px-1 py-1 w-[52px]">From<br>(Từ)</th>
-                <th class="border border-black px-1 py-1 w-[52px]">To<br>(Đến)</th>
-                <th class="border border-black px-1 py-1 w-[68px]">Start<br>Bắt đầu</th>
-                <th class="border border-black px-1 py-1 w-[68px]">End<br>Kết thúc</th>
+                <th class="border border-black px-1.5 py-1">From(Từ)</th>
+                <th class="border border-black px-1.5 py-1">To(Đến)</th>
+                <th class="border border-black px-1 py-1">From<br>(Từ)</th>
+                <th class="border border-black px-1 py-1">To<br>(Đến)</th>
+                <th class="border border-black px-1 py-1">Start<br>Bắt đầu</th>
+                <th class="border border-black px-1 py-1">End<br>Kết thúc</th>
               </tr>
             </thead>
 
@@ -188,8 +200,8 @@
           </table>
         </div>
 
-        <!-- RIGHT PANEL (3/12 on xl -> ~27%): Pure Black-and-White `For Logitem Use` Box matching `IMG_20261228_110042.jpg` -->
-        <div class="xl:col-span-3 text-[11.5px]">
+        <!-- RIGHT PANEL: Pure Black-and-White `For Logitem Use` Box matching `IMG_20261228_110042.jpg` -->
+        <div class="dwr-right-panel xl:col-span-3 min-w-0 text-[11.5px]">
           <!-- 1. Top 2x2 Checkboxes sitting right above the bordered internal table (just like the paper form!) -->
           <div class="dwr-paymode-grid grid grid-cols-2 gap-x-3 gap-y-1 px-1 pb-1.5 text-[12px]">
             <div class="dwr-paymode-item flex items-center justify-between">
@@ -219,13 +231,18 @@
           </div>
 
           <!-- 2. Bordered Internal Table (`Ghi Km`, `KM hoạt động`, `Nhiên liệu`, `Kiểm tra hàng ngày` 16 items) -->
-          <table class="dwr-table w-full border-collapse border border-black text-[11.5px]">
+          <table class="dwr-table dwr-right-top-table w-full table-fixed border-collapse border border-black text-[11.2px]">
+            <colgroup>
+              <col style="width: 24%;" />
+              <col style="width: 22%;" />
+              <col style="width: 54%;" />
+            </colgroup>
             <tbody>
               <tr>
-                <td rowspan="2" class="border border-black px-1.5 py-0.5 w-[64px]">
+                <td rowspan="2" class="border border-black px-1.5 py-0.5">
                   Ghi Km
                 </td>
-                <td class="border border-black px-1.5 py-0.5 w-[56px]">Bắt đầu</td>
+                <td class="border border-black px-1.5 py-0.5">Bắt đầu</td>
                 <td class="border border-black px-1.5 py-0.5 text-right tabular-nums">
                   <div class="flex justify-between">
                     <span class="flex-1 text-right pr-1.5">{{ activeDay?.odo_start_km ? activeDay.odo_start_km : '' }}</span>
@@ -297,24 +314,30 @@
             </tbody>
           </table>
 
-          <!-- 8x2 Static Checklist Table joined seamlessly underneath -->
-          <table class="dwr-table dwr-chk-table w-full border-collapse border-x border-b border-black text-[11px] -mt-[1px]">
+          <!-- 8x2 Static Checklist Table joined seamlessly underneath (strictly sums to 100% width so right border never clips!) -->
+          <table class="dwr-table dwr-chk-table w-full table-fixed border-collapse border border-black text-[10.6px] -mt-[1px]">
+            <colgroup>
+              <col style="width: 9%;" />
+              <col style="width: 41%;" />
+              <col style="width: 9%;" />
+              <col style="width: 41%;" />
+            </colgroup>
             <tbody>
               <tr v-for="(pair, rIdx) in BILLING_CHECKLIST_16_PAIRS" :key="`chk_static_${rIdx}`">
-                <td class="border border-black px-1 py-0.5 w-[24px] text-center">
+                <td class="border border-black px-0.5 py-0.5 text-center">
                   <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                     {{ hasReport && isChecked(pair[0].key) ? '✓' : '' }}
                   </span>
                 </td>
-                <td class="border border-black px-1.5 py-0.5 w-1/2 leading-tight">
+                <td class="border border-black px-1 py-0.5 leading-tight break-words">
                   {{ pair[0].vi }}
                 </td>
-                <td class="border border-black px-1 py-0.5 w-[24px] text-center">
+                <td class="border border-black px-0.5 py-0.5 text-center">
                   <span class="report-chk-box inline-flex items-center justify-center w-3.5 h-3.5 border border-black text-[10px] leading-none font-sans">
                     {{ hasReport && isChecked(pair[1].key) ? '✓' : '' }}
                   </span>
                 </td>
-                <td class="border border-black px-1.5 py-0.5 w-1/2 leading-tight">
+                <td class="border border-black px-1 py-0.5 leading-tight break-words">
                   {{ pair[1].vi }}
                 </td>
               </tr>

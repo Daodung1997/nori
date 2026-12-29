@@ -214,7 +214,7 @@ upload_to_deploygate \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Hỗ trợ chụp ảnh / tải ảnh Phiếu Báo cáo Công việc Hàng ngày giấy để AI/OCR đọc điền nhanh vào form, đẩy Phiếu Báo cáo Hàng ngày lên đầu Tab 2 (ẩn bản đồ lộ trình), tính tổng Km theo Σ(KM cuối − KM đầu) và xem lịch sử các ngày trước."
+  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Tối ưu form Báo cáo Công việc Hàng ngày (mặc định mở thẳng ô nhập tay rộng >=52px dễ bấm, gom 2 công cụ Quét ảnh phiếu giấy OCR & Nhập bằng Giọng nói tiếng Việt vào nút gọn [Hỗ trợ] mở popup), tính tổng Km theo Σ(KM cuối − KM đầu)."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

@@ -135,6 +135,29 @@ Future<({double lat, double lng})?> requestBrowserGps() async => null;
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
 
+String? testMockVoiceTranscript;
+final List<({String langCode, String prompt})> testVoiceRequests =
+    <({String langCode, String prompt})>[];
+
+bool get isPlatformVoiceRecognitionSupported =>
+    testMockVoiceTranscript != null;
+
+void stopPlatformVoiceRecognition() {}
+
+Future<String?> requestPlatformVoiceRecognition({
+  required String langCode,
+  String prompt = '',
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  testVoiceRequests.add((langCode: langCode, prompt: prompt));
+  if (testMockVoiceTranscript != null) {
+    final spoken = testMockVoiceTranscript!;
+    onPartialTranscript?.call(spoken);
+    return spoken;
+  }
+  return '__UNSUPPORTED__';
+}
+
 Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async => testMockPickedChatFile;
 

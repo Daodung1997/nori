@@ -12,6 +12,8 @@ import 'package:nori_driver/services/nori_route_map_engine.dart';
 import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
 import 'package:nori_driver/widgets/driver_route_map_widget.dart';
+import 'package:nori_driver/widgets/daily_report_voice_assistant.dart';
+import 'package:nori_driver/widgets/daily_working_report_sheet.dart';
 import 'package:nori_driver/widgets/driver_today_multi_trip_strip.dart';
 import 'package:nori_driver/widgets/driver_trip_time_overtime_strip.dart';
 import 'package:nori_driver/widgets/trip_step_odo_prompt_sheet.dart';
@@ -1743,6 +1745,184 @@ void main() {
       expect(find.textContaining('45 km'), findsWidgets);
       expect(find.text('96 TNV'), findsWidgets);
       expect(find.text('T6.TCT'), findsOneWidget);
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'DailyWorkingReportSheet renders enlarged input widths/heights (>=52px tall, full-width route boxes) and supports full-sentence & per-field Vietnamese voice input',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 932));
+      addTearDown(() {
+        tester.binding.setSurfaceSize(null);
+        testMockVoiceTranscript = null;
+      });
+
+      // 1. Validate Vietnamese spoken number / time / currency / liters normalizers
+      expect(
+        normalizeVoiceForSingleField(
+          'bốn mươi lăm nghìn hai trăm sáu mươi hai',
+          DailyReportVoiceFieldKind.odometerKm,
+        ),
+        '45262',
+      );
+      expect(
+        normalizeVoiceForSingleField(
+          '7 giờ rưỡi',
+          DailyReportVoiceFieldKind.timeHm,
+        ),
+        '07:30',
+      );
+      expect(
+        normalizeVoiceForSingleField(
+          '8 giờ kém 15',
+          DailyReportVoiceFieldKind.timeHm,
+        ),
+        '07:45',
+      );
+      expect(
+        normalizeVoiceForSingleField(
+          '5 giờ chiều',
+          DailyReportVoiceFieldKind.timeHm,
+        ),
+        '17:00',
+      );
+      expect(
+        normalizeVoiceForSingleField(
+          'ba mươi lăm nghìn',
+          DailyReportVoiceFieldKind.currencyVnd,
+        ),
+        '35000',
+      );
+      expect(
+        normalizeVoiceForSingleField(
+          '38 phẩy 5 lít',
+          DailyReportVoiceFieldKind.litersDecimal,
+        ),
+        '38.5',
+      );
+
+      final store = DriverStore();
+      await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+      store.dismissPostLoginBiometricPrompt();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DailyWorkingReportSheet(
+              store: store,
+              vehicleId: 'V01',
+              plateNo: '29LD-321.10',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 2. Default view focuses on manual entry (no bulky OCR/Voice banners on screen),
+      // while header button opens the compact Input Assist Popup when clicked!
+      expect(
+        find.byKey(const ValueKey('crd_drv_paper_ocr_scanner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('crd_drv_voice_assistant_banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_drv_open_input_assist_popup')),
+        findsOneWidget,
+      );
+
+      // Verify enlarged input dimensions immediately visible above the fold
+      final fromSize = tester.getSize(
+        find.byKey(const ValueKey('inp_drv_leg_from_0')),
+      );
+      final odoStartSize = tester.getSize(
+        find.byKey(const ValueKey('inp_drv_leg_odo_start_0')),
+      );
+      expect(fromSize.height, greaterThanOrEqualTo(52));
+      expect(fromSize.width, greaterThanOrEqualTo(340));
+      expect(odoStartSize.height, greaterThanOrEqualTo(52));
+      expect(odoStartSize.width, greaterThanOrEqualTo(160));
+
+      // 3. Tapping the compact Assist button opens the popup with both OCR & Voice options,
+      // and clicking 'Đọc cả chặng' inside the popup closes the popup & auto-fills the manual form!
+      testMockVoiceTranscript =
+          'Từ Myrcella Đào Tấn đến KCN Thăng Long, 7 giờ 30 đến 11 giờ 30, km đầu 45200 km cuối 45262, cầu phà 35 nghìn, đổ 38,5 lít xăng tại Petrolimex Trần Hưng Đạo';
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_open_input_assist_popup')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_input_assist_popup')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('crd_drv_paper_ocr_scanner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('crd_drv_voice_assistant_banner')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('btn_drv_voice_smart_fill')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('dlg_drv_input_assist_popup')),
+        findsNothing,
+      );
+
+      final fromTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_from_0')),
+      );
+      final toTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_to_0')),
+      );
+      final startTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_start_0')),
+      );
+      final endTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_end_0')),
+      );
+      final odoStartTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_odo_start_0')),
+      );
+      final odoEndTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_odo_end_0')),
+      );
+      final parkingTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_leg_parking_0')),
+      );
+      final litersTf = tester.widget<TextField>(
+        find.byKey(const ValueKey('inp_drv_fuel_liters')),
+      );
+
+      expect(fromTf.controller?.text, 'Myrcella Đào Tấn');
+      expect(toTf.controller?.text, 'KCN Thăng Long');
+      expect(startTf.controller?.text, '07:30');
+      expect(endTf.controller?.text, '11:30');
+      expect(odoStartTf.controller?.text, '45200');
+      expect(odoEndTf.controller?.text, '45262');
+      expect(parkingTf.controller?.text, '35000');
+      expect(litersTf.controller?.text, '38.5');
+      expect(find.text('62 km'), findsOneWidget);
+
+      // 4. Per-field inline microphone button updates that exact field via spoken Vietnamese words
+      testMockVoiceTranscript = 'bốn mươi lăm nghìn hai trăm tám mươi';
+      final odoEndMic = find.byKey(const ValueKey('btn_voice_leg_odo_end_0'));
+      await tester.ensureVisible(odoEndMic);
+      await tester.pumpAndSettle();
+      await tester.tap(odoEndMic);
+      await tester.pumpAndSettle();
+
+      expect(odoEndTf.controller?.text, '45280');
+      expect(find.text('80 km'), findsOneWidget);
 
       store.dispose();
     },
