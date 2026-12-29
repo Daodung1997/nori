@@ -68,7 +68,7 @@ elif [[ -n "$RESOLVED_PROJECT" && "$OWNER" != "$RESOLVED_PROJECT" ]]; then
   OWNER="$RESOLVED_PROJECT"
 fi
 
-APP_VERSION="${APP_VERSION:-1.0.11}"
+APP_VERSION="${APP_VERSION:-1.0.12}"
 CUS_APK="$ROOT_DIR/api-server/releases/android/nori-booking-customer-v${APP_VERSION}.apk"
 DRV_APK="$ROOT_DIR/api-server/releases/android/nori-partner-driver-v${APP_VERSION}.apk"
 
@@ -207,14 +207,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Lịch trình cá nhân & cả tuần kiểu Google Calendar (bảo mật theo cá nhân), gửi file Excel/Word/PDF/Ảnh & iPhone HEIC lưu Neon S3 (tự xóa sau 2 tháng), Mode UI người lớn tuổi, và bản đồ 2 phương án tuyến đường bộ."
+  "Bản phát hành v${APP_VERSION} (Build 13 · ${BUILD_TIME}): Đánh dấu ngày nghỉ lễ Việt Nam & Chủ nhật trên lịch, chống tạo trùng lịch điều phối & lịch khách tự tạo 2 chiều, chuẩn hóa tính tổng Km hôm nay theo Σ(KM cuối − KM đầu), và tối ưu nhóm chat 3 bên theo tài khoản."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Menu số 3 Check-in nhận ca kèm xác thực khoảng cách GPS App-Xe, xem lịch tuần Google Calendar của khách hàng đảm nhận, gửi file Excel/Word/PDF/Ảnh & HEIC lưu Neon S3, Mode UI người lớn tuổi và tối ưu bản đồ tuyến đường."
+  "Bản phát hành v${APP_VERSION} (Build 13 · ${BUILD_TIME}): Chuẩn hóa tính tổng chiều dài chuyến đi theo Σ(KM cuối − KM đầu) từng chặng Đón → Trả, Phiếu Báo cáo Công việc Hàng ngày & xem lịch sử các ngày trước (chế độ chỉ xem), thanh cuộn ngang khi >3 chuyến/ngày và lịch nghỉ lễ VN."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

@@ -601,8 +601,8 @@ class NoriCustomerApiClient {
 
   Future<Map<String, dynamic>?> checkAppVersion({
     String platform = 'ANDROID',
-    String currentVersion = '1.0.11',
-    int currentBuild = 12,
+    String currentVersion = '1.0.12',
+    int currentBuild = 13,
   }) async {
     final res = await requestJson(
       '/app-versions/check?app_code=CUSTOMER&platform=${Uri.encodeQueryComponent(platform)}&current_version=${Uri.encodeQueryComponent(currentVersion)}&current_build=$currentBuild',
