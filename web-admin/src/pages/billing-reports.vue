@@ -1,29 +1,44 @@
 <template>
   <main class="nr-page" data-testid="page_billing_reports">
-    <!-- Minimalist Monochrome Header -->
+    <!-- Minimalist Monochrome Header with Contextual Master Links & Export -->
     <div class="page-head">
       <div>
         <h1 data-testid="lbl_billing_page_title" class="!text-slate-900">
           {{ bi('Báo cáo Hoạt động Xe & Giấy Yêu cầu Thanh toán', '車両稼働報告・請求精算書', 'Vehicle Activity Reports & Payment Requests') }}
         </h1>
         <p class="text-[12.5px] text-slate-600 mt-0.5">
-          {{ bi(
-            'Chế độ xem bản in chuẩn mẫu khách hàng (Chỉ xem, không chỉnh sửa trực tiếp). Dữ liệu tự động tổng hợp từ Hợp đồng, Master Xe và Báo cáo Lái xe.',
-            '顧客指定帳票プレビュー（閲覧専用・編集不可）。契約マスタ・車両マスタ・運転日報データから自動集計されます。',
-            'Read-only print-accurate report viewer. Automatically aggregated from Contract Master, Vehicle Master, and Driver Daily Reports.'
-          ) }}
+          {{ viewMode === 'customer'
+            ? bi(
+              'Chế độ đối soát theo Khách hàng & Tài khoản con (Mẫu 1 · 2 · 3 — Chỉ xem, xuất PDF / Word / Excel chuẩn mẫu).',
+              '顧客・サブアカウント別照合モード（帳票 1・2・3 — 閲覧専用・PDF / Word / Excel出力）。',
+              'Customer & Sub-Account reconciliation mode (Templates 1 · 2 · 3 — Read-only, export PDF / Word / Excel).'
+            )
+            : bi(
+              'Chế độ kiểm soát theo Lái xe (Mẫu 2 · 3 — Chỉ xem giờ chạy, ODO, cầu đường & phiếu kiểm tra xe hàng ngày).',
+              '運転手別管理モード（帳票 2・3 — 稼働時間・ODO・通行料・運転日報の閲覧・出力）。',
+              'Driver control mode (Templates 2 · 3 — Read-only working hours, ODO, tolls & daily inspection sheets).'
+            ) }}
         </p>
       </div>
       <div class="spacer" />
       <div class="flex flex-wrap items-center gap-2">
         <NuxtLink
-          v-if="statement"
+          v-if="viewMode === 'customer' && statement && statement.terms.contract_id && statement.terms.contract_id !== 'ALL'"
           :to="`/contracts/form?id=${encodeURIComponent(statement.terms.contract_id)}`"
           class="btn"
           data-testid="lnk_edit_master_contract"
         >
           <FileText class="w-4 h-4 shrink-0" />
           <span>{{ bi('Master Hợp đồng', '契約マスタ', 'Contract Master') }}</span>
+        </NuxtLink>
+        <NuxtLink
+          v-else-if="viewMode === 'driver'"
+          to="/drivers"
+          class="btn"
+          data-testid="lnk_edit_master_driver"
+        >
+          <Users class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Master Lái xe', '運転手マスタ', 'Driver Master') }}</span>
         </NuxtLink>
         <NuxtLink
           to="/vehicles"
@@ -35,118 +50,54 @@
         </NuxtLink>
         <button
           type="button"
-          class="btn"
+          class="btn !bg-slate-900 !text-white !border-slate-900 hover:!bg-slate-800"
           :disabled="!statement"
           data-testid="btn_export_master_xlsx"
-          @click="exportFullWorkbookXlsx"
+          @click="exportContextualWorkbookXlsx"
         >
           <FileSpreadsheet class="w-4 h-4 shrink-0" />
-          <span>{{ bi('Xuất Excel (.xlsx)', 'Excel出力 (.xlsx)', 'Export Excel (.xlsx)') }}</span>
+          <span>
+            {{ viewMode === 'customer'
+              ? bi('Xuất Excel Đối soát KH (.xlsx)', '顧客精算Excel出力 (.xlsx)', 'Export Customer Excel (.xlsx)')
+              : bi('Xuất Excel Hoạt động Lái xe (.xlsx)', '運転手稼働Excel出力 (.xlsx)', 'Export Driver Activity (.xlsx)') }}
+          </span>
         </button>
       </div>
     </div>
 
-    <!-- Clean Neutral Filter & Master Parameter Bar -->
-    <div class="bg-white border border-slate-300 rounded-lg p-3.5 mb-3.5">
-      <div class="flex flex-wrap items-end gap-3">
-        <div class="field !mb-0 flex-1 min-w-[280px]">
-          <label class="font-semibold text-slate-800">
-            {{ bi('Hợp đồng / Khách hàng / Phương tiện', '対象契約・顧客・車両', 'Contract / Customer / Vehicle') }}
-          </label>
-          <select
-            v-model="selectedContractId"
-            class="input font-semibold"
-            data-testid="sel_billing_contract"
-            @change="loadStatement"
-          >
-            <option
-              v-for="c in contracts"
-              :key="c.contract_id"
-              :value="c.contract_id"
-            >
-              [{{ c.cca_no || c.contract_id }}] {{ c.customer_name }} — {{ c.vehicle_model }} {{ c.plate_no }}
-            </option>
-          </select>
-        </div>
+    <!-- Top-Level Mode Tabs (Customer & Sub-Account vs Driver) + Filter & Reconciliation Bar -->
+    <BillingModeAndFilterBar
+      :view-mode="viewMode"
+      :customers="customers"
+      :drivers="drivers"
+      :selected-customer-id="selectedCustomerId"
+      :selected-sub-account-id="selectedSubAccountId"
+      :selected-contract-id="selectedContractId"
+      :selected-driver-id="selectedDriverId"
+      :selected-driver-vehicle-id="selectedDriverVehicleId"
+      :billing-month="billingMonth"
+      :selected-daily-date-iso="selectedDailyDateIso"
+      :active-doc-tab="activeTab"
+      :statement="statement"
+      :recent-reports="recentReports"
+      :loading="loading"
+      @switch-view-mode="onSwitchViewMode"
+      @change-customer="onChangeCustomer"
+      @change-sub-account="onChangeSubAccount"
+      @change-contract="onChangeContract"
+      @change-driver="onChangeDriver"
+      @change-driver-vehicle="onChangeDriverVehicle"
+      @change-month="onChangeMonth"
+      @reload="loadStatementAndRecent"
+      @jump-recent="jumpToRecentDriverReport"
+    />
 
-        <div class="field !mb-0 w-[180px]">
-          <label class="font-semibold text-slate-800">
-            {{ bi('Kỳ báo cáo (Tháng)', '対象月', 'Billing Month') }}
-          </label>
-          <NoriMonthPicker
-            v-model="billingMonth"
-            test-id="inp_billing_month"
-            @update:model-value="loadStatement"
-          />
-        </div>
-
-        <button
-          type="button"
-          class="btn !h-[38px]"
-          :disabled="loading"
-          data-testid="btn_reload_billing_statement"
-          @click="loadStatementAndRecent"
-        >
-          <RefreshCw class="w-4 h-4 shrink-0" :class="{ 'animate-spin': loading }" />
-          <span>{{ bi('Làm mới', '再読込', 'Refresh') }}</span>
-        </button>
-      </div>
-
-      <!-- Subtle Monochrome Parameter Reference Line -->
-      <div
-        v-if="statement"
-        class="mt-2.5 pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-700"
-        data-testid="strip_master_linked_rules"
-      >
-        <div>
-          <span class="font-semibold text-slate-900">{{ bi('Tham số Hợp đồng:', '契約条件:', 'Contract Rules:') }}</span>
-          {{ statement.terms.weekday_start_time }}–{{ statement.terms.weekday_end_time }}
-          (CN/Lễ {{ statement.terms.weekend_start_time }}–{{ statement.terms.weekend_end_time }})
-          · OT {{ fmtNum(statement.terms.overtime_hourly_rate_vnd) }} VND/h
-          · Định mức {{ fmtNum(statement.terms.daily_km_limit || 100) }} km/ngày ({{ fmtNum(statement.terms.monthly_km_quota) }} km/tháng)
-          · Vượt Km {{ fmtNum(statement.terms.excess_km_rate_vnd) }} VND/km
-          <span class="mx-2 text-slate-300">|</span>
-          <span class="font-semibold text-slate-900">{{ bi('Master Xe:', '車両基準:', 'Vehicle Rules:') }}</span>
-          {{ statement.terms.plate_no }}
-          · {{ statement.terms.fuel_type === 'DIESEL' ? 'Dầu DO' : 'Xăng' }}
-          · Norm {{ statement.terms.fuel_norm_l_per_100km }} L/100km
-          · {{ fmtNum(statement.terms.fuel_price_ex_vat_vnd) }} VND/L
-        </div>
-        <div class="font-semibold text-slate-900" data-testid="kpi_billing_grand_total">
-          TOTAL ({{ statement.calculation.billing_month_display }}): {{ fmtNum(statement.calculation.grand_total_vnd) }} VND
-        </div>
-      </div>
-
-      <!-- Neutral Recent Daily Reports Quick-Jump Strip -->
-      <div
-        v-if="recentReports.length"
-        class="mt-2.5 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-1.5 text-[11.5px]"
-        data-testid="strip_recent_driver_reports"
-      >
-        <span class="font-semibold text-slate-700 mr-1">
-          {{ bi('Phiếu ngày gần đây:', '最新の日報:', 'Recent Daily Sheets:') }}
-        </span>
-        <button
-          v-for="rep in recentReports.slice(0, 6)"
-          :key="rep.report_id"
-          type="button"
-          class="px-2 py-1 rounded border text-left transition cursor-pointer"
-          :class="selectedContractId === rep.contract_id && selectedDailyDateIso === rep.report_date && activeTab === 'daily_working'
-            ? 'bg-slate-900 border-slate-900 text-white font-semibold'
-            : 'bg-white border-slate-300 hover:bg-slate-50 text-slate-800'"
-          :data-testid="`pill_recent_dwr_${rep.report_date}_${rep.plate_no}`"
-          @click="jumpToRecentDriverReport(rep)"
-        >
-          {{ rep.report_date }} · {{ rep.plate_no }} ({{ rep.leg_count }} {{ bi('chặng', '区間', 'legs') }} · {{ rep.distance_km }} km)
-        </button>
-      </div>
-    </div>
-
-    <!-- 3 Document Viewer Tabs (Clean Neutral Tabs, Read-Only) -->
+    <!-- Document Viewer Tabs: Customer Mode shows [1, 2, 3]; Driver Mode shows ONLY [2, 3] -->
     <div v-if="statement" class="bg-white border border-slate-300 rounded-lg p-4">
       <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-300">
         <div class="flex flex-wrap items-center gap-1.5">
           <button
+            v-if="viewMode === 'customer'"
             type="button"
             class="px-3.5 py-1.5 rounded border text-[12.5px] font-semibold transition cursor-pointer"
             :class="activeTab === 'payment_request'
@@ -167,7 +118,11 @@
             data-testid="tab_btn_car_activity"
             @click="activeTab = 'car_activity'"
           >
-            2. {{ bi(`Báo cáo Hoạt động của Xe (Details ${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`, `2. 車両稼働明細表 (${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`, `2. Details of Car Activity (${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`) }}
+            2. {{ bi(
+              `Báo cáo Hoạt động của Xe (Details ${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`,
+              `2. 車両稼働明細表 (${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`,
+              `2. Details of Car Activity (${statement.terms.cutoff_start_day}-${statement.terms.cutoff_end_day})`
+            ) }}
           </button>
 
           <button
@@ -189,7 +144,7 @@
       </div>
 
       <BillingPaymentRequestTab
-        v-if="activeTab === 'payment_request'"
+        v-if="viewMode === 'customer' && activeTab === 'payment_request'"
         :bundle="statement"
       />
 
@@ -197,7 +152,7 @@
         v-else-if="activeTab === 'car_activity'"
         :bundle="statement"
         @inspect-daily-sheet="openDailyWorkingForDate"
-        @export-monthly-xlsx="exportFullWorkbookXlsx"
+        @export-monthly-xlsx="exportContextualWorkbookXlsx"
       />
 
       <BillingDailyWorkingReportTab
@@ -211,31 +166,122 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Car, FileSpreadsheet, FileText, RefreshCw } from 'lucide-vue-next'
+import { Car, FileSpreadsheet, FileText, Users } from 'lucide-vue-next'
 import BillingCarActivityTab from '~/components/billing/BillingCarActivityTab.vue'
 import BillingDailyWorkingReportTab from '~/components/billing/BillingDailyWorkingReportTab.vue'
+import BillingModeAndFilterBar from '~/components/billing/BillingModeAndFilterBar.vue'
 import BillingPaymentRequestTab from '~/components/billing/BillingPaymentRequestTab.vue'
-import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { buildMonthlyBillingXlsxBytes } from '~/lib/billingReportExporter'
+import {
+  buildDriverActivityXlsxBytes,
+  buildMonthlyBillingXlsxBytes
+} from '~/lib/billingReportExporter'
 import { apiRequest } from '~/lib/noriApi'
 import { triggerXlsxDownload } from '~/lib/xlsxWorkbookBuilder'
 import type {
+  BillingCatalogDto,
+  BillingCustomerOptionDto,
+  BillingDriverOptionDto,
   BillingStatementBundleDto,
+  BillingViewMode,
   ContractBillingTermsDto,
   RecentDriverReportSummaryDto
 } from '~/types/billingReports'
 
 const { bi } = useNori()
 
+const viewMode = ref<BillingViewMode>('customer')
+const customers = ref<BillingCustomerOptionDto[]>([])
+const drivers = ref<BillingDriverOptionDto[]>([])
 const contracts = ref<ContractBillingTermsDto[]>([])
 const recentReports = ref<RecentDriverReportSummaryDto[]>([])
+
+const selectedCustomerId = ref('')
+const selectedSubAccountId = ref('ALL')
 const selectedContractId = ref('')
+const selectedDriverId = ref('')
+const selectedDriverVehicleId = ref('ALL')
 const billingMonth = ref('2026-12')
+
 const statement = ref<BillingStatementBundleDto | null>(null)
 const activeTab = ref<'payment_request' | 'car_activity' | 'daily_working'>('payment_request')
 const selectedDailyDateIso = ref('2026-11-25')
 const loading = ref(false)
+
+function synthesizeCatalogFromContracts(list: ContractBillingTermsDto[]): void {
+  const cusMap = new Map<string, BillingCustomerOptionDto>()
+  const drvMap = new Map<string, BillingDriverOptionDto>()
+
+  for (const c of list) {
+    const cpId = c.customer_profile_id || `CP-${c.contract_id}`
+    let cp = cusMap.get(cpId)
+    if (!cp) {
+      cp = {
+        customer_id: cpId,
+        customer_code: cpId,
+        customer_name: c.customer_name,
+        profile_type: 'CORP',
+        contracts: [],
+        sub_accounts: []
+      }
+      cusMap.set(cpId, cp)
+    }
+    cp.contracts.push({
+      contract_id: c.contract_id,
+      cca_no: c.cca_no,
+      contract_name: c.contract_name,
+      rental_model: c.rental_model,
+      vehicle_id: c.vehicle_id,
+      plate_no: c.plate_no,
+      vehicle_model: c.vehicle_model,
+      driver_id: c.driver_id,
+      driver_name: c.driver_name,
+      cutoff_start_day: c.cutoff_start_day,
+      cutoff_end_day: c.cutoff_end_day
+    })
+
+    if (c.driver_id) {
+      let drv = drvMap.get(c.driver_id)
+      if (!drv) {
+        drv = {
+          driver_id: c.driver_id,
+          driver_name: c.driver_name || c.driver_id,
+          phone: '',
+          license_class: 'B2',
+          branch_code: 'HN',
+          default_vehicle_id: c.vehicle_id,
+          default_plate_no: c.plate_no,
+          default_vehicle_model: c.vehicle_model,
+          report_count: 0,
+          vehicles: []
+        }
+        drvMap.set(c.driver_id, drv)
+      }
+      if (c.vehicle_id && !drv.vehicles.some(v => v.vehicle_id === c.vehicle_id)) {
+        drv.vehicles.push({
+          vehicle_id: c.vehicle_id,
+          plate_no: c.plate_no,
+          vehicle_model: c.vehicle_model,
+          contract_id: c.contract_id,
+          customer_name: c.customer_name
+        })
+      }
+    }
+  }
+
+  customers.value = Array.from(cusMap.values())
+  drivers.value = Array.from(drvMap.values())
+}
+
+function applyDefaultContractForCustomer(cpId: string): void {
+  const cp = customers.value.find(c => c.customer_id === cpId)
+  if (!cp) return
+  if (cp.contracts.length === 1) {
+    selectedContractId.value = cp.contracts[0]!.contract_id
+  } else {
+    selectedContractId.value = 'ALL'
+  }
+}
 
 async function loadRecentDriverReports(): Promise<void> {
   const { status, envelope } = await apiRequest<RecentDriverReportSummaryDto[]>('/billing-reports/recent-submissions')
@@ -244,52 +290,72 @@ async function loadRecentDriverReports(): Promise<void> {
   }
 }
 
-async function loadStatementAndRecent(): Promise<void> {
-  await Promise.all([loadStatement(), loadRecentDriverReports()])
-}
-
-async function jumpToRecentDriverReport(rep: RecentDriverReportSummaryDto): Promise<void> {
-  if (rep.contract_id && contracts.value.some(c => c.contract_id === rep.contract_id)) {
-    selectedContractId.value = rep.contract_id
-  }
-  if (rep.billing_month) {
-    billingMonth.value = rep.billing_month
-  }
-  selectedDailyDateIso.value = rep.report_date
-  activeTab.value = 'daily_working'
-  await loadStatement()
-  selectedDailyDateIso.value = rep.report_date
-}
-
-async function loadContractsAndInitialStatement(): Promise<void> {
+async function loadCatalogAndInitialStatement(): Promise<void> {
   loading.value = true
   try {
-    const [{ status, envelope }] = await Promise.all([
-      apiRequest<ContractBillingTermsDto[]>('/billing-reports/contracts'),
+    const [catRes] = await Promise.all([
+      apiRequest<BillingCatalogDto>('/billing-reports/catalog'),
       loadRecentDriverReports()
     ])
-    if (status === 200 && envelope.ok && Array.isArray(envelope.data) && envelope.data.length) {
-      contracts.value = envelope.data
-      if (!selectedContractId.value || !contracts.value.some(c => c.contract_id === selectedContractId.value)) {
-        selectedContractId.value = contracts.value[0]!.contract_id
+
+    if (
+      catRes.status === 200 &&
+      catRes.envelope.ok &&
+      catRes.envelope.data &&
+      Array.isArray(catRes.envelope.data.customers) &&
+      catRes.envelope.data.customers.length > 0
+    ) {
+      customers.value = catRes.envelope.data.customers
+      drivers.value = catRes.envelope.data.drivers || []
+      contracts.value = catRes.envelope.data.contracts || []
+    } else {
+      const ctRes = await apiRequest<ContractBillingTermsDto[]>('/billing-reports/contracts')
+      if (ctRes.status === 200 && ctRes.envelope.ok && Array.isArray(ctRes.envelope.data) && ctRes.envelope.data.length) {
+        contracts.value = ctRes.envelope.data
+        synthesizeCatalogFromContracts(ctRes.envelope.data)
       }
-      await loadStatement()
     }
+
+    if (customers.value.length > 0 && (!selectedCustomerId.value || !customers.value.some(c => c.customer_id === selectedCustomerId.value))) {
+      selectedCustomerId.value = customers.value[0]!.customer_id
+      applyDefaultContractForCustomer(selectedCustomerId.value)
+    }
+    if (drivers.value.length > 0 && (!selectedDriverId.value || !drivers.value.some(d => d.driver_id === selectedDriverId.value))) {
+      selectedDriverId.value = drivers.value[0]!.driver_id
+    }
+
+    await loadStatement()
   } finally {
     loading.value = false
   }
 }
 
 async function loadStatement(): Promise<void> {
-  if (!selectedContractId.value) return
+  if (viewMode.value === 'customer' && !selectedCustomerId.value && !selectedContractId.value) return
+  if (viewMode.value === 'driver' && !selectedDriverId.value) return
+
   loading.value = true
   try {
-    const qs = `?contract_id=${encodeURIComponent(selectedContractId.value)}&billing_month=${encodeURIComponent(billingMonth.value)}`
-    const { status, envelope } = await apiRequest<BillingStatementBundleDto>(`/billing-reports/statement${qs}`)
+    const params = new URLSearchParams()
+    params.set('view_mode', viewMode.value)
+    params.set('billing_month', billingMonth.value)
+
+    if (viewMode.value === 'driver') {
+      params.set('driver_id', selectedDriverId.value)
+      params.set('vehicle_id', selectedDriverVehicleId.value || 'ALL')
+    } else {
+      if (selectedCustomerId.value) params.set('customer_id', selectedCustomerId.value)
+      params.set('contract_id', selectedContractId.value || 'ALL')
+      params.set('sub_account_id', selectedSubAccountId.value || 'ALL')
+    }
+
+    const { status, envelope } = await apiRequest<BillingStatementBundleDto>(
+      `/billing-reports/statement?${params.toString()}`
+    )
     if (status === 200 && envelope.ok && envelope.data) {
       statement.value = envelope.data
       const days = envelope.data.activity_days
-      if (!days.some(d => d.date_iso === selectedDailyDateIso.value)) {
+      if (!days.some(d => d.date_iso === selectedDailyDateIso.value && (d.legs.length > 0 || d.distance_km > 0))) {
         const preferred = days.find(d => d.legs.length > 0) || days.find(d => d.distance_km > 0) || days[0]
         if (preferred) selectedDailyDateIso.value = preferred.date_iso
       }
@@ -299,31 +365,115 @@ async function loadStatement(): Promise<void> {
   }
 }
 
+async function loadStatementAndRecent(): Promise<void> {
+  await Promise.all([loadStatement(), loadRecentDriverReports()])
+}
+
+async function onSwitchViewMode(mode: BillingViewMode): Promise<void> {
+  if (viewMode.value === mode) return
+  viewMode.value = mode
+  if (mode === 'driver' && activeTab.value === 'payment_request') {
+    activeTab.value = 'car_activity'
+  }
+  await loadStatement()
+}
+
+async function onChangeCustomer(customerId: string): Promise<void> {
+  selectedCustomerId.value = customerId
+  selectedSubAccountId.value = 'ALL'
+  applyDefaultContractForCustomer(customerId)
+  await loadStatement()
+}
+
+async function onChangeSubAccount(subAccountId: string): Promise<void> {
+  selectedSubAccountId.value = subAccountId
+  const cp = customers.value.find(c => c.customer_id === selectedCustomerId.value)
+  if (subAccountId !== 'ALL' && cp && cp.contracts.length > 1) {
+    // Scope across all contracts of this customer so trips on shared/secondary cars aren't missed
+    selectedContractId.value = 'ALL'
+  }
+  await loadStatement()
+}
+
+async function onChangeContract(contractId: string): Promise<void> {
+  selectedContractId.value = contractId
+  await loadStatement()
+}
+
+async function onChangeDriver(driverId: string): Promise<void> {
+  selectedDriverId.value = driverId
+  selectedDriverVehicleId.value = 'ALL'
+  await loadStatement()
+}
+
+async function onChangeDriverVehicle(vehicleId: string): Promise<void> {
+  selectedDriverVehicleId.value = vehicleId
+  await loadStatement()
+}
+
+async function onChangeMonth(month: string): Promise<void> {
+  billingMonth.value = month
+  await loadStatement()
+}
+
+async function jumpToRecentDriverReport(rep: RecentDriverReportSummaryDto): Promise<void> {
+  if (rep.billing_month) {
+    billingMonth.value = rep.billing_month
+  }
+  if (viewMode.value === 'driver') {
+    if (rep.driver_id && drivers.value.some(d => d.driver_id === rep.driver_id)) {
+      selectedDriverId.value = rep.driver_id
+      selectedDriverVehicleId.value = 'ALL'
+    }
+  } else {
+    if (rep.customer_profile_id && customers.value.some(c => c.customer_id === rep.customer_profile_id)) {
+      selectedCustomerId.value = rep.customer_profile_id
+      selectedSubAccountId.value = 'ALL'
+      selectedContractId.value = rep.contract_id || 'ALL'
+    } else if (rep.contract_id) {
+      const owner = customers.value.find(cp => cp.contracts.some(ct => ct.contract_id === rep.contract_id))
+      if (owner) {
+        selectedCustomerId.value = owner.customer_id
+        selectedSubAccountId.value = 'ALL'
+      }
+      selectedContractId.value = rep.contract_id
+    }
+  }
+  selectedDailyDateIso.value = rep.report_date
+  activeTab.value = 'daily_working'
+  await loadStatement()
+  selectedDailyDateIso.value = rep.report_date
+}
+
 function openDailyWorkingForDate(dateIso: string): void {
   selectedDailyDateIso.value = dateIso
   activeTab.value = 'daily_working'
 }
 
-function exportFullWorkbookXlsx(): void {
+function exportContextualWorkbookXlsx(): void {
   if (!statement.value) return
-  const bytes = buildMonthlyBillingXlsxBytes(statement.value)
-  const safeCustomer = statement.value.terms.customer_name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 28)
   const safePlate = statement.value.terms.plate_no.replace(/[^a-zA-Z0-9._-]+/g, '_')
-  triggerXlsxDownload(
-    bytes,
-    `${safeCustomer}_${safePlate}_${statement.value.calculation.billing_month_display}.xlsx`
-  )
+  const monthDisp = statement.value.calculation.billing_month_display
+
+  if (viewMode.value === 'driver') {
+    const bytes = buildDriverActivityXlsxBytes(statement.value)
+    const safeDrv = (statement.value.terms.driver_name || selectedDriverId.value)
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 24)
+    triggerXlsxDownload(bytes, `Driver_Activity_${safeDrv}_${safePlate}_${monthDisp}.xlsx`)
+    return
+  }
+
+  const bytes = buildMonthlyBillingXlsxBytes(statement.value)
+  const safeCustomer = statement.value.terms.customer_name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 34)
+  triggerXlsxDownload(bytes, `${safeCustomer}_${safePlate}_${monthDisp}.xlsx`)
 }
 
-function fmtNum(val: number): string {
-  return Math.round(val || 0).toLocaleString('en-US')
-}
-
-onNoriRealtime(['billingReports', 'vehicles', 'customers'], () => {
-  void loadContractsAndInitialStatement()
+onNoriRealtime(['billingReports', 'vehicles', 'customers', 'drivers'], () => {
+  void loadCatalogAndInitialStatement()
 })
 
 onMounted(() => {
-  void loadContractsAndInitialStatement()
+  void loadCatalogAndInitialStatement()
 })
 </script>

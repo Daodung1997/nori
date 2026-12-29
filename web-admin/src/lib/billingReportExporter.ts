@@ -17,7 +17,15 @@ import {
  * - Sheet 2: `Details 24-23` (Details of Car Activity — daily hours, OT, ODO, tolls, overnight ODO gap)
  * - Sheet 3: `E` (Electronic VETC Toll Transactions)
  */
-export function buildMonthlyBillingXlsxBytes(bundle: BillingStatementBundleDto): Uint8Array {
+export interface BillingXlsxExportOptions {
+  includePaymentRequestSheet?: boolean
+}
+
+export function buildMonthlyBillingXlsxBytes(
+  bundle: BillingStatementBundleDto,
+  options?: BillingXlsxExportOptions
+): Uint8Array {
+  const includePaymentRequest = options?.includePaymentRequestSheet !== false
   const { terms, bank_accounts: banks, calculation: calc, activity_days: days, vetc_transactions: vetc } = bundle
 
   // ---------------- SHEET 2: `Details 24-23` ----------------
@@ -27,6 +35,9 @@ export function buildMonthlyBillingXlsxBytes(bundle: BillingStatementBundleDto):
     { row: 3, col: 1, value: `Customer's name : ${terms.customer_name}`, style: 'bold' },
     { row: 3, col: 5, value: 'Car No', style: 'bold' },
     { row: 3, col: 6, value: `${terms.vehicle_model}  ${terms.plate_no}`, style: 'bold' },
+    ...(terms.driver_name
+      ? [{ row: 4, col: 1, value: `Driver's name : ${terms.driver_name}`, style: 'bold' as const }]
+      : []),
     { row: 4, col: 8, value: 'Contract No', style: 'bold' },
     { row: 4, col: 11, value: terms.cca_no || terms.contract_id, style: 'bold' },
     { row: 5, col: 1, value: 'Daily time', style: 'bold' },
@@ -610,7 +621,17 @@ export function buildMonthlyBillingXlsxBytes(bundle: BillingStatementBundleDto):
     cells: s3Cells
   }
 
-  return buildXlsxWorkbookBytes([sheet1, sheet2, sheet3])
+  return buildXlsxWorkbookBytes(
+    includePaymentRequest ? [sheet1, sheet2, sheet3] : [sheet2, sheet3]
+  )
+}
+
+/**
+ * Driver-dedicated Excel export containing ONLY Mẫu 2 (`Details 24-23`) and `Sheet E` (VETC),
+ * omitting the commercial Customer `Request of Payment` invoice sheet.
+ */
+export function buildDriverActivityXlsxBytes(bundle: BillingStatementBundleDto): Uint8Array {
+  return buildMonthlyBillingXlsxBytes(bundle, { includePaymentRequestSheet: false })
 }
 
 /**

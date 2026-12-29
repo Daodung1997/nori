@@ -35,11 +35,15 @@
 
       <!-- Borderless Top Metadata Block matching Rows 3-7 of `Details 24-23` -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 text-[13.5px] leading-[1.4]">
-        <!-- Left: Customer's name & Daily time -->
+        <!-- Left: Customer's name, Driver's name & Daily time -->
         <div class="lg:col-span-4 space-y-2">
           <div>
             <span>Customer's name : </span>
             <b>{{ bundle.terms.customer_name }}</b>
+          </div>
+          <div v-if="bundle.terms.driver_name">
+            <span>Driver's name : </span>
+            <b>{{ bundle.terms.driver_name }}</b>
           </div>
           <div>
             <div class="underline">Daily time</div>

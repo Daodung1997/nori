@@ -15,6 +15,7 @@ use crate::{
 pub mod app_versions;
 pub mod auth;
 pub mod billing_reports;
+pub mod billing_reports_views;
 pub mod bootstrap;
 pub mod branches;
 pub mod calendar;

@@ -491,9 +491,13 @@ function exportDailyDocx(): void {
   if (!activeDay.value) return
   const bytes = buildDailyWorkingReportDocxBytes(props.bundle.terms, activeDay.value)
   const safePlate = props.bundle.terms.plate_no.replace(/[^a-zA-Z0-9._-]+/g, '_')
+  const isDriverMode = props.bundle.view_mode === 'driver'
+  const prefixTag = isDriverMode && displayDriverName.value
+    ? `${displayDriverName.value.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 22)}_`
+    : ''
   triggerDocxDownload(
     bytes,
-    `Daily_Working_Report_${safePlate}_${activeDay.value.date_iso}.docx`
+    `Daily_Working_Report_${prefixTag}${safePlate}_${activeDay.value.date_iso}.docx`
   )
 }
 

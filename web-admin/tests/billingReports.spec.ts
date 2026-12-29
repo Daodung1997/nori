@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
 import BillingReportsPage from '../src/pages/billing-reports.vue'
-import { buildMonthlyBillingXlsxBytes } from '../src/lib/billingReportExporter'
+import {
+  buildDriverActivityXlsxBytes,
+  buildMonthlyBillingXlsxBytes
+} from '../src/lib/billingReportExporter'
 import {
   buildDailyWorkingReportDocxBytes,
   buildPaymentRequestDocxBytes
@@ -546,5 +549,210 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     writeFileSync(resolve(scratchDir, 'verify_yomiuri_billing.xlsx'), monthlyXlsxBytes)
     writeFileSync(resolve(scratchDir, 'verify_request_of_payment.docx'), ropDocxBytes)
     writeFileSync(resolve(scratchDir, 'verify_daily_working_report.docx'), dwrDocxBytes)
+
+    // Verify Driver-dedicated Excel export omits Sheet 1 (`Request `) and includes ONLY `Details 24-23` + `E`
+    const driverXlsxBytes = buildDriverActivityXlsxBytes(bundle)
+    const rawDriverXml = new TextDecoder().decode(driverXlsxBytes)
+    expect(rawDriverXml).not.toContain('<sheet name="Request "')
+    expect(rawDriverXml).toContain('<sheet name="Details 24-23" sheetId="1"')
+    expect(rawDriverXml).toContain('<sheet name="E" sheetId="2"')
+    expect(rawDriverXml).toContain('Driver&apos;s name : Nguyễn Phong Phú')
+    writeFileSync(resolve(scratchDir, 'verify_driver_activity.xlsx'), driverXlsxBytes)
+  })
+
+  it('switches cleanly between Customer & Sub-Account view (Templates 1, 2, 3) and Driver view (Templates 2, 3 only)', async () => {
+    const requestedUrls: string[] = []
+    const baseBundle = createSampleStatementBundle()
+    const sakuraBundle: BillingStatementBundleDto = {
+      ...baseBundle,
+      view_mode: 'customer',
+      selected_customer_id: 'CP-01',
+      sub_account_summaries: [
+        {
+          account_id: 'U-C01',
+          full_name: 'Tanaka Kenji',
+          role: 'R04',
+          dept_vi: 'Ban Giám đốc',
+          active_days: 8,
+          leg_count: 18,
+          total_km: 486,
+          overtime_minutes: 15,
+          overtime_hms: '0:15:00',
+          overtime_hours: 0.25,
+          toll_parking_acv_vetc_vnd: 97407
+        },
+        {
+          account_id: 'U-TRANG01',
+          full_name: 'Lê Thu Trang',
+          role: 'R04',
+          dept_vi: 'Phòng Kỹ thuật',
+          active_days: 3,
+          leg_count: 4,
+          total_km: 133,
+          overtime_minutes: 60,
+          overtime_hms: '1:00:00',
+          overtime_hours: 1,
+          toll_parking_acv_vetc_vnd: 67408
+        }
+      ],
+      terms: {
+        ...baseBundle.terms,
+        contract_id: 'ALL',
+        customer_profile_id: 'CP-01',
+        customer_name: 'Sakura Electronics VN',
+        plate_no: '29LD-321.10 / 29E-897.27',
+        driver_id: 'D01',
+        driver_name: 'Nguyễn Văn Hùng'
+      }
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url.includes('/billing-reports/catalog')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              customers: [
+                {
+                  customer_id: 'CP-01',
+                  customer_code: 'SAKURA-VN',
+                  customer_name: 'Sakura Electronics VN',
+                  profile_type: 'CORP',
+                  contracts: [
+                    {
+                      contract_id: 'C01',
+                      cca_no: 'CCA-C01',
+                      contract_name: 'Sakura — Tanaka Kenji',
+                      rental_model: 'FIXED',
+                      vehicle_id: 'V01',
+                      plate_no: '29LD-321.10',
+                      vehicle_model: 'Toyota Camry 2.5Q',
+                      driver_id: 'D01',
+                      driver_name: 'Nguyễn Văn Hùng',
+                      cutoff_start_day: 1,
+                      cutoff_end_day: 31
+                    },
+                    {
+                      contract_id: 'C02',
+                      cca_no: 'CCA-C02',
+                      contract_name: 'Sakura — Xe chung VP',
+                      rental_model: 'SHARED',
+                      vehicle_id: 'V02',
+                      plate_no: '29E-897.27',
+                      vehicle_model: 'Toyota Innova Cross',
+                      driver_id: 'D02',
+                      driver_name: 'Phó Đức Trung',
+                      cutoff_start_day: 1,
+                      cutoff_end_day: 31
+                    }
+                  ],
+                  sub_accounts: [
+                    {
+                      account_id: 'U-C01',
+                      full_name: 'Tanaka Kenji',
+                      role: 'R04',
+                      dept_vi: 'Ban Giám đốc',
+                      email: 'tanaka@sakura-vn.co.jp',
+                      phone: '0901234567'
+                    },
+                    {
+                      account_id: 'U-TRANG01',
+                      full_name: 'Lê Thu Trang',
+                      role: 'R04',
+                      dept_vi: 'Phòng Kỹ thuật',
+                      email: 'trang.le@sakura-vn.co.jp',
+                      phone: '0905112233'
+                    }
+                  ]
+                }
+              ],
+              drivers: [
+                {
+                  driver_id: 'D01',
+                  driver_name: 'Nguyễn Văn Hùng',
+                  phone: '0912345678',
+                  license_class: 'B2',
+                  branch_code: 'HN',
+                  default_vehicle_id: 'V01',
+                  default_plate_no: '29LD-321.10',
+                  default_vehicle_model: 'Toyota Camry 2.5Q',
+                  report_count: 8,
+                  vehicles: [
+                    {
+                      vehicle_id: 'V01',
+                      plate_no: '29LD-321.10',
+                      vehicle_model: 'Toyota Camry 2.5Q',
+                      contract_id: 'C01',
+                      customer_name: 'Sakura Electronics VN'
+                    }
+                  ]
+                }
+              ],
+              contracts: [sakuraBundle.terms]
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (url.includes('/billing-reports/statement')) {
+        const isDrv = url.includes('view_mode=driver')
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              ...sakuraBundle,
+              view_mode: isDrv ? 'driver' : 'customer'
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    }))
+
+    const wrapper = mount(BillingReportsPage, {
+      global: {
+        stubs: {
+          NuxtLink: { template: '<a><slot /></a>' }
+        }
+      }
+    })
+    await flushPromises()
+
+    // 1. Customer Mode: All 3 Document Tabs (1, 2, 3) & Sub-Account Reconciliation Table are visible
+    expect(wrapper.find('[data-testid="tab_btn_payment_request"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tab_btn_car_activity"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tab_btn_daily_working"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_billing_customer"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_billing_sub_account"]').exists()).toBe(true)
+
+    const reconTbl = wrapper.find('[data-testid="tbl_sub_account_reconciliation"]')
+    expect(reconTbl.exists()).toBe(true)
+    expect(reconTbl.text()).toContain('Tanaka Kenji')
+    expect(reconTbl.text()).toContain('Lê Thu Trang')
+    expect(reconTbl.text()).toContain('133 km')
+
+    // Click Lê Thu Trang row to filter statement by sub_account_id=U-TRANG01
+    await wrapper.find('[data-testid="row_sub_acc_U-TRANG01"]').trigger('click')
+    await flushPromises()
+    expect(requestedUrls.some(u => u.includes('sub_account_id=U-TRANG01'))).toBe(true)
+
+    // 2. Switch to Driver Mode: Document Tab 1 disappears; ONLY Document Tabs 2 & 3 remain!
+    await wrapper.find('[data-testid="mode_tab_driver"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="tab_btn_payment_request"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="tab_btn_car_activity"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tab_btn_daily_working"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tab_billing_car_activity"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_billing_driver"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sel_billing_driver_vehicle"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="strip_driver_control_summary"]').exists()).toBe(true)
+    expect(requestedUrls.some(u => u.includes('view_mode=driver') && u.includes('driver_id=D01'))).toBe(true)
   })
 })

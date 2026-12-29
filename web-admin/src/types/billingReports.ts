@@ -1,3 +1,5 @@
+export type BillingViewMode = 'customer' | 'driver'
+
 export interface BankAccountInfoDto {
   bank_line: string
   account_line: string
@@ -5,6 +7,7 @@ export interface BankAccountInfoDto {
 
 export interface ContractBillingTermsDto {
   contract_id: string
+  customer_profile_id?: string
   contract_name: string
   customer_name: string
   rental_model: string
@@ -42,6 +45,79 @@ export interface ContractBillingTermsDto {
   author_name: string
 }
 
+export interface BillingContractBriefDto {
+  contract_id: string
+  cca_no: string
+  contract_name: string
+  rental_model: string
+  vehicle_id: string
+  plate_no: string
+  vehicle_model: string
+  driver_id: string
+  driver_name: string
+  cutoff_start_day: number
+  cutoff_end_day: number
+}
+
+export interface BillingSubAccountOptionDto {
+  account_id: string
+  full_name: string
+  role: string
+  dept_vi: string
+  email: string
+  phone: string
+}
+
+export interface BillingCustomerOptionDto {
+  customer_id: string
+  customer_code: string
+  customer_name: string
+  profile_type: string
+  contracts: BillingContractBriefDto[]
+  sub_accounts: BillingSubAccountOptionDto[]
+}
+
+export interface BillingDriverVehicleOptionDto {
+  vehicle_id: string
+  plate_no: string
+  vehicle_model: string
+  contract_id: string
+  customer_name: string
+}
+
+export interface BillingDriverOptionDto {
+  driver_id: string
+  driver_name: string
+  phone: string
+  license_class: string
+  branch_code: string
+  default_vehicle_id: string
+  default_plate_no: string
+  default_vehicle_model: string
+  report_count: number
+  vehicles: BillingDriverVehicleOptionDto[]
+}
+
+export interface SubAccountUsageSummaryDto {
+  account_id: string
+  full_name: string
+  role: string
+  dept_vi: string
+  active_days: number
+  leg_count: number
+  total_km: number
+  overtime_minutes: number
+  overtime_hms: string
+  overtime_hours: number
+  toll_parking_acv_vetc_vnd: number
+}
+
+export interface BillingCatalogDto {
+  customers: BillingCustomerOptionDto[]
+  drivers: BillingDriverOptionDto[]
+  contracts: ContractBillingTermsDto[]
+}
+
 export interface TripLegLogDto {
   id?: string
   leg_seq: number
@@ -58,6 +134,8 @@ export interface TripLegLogDto {
   vetc_ex_vat_vnd?: number
   passenger_signature: string
   note: string
+  sub_account_id?: string | null
+  sub_account_name?: string | null
 }
 
 export interface DailyActivityRowDto {
@@ -161,6 +239,12 @@ export interface PaymentRequestCalculationDto {
 }
 
 export interface BillingStatementBundleDto {
+  view_mode?: BillingViewMode | string
+  selected_customer_id?: string | null
+  selected_sub_account_id?: string | null
+  selected_sub_account_name?: string | null
+  selected_driver_id?: string | null
+  sub_account_summaries?: SubAccountUsageSummaryDto[]
   terms: ContractBillingTermsDto
   bank_accounts: BankAccountInfoDto[]
   calculation: PaymentRequestCalculationDto
@@ -173,7 +257,9 @@ export interface RecentDriverReportSummaryDto {
   report_date: string
   billing_month: string
   contract_id: string
+  customer_profile_id?: string
   customer_name: string
+  driver_id?: string
   vehicle_id: string
   plate_no: string
   driver_name: string

@@ -69,6 +69,10 @@ pub fn default_bank_accounts() -> Vec<BankAccountInfoDto> {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/billing-reports/catalog",
+            get(crate::routes::billing_reports_views::get_billing_catalog),
+        )
         .route("/billing-reports/contracts", get(list_billing_contracts))
         .route(
             "/billing-reports/contracts/{contract_id}/terms",
@@ -110,6 +114,8 @@ pub struct BankAccountInfoDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractBillingTermsDto {
     pub contract_id: String,
+    #[serde(default)]
+    pub customer_profile_id: String,
     pub contract_name: String,
     pub customer_name: String,
     pub rental_model: String,
@@ -197,6 +203,10 @@ pub struct TripLegLogDto {
     pub vetc_ex_vat_vnd: i64,
     pub passenger_signature: String,
     pub note: String,
+    #[serde(default)]
+    pub sub_account_id: Option<String>,
+    #[serde(default)]
+    pub sub_account_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,6 +314,18 @@ pub struct PaymentRequestCalculationDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BillingStatementBundleDto {
+    #[serde(default)]
+    pub view_mode: String,
+    #[serde(default)]
+    pub selected_customer_id: Option<String>,
+    #[serde(default)]
+    pub selected_sub_account_id: Option<String>,
+    #[serde(default)]
+    pub selected_sub_account_name: Option<String>,
+    #[serde(default)]
+    pub selected_driver_id: Option<String>,
+    #[serde(default)]
+    pub sub_account_summaries: Vec<crate::routes::billing_reports_views::SubAccountUsageSummaryDto>,
     pub terms: ContractBillingTermsDto,
     pub bank_accounts: Vec<BankAccountInfoDto>,
     pub calculation: PaymentRequestCalculationDto,
@@ -311,9 +333,14 @@ pub struct BillingStatementBundleDto {
     pub vetc_transactions: Vec<VetcTransactionDto>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct StatementQuery {
-    pub contract_id: String,
+    pub view_mode: Option<String>,
+    pub contract_id: Option<String>,
+    pub customer_id: Option<String>,
+    pub sub_account_id: Option<String>,
+    pub driver_id: Option<String>,
+    pub vehicle_id: Option<String>,
     pub billing_month: Option<String>, // YYYY-MM (e.g. "2026-12")
 }
 
@@ -829,7 +856,7 @@ async fn ensure_contract_terms_hydrated(
     contract_id: &str,
 ) -> Result<ContractBillingTermsDto, ApiError> {
     let ct_row = crate::db::query(
-        "SELECT ct.id, ct.name, ct.rental_model, ct.operating_weekdays_csv,
+        "SELECT ct.id, ct.customer_profile_id, ct.name, ct.rental_model, ct.operating_weekdays_csv,
                 ct.fixed_start_time, ct.fixed_end_time,
                 ct.km_calc_mode, ct.daily_km_limit, ct.monthly_km_limit, ct.excess_km_rate_vnd,
                 ct.fixed_schedule_vi,
@@ -1002,6 +1029,7 @@ async fn ensure_contract_terms_hydrated(
 
     Ok(ContractBillingTermsDto {
         contract_id: ct_row.get("id"),
+        customer_profile_id: ct_row.get("customer_profile_id"),
         contract_name: ct_row.get("name"),
         customer_name: ct_row.get("customer_name"),
         rental_model: ct_row.get("rental_model"),
@@ -1054,23 +1082,9 @@ async fn list_billing_contracts(
 ) -> Result<Json<SuccessEnvelope<Vec<ContractBillingTermsDto>>>, ApiError> {
     auth.require_admin()?;
     if !state.is_test_schema {
-        let _ = ensure_live_billing_reference_seed(&state.db).await;
+        let _ = crate::routes::billing_reports_views::ensure_live_billing_seed_once(&state.db).await;
     }
-
-    let ids: Vec<String> = crate::db::query(
-        "SELECT id FROM contracts
-         ORDER BY CASE WHEN id = 'C-M30-25' THEN 0 WHEN rental_model = 'FIXED' THEN 1 ELSE 2 END ASC, id ASC",
-    )
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|r| r.get::<String, _>("id"))
-    .collect();
-
-    let mut items = Vec::with_capacity(ids.len());
-    for cid in ids {
-        items.push(ensure_contract_terms_hydrated(&state.db, &cid).await?);
-    }
+    let items = crate::routes::billing_reports_views::batch_load_all_contract_terms(&state.db).await?;
     Ok(api_ok(items))
 }
 
@@ -1234,7 +1248,7 @@ fn weekday_short_label(wd: Weekday) -> &'static str {
     }
 }
 
-async fn build_statement_bundle(
+pub async fn build_statement_bundle(
     pool: &PgPool,
     contract_id: &str,
     billing_month: &str,
@@ -1314,6 +1328,8 @@ async fn build_statement_bundle(
                 vetc_ex_vat_vnd: lr.try_get("vetc_ex_vat_vnd").unwrap_or(0),
                 passenger_signature: lr.get("passenger_signature"),
                 note: lr.get("note"),
+                sub_account_id: None,
+                sub_account_name: None,
             });
         }
     }
@@ -1522,6 +1538,16 @@ async fn build_statement_bundle(
     );
 
     Ok(BillingStatementBundleDto {
+        view_mode: "customer".to_string(),
+        selected_customer_id: if terms.customer_profile_id.is_empty() {
+            None
+        } else {
+            Some(terms.customer_profile_id.clone())
+        },
+        selected_sub_account_id: None,
+        selected_sub_account_name: None,
+        selected_driver_id: None,
+        sub_account_summaries: Vec::new(),
         terms,
         bank_accounts: default_bank_accounts(),
         calculation,
@@ -1537,12 +1563,9 @@ async fn get_billing_statement(
 ) -> Result<Json<SuccessEnvelope<BillingStatementBundleDto>>, ApiError> {
     auth.require_admin()?;
     if !state.is_test_schema {
-        let _ = ensure_live_billing_reference_seed(&state.db).await;
+        let _ = crate::routes::billing_reports_views::ensure_live_billing_seed_once(&state.db).await;
     }
-    let bm = q
-        .billing_month
-        .unwrap_or_else(|| "2026-12".to_string());
-    let bundle = build_statement_bundle(&state.db, q.contract_id.trim(), bm.trim()).await?;
+    let bundle = crate::routes::billing_reports_views::build_flexible_statement_bundle(&state.db, &q).await?;
     Ok(api_ok(bundle))
 }
 
@@ -2273,6 +2296,8 @@ async fn get_driver_daily_working_report(
                 vetc_ex_vat_vnd: lr.try_get("vetc_ex_vat_vnd").unwrap_or(0),
                 passenger_signature: lr.get("passenger_signature"),
                 note: lr.get("note"),
+                sub_account_id: None,
+                sub_account_name: None,
             })
             .collect();
         let chk = parse_checklist_json(&r.get::<String, _>("checklist_json"));
@@ -2375,6 +2400,8 @@ async fn get_driver_daily_working_report(
             vetc_ex_vat_vnd: b.get("vetc_ex_vat_vnd"),
             passenger_signature: b.get("passenger_name"),
             note: String::new(),
+            sub_account_id: None,
+            sub_account_name: None,
         });
     }
 
@@ -2505,6 +2532,7 @@ async fn list_recent_daily_working_reports(
                 r.operator_signed, r.status, r.updated_at,
                 COALESCE(v.plate_no, r.vehicle_id) AS plate_no,
                 COALESCE(ct.id, (SELECT c2.id FROM contracts c2 WHERE c2.paired_vehicle_id = r.vehicle_id LIMIT 1), '') AS resolved_contract_id,
+                COALESCE(ct.customer_profile_id, '') AS customer_profile_id,
                 COALESCE(cp.name, ct.name, '') AS customer_name,
                 COALESCE(cbt.cutoff_start_day, 1) AS cutoff_start_day,
                 COALESCE(cbt.cutoff_end_day, 31) AS cutoff_end_day,
@@ -2546,7 +2574,9 @@ async fn list_recent_daily_working_reports(
             "report_date": dt,
             "billing_month": target_billing_month,
             "contract_id": r.get::<String, _>("resolved_contract_id"),
+            "customer_profile_id": r.get::<String, _>("customer_profile_id"),
             "customer_name": r.get::<String, _>("customer_name"),
+            "driver_id": r.get::<Option<String>, _>("driver_id").unwrap_or_default(),
             "vehicle_id": r.get::<String, _>("vehicle_id"),
             "plate_no": r.get::<String, _>("plate_no"),
             "driver_name": r.get::<String, _>("driver_name_snapshot"),
@@ -3245,6 +3275,7 @@ mod tests {
     fn yomiuri_shimbun_dec_2026_payment_request_matches_real_excel_to_the_exact_vnd() {
         let terms = ContractBillingTermsDto {
             contract_id: "C-M30-25".into(),
+            customer_profile_id: "CP-YOMIURI".into(),
             contract_name: "YOMIURI SHIMBUN".into(),
             customer_name: "YOMIURI SHIMBUN".into(),
             rental_model: "FIXED".into(),
