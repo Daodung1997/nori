@@ -808,6 +808,34 @@ class NoriDriverApiClient {
     return const [];
   }
 
+  Future<Map<String, dynamic>?> scanDailyWorkingReportImageRemote({
+    required String fileName,
+    required String contentType,
+    required String dataBase64,
+    String nativeOcrText = '',
+    String vehicleId = '',
+    int fallbackOdoKm = 20000,
+  }) async {
+    if (!hasSessionCredentials || dataBase64.isEmpty) return null;
+    final res = await requestJson(
+      '/driver/daily-working-report/ocr-scan',
+      method: 'POST',
+      timeout: const Duration(seconds: 32),
+      body: <String, dynamic>{
+        'file_name': fileName,
+        'content_type': contentType,
+        'data_base64': dataBase64,
+        'native_ocr_text': nativeOcrText,
+        'vehicle_id': vehicleId,
+        'fallback_odo_km': fallbackOdoKm,
+      },
+    );
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
   Future<Map<String, dynamic>?> sendChatMessageRemote({
     required String roomId,
     required String text,

@@ -184,18 +184,18 @@
                 : 'cursor-pointer',
               cell.iso === modelValue
                 ? cell.isHoliday
-                  ? '!bg-[#BE123C] !text-white font-extrabold shadow-xs'
+                  ? 'bg-[#BE123C]! text-white! font-extrabold shadow-xs'
                   : cell.isSunday
-                    ? '!bg-[#DC2626] !text-white font-extrabold shadow-xs'
-                    : '!bg-[var(--nr-primary)] !text-white font-bold shadow-xs'
+                    ? 'bg-[#DC2626]! text-white! font-extrabold shadow-xs'
+                    : 'bg-[var(--nr-primary)]! text-white! font-bold shadow-xs'
                 : cell.isHoliday && cell.inMonth
-                  ? '!bg-[#FFE4E6] !text-[#BE123C] font-extrabold ring-1 ring-inset ring-[#FDA4AF] hover:!bg-[#FECDD3]'
+                  ? 'bg-[#FFE4E6]! text-[#BE123C]! font-extrabold ring-1 ring-inset ring-[#FDA4AF] hover:bg-[#FECDD3]!'
                   : cell.isHoliday && !cell.inMonth
-                    ? '!bg-[#FFF1F2] !text-[#E11D48]/70 font-bold hover:!bg-[#FFE4E6]'
+                    ? 'bg-[#FFF1F2]! text-[#E11D48]/70! font-bold hover:bg-[#FFE4E6]!'
                     : cell.isSunday && cell.inMonth
-                      ? '!bg-[#FEF2F2] !text-[#DC2626] font-bold hover:!bg-[#FEE2E2]'
+                      ? 'bg-[#FEF2F2]! text-[#DC2626]! font-bold hover:bg-[#FEE2E2]!'
                       : cell.isSunday && !cell.inMonth
-                        ? '!bg-[#FEF2F2]/55 !text-[#EF4444]/60 hover:!bg-[#FEF2F2]'
+                        ? 'bg-[#FEF2F2]/55! text-[#EF4444]/60! font-bold hover:bg-[#FEF2F2]!'
                         : cell.iso === todayIso
                           ? 'ring-1 ring-[var(--nr-primary)] text-[var(--nr-primary)] font-bold hover:bg-[#EFF6FF]'
                           : !cell.inMonth

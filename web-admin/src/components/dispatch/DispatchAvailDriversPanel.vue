@@ -559,10 +559,10 @@ function dayMeta(iso: string): DayOffVisualMeta {
 }
 
 function availHeaderClass(iso: string): string {
-  if (iso === props.availFrom) return '!bg-[#1D4ED8] !text-white'
+  if (iso === props.availFrom) return 'nr-mat-th-focus'
   const m = dayMeta(iso)
-  if (m.isHoliday) return '!bg-[#FFE4E6] !text-[#9F1239] !border-b-2 !border-b-[#F43F5E]'
-  if (m.isSunday) return '!bg-[#FEF2F2] !text-[#DC2626] !border-b-2 !border-b-[#FCA5A5]'
+  if (m.isHoliday) return 'nr-mat-th-holiday'
+  if (m.isSunday) return 'nr-mat-th-sunday'
   return ''
 }
 
@@ -683,20 +683,20 @@ function hourCellClass(slot: EvaluatedHourSlot, hour: number): string {
 
 function dayCellClass(cell: AvailDriverCellDto): string {
   const meta = dayMeta(cell.date)
-  if (cell.state === 'LEAVE') return '!bg-orange-50/80'
+  if (cell.state === 'LEAVE') return 'nr-mat-cell-leave'
   if (meta.isHoliday) {
     return (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE' || cell.state === 'FREE_SLOT')
-      ? '!bg-[#FFF1F2] hover:!bg-[#FFE4E6]/85 !border-x !border-x-rose-300/85'
-      : '!bg-rose-50/65 !border-x !border-x-rose-300/85'
+      ? 'nr-mat-cell-holiday'
+      : 'bg-rose-50/65! border-x! border-x-rose-300/85!'
   }
   if (meta.isSunday) {
     return (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE' || cell.state === 'FREE_SLOT')
-      ? '!bg-[#FEF2F2]/85 hover:!bg-[#FEE2E2]/80 !border-x !border-x-red-200/80'
-      : '!bg-red-50/50 !border-x !border-x-red-200/80'
+      ? 'nr-mat-cell-sunday'
+      : 'bg-red-50/50! border-x! border-x-red-200/80!'
   }
-  if (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE') return '!bg-emerald-50 hover:!bg-emerald-100/80'
-  if (cell.state === 'FREE_SLOT') return '!bg-teal-50/70 hover:!bg-teal-100/70'
-  return '!bg-slate-100/80'
+  if (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE') return 'nr-mat-cell-green'
+  if (cell.state === 'FREE_SLOT') return 'bg-teal-50/70! hover:bg-teal-100/70!'
+  return 'nr-mat-cell-keep'
 }
 
 function clearRangeSelection(): void {

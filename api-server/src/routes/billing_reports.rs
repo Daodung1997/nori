@@ -239,6 +239,16 @@ pub struct DailyActivityRowDto {
     pub rental_pay_mode: String,
     pub driver_id: String,
     pub driver_name: String,
+    #[serde(default)]
+    pub vehicle_id: String,
+    #[serde(default)]
+    pub plate_no: String,
+    #[serde(default)]
+    pub vehicle_model: String,
+    #[serde(default)]
+    pub is_substitute_vehicle: bool,
+    #[serde(default)]
+    pub is_substitute_driver: bool,
     pub work_start_time: String,
     pub work_end_time: String,
     pub overtime_minutes: i64,
@@ -988,7 +998,6 @@ pub async fn ensure_contract_terms_hydrated_for_month(
     let weekdays_csv: String = ct_row
         .try_get::<String, _>("operating_weekdays_csv")
         .unwrap_or_default();
-    let std_days = crate::routes::contracts::standard_working_days_for_weekdays(&weekdays_csv);
     let daily_km_limit: i64 = ct_row.get::<i64, _>("daily_km_limit").max(1);
     let raw_monthly_limit: i64 = ct_row.get("monthly_km_limit");
     let km_calc_mode: String = ct_row
@@ -996,19 +1005,13 @@ pub async fn ensure_contract_terms_hydrated_for_month(
         .unwrap_or_else(|_| "DAILY".to_string());
     let rental_model_str: String = ct_row.get("rental_model");
     let is_spot_contract = rental_model_str.trim().eq_ignore_ascii_case("SPOT");
-    let live_monthly_quota = if is_spot_contract {
-        if raw_monthly_limit > 0 && raw_monthly_limit != 2600 {
-            raw_monthly_limit
-        } else {
-            0
-        }
-    } else if km_calc_mode == "MONTHLY_POOL" && raw_monthly_limit > 0 {
-        raw_monthly_limit
-    } else if raw_monthly_limit > 0 && raw_monthly_limit != 2600 {
-        raw_monthly_limit
-    } else {
-        daily_km_limit * std_days
-    };
+    let live_monthly_quota = crate::routes::contracts::compute_contract_monthly_km_quota(
+        &rental_model_str,
+        &km_calc_mode,
+        daily_km_limit,
+        raw_monthly_limit,
+        &weekdays_csv,
+    );
     let live_base_monthly_fee: i64 = {
         let raw_base: i64 = ct_row.get("ct_base_monthly_fee_vnd");
         if is_spot_contract && raw_base == 34500000 {
@@ -1475,7 +1478,7 @@ pub async fn build_statement_bundle_with_terms(
     let p_end_iso = p_end.format("%Y-%m-%d").to_string();
     let veh_id_snapshot = terms.vehicle_id.clone();
 
-    let (weekdays_csv_opt, report_rows, contract_bookings, vetc_rows) = tokio::try_join!(
+    let (weekdays_csv_opt, report_rows, contract_bookings, moff_rows, all_period_vetc_rows) = tokio::try_join!(
         crate::db::query_scalar::<_, String>(
             "SELECT COALESCE(operating_weekdays_csv, '') FROM contracts WHERE id = ?",
         )
@@ -1484,23 +1487,39 @@ pub async fn build_statement_bundle_with_terms(
         async {
             if !veh_id_snapshot.is_empty() {
                 crate::db::query(
-                    "SELECT * FROM driver_daily_working_reports
-                     WHERE (contract_id = ? OR (contract_id IS NULL AND vehicle_id = ?))
-                       AND report_date >= ? AND report_date <= ?
-                     ORDER BY report_date ASC",
+                    "SELECT r.*, COALESCE(v.plate_no, '') AS veh_plate_no, COALESCE(v.model_name, '') AS veh_model_name
+                     FROM driver_daily_working_reports r
+                     LEFT JOIN vehicles v ON v.id = r.vehicle_id
+                     WHERE (
+                         r.contract_id = ?
+                         OR (
+                             r.contract_id IS NULL
+                             AND r.vehicle_id = ?
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM monthly_off_schedules mo
+                                 WHERE mo.contract_id = ? AND mo.off_date = r.report_date
+                             )
+                         )
+                     )
+                       AND r.report_date >= ? AND r.report_date <= ?
+                     ORDER BY r.report_date ASC, CASE WHEN r.contract_id = ? THEN 0 ELSE 1 END ASC",
                 )
                 .bind(&contract_id)
                 .bind(&veh_id_snapshot)
+                .bind(&contract_id)
                 .bind(&p_start_iso)
                 .bind(&p_end_iso)
+                .bind(&contract_id)
                 .fetch_all(pool)
                 .await
             } else {
                 crate::db::query(
-                    "SELECT * FROM driver_daily_working_reports
-                     WHERE contract_id = ?
-                       AND report_date >= ? AND report_date <= ?
-                     ORDER BY report_date ASC",
+                    "SELECT r.*, COALESCE(v.plate_no, '') AS veh_plate_no, COALESCE(v.model_name, '') AS veh_model_name
+                     FROM driver_daily_working_reports r
+                     LEFT JOIN vehicles v ON v.id = r.vehicle_id
+                     WHERE r.contract_id = ?
+                       AND r.report_date >= ? AND r.report_date <= ?
+                     ORDER BY r.report_date ASC",
                 )
                 .bind(&contract_id)
                 .bind(&p_start_iso)
@@ -1511,7 +1530,11 @@ pub async fn build_statement_bundle_with_terms(
         },
         crate::db::query(
             "SELECT b.id, b.start_date, b.start_time, b.end_time, b.route_vi, b.passenger_name,
-                    b.gps_service_km, b.driver_id, COALESCE(b.cash_amount_vnd, 0) AS cash_amount_vnd,
+                    b.gps_service_km, b.driver_id, COALESCE(b.vehicle_id, '') AS vehicle_id,
+                    COALESCE(b.is_substitute_bu, 0) AS is_substitute_bu,
+                    COALESCE(v.plate_no, '') AS veh_plate_no,
+                    COALESCE(v.model_name, '') AS veh_model_name,
+                    COALESCE(b.cash_amount_vnd, 0) AS cash_amount_vnd,
                     COALESCE(b.actual_pickup_time, '') AS actual_pickup_time,
                     COALESCE(b.actual_dropoff_time, '') AS actual_dropoff_time,
                     COALESCE(b.actual_pickup_location, '') AS actual_pickup_location,
@@ -1526,6 +1549,7 @@ pub async fn build_statement_bundle_with_terms(
                     COALESCE(da.full_name, '') AS driver_name,
                     COALESCE(ms.adjusted_km, ms.gps_km, 0.0) AS settled_km
              FROM bookings b
+             LEFT JOIN vehicles v ON v.id = b.vehicle_id
              LEFT JOIN accounts a ON a.id = b.requester_account_id
              LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
              LEFT JOIN accounts da ON da.id = dp.account_id
@@ -1540,23 +1564,24 @@ pub async fn build_statement_bundle_with_terms(
         .bind(&p_start_iso)
         .bind(&p_end_iso)
         .fetch_all(pool),
-        async {
-            if !veh_id_snapshot.is_empty() {
-                crate::db::query(
-                    "SELECT * FROM vetc_transactions
-                     WHERE vehicle_id = ? AND tx_date >= ? AND tx_date <= ?
-                     ORDER BY tx_date ASC, id ASC",
-                )
-                .bind(&veh_id_snapshot)
-                .bind(&p_start_iso)
-                .bind(&p_end_iso)
-                .fetch_all(pool)
-                .await
-            } else {
-                Ok(Vec::new())
-            }
-        }
+        crate::db::query_scalar::<_, String>(
+            "SELECT off_date FROM monthly_off_schedules
+             WHERE contract_id = ? AND off_date >= ? AND off_date <= ?",
+        )
+        .bind(&contract_id)
+        .bind(&p_start_iso)
+        .bind(&p_end_iso)
+        .fetch_all(pool),
+        crate::db::query(
+            "SELECT * FROM vetc_transactions
+             WHERE tx_date >= ? AND tx_date <= ?
+             ORDER BY tx_date ASC, id ASC",
+        )
+        .bind(&p_start_iso)
+        .bind(&p_end_iso)
+        .fetch_all(pool),
     )?;
+    let moff_dates: std::collections::HashSet<String> = moff_rows.into_iter().collect();
 
     let weekdays_csv = weekdays_csv_opt.unwrap_or_default();
     let contract_includes_sunday = weekdays_csv.to_lowercase().contains("sun");
@@ -1620,7 +1645,7 @@ pub async fn build_statement_bundle_with_terms(
     let mut reports_by_date: HashMap<String, sqlx::postgres::PgRow> = HashMap::new();
     for r in report_rows {
         let dt: String = r.get("report_date");
-        reports_by_date.insert(dt, r);
+        reports_by_date.entry(dt).or_insert(r);
     }
 
     let mut activity_days: Vec<DailyActivityRowDto> = Vec::new();
@@ -1675,6 +1700,41 @@ pub async fn build_statement_bundle_with_terms(
             let chk = parse_checklist_json(&r.get::<String, _>("checklist_json"));
             let passed_cnt = chk.values().filter(|v| **v).count();
             let snap_drv: String = r.get("driver_name_snapshot");
+            let eff_drv_id = r
+                .get::<Option<String>, _>("driver_id")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| terms.driver_id.clone());
+            let eff_drv_name = if snap_drv.trim().is_empty() {
+                terms.driver_name.clone()
+            } else {
+                snap_drv
+            };
+            let rep_vid: String = r.get("vehicle_id");
+            let rep_plate: String = r.try_get("veh_plate_no").unwrap_or_default();
+            let rep_vmodel: String = r.try_get("veh_model_name").unwrap_or_default();
+            let eff_vid = if rep_vid.trim().is_empty() {
+                terms.vehicle_id.clone()
+            } else {
+                rep_vid
+            };
+            let eff_plate = if rep_plate.trim().is_empty() {
+                terms.plate_no.clone()
+            } else {
+                rep_plate
+            };
+            let eff_vmodel = if rep_vmodel.trim().is_empty() {
+                terms.vehicle_model.clone()
+            } else {
+                rep_vmodel
+            };
+            let is_sub_veh = !eff_vid.is_empty()
+                && !terms.vehicle_id.is_empty()
+                && eff_vid != terms.vehicle_id;
+            let is_sub_drv = !eff_drv_id.is_empty()
+                && !terms.driver_id.is_empty()
+                && eff_drv_id != terms.driver_id;
+            let raw_note: String = r.get("note");
+            let eff_note = decorate_bu_swap_note(&raw_note, is_sub_veh, is_sub_drv, &eff_plate, &eff_drv_name);
 
             activity_days.push(DailyActivityRowDto {
                 report_id: Some(rid.clone()),
@@ -1684,12 +1744,13 @@ pub async fn build_statement_bundle_with_terms(
                 is_sunday_calendar: is_sun,
                 day_kind: effective_day_kind,
                 rental_pay_mode: r.get("rental_pay_mode"),
-                driver_id: r.get::<Option<String>, _>("driver_id").unwrap_or_else(|| terms.driver_id.clone()),
-                driver_name: if snap_drv.trim().is_empty() {
-                    terms.driver_name.clone()
-                } else {
-                    snap_drv
-                },
+                driver_id: eff_drv_id,
+                driver_name: eff_drv_name,
+                vehicle_id: eff_vid,
+                plate_no: eff_plate,
+                vehicle_model: eff_vmodel,
+                is_substitute_vehicle: is_sub_veh,
+                is_substitute_driver: is_sub_drv,
                 work_start_time: ws,
                 work_end_time: we,
                 overtime_minutes: ot_min,
@@ -1717,7 +1778,7 @@ pub async fn build_statement_bundle_with_terms(
                 operator_signed: r.get::<i64, _>("operator_signed") != 0,
                 passenger_signed_name: r.get("passenger_signed_name"),
                 status: r.get("status"),
-                note: r.get("note"),
+                note: eff_note,
                 legs: rep_legs,
             });
         } else if let Some(day_bks) = bookings_by_date.remove(&d_iso) {
@@ -1731,6 +1792,10 @@ pub async fn build_statement_bundle_with_terms(
             let mut vetc_sum = 0_i64;
             let mut drv_id = terms.driver_id.clone();
             let mut drv_name = terms.driver_name.clone();
+            let mut veh_id = terms.vehicle_id.clone();
+            let mut veh_plate = terms.plate_no.clone();
+            let mut veh_model = terms.vehicle_model.clone();
+            let mut has_bu_flag = false;
             let mut pax_first = String::new();
 
             for (idx, b) in day_bks.iter().enumerate() {
@@ -1776,6 +1841,21 @@ pub async fn build_statement_bundle_with_terms(
                 let b_drv_name: String = b.get("driver_name");
                 if !b_drv_name.trim().is_empty() {
                     drv_name = b_drv_name;
+                }
+                let b_vid: String = b.try_get("vehicle_id").unwrap_or_default();
+                if !b_vid.trim().is_empty() {
+                    veh_id = b_vid;
+                }
+                let b_plate: String = b.try_get("veh_plate_no").unwrap_or_default();
+                if !b_plate.trim().is_empty() {
+                    veh_plate = b_plate;
+                }
+                let b_vmodel: String = b.try_get("veh_model_name").unwrap_or_default();
+                if !b_vmodel.trim().is_empty() {
+                    veh_model = b_vmodel;
+                }
+                if b.try_get::<i64, _>("is_substitute_bu").unwrap_or(0) != 0 {
+                    has_bu_flag = true;
                 }
                 let pax: String = b.get("passenger_name");
                 if pax_first.is_empty() {
@@ -1834,6 +1914,14 @@ pub async fn build_statement_bundle_with_terms(
             );
             let chk = default_all_passed_checklist_map();
             let passed_cnt = chk.len();
+            let is_sub_veh = has_bu_flag
+                || (!veh_id.is_empty()
+                    && !terms.vehicle_id.is_empty()
+                    && veh_id != terms.vehicle_id);
+            let is_sub_drv = !drv_id.is_empty()
+                && !terms.driver_id.is_empty()
+                && drv_id != terms.driver_id;
+            let bk_note = decorate_bu_swap_note("", is_sub_veh, is_sub_drv, &veh_plate, &drv_name);
 
             activity_days.push(DailyActivityRowDto {
                 report_id: None,
@@ -1849,6 +1937,11 @@ pub async fn build_statement_bundle_with_terms(
                 },
                 driver_id: drv_id,
                 driver_name: drv_name,
+                vehicle_id: veh_id,
+                plate_no: veh_plate,
+                vehicle_model: veh_model,
+                is_substitute_vehicle: is_sub_veh,
+                is_substitute_driver: is_sub_drv,
                 work_start_time: earliest_ws,
                 work_end_time: latest_we,
                 overtime_minutes: ot_min,
@@ -1876,7 +1969,7 @@ pub async fn build_statement_bundle_with_terms(
                 operator_signed: false,
                 passenger_signed_name: pax_first,
                 status: "SYNCED_BOOKING".to_string(),
-                note: String::new(),
+                note: bk_note,
                 legs,
             });
         } else {
@@ -1892,6 +1985,11 @@ pub async fn build_statement_bundle_with_terms(
                 rental_pay_mode: "MONTHLY".to_string(),
                 driver_id: terms.driver_id.clone(),
                 driver_name: terms.driver_name.clone(),
+                vehicle_id: terms.vehicle_id.clone(),
+                plate_no: terms.plate_no.clone(),
+                vehicle_model: terms.vehicle_model.clone(),
+                is_substitute_vehicle: false,
+                is_substitute_driver: false,
                 work_start_time: String::new(),
                 work_end_time: String::new(),
                 overtime_minutes: 0,
@@ -1927,34 +2025,31 @@ pub async fn build_statement_bundle_with_terms(
         cur_d += Duration::days(1);
     }
 
-    // Compute Overnight / Next-Active-Day Deadhead ODO Gap (Column P audit check!)
-    let active_indices: Vec<usize> = activity_days
+    // Compute Overnight / Next-Active-Day Deadhead ODO Gap strictly per physical vehicle (`vehicle_id`),
+    // preventing false ODO rollback warnings across 1-day BU substitute vehicle swaps!
+    recompute_deadhead_gaps_by_vehicle(&mut activity_days);
+
+    let sub_day_vehicles: std::collections::HashSet<(String, String)> = activity_days
         .iter()
-        .enumerate()
-        .filter(|(_, d)| d.odo_start_km > 0 && d.odo_end_km > 0)
-        .map(|(idx, _)| idx)
+        .filter(|d| {
+            (!d.work_start_time.is_empty() || d.distance_km > 0)
+                && !d.vehicle_id.is_empty()
+                && d.vehicle_id != veh_id_snapshot
+        })
+        .map(|d| (d.date_iso.clone(), d.vehicle_id.clone()))
         .collect();
 
-    for win in active_indices.windows(2) {
-        let cur_idx = win[0];
-        let next_idx = win[1];
-        let gap = activity_days[next_idx].odo_start_km - activity_days[cur_idx].odo_end_km;
-        activity_days[cur_idx].next_day_deadhead_gap_km = Some(gap);
-        if gap < 0 {
-            activity_days[cur_idx].odo_gap_warning = Some(format!(
-                "Lùi công-tơ-mét ({} km): ODO đầu ngày tiếp theo nhỏ hơn ODO cuối ngày này!",
-                gap
-            ));
-        } else if gap > 40 {
-            activity_days[cur_idx].odo_gap_warning = Some(format!(
-                "Chênh ODO qua đêm cao (+{} km ngoài giờ phục vụ khách)",
-                gap
-            ));
-        }
-    }
-
-    let vetc_transactions: Vec<VetcTransactionDto> = vetc_rows
+    let vetc_transactions: Vec<VetcTransactionDto> = all_period_vetc_rows
         .into_iter()
+        .filter(|vr| {
+            let vid: String = vr.get("vehicle_id");
+            let dt: String = vr.get("tx_date");
+            if !veh_id_snapshot.is_empty() && vid == veh_id_snapshot && !moff_dates.contains(&dt) {
+                true
+            } else {
+                sub_day_vehicles.contains(&(dt, vid))
+            }
+        })
         .map(|vr| VetcTransactionDto {
             id: vr.get("id"),
             vehicle_id: vr.get("vehicle_id"),
@@ -2014,14 +2109,122 @@ async fn get_billing_statement(
     Ok(api_ok(bundle))
 }
 
+pub fn decorate_bu_swap_note(
+    raw_note: &str,
+    is_sub_veh: bool,
+    is_sub_drv: bool,
+    eff_plate: &str,
+    eff_drv_name: &str,
+) -> String {
+    let trimmed = raw_note.trim();
+    if !is_sub_veh && !is_sub_drv {
+        return trimmed.to_string();
+    }
+    let marker = if is_sub_veh && is_sub_drv {
+        format!("[BU xe & lái thay: {} · {}]", eff_plate, eff_drv_name)
+    } else if is_sub_veh {
+        format!("[BU xe thay: {}]", eff_plate)
+    } else {
+        format!("[Lái thay: {}]", eff_drv_name)
+    };
+    if trimmed.is_empty() {
+        marker
+    } else if trimmed.contains("BU") || trimmed.contains("Lái thay") || trimmed.contains(eff_plate) {
+        trimmed.to_string()
+    } else {
+        format!("{} · {}", marker, trimmed)
+    }
+}
+
+pub fn recompute_deadhead_gaps_by_vehicle(activity_days: &mut [DailyActivityRowDto]) {
+    for d in activity_days.iter_mut() {
+        d.next_day_deadhead_gap_km = None;
+        d.odo_gap_warning = None;
+    }
+    let mut prev_idx_by_veh: HashMap<String, usize> = HashMap::new();
+    for idx in 0..activity_days.len() {
+        let os = activity_days[idx].odo_start_km;
+        let oe = activity_days[idx].odo_end_km;
+        if os <= 0 || oe <= 0 {
+            continue;
+        }
+        let vkey = if activity_days[idx].vehicle_id.trim().is_empty() {
+            "__DEFAULT__".to_string()
+        } else {
+            activity_days[idx].vehicle_id.trim().to_string()
+        };
+        if let Some(prev_idx) = prev_idx_by_veh.insert(vkey, idx) {
+            let gap = os - activity_days[prev_idx].odo_end_km;
+            activity_days[prev_idx].next_day_deadhead_gap_km = Some(gap);
+            if gap < 0 {
+                activity_days[prev_idx].odo_gap_warning = Some(format!(
+                    "Lùi công-tơ-mét ({} km): ODO đầu ngày tiếp theo nhỏ hơn ODO cuối ngày này!",
+                    gap
+                ));
+            } else if gap > 40 {
+                activity_days[prev_idx].odo_gap_warning = Some(format!(
+                    "Chênh ODO qua đêm cao (+{} km ngoài giờ phục vụ khách)",
+                    gap
+                ));
+            }
+        }
+    }
+}
+
 async fn persist_daily_report_internal(
     pool: &PgPool,
-    req: UpsertDailyActivityReq,
+    mut req: UpsertDailyActivityReq,
 ) -> Result<String, ApiError> {
     let report_date = req.report_date.trim().to_string();
     let vehicle_id = req.vehicle_id.trim().to_string();
     if report_date.is_empty() || vehicle_id.is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
+    }
+
+    // Resolve contract_id automatically when omitted:
+    // 1) Active / completed booking on `(report_date, vehicle_id)` (handles BU substitute vehicles accurately!),
+    // 2) Fallback to `contracts.paired_vehicle_id = vehicle_id` (excluding contracts on Monthly-Off that day).
+    if req.contract_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        let bk_ct: Option<String> = crate::db::query_scalar(
+            "SELECT b.contract_id
+             FROM bookings b
+             WHERE b.start_date = ?
+               AND b.vehicle_id = ?
+               AND b.contract_id IS NOT NULL
+               AND b.contract_id != ''
+               AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
+             ORDER BY CASE WHEN b.driver_id = COALESCE(?, '') THEN 0 ELSE 1 END ASC,
+                      CASE WHEN b.trip_step = 'DONE' THEN 0 ELSE 1 END ASC,
+                      b.start_time ASC
+             LIMIT 1",
+        )
+        .bind(&report_date)
+        .bind(&vehicle_id)
+        .bind(req.driver_id.as_deref())
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+
+        if bk_ct.is_some() {
+            req.contract_id = bk_ct;
+        } else {
+            let paired_ct: Option<String> = crate::db::query_scalar(
+                "SELECT ct.id
+                 FROM contracts ct
+                 WHERE ct.paired_vehicle_id = ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM monthly_off_schedules mo
+                       WHERE mo.contract_id = ct.id AND mo.off_date = ?
+                   )
+                 ORDER BY CASE WHEN ct.rental_model = 'FIXED' THEN 0 ELSE 1 END ASC
+                 LIMIT 1",
+            )
+            .bind(&vehicle_id)
+            .bind(&report_date)
+            .fetch_optional(pool)
+            .await?;
+            req.contract_id = paired_ct;
+        }
     }
 
     let existing_id: Option<String> = crate::db::query_scalar(
@@ -2414,6 +2617,7 @@ async fn sync_period_from_dispatch(
 
     let bookings = crate::db::query(
         "SELECT id, start_date, start_time, end_time, route_vi, passenger_name, gps_service_km, driver_id,
+                COALESCE(NULLIF(vehicle_id, ''), ?) AS eff_vehicle_id,
                 COALESCE(actual_pickup_time, '') AS actual_pickup_time,
                 COALESCE(actual_dropoff_time, '') AS actual_dropoff_time,
                 COALESCE(actual_pickup_location, '') AS actual_pickup_location,
@@ -2424,13 +2628,25 @@ async fn sync_period_from_dispatch(
                 COALESCE(acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
                 COALESCE(vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd
          FROM bookings
-         WHERE (contract_id = ? OR vehicle_id = ?)
+         WHERE (
+             contract_id = ?
+             OR (
+                 contract_id IS NULL
+                 AND vehicle_id = ?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM monthly_off_schedules mo
+                     WHERE mo.contract_id = ? AND mo.off_date = bookings.start_date
+                 )
+             )
+         )
            AND start_date >= ? AND start_date <= ?
-           AND status NOT IN ('CANCELLED', 'REJECTED')
+           AND status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
          ORDER BY start_date ASC, start_time ASC",
     )
+    .bind(&terms.vehicle_id)
     .bind(&terms.contract_id)
     .bind(&terms.vehicle_id)
+    .bind(&terms.contract_id)
     .bind(&p_start_iso)
     .bind(&p_end_iso)
     .fetch_all(&state.db)
@@ -2449,19 +2665,24 @@ async fn sync_period_from_dispatch(
     let mut synced_days = 0_i64;
 
     for dt in sorted_dates {
+        let day_bks = by_date.remove(&dt).unwrap_or_default();
+        if day_bks.is_empty() {
+            continue;
+        }
+        let day_veh_id: String = day_bks
+            .first()
+            .map(|b| b.get::<String, _>("eff_vehicle_id"))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| terms.vehicle_id.clone());
+
         let already: Option<String> = crate::db::query_scalar(
             "SELECT id FROM driver_daily_working_reports WHERE report_date = ? AND vehicle_id = ?",
         )
         .bind(&dt)
-        .bind(&terms.vehicle_id)
+        .bind(&day_veh_id)
         .fetch_optional(&state.db)
         .await?;
         if already.is_some() {
-            continue;
-        }
-
-        let day_bks = by_date.remove(&dt).unwrap_or_default();
-        if day_bks.is_empty() {
             continue;
         }
 
@@ -2549,7 +2770,7 @@ async fn sync_period_from_dispatch(
             &state.db,
             UpsertDailyActivityReq {
                 contract_id: Some(terms.contract_id.clone()),
-                vehicle_id: terms.vehicle_id.clone(),
+                vehicle_id: day_veh_id,
                 driver_id: drv_id.or_else(|| Some(terms.driver_id.clone())),
                 driver_name: None,
                 report_date: dt,
@@ -2912,15 +3133,6 @@ async fn submit_driver_daily_working_report(
     }
     if req.driver_id.is_none() {
         req.driver_id = auth.0.driver_id.clone();
-    }
-    if req.contract_id.is_none() {
-        let matched_ct: Option<String> = crate::db::query_scalar(
-            "SELECT id FROM contracts WHERE paired_vehicle_id = ? ORDER BY CASE WHEN rental_model = 'FIXED' THEN 0 ELSE 1 END ASC LIMIT 1",
-        )
-        .bind(req.vehicle_id.trim())
-        .fetch_optional(&state.db)
-        .await?;
-        req.contract_id = matched_ct;
     }
 
     let saved_id = persist_daily_report_internal(&state.db, req).await?;
@@ -3879,6 +4091,11 @@ mod tests {
                     rental_pay_mode: "MONTHLY".into(),
                     driver_id: "D01".into(),
                     driver_name: "Nguyễn Phong Phú".into(),
+                    vehicle_id: "V-29E44032".into(),
+                    plate_no: "29E-440.32".into(),
+                    vehicle_model: "MITSUBISHI XPANDER".into(),
+                    is_substitute_vehicle: false,
+                    is_substitute_driver: false,
                     work_start_time: (*ws).into(),
                     work_end_time: (*we).into(),
                     overtime_minutes: ot,
@@ -3991,5 +4208,91 @@ mod tests {
             resolve_fuel_price_from_table(&table_desc, "2027-02", "DIESEL"),
             (18_400, "2027-01".to_string())
         );
+    }
+
+    #[test]
+    fn bu_substitute_vehicle_swap_and_km_contract_quota_are_accurate() {
+        use crate::routes::contracts::compute_contract_monthly_km_quota;
+
+        // 1. Verify Km contract quota computation across FIXED, SHARED (including 2,600 km!), and SPOT
+        assert_eq!(
+            compute_contract_monthly_km_quota("FIXED", "MONTHLY_POOL", 100, 2200, "mon,tue,wed,thu,fri"),
+            2200
+        );
+        assert_eq!(
+            compute_contract_monthly_km_quota("SHARED", "MONTHLY_POOL", 100, 2600, "mon,tue,wed,thu,fri,sat"),
+            2600
+        );
+        assert_eq!(
+            compute_contract_monthly_km_quota("FIXED", "MONTHLY_POOL", 110, 2860, "mon,tue,wed,thu,fri,sat"),
+            2860
+        );
+        assert_eq!(
+            compute_contract_monthly_km_quota("SPOT", "DAILY", 150, 2600, "mon,tue,wed,thu,fri,sat,sun"),
+            0
+        );
+
+        // 2. Verify 1-day BU vehicle swap (V01 ODO 44,958->45,016 -> BU V08 ODO 8,400->8,464 -> V01 ODO 45,020->45,078)
+        // produces ZERO false ODO rollback warnings while summing 58 + 64 + 58 = 180 km!
+        let mk_day = |dt: &str, vid: &str, plate: &str, did: &str, os: i64, oe: i64, sub_v: bool| {
+            DailyActivityRowDto {
+                report_id: Some(format!("DWR-{}", dt)),
+                date_iso: dt.into(),
+                date_dmy: dt.into(),
+                weekday_short: "Wed".into(),
+                is_sunday_calendar: false,
+                day_kind: "WEEKDAY".into(),
+                rental_pay_mode: "MONTHLY".into(),
+                driver_id: did.into(),
+                driver_name: did.into(),
+                vehicle_id: vid.into(),
+                plate_no: plate.into(),
+                vehicle_model: "Camry / Innova".into(),
+                is_substitute_vehicle: sub_v,
+                is_substitute_driver: sub_v,
+                work_start_time: "07:30".into(),
+                work_end_time: "17:30".into(),
+                overtime_minutes: 0,
+                overtime_hms: "0:00:00".into(),
+                overtime_hours_decimal: 0.0,
+                odo_start_km: os,
+                odo_end_km: oe,
+                distance_km: oe - os,
+                next_day_deadhead_gap_km: None,
+                odo_gap_warning: None,
+                parking_bridge_fee_vnd: 0,
+                acv_airport_fee_vnd: 0,
+                vetc_ex_vat_vnd: 0,
+                overnight_count: 0.0,
+                ac_extra_hours: 0.0,
+                holiday_day_count: 0.0,
+                sunday_sub_day_count: 0.0,
+                refuel_odo_km: 0,
+                refuel_station: String::new(),
+                fuel_gasoline_liters: 0.0,
+                fuel_diesel_liters: 0.0,
+                checklist: default_all_passed_checklist_map(),
+                checklist_passed_count: 16,
+                driver_signed: true,
+                operator_signed: true,
+                passenger_signed_name: "Tanaka Kenji".into(),
+                status: "APPROVED".into(),
+                note: String::new(),
+                legs: Vec::new(),
+            }
+        };
+
+        let mut days = vec![
+            mk_day("2026-12-23", "V01", "29LD-321.10", "D01", 44958, 45016, false),
+            mk_day("2026-12-24", "V08", "29K-034.07", "D08", 8400, 8464, true),
+            mk_day("2026-12-25", "V01", "29LD-321.10", "D01", 45020, 45078, false),
+        ];
+        recompute_deadhead_gaps_by_vehicle(&mut days);
+
+        assert_eq!(days[0].next_day_deadhead_gap_km, Some(4)); // 45020 - 45016 = +4 km across the BU day!
+        assert!(days[0].odo_gap_warning.is_none());
+        assert_eq!(days[1].next_day_deadhead_gap_km, None); // Single BU day on V08
+        assert!(days[1].odo_gap_warning.is_none());
+        assert!(days[2].odo_gap_warning.is_none());
     }
 }

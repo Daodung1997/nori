@@ -364,8 +364,66 @@ String resolveWebAwareBaseUrl(String configured) {
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
 
+({
+  String fileName,
+  String contentType,
+  String dataBase64,
+  String nativeOcrText,
+})? testMockPickedReportPhoto;
+
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
+
+Future<
+    ({
+      String fileName,
+      String contentType,
+      String dataBase64,
+      String nativeOcrText,
+    })?> pickPlatformReportPhoto({bool preferCamera = false}) async {
+  if (testMockPickedReportPhoto != null) {
+    return testMockPickedReportPhoto;
+  }
+  if (testMockPickedChatFile != null) {
+    final f = testMockPickedChatFile!;
+    return (
+      fileName: f.fileName,
+      contentType: f.contentType,
+      dataBase64: f.dataBase64,
+      nativeOcrText: '',
+    );
+  }
+  if (isFlutterTestEnv || !(Platform.isIOS || Platform.isAndroid)) {
+    return null;
+  }
+  try {
+    final res = await _kLauncherChannel.invokeMapMethod<String, dynamic>(
+      'pickReportImage',
+      <String, dynamic>{'preferCamera': preferCamera},
+    );
+    if (res == null) return null;
+    final fileName = (res['fileName'] ?? '').toString().trim();
+    final contentType = (res['contentType'] ?? 'image/jpeg').toString();
+    final dataBase64 = (res['dataBase64'] ?? '').toString().trim();
+    final nativeOcrText = (res['nativeOcrText'] ?? '').toString().trim();
+    if (fileName.isEmpty || dataBase64.isEmpty) return null;
+    return (
+      fileName: fileName,
+      contentType: contentType,
+      dataBase64: dataBase64,
+      nativeOcrText: nativeOcrText,
+    );
+  } catch (_) {
+    final fallback = await pickPlatformChatFile();
+    if (fallback == null) return null;
+    return (
+      fileName: fallback.fileName,
+      contentType: fallback.contentType,
+      dataBase64: fallback.dataBase64,
+      nativeOcrText: '',
+    );
+  }
+}
 
 Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async {

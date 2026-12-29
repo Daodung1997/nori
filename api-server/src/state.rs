@@ -168,23 +168,30 @@ impl AppState {
                 .lock()
                 .map(|g| *g != today)
                 .unwrap_or(false);
-            if needs_seed
-                && crate::seed_extended::ensure_live_today_operational_data(&self.db, &today)
-                    .await
-                    .is_ok()
-            {
-                let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(
-                    &self.db,
-                    &today,
-                    !self.is_test_schema,
-                )
-                .await;
-                if let Ok(mut g) = self.last_live_seeded_date.lock() {
-                    *g = today.clone();
-                }
-                self.invalidate_fixed_months_cache();
-                let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(self, &today)
+            if needs_seed {
+                let is_clean = !self.is_test_schema
+                    && crate::seed_operational::is_clean_operational_seed_active(&self.db).await;
+                let seed_ok = if is_clean {
+                    true
+                } else {
+                    crate::seed_extended::ensure_live_today_operational_data(&self.db, &today)
+                        .await
+                        .is_ok()
+                };
+                if seed_ok {
+                    if let Ok(mut g) = self.last_live_seeded_date.lock() {
+                        *g = today.clone();
+                    }
+                    self.invalidate_fixed_months_cache();
+                    let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(self, &today)
+                        .await;
+                    let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(
+                        &self.db,
+                        &today,
+                        !self.is_test_schema,
+                    )
                     .await;
+                }
             }
         }
         today

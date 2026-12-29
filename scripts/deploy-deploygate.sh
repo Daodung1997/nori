@@ -214,7 +214,7 @@ upload_to_deploygate \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 13 · ${BUILD_TIME}): Chuẩn hóa tính tổng chiều dài chuyến đi theo Σ(KM cuối − KM đầu) từng chặng Đón → Trả, Phiếu Báo cáo Công việc Hàng ngày & xem lịch sử các ngày trước (chế độ chỉ xem), thanh cuộn ngang khi >3 chuyến/ngày và lịch nghỉ lễ VN."
+  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Hỗ trợ chụp ảnh / tải ảnh Phiếu Báo cáo Công việc Hàng ngày giấy để AI/OCR đọc điền nhanh vào form, đẩy Phiếu Báo cáo Hàng ngày lên đầu Tab 2 (ẩn bản đồ lộ trình), tính tổng Km theo Σ(KM cuối − KM đầu) và xem lịch sử các ngày trước."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

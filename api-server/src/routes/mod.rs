@@ -22,6 +22,7 @@ pub mod calendar;
 pub mod chat;
 pub mod contracts;
 pub mod customers;
+pub mod daily_report_ocr;
 pub mod dispatch;
 pub mod drivers;
 pub mod map_engine;
@@ -48,6 +49,7 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(operations::router())
         .merge(map_engine::router())
         .merge(billing_reports::router())
+        .merge(daily_report_ocr::router())
         .merge(app_versions::router())
 }
 
@@ -61,9 +63,20 @@ async fn list_configs(
         .await?
         .into_iter()
         .map(|r| {
+            let k: String = r.get("config_key");
+            let v: String = r.get("config_value");
+            let safe_v = if k.contains("api_key") || k.contains("secret") || k.contains("password") {
+                if v.trim().is_empty() {
+                    String::new()
+                } else {
+                    "********".to_string()
+                }
+            } else {
+                v
+            };
             serde_json::json!({
-                "key": r.get::<String, _>("config_key"),
-                "value": r.get::<String, _>("config_value"),
+                "key": k,
+                "value": safe_v,
                 "description": r.get::<String, _>("description"),
             })
         })

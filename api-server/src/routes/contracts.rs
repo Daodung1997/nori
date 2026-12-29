@@ -295,6 +295,18 @@ async fn hydrate_contracts_batch(
             .try_get::<String, _>("fuel_terms_note")
             .unwrap_or_default();
 
+        let km_calc_mode_str: String = r.get("km_calc_mode");
+        let daily_km_lim: i64 = r.get("daily_km_limit");
+        let raw_monthly_km_lim: i64 = r.get("monthly_km_limit");
+        let weekdays_csv_raw: String = r.get("operating_weekdays_csv");
+        let eff_monthly_km_lim = compute_contract_monthly_km_quota(
+            &rmodel,
+            &km_calc_mode_str,
+            daily_km_lim,
+            raw_monthly_km_lim,
+            &weekdays_csv_raw,
+        );
+
         out.push(ContractDto {
             id: cid,
             customer_profile_id: cprof_id,
@@ -320,9 +332,9 @@ async fn hydrate_contracts_batch(
             paired_vehicle_plate: r.get("paired_vehicle_plate"),
             paired_vehicle_fuel_type,
             paired_vehicle_suggested_norm,
-            km_calc_mode: r.get("km_calc_mode"),
-            daily_km_limit: r.get("daily_km_limit"),
-            monthly_km_limit: r.get("monthly_km_limit"),
+            km_calc_mode: km_calc_mode_str,
+            daily_km_limit: daily_km_lim,
+            monthly_km_limit: eff_monthly_km_lim,
             excess_km_rate_vnd: r.get("excess_km_rate_vnd"),
             cca_no: r.try_get::<String, _>("cca_no").unwrap_or_default(),
             cutoff_start_day: r.try_get::<i64, _>("cutoff_start_day").unwrap_or(1),
@@ -883,6 +895,76 @@ pub fn standard_working_days_for_weekdays(days_csv: &str) -> i64 {
     }
 }
 
+pub fn compute_contract_monthly_km_quota(
+    rental_model: &str,
+    km_calc_mode: &str,
+    daily_km_limit: i64,
+    raw_monthly_limit: i64,
+    weekdays_csv: &str,
+) -> i64 {
+    let is_spot = rental_model.trim().eq_ignore_ascii_case("SPOT");
+    let is_pool = km_calc_mode.trim().eq_ignore_ascii_case("MONTHLY_POOL");
+    if is_spot {
+        if is_pool && raw_monthly_limit > 0 {
+            raw_monthly_limit
+        } else {
+            0
+        }
+    } else if is_pool && raw_monthly_limit > 0 {
+        raw_monthly_limit
+    } else if raw_monthly_limit > 0 && raw_monthly_limit != 2600 {
+        raw_monthly_limit
+    } else {
+        daily_km_limit.max(1) * standard_working_days_for_weekdays(weekdays_csv)
+    }
+}
+
+pub async fn sync_contract_billing_terms_row(pool: &sqlx::PgPool, contract_id: &str) {
+    let Ok(hydrated) = crate::routes::billing_reports::ensure_contract_terms_hydrated_for_month(
+        pool,
+        contract_id,
+        "2026-12",
+    )
+    .await
+    else {
+        return;
+    };
+    let _ = crate::db::query(
+        "UPDATE contract_billing_terms
+         SET cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?, schedule_label = ?,
+             base_monthly_fee_vnd = ?, monthly_km_quota = ?, sunday_holiday_extra_km = ?,
+             fuel_type = ?, fuel_norm_l_per_100km = ?, fuel_price_ex_vat_vnd = ?,
+             weekday_start_time = ?, weekday_end_time = ?, weekend_start_time = ?, weekend_end_time = ?,
+             overtime_hourly_rate_vnd = ?, excess_km_rate_vnd = ?, sunday_sub_day_rate_vnd = ?,
+             national_holiday_rate_vnd = ?, overnight_rate_vnd = ?, vat_percent = ?,
+             updated_at = TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+         WHERE contract_id = ?",
+    )
+    .bind(&hydrated.cca_no)
+    .bind(hydrated.cutoff_start_day)
+    .bind(hydrated.cutoff_end_day)
+    .bind(&hydrated.schedule_label)
+    .bind(hydrated.base_monthly_fee_vnd)
+    .bind(hydrated.monthly_km_quota)
+    .bind(hydrated.sunday_holiday_extra_km)
+    .bind(&hydrated.fuel_type)
+    .bind(hydrated.fuel_norm_l_per_100km)
+    .bind(hydrated.fuel_price_ex_vat_vnd)
+    .bind(&hydrated.weekday_start_time)
+    .bind(&hydrated.weekday_end_time)
+    .bind(&hydrated.weekend_start_time)
+    .bind(&hydrated.weekend_end_time)
+    .bind(hydrated.overtime_hourly_rate_vnd)
+    .bind(hydrated.excess_km_rate_vnd)
+    .bind(hydrated.sunday_sub_day_rate_vnd)
+    .bind(hydrated.national_holiday_rate_vnd)
+    .bind(hydrated.overnight_rate_vnd)
+    .bind(hydrated.vat_percent)
+    .bind(contract_id)
+    .execute(pool)
+    .await;
+}
+
 async fn resolve_effective_vehicle_for_pair(
     pool: &sqlx::PgPool,
     driver_id: Option<&str>,
@@ -1111,6 +1193,7 @@ async fn create_contract(
         &fuel_note,
     )
     .await?;
+    sync_contract_billing_terms_row(&state.db, &id).await;
 
     if let Some(accs) = req.assigned_account_ids {
         for aid in accs {
@@ -1266,20 +1349,25 @@ async fn update_contract(
         .unwrap_or_else(|| cur_ct.get::<i64, _>("daily_km_limit"))
         .max(1);
     let std_days = standard_working_days_for_weekdays(&days_csv);
-    let monthly_lim = req
-        .monthly_km_limit
-        .filter(|m| *m > 0)
-        .unwrap_or(daily_lim * std_days);
     let kmode = req
         .km_calc_mode
         .as_deref()
         .unwrap_or_else(|| {
-            if req.monthly_km_limit.is_some() {
+            if model == "SPOT" {
+                "DAILY"
+            } else if req.monthly_km_limit.is_some() {
                 "MONTHLY_POOL"
             } else {
                 "DAILY"
             }
         });
+    let monthly_lim = if model == "SPOT" && !kmode.eq_ignore_ascii_case("MONTHLY_POOL") {
+        0
+    } else {
+        req.monthly_km_limit
+            .filter(|m| *m > 0)
+            .unwrap_or(daily_lim * std_days)
+    };
     let excess_rate = req
         .excess_km_rate_vnd
         .unwrap_or_else(|| cur_ct.get::<i64, _>("excess_km_rate_vnd"))
@@ -1471,38 +1559,8 @@ async fn update_contract(
         .await?;
     }
 
-    // Sync contract_billing_terms immediately so any open billing report reflects the updated Contract Master!
-    let _ = crate::db::query(
-        "UPDATE contract_billing_terms
-         SET cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?,
-             base_monthly_fee_vnd = ?, monthly_km_quota = ?, sunday_holiday_extra_km = ?,
-             fuel_norm_l_per_100km = ?,
-             weekday_start_time = ?, weekday_end_time = ?, weekend_start_time = ?, weekend_end_time = ?,
-             overtime_hourly_rate_vnd = ?, excess_km_rate_vnd = ?, sunday_sub_day_rate_vnd = ?,
-             national_holiday_rate_vnd = ?, overnight_rate_vnd = ?, vat_percent = ?,
-             updated_at = TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
-         WHERE contract_id = ?",
-    )
-    .bind(&cca_no)
-    .bind(cutoff_s)
-    .bind(cutoff_e)
-    .bind(base_fee)
-    .bind(monthly_lim)
-    .bind(sun_extra_km)
-    .bind(fuel_norm)
-    .bind(fst)
-    .bind(fet)
-    .bind(wes.trim())
-    .bind(wee.trim())
-    .bind(ot_rate)
-    .bind(excess_rate)
-    .bind(sun_rate)
-    .bind(nat_rate)
-    .bind(ovn_rate)
-    .bind(vat_pct)
-    .bind(&id)
-    .execute(&state.db)
-    .await;
+    // Ensure & sync contract_billing_terms immediately so any open billing report reflects the updated Contract Master!
+    sync_contract_billing_terms_row(&state.db, &id).await;
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "billingReports".to_string(),
@@ -1673,6 +1731,7 @@ async fn clone_contract(
         &src_fuel_note,
     )
     .await?;
+    sync_contract_billing_terms_row(&state.db, &new_id).await;
 
     let mut generated_nos: Vec<String> = Vec::new();
     let mut target_ym = String::new();

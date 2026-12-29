@@ -836,8 +836,36 @@ extension type _JSFileReader._(JSObject _) implements JSObject {
   external void readAsDataURL(JSObject blob);
 }
 
+@JS('Image')
+extension type _JSImageElement._(JSObject _) implements JSObject {
+  external factory _JSImageElement();
+  external int get naturalWidth;
+  external int get naturalHeight;
+  external set src(String value);
+  external set onload(JSFunction? fn);
+  external set onerror(JSFunction? fn);
+}
+
+extension type _JSCanvasElement._(JSObject _) implements JSObject {
+  external set width(int value);
+  external set height(int value);
+  external _JSCanvasCtx2D? getContext(String contextId);
+  external String toDataURL(String type, [double quality]);
+}
+
+extension type _JSCanvasCtx2D._(JSObject _) implements JSObject {
+  external void drawImage(JSObject image, num dx, num dy, num dw, num dh);
+}
+
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
+
+({
+  String fileName,
+  String contentType,
+  String dataBase64,
+  String nativeOcrText,
+})? testMockPickedReportPhoto;
 
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
@@ -876,6 +904,149 @@ Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async {
   final list = await pickPlatformChatFiles(allowMultiple: false);
   return list.isNotEmpty ? list.first : null;
+}
+
+Future<String?> _downscaleDataUrlOnCanvas(
+  String rawDataUrl, {
+  int maxDimension = 1600,
+  double quality = 0.85,
+}) {
+  final doc = _jsDocument;
+  if (doc == null) return Future.value(null);
+  final c = Completer<String?>();
+  final img = _JSImageElement();
+  img.onload = ((JSObject _) {
+    try {
+      final w = img.naturalWidth;
+      final h = img.naturalHeight;
+      if (w <= 0 || h <= 0) {
+        if (!c.isCompleted) c.complete(null);
+        return;
+      }
+      var targetW = w;
+      var targetH = h;
+      if (w > maxDimension || h > maxDimension) {
+        if (w >= h) {
+          targetW = maxDimension;
+          targetH = ((h * maxDimension) / w).round().clamp(1, maxDimension);
+        } else {
+          targetH = maxDimension;
+          targetW = ((w * maxDimension) / h).round().clamp(1, maxDimension);
+        }
+      }
+      final canvas = _JSCanvasElement._(doc.createElement('canvas') as JSObject);
+      canvas.width = targetW;
+      canvas.height = targetH;
+      final ctx = canvas.getContext('2d');
+      if (ctx == null) {
+        if (!c.isCompleted) c.complete(null);
+        return;
+      }
+      ctx.drawImage(img as JSObject, 0, 0, targetW, targetH);
+      final compressedUrl = canvas.toDataURL('image/jpeg', quality);
+      final idx = compressedUrl.indexOf(',');
+      final b64 = idx >= 0 ? compressedUrl.substring(idx + 1) : compressedUrl;
+      if (!c.isCompleted) c.complete(b64.isNotEmpty ? b64 : null);
+    } catch (_) {
+      if (!c.isCompleted) c.complete(null);
+    }
+  }).toJS;
+  img.onerror = ((JSObject _) {
+    if (!c.isCompleted) c.complete(null);
+  }).toJS;
+  img.src = rawDataUrl;
+  return c.future;
+}
+
+Future<
+    ({
+      String fileName,
+      String contentType,
+      String dataBase64,
+      String nativeOcrText,
+    })?> pickPlatformReportPhoto({bool preferCamera = false}) {
+  if (testMockPickedReportPhoto != null) {
+    return Future.value(testMockPickedReportPhoto);
+  }
+  if (testMockPickedChatFile != null) {
+    final f = testMockPickedChatFile!;
+    return Future.value((
+      fileName: f.fileName,
+      contentType: f.contentType,
+      dataBase64: f.dataBase64,
+      nativeOcrText: '',
+    ));
+  }
+  final doc = _jsDocument;
+  if (doc == null) return Future.value(null);
+  final completer = Completer<
+      ({
+        String fileName,
+        String contentType,
+        String dataBase64,
+        String nativeOcrText,
+      })?>();
+  final inputEl = doc.createElement('input');
+  final input = _JSFileInputElement._(inputEl as JSObject);
+  input.type = 'file';
+  input.multiple = false;
+  input.accept = 'image/*,.jpg,.jpeg,.png,.webp,.heic,.heif';
+  if (preferCamera) {
+    inputEl.setAttribute('capture', 'environment');
+  }
+
+  input.oncancel = ((JSObject _) {
+    input.remove();
+    if (!completer.isCompleted) completer.complete(null);
+  }).toJS;
+
+  input.onchange = ((JSObject _) {
+    final files = input.files;
+    final count = files != null ? files.length : 0;
+    if (files == null || count <= 0) {
+      input.remove();
+      if (!completer.isCompleted) completer.complete(null);
+      return;
+    }
+    final f = files.item(0);
+    input.remove();
+    if (f == null) {
+      if (!completer.isCompleted) completer.complete(null);
+      return;
+    }
+    unawaited(() async {
+      final raw = await _readJsBlobFile(f);
+      if (raw == null) {
+        if (!completer.isCompleted) completer.complete(null);
+        return;
+      }
+      var finalB64 = raw.dataBase64;
+      var finalMime =
+          raw.contentType.startsWith('image/') ? raw.contentType : 'image/jpeg';
+      // Auto-downscale oversized camera photos (> 650 KB) to <= 1600px JPEG (~250 KB)
+      if (raw.dataBase64.length > 880000) {
+        final compressed = await _downscaleDataUrlOnCanvas(
+          'data:$finalMime;base64,${raw.dataBase64}',
+        );
+        if (compressed != null && compressed.isNotEmpty) {
+          finalB64 = compressed;
+          finalMime = 'image/jpeg';
+        }
+      }
+      if (!completer.isCompleted) {
+        completer.complete((
+          fileName: raw.fileName,
+          contentType: finalMime,
+          dataBase64: finalB64,
+          nativeOcrText: '',
+        ));
+      }
+    }());
+  }).toJS;
+
+  doc.body?.appendChild(input as JSObject);
+  input.click();
+  return completer.future;
 }
 
 Future<List<({String fileName, String contentType, String dataBase64})>>

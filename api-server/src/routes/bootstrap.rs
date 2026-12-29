@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/bootstrap", get(get_bootstrap_snapshot))
         .route("/mobile/screen-sync", get(get_mobile_screen_sync))
         .route("/demo/reset", post(post_demo_reset))
+        .route("/demo/reset-operational", post(post_demo_reset_operational))
         .route("/validate/unique", post(post_validate_unique))
         .route("/sync/{collection}", put(put_sync_collection))
         .route("/branches/{id}", delete(delete_branch))
@@ -2501,6 +2502,12 @@ async fn post_demo_reset(
     {
         return Err(ApiError::forbidden("MSG-AUTH-E99"));
     }
+    let today_iso = state.today_iso();
+    if !state.is_test_schema {
+        let _ = crate::seed_operational::reset_operational_keep_masters_and_seed(&state, &today_iso).await?;
+        let snap = build_full_snapshot(&state).await?;
+        return Ok(api_ok(snap));
+    }
     let _ = crate::db::query("DELETE FROM app_notifications")
         .execute(&state.db)
         .await;
@@ -2508,7 +2515,6 @@ async fn post_demo_reset(
     state.invalidate_fixed_months_cache();
     crate::routes::operations::invalidate_operations_cache();
     crate::routes::billing_reports_views::invalidate_billing_seed_cache();
-    let today_iso = state.today_iso();
     if state.is_live_today_mode() {
         let _ = crate::seed_extended::ensure_live_today_operational_data(&state.db, &today_iso).await;
     }
@@ -2518,6 +2524,26 @@ async fn post_demo_reset(
     });
     let snap = build_full_snapshot(&state).await?;
     Ok(api_ok(snap))
+}
+
+/// POST /api/v1/demo/reset-operational — Resets ONLY operational/transactional tables while preserving
+/// Master accounts, customer profiles, driver profiles, and vehicles, then seeds clean operational data.
+async fn post_demo_reset_operational(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    if std::env::var("NORI_DISABLE_DEMO_RESET")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false)
+    {
+        return Err(ApiError::forbidden("MSG-AUTH-E99"));
+    }
+    let today_iso = state.today_iso();
+    let summary =
+        crate::seed_operational::reset_operational_keep_masters_and_seed(&state, &today_iso)
+            .await?;
+    Ok(api_ok_msg("MSG-COM-S01", summary))
 }
 
 #[derive(Deserialize)]

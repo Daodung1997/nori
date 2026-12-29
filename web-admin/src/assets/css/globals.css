@@ -839,6 +839,79 @@ table.tbl.tbl-matrix tbody td:first-child {
   box-shadow: inset -2px 0 0 #CBD5E1, 3px 0 8px -2px rgba(15, 23, 42, .08);
 }
 
+/* 30-Day Matrix Cell & Trip Item Color States (beats unlayered .tbl hover rules cleanly) */
+table.tbl.tbl-matrix thead th.nr-mat-th-focus { background: #1D4ED8 !important; color: #FFFFFF !important; }
+table.tbl.tbl-matrix thead th.nr-mat-th-holiday { background: #FFE4E6 !important; color: #9F1239 !important; border-bottom: 2px solid #F43F5E !important; }
+table.tbl.tbl-matrix thead th.nr-mat-th-sunday { background: #FEF2F2 !important; color: #DC2626 !important; border-bottom: 2px solid #FCA5A5 !important; }
+
+table.tbl.tbl-matrix tbody td.nr-mat-cell-green { background: #ECFDF5; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-green { background: #D1FAE5; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-yellow { background: #FEFCE8; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-yellow { background: #FEF9C3; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-sub { background: #EFF6FF; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-sub { background: #DBEAFE; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-keep { background: #F1F5F9; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-keep { background: #E2E8F0; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-maint { background: #FEE2E2; color: #991B1B; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-maint { background: #FECACA; color: #991B1B; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-leave { background: #FFEDD5; color: #9A3412; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-leave { background: #FED7AA; color: #9A3412; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-moff { background: #CCFBF1; color: #0F766E; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-moff { background: #99F6E4; color: #0F766E; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-holiday { background: #FFF1F2; border-left: 1px solid #FECDD3; border-right: 1px solid #FECDD3; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-holiday { background: #FFE4E6; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-sunday { background: #FEF2F2; border-left: 1px solid #FECACA; border-right: 1px solid #FECACA; }
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-sunday { background: #FEE2E2; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-focus { background: #EFF6FF; }
+table.tbl.tbl-matrix tbody td.nr-mat-cell-selected,
+table.tbl.tbl-matrix tbody tr:hover td.nr-mat-cell-selected {
+  background: #2563EB !important;
+  color: #FFFFFF !important;
+}
+
+.nr-mat-trip-chip {
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin-bottom: 3px;
+  border: 1px solid #86EFAC;
+  background: #DCFCE7;
+  color: #065F46;
+  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+.nr-mat-trip-chip:hover {
+  background: #BBF7D0;
+  border-color: #4ADE80;
+  box-shadow: 0 1px 2px rgba(6, 95, 70, 0.10);
+}
+.nr-mat-trip-chip.is-done {
+  background: #D1FAE5;
+  border-color: #6EE7B7;
+  color: #064E3B;
+}
+.nr-mat-trip-chip.is-sub {
+  background: #E0F2FE;
+  border-color: #7DD3FC;
+  color: #075985;
+}
+.nr-mat-trip-chip.is-sub:hover {
+  background: #BAE6FD;
+  border-color: #38BDF8;
+}
+.nr-mat-trip-chip.is-yellow {
+  background: #FEF3C7;
+  border-color: #FCD34D;
+  color: #92400E;
+}
+.nr-mat-trip-chip.is-yellow:hover {
+  background: #FDE68A;
+  border-color: #F59E0B;
+}
+.nr-mat-trip-chip.is-keep {
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+  color: #334155;
+}
+
 /* ---------------- Pagination ---------------- */
 .nr-pager {
   display: flex; align-items: center; justify-content: space-between;

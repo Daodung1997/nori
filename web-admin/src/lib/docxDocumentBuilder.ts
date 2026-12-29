@@ -501,8 +501,20 @@ export function buildDailyWorkingReportDocxBytes(
             paragraphs: [
               { spaceAfterTwip: 20, runs: [{ text: 'Date:   ', sizeHalfPt: 19 }, { text: `${dd} / ${mm} / ${yyyy}`, bold: true, underline: true, sizeHalfPt: 20 }] },
               { spaceAfterTwip: 18, runs: [{ text: "Company's name (Tên công ty):  ", sizeHalfPt: 19 }, { text: terms.customer_name, bold: true, sizeHalfPt: 20 }] },
-              { spaceAfterTwip: 18, runs: [{ text: 'Type of car (Loại xe) :  ', sizeHalfPt: 19 }, { text: terms.vehicle_model, bold: true, sizeHalfPt: 20 }] },
-              { spaceAfterTwip: 18, runs: [{ text: 'Registered number (Biển đăng ký):  ', sizeHalfPt: 19 }, { text: terms.plate_no, bold: true, sizeHalfPt: 21 }] }
+              { spaceAfterTwip: 18, runs: [{ text: 'Type of car (Loại xe) :  ', sizeHalfPt: 19 }, { text: day.vehicle_model || terms.vehicle_model, bold: true, sizeHalfPt: 20 }] },
+              {
+                spaceAfterTwip: 18,
+                runs: [
+                  { text: 'Registered number (Biển đăng ký):  ', sizeHalfPt: 19 },
+                  {
+                    text: day.is_substitute_vehicle && day.plate_no && terms.plate_no && day.plate_no !== terms.plate_no
+                      ? `${day.plate_no} (BU thay ${terms.plate_no})`
+                      : (day.plate_no || terms.plate_no),
+                    bold: true,
+                    sizeHalfPt: 21
+                  }
+                ]
+              }
             ]
           },
           {

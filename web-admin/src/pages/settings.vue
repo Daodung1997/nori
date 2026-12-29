@@ -91,6 +91,82 @@
       </NuxtLink>
     </div>
 
+    <div
+      class="card card-pad mb-4 flex flex-col gap-3 !border-emerald-200 bg-gradient-to-r from-emerald-50/50 to-white"
+      data-testid="crd_web_ocr_settings"
+    >
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="font-bold text-[15px] text-[#065F46] flex items-center gap-2 flex-wrap">
+          <span>📷 {{ bi('Nhận dạng Ảnh Phiếu Báo cáo Giấy Lái xe (AI Vision & OCR Tự điền Form)', '運転日報（手書き紙）AI画像認識・自動入力設定', 'Paper Daily Working Report AI Vision & OCR Auto-Fill') }}</span>
+          <span v-if="ocrGeminiConfigured || ocrOpenaiConfigured" class="badge ok">
+            {{ bi('AI Vision Đang bật', 'AI Vision 有効', 'AI Vision Active') }}
+          </span>
+          <span v-else class="badge warn">
+            {{ bi('Chế độ Bảng OCR Miễn phí', '無料テーブルOCRモード', 'Free Table OCR Mode') }}
+          </span>
+        </div>
+      </div>
+      <div class="text-[12.5px] text-slate-600 leading-relaxed">
+        {{ bi(
+          'Hỗ trợ tài xế chụp ảnh phiếu giấy «Báo cáo Công việc Hàng ngày» trên App Lái xe để tự động điền các chặng đi, giờ đi/đến, chỉ số KM đầu/cuối, phí cầu đường và nhiên liệu. Nhập khóa Google Gemini API (miễn phí 1.500 trang/ngày tại Google AI Studio) để đọc chính xác cả chữ viết tay ngoáy và ảnh chụp xoay dọc 90°.',
+          'ドライバーアプリで手書きの「運転日報」用紙を撮影すると、運行区間・時刻・開始/終了ODO・通行料・給油量をフォームへ自動入力します。Google Gemini APIキーを設定すると手書き文字や90度回転画像も高精度に読み取ります。',
+          'Lets drivers snap a photo of their paper Daily Working Report to auto-fill trip legs, times, start/end ODO, tolls, and fuel. Add a free Google Gemini API key to accurately read cursive handwriting and 90° rotated photos.'
+        ) }}
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="field">
+          <label>{{ bi('Chế độ Engine nhận dạng', '認識エンジンモード', 'OCR Engine Mode') }}</label>
+          <select v-model="ocrProviderMode" class="input" data-testid="sel_ocr_provider_mode">
+            <option value="AUTO">{{ bi('Tự động (Gemini ➔ OpenAI ➔ Bảng OCR)', '自動 (Gemini ➔ OpenAI ➔ OCR)', 'Auto (Gemini ➔ OpenAI ➔ Table OCR)') }}</option>
+            <option value="GEMINI">Google Gemini 2.5 Flash Vision</option>
+            <option value="OPENAI">OpenAI GPT-4o-mini Vision</option>
+            <option value="OCR_ENGINE">{{ bi('Chỉ dùng Bảng OCR cơ bản', '標準テーブルOCRのみ', 'Basic Table OCR Only') }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>
+            Google Gemini API Key
+            <span v-if="ocrGeminiConfigured" class="text-emerald-700 font-semibold">({{ ocrGeminiMasked }})</span>
+          </label>
+          <input
+            v-model="ocrGeminiKeyInput"
+            type="password"
+            class="input"
+            data-testid="inp_ocr_gemini_key"
+            :placeholder="ocrGeminiConfigured ? bi('Đã cấu hình — nhập mới nếu muốn đổi', '設定済 — 変更する場合のみ入力', 'Configured — enter to replace') : 'AIzaSy...'"
+            autocomplete="off"
+          >
+        </div>
+        <div class="field">
+          <label>
+            OpenAI API Key (Optional)
+            <span v-if="ocrOpenaiConfigured" class="text-emerald-700 font-semibold">({{ ocrOpenaiMasked }})</span>
+          </label>
+          <input
+            v-model="ocrOpenaiKeyInput"
+            type="password"
+            class="input"
+            data-testid="inp_ocr_openai_key"
+            :placeholder="ocrOpenaiConfigured ? bi('Đã cấu hình — nhập mới nếu muốn đổi', '設定済 — 変更する場合のみ入力', 'Configured — enter to replace') : 'sk-...'"
+            autocomplete="off"
+          >
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button
+          type="button"
+          class="btn btn-teal"
+          data-testid="btn_save_ocr_settings"
+          :disabled="savingOcr"
+          @click="saveOcrSettings"
+        >
+          <Loader2 v-if="savingOcr" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingOcr ? bi('Đang lưu OCR...', '保存中...', 'Saving...') : bi('Lưu Cấu hình Nhận dạng Ảnh', '画像認識設定を保存', 'Save OCR Settings') }}</span>
+        </button>
+      </div>
+    </div>
+
     <div class="card card-pad nr-form-card flex flex-col gap-3.5">
       <div class="font-bold text-[15px] text-[#1E3A8A]">
         {{ bi('🔐 Đổi mật khẩu & Email bảo mật', '🔐 パスワード・登録メール変更', '🔐 Change Password & Security Email') }}
@@ -185,6 +261,7 @@ import { ArrowLeft, Loader2, Mail, Save, X } from 'lucide-vue-next'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { apiRequest } from '~/lib/noriApi'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
@@ -213,6 +290,74 @@ const otpHintText = ref('')
 const sendingOtp = ref(false)
 const loadingMe = ref(false)
 const savingSettings = ref(false)
+
+const ocrProviderMode = ref<'AUTO' | 'GEMINI' | 'OPENAI' | 'OCR_ENGINE'>('AUTO')
+const ocrGeminiConfigured = ref(false)
+const ocrGeminiMasked = ref('')
+const ocrGeminiKeyInput = ref('')
+const ocrOpenaiConfigured = ref(false)
+const ocrOpenaiMasked = ref('')
+const ocrOpenaiKeyInput = ref('')
+const savingOcr = ref(false)
+
+interface OcrSettingsResp {
+  provider_mode: 'AUTO' | 'GEMINI' | 'OPENAI' | 'OCR_ENGINE'
+  gemini_configured: boolean
+  gemini_key_masked: string
+  openai_configured: boolean
+  openai_key_masked: string
+}
+
+async function loadOcrSettings(): Promise<void> {
+  try {
+    const { status, envelope } = await apiRequest<OcrSettingsResp>('/ocr-settings')
+    if (status === 200 && envelope.ok && envelope.data) {
+      ocrProviderMode.value = envelope.data.provider_mode || 'AUTO'
+      ocrGeminiConfigured.value = Boolean(envelope.data.gemini_configured)
+      ocrGeminiMasked.value = envelope.data.gemini_key_masked || ''
+      ocrOpenaiConfigured.value = Boolean(envelope.data.openai_configured)
+      ocrOpenaiMasked.value = envelope.data.openai_key_masked || ''
+    }
+  } catch {
+    // non-fatal if running against older server during dev
+  }
+}
+
+async function saveOcrSettings(): Promise<void> {
+  if (savingOcr.value) return
+  savingOcr.value = true
+  try {
+    const body: Record<string, string> = {
+      provider_mode: ocrProviderMode.value
+    }
+    if (ocrGeminiKeyInput.value.trim()) {
+      body.gemini_api_key = ocrGeminiKeyInput.value.trim()
+    }
+    if (ocrOpenaiKeyInput.value.trim()) {
+      body.openai_api_key = ocrOpenaiKeyInput.value.trim()
+    }
+    const { status, envelope } = await apiRequest<OcrSettingsResp>('/ocr-settings', {
+      method: 'PUT',
+      body
+    })
+    if (status === 200 && envelope.ok && envelope.data) {
+      ocrProviderMode.value = envelope.data.provider_mode || 'AUTO'
+      ocrGeminiConfigured.value = Boolean(envelope.data.gemini_configured)
+      ocrGeminiMasked.value = envelope.data.gemini_key_masked || ''
+      ocrOpenaiConfigured.value = Boolean(envelope.data.openai_configured)
+      ocrOpenaiMasked.value = envelope.data.openai_key_masked || ''
+      ocrGeminiKeyInput.value = ''
+      ocrOpenaiKeyInput.value = ''
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  } finally {
+    savingOcr.value = false
+  }
+}
 
 const currentAdminName = computed(() => authAccount.value?.full_name || 'Admin NORI')
 const currentAdminCode = computed(() => authAccount.value?.login_id || 'ADMIN-01')
@@ -255,6 +400,7 @@ const backHref = computed(() => {
 onMounted(async () => {
   loadingMe.value = true
   try {
+    void loadOcrSettings()
     const me = await fetchMeApi()
     accountEmail.value = me?.email || authAccount.value?.email || ''
   } finally {

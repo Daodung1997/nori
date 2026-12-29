@@ -7,6 +7,7 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
+import Vision
 
 @main
 @objc class AppDelegate: FlutterAppDelegate,
@@ -25,6 +26,7 @@ import UserNotifications
   private var locationTimeoutWork: DispatchWorkItem?
   private var pendingChatFileResult: FlutterResult?
   private var pendingChatMultiMode: Bool = false
+  private var pendingReportOcrMode: Bool = false
 
   override func application(
     _ application: UIApplication,
@@ -400,6 +402,7 @@ import UserNotifications
       let isMulti = self.pendingChatMultiMode
       self.pendingChatFileResult = nil
       self.pendingChatMultiMode = false
+      self.pendingReportOcrMode = false
       if isMulti {
         cb(items)
       } else {
@@ -430,7 +433,22 @@ import UserNotifications
     }
   }
 
-  private func normalizedJpegData(from image: UIImage) -> Data? {
+  private func normalizedJpegData(from image: UIImage, maxDimension: CGFloat = 0) -> Data? {
+    var targetSize = image.size
+    if maxDimension > 0 && (targetSize.width > maxDimension || targetSize.height > maxDimension) {
+      if targetSize.width >= targetSize.height {
+        let ratio = maxDimension / max(targetSize.width, 1)
+        targetSize = CGSize(width: maxDimension, height: max(1, round(targetSize.height * ratio)))
+      } else {
+        let ratio = maxDimension / max(targetSize.height, 1)
+        targetSize = CGSize(width: max(1, round(targetSize.width * ratio)), height: maxDimension)
+      }
+      UIGraphicsBeginImageContextWithOptions(targetSize, false, 1.0)
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+      let scaled = UIGraphicsGetImageFromCurrentImageContext()
+      UIGraphicsEndImageContext()
+      return (scaled ?? image).jpegData(compressionQuality: 0.85)
+    }
     if image.imageOrientation == .up {
       return image.jpegData(compressionQuality: 0.86)
     }
@@ -439,6 +457,65 @@ import UserNotifications
     let normalized = UIGraphicsGetImageFromCurrentImageContext()
     UIGraphicsEndImageContext()
     return (normalized ?? image).jpegData(compressionQuality: 0.86)
+  }
+
+  private func extractAppleVisionOcrText(from jpegData: Data) -> String {
+    guard let cgImg = UIImage(data: jpegData)?.cgImage else { return "" }
+    var bestLines: [String] = []
+    for orient: CGImagePropertyOrientation in [.up, .right, .left] {
+      var found: [String] = []
+      let req = VNRecognizeTextRequest { request, _ in
+        guard let obs = request.results as? [VNRecognizedTextObservation] else { return }
+        for o in obs {
+          if let top = o.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+             !top.isEmpty {
+            found.append(top)
+          }
+        }
+      }
+      req.recognitionLevel = .accurate
+      req.usesLanguageCorrection = true
+      if #available(iOS 16.0, *) {
+        req.recognitionLanguages = ["vi-VN", "en-US"]
+      } else {
+        req.recognitionLanguages = ["en-US"]
+      }
+      let handler = VNImageRequestHandler(cgImage: cgImg, orientation: orient, options: [:])
+      try? handler.perform([req])
+      if found.count > bestLines.count {
+        bestLines = found
+      }
+    }
+    return bestLines.joined(separator: "\n")
+  }
+
+  private func presentIosReportImagePicker(preferCamera: Bool, result: @escaping FlutterResult) {
+    DispatchQueue.main.async {
+      if let prev = self.pendingChatFileResult {
+        prev(self.pendingChatMultiMode ? [] : nil)
+      }
+      self.pendingChatFileResult = result
+      self.pendingChatMultiMode = false
+      self.pendingReportOcrMode = true
+
+      guard let top = self.topMostViewController() else {
+        self.finishPendingChatPick([])
+        return
+      }
+      if preferCamera && UIImagePickerController.isSourceTypeAvailable(.camera) {
+        let cam = UIImagePickerController()
+        cam.sourceType = .camera
+        cam.delegate = self
+        top.present(cam, animated: true)
+      } else {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        top.present(picker, animated: true)
+      }
+    }
   }
 
   private func presentIosChatAttachmentSheet(isMulti: Bool, result: @escaping FlutterResult) {
@@ -543,18 +620,22 @@ import UserNotifications
       let safeStem = (baseName?.isEmpty == false) ? baseName! : "iphone_photo_\(idx + 1)"
 
       if item.itemProvider.canLoadObject(ofClass: UIImage.self) {
+        let isReportMode = self.pendingReportOcrMode
         item.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
           defer { group.leave() }
           guard let self = self,
                 let img = obj as? UIImage,
-                let jpgData = self.normalizedJpegData(from: img) else {
+                let jpgData = self.normalizedJpegData(from: img, maxDimension: isReportMode ? 1600 : 0) else {
             return
           }
-          let payload: [String: String] = [
+          var payload: [String: String] = [
             "fileName": "\(safeStem).jpg",
             "contentType": "image/jpeg",
             "dataBase64": jpgData.base64EncodedString(),
           ]
+          if isReportMode {
+            payload["nativeOcrText"] = self.extractAppleVisionOcrText(from: jpgData)
+          }
           lock.lock()
           indexedItems.append((idx, payload))
           lock.unlock()
@@ -588,17 +669,30 @@ import UserNotifications
     didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
   ) {
     picker.dismiss(animated: true)
+    let isReportMode = self.pendingReportOcrMode
     guard let img = (info[.editedImage] ?? info[.originalImage]) as? UIImage,
-          let jpgData = normalizedJpegData(from: img) else {
+          let jpgData = normalizedJpegData(from: img, maxDimension: isReportMode ? 1600 : 0) else {
       finishPendingChatPick([])
       return
     }
     let ts = Int(Date().timeIntervalSince1970)
-    finishPendingChatPick([[
-      "fileName": "camera_\(ts).jpg",
-      "contentType": "image/jpeg",
-      "dataBase64": jpgData.base64EncodedString(),
-    ]])
+    if isReportMode {
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let ocrTxt = self?.extractAppleVisionOcrText(from: jpgData) ?? ""
+        self?.finishPendingChatPick([[
+          "fileName": "report_camera_\(ts).jpg",
+          "contentType": "image/jpeg",
+          "dataBase64": jpgData.base64EncodedString(),
+          "nativeOcrText": ocrTxt,
+        ]])
+      }
+    } else {
+      finishPendingChatPick([[
+        "fileName": "camera_\(ts).jpg",
+        "contentType": "image/jpeg",
+        "dataBase64": jpgData.base64EncodedString(),
+      ]])
+    }
   }
 
   func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -773,6 +867,11 @@ import UserNotifications
       case "pickChatFile", "pickChatFiles":
         let isMulti = (call.method == "pickChatFiles")
         self.presentIosChatAttachmentSheet(isMulti: isMulti, result: result)
+
+      case "pickReportImage":
+        let args = call.arguments as? [String: Any]
+        let preferCamera = (args?["preferCamera"] as? Bool) ?? false
+        self.presentIosReportImagePicker(preferCamera: preferCamera, result: result)
 
       default:
         result(FlutterMethodNotImplemented)

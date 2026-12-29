@@ -46,7 +46,7 @@ export function buildMonthlyBillingXlsxBytes(
     { row: 5, col: 1, value: 'Daily time', style: 'bold' },
     { row: 5, col: 5, value: 'Sunday & National day', style: 'bold' },
     { row: 5, col: 8, value: 'Km / month', style: 'bold' },
-    { row: 5, col: 9, value: terms.monthly_km_quota, style: 'yellowCurrency' },
+    { row: 5, col: 9, value: calc.monthly_km_quota, style: 'yellowCurrency' },
     { row: 5, col: 11, value: 'km' },
     { row: 6, col: 1, value: 'Start time' },
     { row: 6, col: 2, value: terms.weekday_start_time, style: 'bold' },
@@ -136,7 +136,12 @@ export function buildMonthlyBillingXlsxBytes(
       {
         row: r,
         col: 17,
-        value: [d.driver_name, d.note, d.odo_gap_warning].filter(Boolean).join(' · '),
+        value: [
+          d.is_substitute_vehicle && d.plate_no ? `BU: ${d.plate_no}` : '',
+          d.driver_name,
+          d.note,
+          d.odo_gap_warning
+        ].filter(Boolean).join(' · '),
         style: 'borderText'
       }
     )

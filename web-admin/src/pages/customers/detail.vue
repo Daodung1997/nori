@@ -47,7 +47,26 @@
             <b class="text-[15px]">{{ curProfile.name }}</b>
           </div>
           <div class="flex flex-col gap-1 mt-2 text-[12.5px]">
-            <div><span class="muted">{{ bi('Đầu mối liên hệ', '連絡先・担当者', 'Contact') }}:</span> <b>{{ curProfile.contact_info || '—' }}</b></div>
+            <div>
+              <span class="muted">{{ bi('Đầu mối liên hệ (ghi chú hồ sơ)', '連絡先メモ（テキスト）', 'Contact Note (Text)') }}:</span>
+              <b> {{ curProfile.contact_info || '—' }}</b>
+            </div>
+            <div v-if="curProfile.type === 'corp'" class="flex items-center gap-1.5 flex-wrap">
+              <span class="muted">{{ bi('🔑 Tài khoản có quyền duyệt trên App (Vai trò R03)', '🔑 アプリ承認権限アカウント（ロールR03）', '🔑 App Approver Accounts (Role R03)') }}:</span>
+              <template v-if="approverAccounts.length">
+                <span
+                  v-for="ap in approverAccounts"
+                  :key="ap.id"
+                  class="badge teal"
+                  :title="bi('Quyền duyệt ăn theo Vai trò = Quản lý DN (R03) gắn với công ty này', 'この企業に紐づく法人管理者ロール(R03)により承認権限が付与されます', 'Approval permission is bound to Role R03 + Company')"
+                >
+                  🔑 {{ ap.name }} ({{ ap.phone }}{{ ap.dept_vi ? ` · ${ap.dept_vi}` : '' }})
+                </span>
+              </template>
+              <span v-else class="badge warn">
+                {{ bi('Chưa có tài khoản R03 — Admin duyệt trực tiếp trên Web', 'R03管理者未設定 — Web管理者が直接承認', 'No R03 Manager yet — Web Admin approves directly') }}
+              </span>
+            </div>
             <div><span class="muted">{{ bi('Địa chỉ', '住所', 'Address') }}:</span> {{ curProfile.address || '—' }}</div>
             <div><span class="muted">{{ bi('Ghi chú', '備考', 'Notes') }}:</span> {{ curProfile.general_note || '—' }}</div>
             <div class="mt-1">
@@ -205,7 +224,15 @@
                 <td class="whitespace-nowrap"><b>{{ u.phone }}</b></td>
                 <td class="whitespace-nowrap"><b>{{ u.name }}</b></td>
                 <td class="whitespace-nowrap">{{ u.email }}</td>
-                <td><span class="badge" :class="u.role === 'R03' ? 'teal' : 'info'">{{ roleLabel(u.role) }}</span></td>
+                <td>
+                  <span
+                    class="badge"
+                    :class="u.role === 'R03' ? 'teal' : 'info'"
+                    :title="u.role === 'R03' ? bi('Có quyền duyệt tài khoản nhân viên R04 & chuyến xe chung của công ty này', '社員アカウント(R04)および共有車両予約の承認権限あり', 'Authorized to approve R04 employee accounts & shared trips for this company') : ''"
+                  >
+                    {{ u.role === 'R03' ? `🔑 ${roleLabel(u.role)}` : roleLabel(u.role) }}
+                  </span>
+                </td>
                 <td class="whitespace-nowrap">{{ tri(u, 'dept') }}</td>
                 <td>
                   <template v-if="u.linked_contracts && u.linked_contracts.length">
@@ -228,6 +255,24 @@
                 </td>
                 <td class="whitespace-nowrap">
                   <div class="flex gap-1.5 flex-nowrap">
+                    <template v-if="u.status === 'pending'">
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        :data-testid="`btn_approve_detail_acc_${u.id}`"
+                        @click="approvePendingAcc(u)"
+                      >
+                        ✅ {{ bi('Duyệt', '承認', 'Approve') }}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        :data-testid="`btn_reject_detail_acc_${u.id}`"
+                        @click="rejectPendingAcc(u)"
+                      >
+                        ✕ {{ bi('Từ chối', '却下', 'Reject') }}
+                      </button>
+                    </template>
                     <NuxtLink
                       :to="`/customer-accounts/form?id=${u.id}&back=detail&code=${encodeURIComponent(curProfile.code)}`"
                       class="btn btn-sm"
@@ -235,6 +280,7 @@
                       ✏️ {{ bi('Sửa', '編集', 'Edit') }}
                     </NuxtLink>
                     <button
+                      v-if="u.status !== 'pending'"
                       type="button"
                       class="btn btn-sm"
                       :class="u.status === 'locked' ? 'btn-teal' : 'btn-danger'"
@@ -265,6 +311,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { UserRole } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
@@ -349,10 +396,20 @@ const curProfile = ref<DetailProfileDto>({
   driver_notes_en: ''
 })
 
+interface ApproverAccountMiniDto {
+  id: string
+  name: string
+  phone: string
+  email: string
+  dept_vi: string
+  status: string
+}
+
 const contracts = ref<DetailContractDto[]>([])
 const contractsTotal = ref(0)
 const accounts = ref<DetailAccountDto[]>([])
 const accountsTotal = ref(0)
+const approverAccounts = ref<ApproverAccountMiniDto[]>([])
 
 const drvNotes = computed(() => tri(curProfile.value, 'driver_notes'))
 
@@ -371,12 +428,14 @@ async function loadCustomerDetail(): Promise<void> {
       accounts_per_page: accPageSize.value
     })
     const { status, envelope } = await apiRequest<{
+      approver_accounts?: ApproverAccountMiniDto[]
       profile: DetailProfileDto
       contracts_block: { items: DetailContractDto[], total: number }
       accounts_block: { items: DetailAccountDto[], total: number }
     }>(`/customers/${encodeURIComponent(compCode.value)}${qs}`)
     if (status === 200 && envelope.ok && envelope.data) {
       curProfile.value = envelope.data.profile
+      approverAccounts.value = envelope.data.approver_accounts || []
       contracts.value = envelope.data.contracts_block.items
       contractsTotal.value = envelope.data.contracts_block.total
       accounts.value = envelope.data.accounts_block.items
@@ -413,9 +472,61 @@ onMounted(() => {
   void loadCustomerDetail()
 })
 
-onNoriRealtime(['customerProfiles', 'customers', 'users'], () => {
+onNoriRealtime(['customerProfiles', 'customers', 'users', 'memberRequests'], () => {
   void loadCustomerDetail()
 })
+
+async function approvePendingAcc(u: DetailAccountDto): Promise<void> {
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/accounts/customers/${encodeURIComponent(u.id)}`, {
+      method: 'PATCH',
+      body: { status: 'ACTIVE' }
+    })
+    if (status === 200 && envelope.ok) {
+      await loadCustomerDetail()
+      toast(
+        bi(
+          `Đã phê duyệt & kích hoạt tài khoản ${u.name} (${u.phone}).`,
+          `アカウント ${u.name} (${u.phone}) を承認・有効化しました。`,
+          `Approved & activated account ${u.name} (${u.phone}).`
+        ),
+        'Success'
+      )
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+
+async function rejectPendingAcc(u: DetailAccountDto): Promise<void> {
+  const ok = await confirmNori({
+    tone: 'danger',
+    badge: bi('Từ chối đăng ký', '登録却下', 'Reject Signup'),
+    title: bi('Từ chối yêu cầu đăng ký tài khoản này?', 'このアカウント登録申請を却下しますか？', 'Reject this account registration request?'),
+    description: bi(
+      'Tài khoản sẽ chuyển sang trạng thái Đã khóa và hệ thống gửi email thông báo kết quả.',
+      'アカウントは停止状態となり、結果通知メールが送信されます。',
+      'The account will be marked Locked and a notification email will be sent.'
+    ),
+    items: [`${u.id} · ${u.name} (${u.phone})`],
+    confirmText: bi('✕ Từ chối tài khoản', '✕ 却下する', '✕ Reject Account')
+  })
+  if (!ok) return
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/accounts/customers/${encodeURIComponent(u.id)}`, {
+      method: 'PATCH',
+      body: { status: 'LOCKED' }
+    })
+    if (status === 200 && envelope.ok) {
+      await loadCustomerDetail()
+      toast('MSG-WEB-S08', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
 
 async function toggleAccLock(u: DetailAccountDto): Promise<void> {
   const nextUpper = u.status === 'locked' ? 'ACTIVE' : 'LOCKED'

@@ -200,6 +200,11 @@ export interface DailyActivityRowDto {
   rental_pay_mode: string
   driver_id: string
   driver_name: string
+  vehicle_id?: string
+  plate_no?: string
+  vehicle_model?: string
+  is_substitute_vehicle?: boolean
+  is_substitute_driver?: boolean
   work_start_time: string
   work_end_time: string
   overtime_minutes: number

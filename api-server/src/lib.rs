@@ -33,6 +33,7 @@ pub mod messages;
 pub mod routes;
 pub mod seed;
 pub mod seed_extended;
+pub mod seed_operational;
 pub mod state;
 
 fn build_cors_layer() -> CorsLayer {
@@ -189,27 +190,40 @@ pub async fn init_state_with_schema(
     seed_demo_data_if_empty(&pool).await?;
     domain::email_templates::ensure_default_smtp_settings(&pool, isolated_schema.is_none()).await?;
     routes::app_versions::ensure_default_app_versions(&pool, isolated_schema.is_none()).await?;
-    seed_extended::ensure_extended_test_dataset(&pool).await?;
+    let is_clean_op_seed =
+        isolated_schema.is_none() && seed_operational::is_clean_operational_seed_active(&pool).await;
+    if !is_clean_op_seed {
+        seed_extended::ensure_extended_test_dataset(&pool).await?;
+    }
     domain::compact_ids::heal_oversized_entity_ids(&pool).await?;
 
     // Ensure Lê Thu Trang has her own independent account (U-TRANG01, <= 12 chars) in SAKURA-VN (CP-01)
     // and separate any historical/seeded Lê Thu Trang bookings away from U-C01 / U-C05.
-    if let Ok(trang_pw_hash) = domain::validation::hash_password("Nori@2026") {
-        let _ = crate::db::query(
-            "INSERT INTO accounts (
-                id, role, login_id, phone, email, password_hash, full_name,
-                branch_id, customer_profile_id, admin_title,
-                dept_vi, dept_ja, dept_en, ui_lang, face_id_enabled, status
-             ) VALUES (
-                'U-TRANG01', 'R04', NULL, '0905112233', 'trang.le@sakura-vn.co.jp', ?, 'Lê Thu Trang',
-                'BR-01', 'CP-01', '',
-                'Phòng Kỹ thuật', '技術部', 'Engineering Department', 'vi', 1, 'ACTIVE'
-             ) ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(&trang_pw_hash)
-        .execute(&pool)
-        .await;
-
+    let has_trang_acc: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM accounts WHERE id = 'U-TRANG01'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    if has_trang_acc == 0 {
+        if let Ok(trang_pw_hash) = domain::validation::hash_password("Nori@2026") {
+            let _ = crate::db::query(
+                "INSERT INTO accounts (
+                    id, role, login_id, phone, email, password_hash, full_name,
+                    branch_id, customer_profile_id, admin_title,
+                    dept_vi, dept_ja, dept_en, ui_lang, face_id_enabled, status
+                 ) VALUES (
+                    'U-TRANG01', 'R04', NULL, '0905112233', 'trang.le@sakura-vn.co.jp', ?, 'Lê Thu Trang',
+                    'BR-01', 'CP-01', '',
+                    'Phòng Kỹ thuật', '技術部', 'Engineering Department', 'vi', 1, 'ACTIVE'
+                 ) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(&trang_pw_hash)
+            .execute(&pool)
+            .await;
+        }
+    }
+    if !is_clean_op_seed {
         let _ = crate::db::query(
             "UPDATE bookings
              SET requester_account_id = 'U-TRANG01',
@@ -236,7 +250,9 @@ pub async fn init_state_with_schema(
     let is_live_mode = demo_today.trim().is_empty() || demo_today.trim().eq_ignore_ascii_case("LIVE");
     let initial_seeded_date = if is_live_mode && isolated_schema.is_none() {
         let live_today = state::live_vietnam_today_iso();
-        seed_extended::ensure_live_today_operational_data(&pool, &live_today).await?;
+        if !is_clean_op_seed {
+            seed_extended::ensure_live_today_operational_data(&pool, &live_today).await?;
+        }
         let _ = crate::db::query(
             "UPDATE bookings
              SET requester_account_id = 'U-TRANG01',
@@ -250,9 +266,11 @@ pub async fn init_state_with_schema(
         let _ = routes::calendar::heal_unlinked_calendar_schedules(&pool, &live_today, true).await;
         routes::operations::ensure_operational_checkins_and_morning_alerts(&pool, &live_today)
             .await?;
-        let _ = routes::billing_reports::ensure_live_billing_reference_seed(&pool).await;
-        let _ = routes::billing_reports::ensure_nguyen_van_hung_multi_trip_demo(&pool, &live_today)
-            .await;
+        if !is_clean_op_seed {
+            let _ = routes::billing_reports::ensure_live_billing_reference_seed(&pool).await;
+            let _ = routes::billing_reports::ensure_nguyen_van_hung_multi_trip_demo(&pool, &live_today)
+                .await;
+        }
         let _ = routes::contracts::heal_orphaned_fixed_contract_drafts(&pool).await;
         let _ = routes::chat::consolidate_chat_rooms_by_participants(&pool).await;
         live_today

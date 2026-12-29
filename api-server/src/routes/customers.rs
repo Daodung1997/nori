@@ -497,7 +497,31 @@ async fn get_customer_detail(
         }));
     }
 
+    let approver_accounts: Vec<serde_json::Value> = crate::db::query(
+        "SELECT id, full_name, phone, email, COALESCE(dept_vi, '') AS dept_vi, status
+         FROM accounts
+         WHERE customer_profile_id = ? AND role = 'R03' AND status != 'LOCKED'
+         ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END ASC,
+                  REPLACE(created_at, 'T', ' ') ASC, id ASC",
+    )
+    .bind(&prof_id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|ar| {
+        serde_json::json!({
+            "id": ar.get::<String, _>("id"),
+            "name": ar.get::<String, _>("full_name"),
+            "phone": ar.get::<String, _>("phone"),
+            "email": ar.get::<String, _>("email"),
+            "dept_vi": ar.get::<String, _>("dept_vi"),
+            "status": ar.get::<String, _>("status").to_lowercase(),
+        })
+    })
+    .collect();
+
     Ok(api_ok(serde_json::json!({
+        "approver_accounts": approver_accounts,
         "profile": {
             "id": prof_id,
             "profile_type": ptype,
@@ -1214,8 +1238,14 @@ async fn update_customer_account(
             .execute(&state.db)
             .await?;
 
-        // Keep corporate_member_requests in sync when Web Admin activates or locks a pending employee account
+        // Keep corporate_member_requests & web_notifications in sync when Web Admin activates or locks a pending employee account
         if norm_st == "ACTIVE" || norm_st == "LOCKED" {
+            let _ = crate::db::query(
+                "UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?",
+            )
+            .bind(format!("CORP_REG:{}", id))
+            .execute(&state.db)
+            .await;
             let mr_status = if norm_st == "ACTIVE" { "APPROVED" } else { "REJECTED" };
             let now_iso = Utc::now().to_rfc3339();
             let affected = crate::db::query(
@@ -1768,6 +1798,10 @@ async fn review_member_request(
             .bind(&acc_id)
             .execute(&state.db)
             .await?;
+        let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
+            .bind(format!("CORP_REG:{}", acc_id))
+            .execute(&state.db)
+            .await;
 
         send_and_log_email(
             &state.db,
@@ -1812,6 +1846,10 @@ async fn review_member_request(
             .bind(&acc_id)
             .execute(&state.db)
             .await?;
+        let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
+            .bind(format!("CORP_REG:{}", acc_id))
+            .execute(&state.db)
+            .await;
 
         send_and_log_email(
             &state.db,

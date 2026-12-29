@@ -23,10 +23,13 @@
         <div class="field">
           <label class="req">{{ bi('Vai trò khách hàng', '顧客ロール・権限', 'Customer Role') }}</label>
           <select v-model="form.role" class="input" data-testid="sel_cus_user_role" @change="onRoleChange">
-            <option value="R03">{{ bi('Quản lý doanh nghiệp', '法人管理者', 'Corporate Manager') }}</option>
-            <option value="R04">{{ bi('Nhân viên doanh nghiệp', '法人社員', 'Corporate Staff') }}</option>
-            <option value="R05">{{ bi('Khách hàng cá nhân', '個人顧客', 'Individual Customer') }}</option>
+            <option value="R03">{{ bi('🔑 Quản lý doanh nghiệp (Có quyền duyệt R03)', '🔑 法人管理者（承認権限 R03）', '🔑 Corporate Manager (Approver R03)') }}</option>
+            <option value="R04">{{ bi('Nhân viên doanh nghiệp (R04)', '法人社員 (R04)', 'Corporate Staff (R04)') }}</option>
+            <option value="R05">{{ bi('Khách hàng cá nhân (R05)', '個人顧客 (R05)', 'Individual Customer (R05)') }}</option>
           </select>
+          <div v-if="form.role === 'R03'" class="text-[11.5px] text-[#0F766E] font-medium mt-1">
+            🔑 {{ bi('Quyền duyệt ăn theo Vai trò R03 + Mã công ty (được duyệt nhân viên mới & chuyến xe chung trên App). Ô Phòng ban/Chức vụ bên dưới chỉ là nhãn hiển thị.', '承認権限はロールR03＋企業コードに紐づきます（部署・役職欄は表示用ラベルです）。', 'Approval rights bind to Role R03 + Company Code (Department/Title below is a display label only).') }}
+          </div>
         </div>
 
         <div v-if="!isInd" class="field">
@@ -94,14 +97,23 @@
         </div>
 
         <div v-if="!isInd" class="field">
-          <label>{{ bi('Phòng ban / Chức vụ', '部署・役職', 'Department / Title') }}</label>
+          <label>{{ bi('Phòng ban / Chức vụ (Nhãn hiển thị)', '部署・役職（表示ラベル）', 'Department / Title (Display Label)') }}</label>
           <input
             v-model="form.dept"
             class="input"
             data-testid="inp_cus_user_dept"
-            :placeholder="bi('VD: Phòng Hành chính / Kinh doanh', '例: 総務部・営業部', 'e.g. Admin / Sales Dept')"
+            :placeholder="bi('VD: Trưởng phòng Hành chính / Phòng Kinh doanh', '例: 総務部長・営業部', 'e.g. Admin Manager / Sales Dept')"
             maxlength="100"
           >
+        </div>
+
+        <div v-if="curUserId" class="field">
+          <label class="req">{{ bi('Trạng thái tài khoản', 'アカウント状態', 'Account Status') }}</label>
+          <select v-model="form.status" class="input" data-testid="sel_cus_user_status">
+            <option value="active">{{ bi('🟢 Hoạt động (Đã phê duyệt)', '🟢 有効（承認済）', '🟢 Active (Approved)') }}</option>
+            <option value="pending">{{ bi('🟡 Chờ phê duyệt', '🟡 承認待ち', '🟡 Pending Approval') }}</option>
+            <option value="locked">{{ bi('🔴 Đã khóa / Từ chối', '🔴 停止 / 却下', '🔴 Locked / Rejected') }}</option>
+          </select>
         </div>
 
         <div class="field" :class="{ full: isInd }">
@@ -279,6 +291,7 @@ interface LoadedCustomerAccountDto {
   address: string
   general_note: string
   driver_notes_vi: string
+  status?: string
 }
 
 const route = useRoute()
@@ -319,6 +332,7 @@ const form = reactive({
   email: '',
   password: '',
   dept: '',
+  status: 'active' as 'active' | 'pending' | 'locked',
   address: '',
   note: '',
   driverNotes: '',
@@ -404,6 +418,9 @@ async function initForm(): Promise<void> {
         form.phone = u.phone || ''
         form.email = u.email || ''
         form.dept = u.dept_vi || ''
+        form.status = (['active', 'pending', 'locked'].includes(String(u.status || '').toLowerCase())
+          ? String(u.status).toLowerCase()
+          : 'active') as 'active' | 'pending' | 'locked'
         form.address = u.address || ''
         form.note = u.general_note || ''
         form.driverNotes = u.driver_notes_vi || ''
@@ -585,7 +602,8 @@ async function saveCusUser(): Promise<void> {
             phone,
             email,
             password: form.password.trim() || undefined,
-            dept_vi: dept
+            dept_vi: dept,
+            status: form.status.toUpperCase()
           }
         })
         if (patchRes.status !== 200 || !patchRes.envelope.ok) {
@@ -650,7 +668,8 @@ async function saveCusUser(): Promise<void> {
             phone,
             email,
             password: form.password.trim() || undefined,
-            dept_vi: dept
+            dept_vi: dept,
+            status: form.status.toUpperCase()
           }
         })
         if (res.status !== 200 || !res.envelope.ok) {

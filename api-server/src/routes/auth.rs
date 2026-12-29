@@ -742,6 +742,51 @@ async fn customer_register(
             collection: "users".to_string(),
         });
 
+        let web_ntf_id = format!("WN-{}", Uuid::new_v4());
+        let web_ntf_title_vi = format!(
+            "Tài khoản nhân viên mới chờ duyệt: {} ({})",
+            req.full_name.trim(),
+            comp_upper
+        );
+        let web_ntf_title_ja = format!(
+            "新規社員アカウント承認待ち: {} ({})",
+            req.full_name.trim(),
+            comp_upper
+        );
+        let web_ntf_title_en = format!(
+            "New employee account pending approval: {} ({})",
+            req.full_name.trim(),
+            comp_upper
+        );
+        let web_ntf_desc = format!(
+            "{} · {} · SĐT {} · {}",
+            comp_upper,
+            if dept.is_empty() { "Nhân viên" } else { dept },
+            phone,
+            email
+        );
+        let _ = crate::db::query(
+            "INSERT INTO web_notifications (
+                id, notif_type, title_vi, title_ja, title_en,
+                desc_vi, desc_ja, desc_en, target_route, ref_key, is_read
+             ) VALUES (?, 'CORP_PENDING', ?, ?, ?, ?, ?, ?, '/customer-accounts?status=pending', ?, 0)
+             ON CONFLICT (ref_key) DO UPDATE SET is_read = 0, title_vi = EXCLUDED.title_vi",
+        )
+        .bind(&web_ntf_id)
+        .bind(&web_ntf_title_vi)
+        .bind(&web_ntf_title_ja)
+        .bind(&web_ntf_title_en)
+        .bind(&web_ntf_desc)
+        .bind(&web_ntf_desc)
+        .bind(&web_ntf_desc)
+        .bind(format!("CORP_REG:{}", acc_id))
+        .execute(&state.db)
+        .await;
+        let _ = state.ws_tx.send(WsEvent::NotificationCreated {
+            notif_type: "CORP_PENDING".to_string(),
+            title_vi: web_ntf_title_vi,
+        });
+
         Ok(api_ok_msg(
             "MSG-AUTH-S02",
             serde_json::json!({

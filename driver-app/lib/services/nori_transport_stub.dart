@@ -125,11 +125,38 @@ Future<({double lat, double lng})?> requestBrowserGps() async => null;
 ({String fileName, String contentType, String dataBase64})?
     testMockPickedChatFile;
 
+({
+  String fileName,
+  String contentType,
+  String dataBase64,
+  String nativeOcrText,
+})? testMockPickedReportPhoto;
+
 List<({String fileName, String contentType, String dataBase64})>?
     testMockPickedChatFiles;
 
 Future<({String fileName, String contentType, String dataBase64})?>
     pickPlatformChatFile() async => testMockPickedChatFile;
+
+Future<
+    ({
+      String fileName,
+      String contentType,
+      String dataBase64,
+      String nativeOcrText,
+    })?> pickPlatformReportPhoto({bool preferCamera = false}) async {
+  if (testMockPickedReportPhoto != null) return testMockPickedReportPhoto;
+  if (testMockPickedChatFile != null) {
+    final f = testMockPickedChatFile!;
+    return (
+      fileName: f.fileName,
+      contentType: f.contentType,
+      dataBase64: f.dataBase64,
+      nativeOcrText: '',
+    );
+  }
+  return null;
+}
 
 Future<List<({String fileName, String contentType, String dataBase64})>>
     pickPlatformChatFiles() async {

@@ -113,8 +113,12 @@
                 </span>
               </td>
               <td>
-                <span class="badge" :class="row.role === 'R03' ? 'teal' : (row.role === 'R05' ? 'warn' : 'info')">
-                  {{ roleLabel(row.role) }}
+                <span
+                  class="badge"
+                  :class="row.role === 'R03' ? 'teal' : (row.role === 'R05' ? 'warn' : 'info')"
+                  :title="row.role === 'R03' ? bi('Có quyền duyệt tài khoản nhân viên R04 & chuyến xe chung của công ty này', '社員アカウント(R04)および共有車両予約の承認権限あり', 'Authorized to approve R04 employee accounts & shared trips for this company') : ''"
+                >
+                  {{ row.role === 'R03' ? `🔑 ${roleLabel(row.role)}` : roleLabel(row.role) }}
                 </span>
               </td>
               <td class="whitespace-nowrap">{{ tri(row, 'dept') }}</td>
@@ -139,6 +143,24 @@
               </td>
               <td class="whitespace-nowrap">
                 <div class="flex gap-1.5 flex-nowrap">
+                  <template v-if="row.status === 'pending'">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      :data-testid="`btn_approve_cus_${row.id}`"
+                      @click="approvePendingAccount(row)"
+                    >
+                      ✅ {{ bi('Duyệt', '承認', 'Approve') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      :data-testid="`btn_reject_cus_${row.id}`"
+                      @click="rejectPendingAccount(row)"
+                    >
+                      ✕ {{ bi('Từ chối', '却下', 'Reject') }}
+                    </button>
+                  </template>
                   <NuxtLink
                     :to="`/customer-accounts/form?id=${row.id}&code=${encodeURIComponent(row.customer_code || '')}`"
                     class="btn btn-sm"
@@ -146,6 +168,7 @@
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
                   </NuxtLink>
                   <button
+                    v-if="row.status !== 'pending'"
                     type="button"
                     class="btn btn-sm"
                     :class="row.status === 'locked' ? 'btn-teal' : 'btn-danger'"
@@ -174,6 +197,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { UserRole } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { confirmNori } from '~/composables/useNoriConfirm'
 import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
@@ -280,13 +304,69 @@ onMounted(() => {
   if (initCode) {
     filterCompany.value = initCode
   }
+  const initStatus = String(route.query.status || '').trim().toLowerCase()
+  if (['active', 'pending', 'locked'].includes(initStatus)) {
+    filterStatus.value = initStatus
+  }
   void loadCustomerAccounts()
 })
 
-onNoriRealtime(['users', 'customerProfiles', 'customers'], () => {
+onNoriRealtime(['users', 'customerProfiles', 'customers', 'memberRequests'], () => {
   void loadCustomerAccounts()
   void corpFilterSelectRef.value?.reload()
 })
+
+async function approvePendingAccount(row: CustomerAccRowDto): Promise<void> {
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/accounts/customers/${encodeURIComponent(row.id)}`, {
+      method: 'PATCH',
+      body: { status: 'ACTIVE' }
+    })
+    if (status === 200 && envelope.ok) {
+      await loadCustomerAccounts()
+      toast(
+        bi(
+          `Đã phê duyệt & kích hoạt tài khoản ${row.name} (${row.phone}).`,
+          `アカウント ${row.name} (${row.phone}) を承認・有効化しました。`,
+          `Approved & activated account ${row.name} (${row.phone}).`
+        ),
+        'Success'
+      )
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
+
+async function rejectPendingAccount(row: CustomerAccRowDto): Promise<void> {
+  const ok = await confirmNori({
+    tone: 'danger',
+    badge: bi('Từ chối đăng ký', '登録却下', 'Reject Signup'),
+    title: bi('Từ chối yêu cầu đăng ký tài khoản này?', 'このアカウント登録申請を却下しますか？', 'Reject this account registration request?'),
+    description: bi(
+      'Tài khoản sẽ chuyển sang trạng thái Đã khóa và hệ thống sẽ gửi email thông báo kết quả cho người đăng ký.',
+      'アカウントは停止状態となり、申請者へ結果通知メールが送信されます。',
+      'The account will be marked Locked and a notification email will be sent to the applicant.'
+    ),
+    items: [`${row.id} · ${row.name} (${row.phone})${row.customer_code ? ` · ${row.customer_code}` : ''}`],
+    confirmText: bi('✕ Từ chối tài khoản', '✕ 却下する', '✕ Reject Account')
+  })
+  if (!ok) return
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(`/accounts/customers/${encodeURIComponent(row.id)}`, {
+      method: 'PATCH',
+      body: { status: 'LOCKED' }
+    })
+    if (status === 200 && envelope.ok) {
+      await loadCustomerAccounts()
+      toast('MSG-WEB-S08', 'Success')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
+  }
+}
 
 async function toggleLock(row: CustomerAccRowDto): Promise<void> {
   const nextUpper = row.status === 'locked' ? 'ACTIVE' : 'LOCKED'

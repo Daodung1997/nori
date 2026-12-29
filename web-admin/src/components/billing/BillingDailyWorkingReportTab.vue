@@ -17,7 +17,7 @@
             :key="`opt_dwr_${d.date_iso}`"
             :value="d.date_iso"
           >
-            {{ d.date_dmy }} ({{ d.weekday_short }}) — {{ d.distance_km > 0 ? `${d.distance_km} km` : bi('Không phát sinh', '稼働なし', 'No activity') }}{{ d.legs.length ? ` · ${d.legs.length} chặng` : '' }}
+            {{ d.date_dmy }} ({{ d.weekday_short }}) — {{ d.distance_km > 0 ? `${d.distance_km} km` : bi('Không phát sinh', '稼働なし', 'No activity') }}{{ d.legs.length ? ` · ${d.legs.length} chặng` : '' }}{{ d.is_substitute_vehicle && d.plate_no ? ` · BU ${d.plate_no}` : (d.is_substitute_driver && d.driver_name ? ` · Lái thay ${d.driver_name}` : '') }}
           </option>
         </select>
       </div>
@@ -84,11 +84,11 @@
           </div>
           <div>
             <span>Type of car (Loại xe) : </span>
-            <span>{{ bundle.terms.vehicle_model }}</span>
+            <span>{{ displayVehicleModel }}</span>
           </div>
           <div>
             <span>Registered number (Biển đăng ký): </span>
-            <span>{{ bundle.terms.plate_no }}</span>
+            <span>{{ displayPlateNo }}</span>
           </div>
         </div>
 
@@ -395,6 +395,24 @@ const displayDriverName = computed(() =>
   activeDay.value?.driver_name || props.bundle.terms.driver_name
 )
 
+const displayVehicleModel = computed(() =>
+  activeDay.value?.vehicle_model || props.bundle.terms.vehicle_model
+)
+
+const displayPlateNo = computed(() => {
+  const dayPlate = activeDay.value?.plate_no || props.bundle.terms.plate_no
+  if (
+    activeDay.value?.is_substitute_vehicle
+    && props.bundle.view_mode !== 'driver'
+    && props.bundle.terms.plate_no
+    && dayPlate
+    && dayPlate !== props.bundle.terms.plate_no
+  ) {
+    return `${dayPlate} (BU thay ${props.bundle.terms.plate_no})`
+  }
+  return dayPlate
+})
+
 const isMonthlyMode = computed(() => {
   const m = activeDay.value?.rental_pay_mode || 'MONTHLY'
   return m === 'MONTHLY' || m === 'MONTHLY_CONTRACT'
@@ -496,7 +514,8 @@ function isChecked(key: string): boolean {
 function exportDailyDocx(): void {
   if (!activeDay.value) return
   const bytes = buildDailyWorkingReportDocxBytes(props.bundle.terms, activeDay.value)
-  const safePlate = props.bundle.terms.plate_no.replace(/[^a-zA-Z0-9._-]+/g, '_')
+  const rawPlate = activeDay.value.plate_no || props.bundle.terms.plate_no
+  const safePlate = rawPlate.replace(/[^a-zA-Z0-9._-]+/g, '_')
   const isDriverMode = props.bundle.view_mode === 'driver'
   const prefixTag = isDriverMode && displayDriverName.value
     ? `${displayDriverName.value.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 22)}_`
@@ -509,8 +528,9 @@ function exportDailyDocx(): void {
 
 function printDailySheetPdf(): void {
   if (!dailyPaperRef.value || !activeDay.value) return
+  const rawPlate = activeDay.value.plate_no || props.bundle.terms.plate_no
   openPrintWindowA4(
-    `Daily_Working_Report_${props.bundle.terms.plate_no}_${activeDay.value.date_iso}`,
+    `Daily_Working_Report_${rawPlate}_${activeDay.value.date_iso}`,
     dailyPaperRef.value.innerHTML,
     true
   )

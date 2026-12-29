@@ -9,6 +9,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.provider.MediaStore
+import java.io.ByteArrayOutputStream
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.location.Location
@@ -36,10 +40,43 @@ class MainActivity : FlutterActivity() {
         private const val REQ_CODE_NOTIFICATIONS = 2001
         private const val REQ_CODE_LOCATION = 2002
         private const val REQ_CODE_PICK_CHAT_FILE = 2003
+        private const val REQ_CODE_PICK_REPORT_IMAGE = 2004
     }
 
     private var pendingChatFileResult: MethodChannel.Result? = null
     private var pendingChatMultiMode: Boolean = false
+    private var pendingReportImageResult: MethodChannel.Result? = null
+
+    private fun downscaleImageBytesToJpeg(rawBytes: ByteArray, maxDim: Int = 1600): ByteArray {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return rawBytes
+            var sample = 1
+            while ((boundsOpts.outWidth / sample) > maxDim * 2 || (boundsOpts.outHeight / sample) > maxDim * 2) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return rawBytes
+            val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                val (tw, th) = if (bmp.width >= bmp.height) {
+                    maxDim to maxOf(1, (bmp.height * maxDim) / bmp.width)
+                } else {
+                    maxOf(1, (bmp.width * maxDim) / bmp.height) to maxDim
+                }
+                Bitmap.createScaledBitmap(bmp, tw, th, true)
+            } else {
+                bmp
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            rawBytes
+        }
+    }
 
     private fun ensureExtensionFromMime(rawName: String, mime: String): String {
         if (rawName.contains('.')) return rawName
@@ -332,6 +369,53 @@ class MainActivity : FlutterActivity() {
                 }
             } catch (_: Exception) {
                 cb.success(if (isMulti) emptyList<Map<String, String>>() else null)
+            }
+        } else if (requestCode == REQ_CODE_PICK_REPORT_IMAGE) {
+            val cb = pendingReportImageResult
+            pendingReportImageResult = null
+            if (cb == null) return
+            if (resultCode != RESULT_OK || data == null) {
+                cb.success(null)
+                return
+            }
+            try {
+                val uri = data.data
+                if (uri != null) {
+                    val picked = readPickedUriMap(uri)
+                    if (picked != null) {
+                        val rawBytes = android.util.Base64.decode(picked["dataBase64"], android.util.Base64.DEFAULT)
+                        val compressed = downscaleImageBytesToJpeg(rawBytes, 1600)
+                        val b64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)
+                        cb.success(
+                            mapOf(
+                                "fileName" to (picked["fileName"] ?: "paper_report.jpg"),
+                                "contentType" to "image/jpeg",
+                                "dataBase64" to b64,
+                                "nativeOcrText" to ""
+                            )
+                        )
+                        return
+                    }
+                }
+                @Suppress("DEPRECATION")
+                val thumbBmp = data.extras?.get("data") as? Bitmap
+                if (thumbBmp != null) {
+                    val out = ByteArrayOutputStream()
+                    thumbBmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                    cb.success(
+                        mapOf(
+                            "fileName" to "report_camera_${System.currentTimeMillis()}.jpg",
+                            "contentType" to "image/jpeg",
+                            "dataBase64" to b64,
+                            "nativeOcrText" to ""
+                        )
+                    )
+                    return
+                }
+                cb.success(null)
+            } catch (_: Exception) {
+                cb.success(null)
             }
         }
     }
@@ -665,6 +749,33 @@ class MainActivity : FlutterActivity() {
                         pendingChatFileResult = null
                         pendingChatMultiMode = false
                         result.success(if (isMulti) emptyList<Map<String, String>>() else null)
+                    }
+                }
+                "pickReportImage" -> {
+                    val preferCamera = call.argument<Boolean>("preferCamera") ?: false
+                    pendingReportImageResult?.success(null)
+                    pendingReportImageResult = result
+                    try {
+                        if (preferCamera) {
+                            val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "image/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                            }
+                            val chooser = Intent.createChooser(pickIntent, "Chụp hoặc chọn ảnh phiếu báo cáo").apply {
+                                putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
+                            }
+                            startActivityForResult(chooser, REQ_CODE_PICK_REPORT_IMAGE)
+                        } else {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "image/*"
+                            }
+                            startActivityForResult(intent, REQ_CODE_PICK_REPORT_IMAGE)
+                        }
+                    } catch (_: Exception) {
+                        pendingReportImageResult = null
+                        result.success(null)
                     }
                 }
                 else -> result.notImplemented()

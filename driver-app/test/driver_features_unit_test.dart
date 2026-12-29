@@ -11,6 +11,7 @@ import 'package:nori_driver/services/nori_driver_api_client.dart';
 import 'package:nori_driver/services/nori_route_map_engine.dart';
 import 'package:nori_driver/services/nori_transport.dart';
 import 'package:nori_driver/state/driver_store.dart';
+import 'package:nori_driver/widgets/driver_route_map_widget.dart';
 import 'package:nori_driver/widgets/driver_today_multi_trip_strip.dart';
 import 'package:nori_driver/widgets/driver_trip_time_overtime_strip.dart';
 import 'package:nori_driver/widgets/trip_step_odo_prompt_sheet.dart';
@@ -218,7 +219,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('lbl_drv_version_status')), findsOneWidget);
-    expect(find.textContaining('v1.0.11'), findsWidgets);
+    expect(find.textContaining('v1.0.12'), findsWidgets);
     store.dispose();
   });
 
@@ -1683,6 +1684,65 @@ void main() {
       final todayRep = store.todayDailyWorkingReportForVehicle('V01');
       expect(todayRep, isNotNull);
       expect(todayRep!['distance_km'], 46);
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'SCR_DRV_005 omits route map, puts Daily Working Report card on top, and auto-fills 6 legs from scanned paper report photo',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 932));
+      addTearDown(() {
+        tester.binding.setSurfaceSize(null);
+        testMockPickedReportPhoto = null;
+      });
+
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+      store.navigateTo('SCR_DRV_005');
+      await tester.pumpAndSettle();
+
+      // 1. Route map is completely omitted from Tab 2 (Chuyến & Km)
+      expect(find.byType(DriverRouteMapWidget), findsNothing);
+
+      // 2. Daily Working Report priority card is rendered above the GPS total distance card
+      final topReportCard =
+          find.byKey(const ValueKey('crd_drv_top_daily_report_priority'));
+      final gpsDistLbl = find.byKey(const ValueKey('lbl_gps_distance'));
+      expect(topReportCard, findsOneWidget);
+      expect(gpsDistLbl, findsOneWidget);
+      expect(
+        tester.getTopLeft(topReportCard).dy,
+        lessThan(tester.getTopLeft(gpsDistLbl).dy),
+      );
+
+      // 3. Simulate picking/capturing the paper Daily Working Report photo (IMG_20261228_110042.jpg)
+      testMockPickedReportPhoto = (
+        fileName: 'IMG_20261228_110042.jpg',
+        contentType: 'image/jpeg',
+        dataBase64: base64Encode(const <int>[0xFF, 0xD8, 0xFF, 0xD9]),
+        nativeOcrText: '',
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('btn_tab2_pick_paper_report')),
+      );
+      await tester.pumpAndSettle();
+
+      // Sheet opens automatically and populates all 6 handwritten legs (19930 -> 19975 = 45 km)
+      expect(
+        find.byKey(const ValueKey('sheet_drv_daily_working_report')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('lbl_drv_ocr_scan_result')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('45 km'), findsWidgets);
+      expect(find.text('96 TNV'), findsWidgets);
+      expect(find.text('T6.TCT'), findsOneWidget);
 
       store.dispose();
     },

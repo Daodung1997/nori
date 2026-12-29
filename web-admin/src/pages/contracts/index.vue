@@ -68,7 +68,7 @@
               <th>{{ bi('Tài xế mặc định', '担当運転手', 'Default Driver') }}</th>
               <th>{{ bi('Biển số xe', '車両番号', 'License Plate') }}</th>
               <th>{{ bi('Tài khoản áp dụng', '対象アカウント', 'Linked Accounts') }}</th>
-              <th>{{ bi('Định mức Km/ngày', '基本距離上限', 'Daily Km Limit') }}</th>
+              <th>{{ bi('Định mức Km (HĐ)', '契約距離上限', 'Km Quota') }}</th>
               <th>{{ bi('Đơn giá vượt Km', '超過単価', 'Excess Km Rate') }}</th>
               <th class="min-w-[120px]">{{ bi('Ghi chú', '契約備考', 'Notes') }}</th>
               <th>{{ bi('Trạng thái', 'ステータス', 'Status') }}</th>
@@ -123,7 +123,16 @@
                 </template>
                 <span v-else class="muted">—</span>
               </td>
-              <td class="whitespace-nowrap"><b>{{ c.daily_km_limit }} km</b></td>
+              <td class="whitespace-nowrap leading-snug">
+                <template v-if="c.model === 'spot' && (!c.monthly_km_limit || c.monthly_km_limit <= 0)">
+                  <b>{{ c.daily_km_limit }} km/ngày</b>
+                  <div class="text-[11px] muted">{{ bi('Tính theo chuyến', 'スポット実走', 'Per-trip actual') }}</div>
+                </template>
+                <template v-else>
+                  <b>{{ (c.monthly_km_limit || 0).toLocaleString('en-US') }} km/tháng</b>
+                  <div class="text-[11px] muted">{{ c.daily_km_limit }} km/ngày</div>
+                </template>
+              </td>
               <td class="whitespace-nowrap">{{ vnd(c.excess_km_rate_vnd) }}</td>
               <td class="text-xs max-w-[175px]">
                 <div class="line-clamp-2" :title="c.contract_note || ''">{{ c.contract_note || '—' }}</div>
@@ -242,6 +251,7 @@ interface ContractRowDto {
   paired_driver_name?: string | null
   paired_vehicle_plate?: string | null
   daily_km_limit: number
+  monthly_km_limit?: number
   excess_km_rate_vnd: number
   contract_note: string
   assigned_users: Array<{ id: string, name: string }>

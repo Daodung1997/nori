@@ -4,10 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
 import '../widgets/daily_report_history_viewer_sheet.dart';
 import '../widgets/daily_working_report_sheet.dart';
-import '../widgets/driver_route_map_widget.dart';
 import '../widgets/nori_card_and_badge.dart';
 import '../widgets/nori_driver_chrome.dart';
 
@@ -30,6 +30,22 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
     if (_store.isLiveMode && _store.apiClient.hasSessionCredentials) {
       unawaited(_store.loadDailyWorkingReportsHistory());
     }
+  }
+
+  Future<void> _quickScanPaperReportAndOpenForm({
+    required bool preferCamera,
+    required String vehicleId,
+    required String plateNo,
+  }) async {
+    final picked = await pickPlatformReportPhoto(preferCamera: preferCamera);
+    if (picked == null || !mounted) return;
+    await DailyWorkingReportSheet.show(
+      context,
+      store: _store,
+      vehicleId: vehicleId,
+      plateNo: plateNo,
+      initialPickedPhoto: picked,
+    );
   }
 
   @override
@@ -67,7 +83,266 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 1. Live Auto-Measured GPS Distance Card + "+ Chạy thêm 15 km" Button
+                    // 1. TOP PRIORITY: Driver Daily Working Report + Paper Photo Scan Auto-Fill
+                    NoriCard(
+                      key: const ValueKey('crd_drv_top_daily_report_priority'),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text('📝 ', style: TextStyle(fontSize: 16)),
+                              Expanded(
+                                child: Text(
+                                  _store.bi(
+                                    'Phiếu Báo cáo Ngày · Đổ Xăng/Dầu & Kiểm tra Xe',
+                                    '運転日報・給油（ガソリン/軽油）・日常点検',
+                                    'Daily Report · Fuel (Gas/Diesel) & 16-Item Check',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 13.8,
+                                    fontWeight: FontWeight.w900,
+                                    color: NoriColors.text,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          if (todayReport != null) ...[
+                            Builder(
+                              builder: (_) {
+                                final gasL =
+                                    (todayReport['fuel_gasoline_liters']
+                                                as num?)
+                                            ?.toDouble() ??
+                                        0.0;
+                                final dieL =
+                                    (todayReport['fuel_diesel_liters'] as num?)
+                                            ?.toDouble() ??
+                                        0.0;
+                                final rOdo =
+                                    (todayReport['refuel_odo_km'] as num?)
+                                            ?.toInt() ??
+                                        0;
+                                final stName =
+                                    (todayReport['refuel_station'] ?? '')
+                                        .toString();
+                                final legCnt =
+                                    (todayReport['leg_count'] as num?)
+                                            ?.toInt() ??
+                                        1;
+                                final chkCnt =
+                                    (todayReport['checklist_passed_count']
+                                                as num?)
+                                            ?.toInt() ??
+                                        16;
+                                final fuelBadge = dieL > 0
+                                    ? '🛢️ Đã đổ Dầu DO: ${dieL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
+                                    : gasL > 0
+                                        ? '⛽ Đã đổ Xăng: ${gasL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
+                                        : (veh?.isDiesel == true
+                                            ? '🛢️ Xe máy Dầu DO — Chưa đổ nhiên liệu hôm nay'
+                                            : '⛽ Xe máy Xăng — Chưa đổ nhiên liệu hôm nay');
+                                return Container(
+                                  key: const ValueKey(
+                                    'box_drv_today_report_status',
+                                  ),
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF0FDF4),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: NoriColors.tealBorder,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '✅ Hôm nay: $legCnt chặng · Tổng ${totalKm.toStringAsFixed(0)} km (ODO ${todayReport['odo_start_km'] ?? 0} → ${todayReport['odo_end_km'] ?? 0}) · KT xe $chkCnt/16 đạt',
+                                        style: const TextStyle(
+                                          fontSize: 11.6,
+                                          fontWeight: FontWeight.w800,
+                                          color: NoriColors.tealDark,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        fuelBadge,
+                                        style: TextStyle(
+                                          fontSize: 11.4,
+                                          fontWeight: FontWeight.w800,
+                                          color: dieL > 0
+                                              ? const Color(0xFF92400E)
+                                              : const Color(0xFF065F46),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ] else
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                _store.bi(
+                                  'Nhập trực tiếp trên ứng dụng hoặc chụp ảnh phiếu giấy viết tay để hệ thống tự động đọc các chặng đi, giờ & chỉ số KM vào form.',
+                                  'アプリで直接入力するか、手書きの「運転日報」用紙を撮影して区間・時刻・ODOを自動入力できます。',
+                                  'Enter directly in-app or snap a photo of your handwritten paper report to auto-fill legs, times & ODO.',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 11.8,
+                                  color: NoriColors.textSub,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 39,
+                            child: FilledButton.icon(
+                              key: const ValueKey(
+                                'btn_open_daily_working_report',
+                              ),
+                              onPressed: () {
+                                DailyWorkingReportSheet.show(
+                                  context,
+                                  store: _store,
+                                  vehicleId: veh?.id ?? bk.vehicleId,
+                                  plateNo: veh?.plate ?? bk.vehicleId,
+                                );
+                              },
+                              style: FilledButton.styleFrom(
+                                backgroundColor: NoriColors.teal,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.fact_check_outlined,
+                                size: 17,
+                              ),
+                              label: Text(
+                                _store.bi(
+                                  '📝 Mở Phiếu Báo cáo Ngày & Kiểm tra Xe (16 mục)',
+                                  '📝 運転日報・16項目点検シートを開く',
+                                  '📝 Open Daily Working Report & 16-Item Check',
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 35,
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey(
+                                      'btn_tab2_capture_paper_report',
+                                    ),
+                                    onPressed: () =>
+                                        _quickScanPaperReportAndOpenForm(
+                                      preferCamera: true,
+                                      vehicleId: veh?.id ?? bk.vehicleId,
+                                      plateNo: veh?.plate ?? bk.vehicleId,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: const Color(0xFFECFDF5),
+                                      foregroundColor: NoriColors.tealDark,
+                                      side: const BorderSide(
+                                        color: NoriColors.teal,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.camera_alt_outlined,
+                                      size: 15.5,
+                                    ),
+                                    label: Text(
+                                      _store.bi(
+                                        'Chụp phiếu giấy',
+                                        '日報を撮影',
+                                        'Snap Paper',
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SizedBox(
+                                  height: 35,
+                                  child: OutlinedButton.icon(
+                                    key: const ValueKey(
+                                      'btn_tab2_pick_paper_report',
+                                    ),
+                                    onPressed: () =>
+                                        _quickScanPaperReportAndOpenForm(
+                                      preferCamera: false,
+                                      vehicleId: veh?.id ?? bk.vehicleId,
+                                      plateNo: veh?.plate ?? bk.vehicleId,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      backgroundColor: const Color(0xFFF0F9FF),
+                                      foregroundColor: const Color(0xFF0369A1),
+                                      side: const BorderSide(
+                                        color: Color(0xFF7DD3FC),
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.document_scanner_outlined,
+                                      size: 15.5,
+                                    ),
+                                    label: Text(
+                                      _store.bi(
+                                        'Chọn ảnh tự điền',
+                                        '画像から自動入力',
+                                        'Pick & Auto-Fill',
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // 2. Live Auto-Measured GPS/ODO Distance Card + "+ Chạy thêm 15 km" Button
                     Container(
                       padding: const EdgeInsets.all(15),
                       decoration: BoxDecoration(
@@ -194,16 +469,7 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                     ),
                     const SizedBox(height: 12),
 
-                    // 1b. Live GPS Street Route Track Map
-                    DriverRouteMapWidget(
-                      lang: _store.lang,
-                      booking: bk,
-                      plate: veh?.plate ?? '',
-                      mapHeight: 190,
-                      showDirectionsButton: false,
-                      onToast: _store.emitToast,
-                    ),
-                    const SizedBox(height: 12),
+                    // 2b. Today's ODO Trips Breakdown (No Route Map on Tab 2 per user specification)
                     NoriAlertBanner(
                       key: const ValueKey('lbl_multi_leg_summary'),
                       tone: NoriAlertTone.info,
@@ -272,166 +538,6 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                             ],
                           );
                         },
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // 2b. Driver Daily Working Report (Fuel Gasoline/Diesel Badge + 16-Item Check)
-                    NoriCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Text('📝 ', style: TextStyle(fontSize: 16)),
-                              Expanded(
-                                child: Text(
-                                  _store.bi(
-                                    'Phiếu Báo cáo Ngày · Đổ Xăng/Dầu & Kiểm tra Xe',
-                                    '運転日報・給油（ガソリン/軽油）・日常点検',
-                                    'Daily Report · Fuel (Gas/Diesel) & 16-Item Check',
-                                  ),
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: NoriColors.text,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          if (todayReport != null) ...[
-                            Builder(
-                              builder: (_) {
-                                final gasL =
-                                    (todayReport['fuel_gasoline_liters']
-                                                as num?)
-                                            ?.toDouble() ??
-                                        0.0;
-                                final dieL =
-                                    (todayReport['fuel_diesel_liters'] as num?)
-                                            ?.toDouble() ??
-                                        0.0;
-                                final rOdo =
-                                    (todayReport['refuel_odo_km'] as num?)
-                                            ?.toInt() ??
-                                        0;
-                                final stName =
-                                    (todayReport['refuel_station'] ?? '')
-                                        .toString();
-                                final legCnt =
-                                    (todayReport['leg_count'] as num?)
-                                            ?.toInt() ??
-                                        1;
-                                final chkCnt =
-                                    (todayReport['checklist_passed_count']
-                                                as num?)
-                                            ?.toInt() ??
-                                        16;
-                                final fuelBadge = dieL > 0
-                                    ? '🛢️ Đã đổ Dầu DO: ${dieL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
-                                    : gasL > 0
-                                        ? '⛽ Đã đổ Xăng: ${gasL.toStringAsFixed(1)} L${rOdo > 0 ? ' (ODO $rOdo)' : ''}${stName.isNotEmpty ? ' · $stName' : ''}'
-                                        : (veh?.isDiesel == true
-                                            ? '🛢️ Xe máy Dầu DO — Chưa đổ nhiên liệu hôm nay'
-                                            : '⛽ Xe máy Xăng — Chưa đổ nhiên liệu hôm nay');
-                                return Container(
-                                  key: const ValueKey(
-                                    'box_drv_today_report_status',
-                                  ),
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.all(9),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF0FDF4),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: NoriColors.tealBorder,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '✅ Hôm nay: $legCnt chặng · Tổng ${totalKm.toStringAsFixed(0)} km (ODO ${todayReport['odo_start_km'] ?? 0} → ${todayReport['odo_end_km'] ?? 0}) · KT xe $chkCnt/16 đạt',
-                                        style: const TextStyle(
-                                          fontSize: 11.6,
-                                          fontWeight: FontWeight.w800,
-                                          color: NoriColors.tealDark,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        fuelBadge,
-                                        style: TextStyle(
-                                          fontSize: 11.4,
-                                          fontWeight: FontWeight.w800,
-                                          color: dieL > 0
-                                              ? const Color(0xFF92400E)
-                                              : const Color(0xFF065F46),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                          ] else
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text(
-                                _store.bi(
-                                  'Các chặng đã bấm Đón/Trả trên Lịch trình tự động đồng bộ vào phiếu này. Mở để ghi nhận đổ Xăng / Dầu DO và kiểm tra xe 16 mục.',
-                                  '予定画面で記録した乗降ODOは自動反映されます。給油（ガソリン/軽油）と日常点検16項目を確認・送信してください。',
-                                  'Pickup/Drop-off ODOs auto-sync into this sheet. Open to log Gasoline/Diesel refueling and 16-item vehicle check.',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 11.8,
-                                  color: NoriColors.textSub,
-                                  height: 1.4,
-                                ),
-                              ),
-                            ),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 38,
-                            child: FilledButton.icon(
-                              key: const ValueKey(
-                                'btn_open_daily_working_report',
-                              ),
-                              onPressed: () {
-                                DailyWorkingReportSheet.show(
-                                  context,
-                                  store: _store,
-                                  vehicleId: veh?.id ?? bk.vehicleId,
-                                  plateNo: veh?.plate ?? bk.vehicleId,
-                                );
-                              },
-                              style: FilledButton.styleFrom(
-                                backgroundColor: NoriColors.teal,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(9),
-                                ),
-                              ),
-                              icon: const Icon(
-                                Icons.fact_check_outlined,
-                                size: 17,
-                              ),
-                              label: Text(
-                                _store.bi(
-                                  '📝 Mở Phiếu Báo cáo Ngày & Kiểm tra Xe (16 mục)',
-                                  '📝 運転日報・16項目点検シートを開く',
-                                  '📝 Open Daily Working Report & 16-Item Check',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 12.2,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                     const SizedBox(height: 12),

@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
+import 'daily_report_paper_scanner_banner.dart';
 
 class _EditableLegItem {
   _EditableLegItem({
@@ -59,6 +62,7 @@ class DailyWorkingReportSheet extends StatefulWidget {
     required this.plateNo,
     this.targetDateIso,
     this.forceReadOnly = false,
+    this.initialPickedPhoto,
   });
 
   final DriverStore store;
@@ -66,6 +70,7 @@ class DailyWorkingReportSheet extends StatefulWidget {
   final String plateNo;
   final String? targetDateIso;
   final bool forceReadOnly;
+  final PickedPaperPhotoRecord? initialPickedPhoto;
 
   static const List<({String key, String vi, String ja, String en})>
       checklist16Items = [
@@ -134,6 +139,7 @@ class DailyWorkingReportSheet extends StatefulWidget {
     required String plateNo,
     String? targetDateIso,
     bool forceReadOnly = false,
+    PickedPaperPhotoRecord? initialPickedPhoto,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -150,6 +156,7 @@ class DailyWorkingReportSheet extends StatefulWidget {
           plateNo: plateNo,
           targetDateIso: targetDateIso,
           forceReadOnly: forceReadOnly,
+          initialPickedPhoto: initialPickedPhoto,
         ),
       ),
     );
@@ -177,6 +184,12 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
   bool _loadingRemote = false;
   bool _submitting = false;
+  bool _scanningPaper = false;
+  Uint8List? _scannedPreviewBytes;
+  String _scannedFileName = '';
+  String _scanSummaryText = '';
+  String _scanEngineLabel = '';
+  List<String> _scanWarnings = const [];
 
   DriverStore get store => widget.store;
   String get _effectiveDateIso =>
@@ -196,8 +209,157 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
       _selectedFuelType = 'DIESEL';
     }
     _seedInitialLegsFromStore();
-    if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
+    if (widget.initialPickedPhoto != null) {
+      final initialPhoto = widget.initialPickedPhoto!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_processPickedPaperPhoto(initialPhoto));
+        }
+      });
+    } else if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
       unawaited(_hydrateExistingReport());
+    }
+  }
+
+  Future<void> _pickAndScanPaperPhoto({required bool preferCamera}) async {
+    if (_isReadOnly || _scanningPaper) return;
+    final picked = await pickPlatformReportPhoto(preferCamera: preferCamera);
+    if (picked == null || !mounted) return;
+    await _processPickedPaperPhoto(picked);
+  }
+
+  Future<void> _processPickedPaperPhoto(PickedPaperPhotoRecord picked) async {
+    if (!mounted) return;
+    setState(() {
+      _scanningPaper = true;
+      _scannedFileName = picked.fileName;
+      _scannedPreviewBytes =
+          DailyReportPaperScannerBanner.decodePreviewBytes(picked.dataBase64);
+      _scanWarnings = const [];
+    });
+    try {
+      final veh = store.vehicleById(widget.vehicleId);
+      final fallbackOdo = veh?.odo ?? _computedDayOdoStart;
+      Map<String, dynamic>? ocrData;
+      if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
+        ocrData = await store.apiClient.scanDailyWorkingReportImageRemote(
+          fileName: picked.fileName,
+          contentType: picked.contentType,
+          dataBase64: picked.dataBase64,
+          nativeOcrText: picked.nativeOcrText,
+          vehicleId: widget.vehicleId,
+          fallbackOdoKm: fallbackOdo > 0 ? fallbackOdo : 20000,
+        );
+      }
+      ocrData ??= parsePaperReportFallbackLocal(
+        photo: picked,
+        fallbackOdoKm: fallbackOdo > 0 ? fallbackOdo : 20000,
+      );
+      if (!mounted) return;
+      _applyScannedOcrData(ocrData);
+    } finally {
+      if (mounted) setState(() => _scanningPaper = false);
+    }
+  }
+
+  void _applyScannedOcrData(Map<String, dynamic> data) {
+    final rawLegs =
+        data['legs'] is List ? (data['legs'] as List).whereType<Map>().toList() : const <Map>[];
+    final warnings = data['warnings_vi'] is List
+        ? (data['warnings_vi'] as List).map((e) => e.toString()).toList()
+        : const <String>[];
+
+    setState(() {
+      final payMode = (data['rental_pay_mode'] ?? '').toString().toUpperCase();
+      if (payMode == 'MONTHLY' ||
+          payMode == 'SPOT' ||
+          payMode == 'PAY_NOW' ||
+          payMode == 'PAY_LATER') {
+        _rentalPayMode = payMode;
+      }
+
+      final fType = (data['fuel_type'] ?? '').toString().toUpperCase();
+      if (fType == 'DIESEL' || fType == 'GASOLINE') {
+        _selectedFuelType = fType;
+      }
+      final rOdo = (data['refuel_odo_km'] as num?)?.toInt() ?? 0;
+      if (rOdo > 0) _refuelOdoCtrl.text = '$rOdo';
+      final fLiters = (data['fuel_liters'] as num?)?.toDouble() ?? 0.0;
+      if (fLiters > 0) _fuelLitersCtrl.text = fLiters.toStringAsFixed(1);
+      final st = (data['refuel_station'] ?? '').toString().trim();
+      if (st.isNotEmpty) _refuelStationCtrl.text = st;
+
+      final paxSign = (data['passenger_signed_name'] ?? '').toString().trim();
+      final compName = (data['company_name'] ?? '').toString().trim();
+      if (paxSign.isNotEmpty) {
+        _passengerSignCtrl.text = paxSign;
+      } else if (compName.isNotEmpty && _passengerSignCtrl.text.trim().isEmpty) {
+        _passengerSignCtrl.text = compName;
+      }
+
+      final noteStr = (data['note'] ?? '').toString().trim();
+      if (noteStr.isNotEmpty) {
+        _noteCtrl.text = noteStr;
+      }
+
+      if (data['checklist'] is Map) {
+        final rawChk = data['checklist'] as Map;
+        for (final e in rawChk.entries) {
+          final k = e.key.toString();
+          if (_checklist.containsKey(k)) {
+            _checklist[k] = e.value == true;
+          }
+        }
+      }
+
+      if (rawLegs.isNotEmpty) {
+        for (final l in _legs) {
+          l.dispose();
+        }
+        _legs.clear();
+        for (final rl in rawLegs) {
+          _legs.add(
+            _EditableLegItem(
+              from: (rl['from_place'] ?? '').toString(),
+              to: (rl['to_place'] ?? '').toString(),
+              startTime: (rl['start_time'] ?? '08:00').toString(),
+              endTime: (rl['end_time'] ?? '17:00').toString(),
+              odoStart: (rl['odo_start_km'] as num?)?.toInt() ?? 0,
+              odoEnd: (rl['odo_end_km'] as num?)?.toInt() ?? 0,
+              parkingFee: (rl['parking_toll_fee_vnd'] as num?)?.toInt() ?? 0,
+              acvFee: (rl['acv_airport_fee_vnd'] as num?)?.toInt() ?? 0,
+              vetcFee: (rl['vetc_ex_vat_vnd'] as num?)?.toInt() ?? 0,
+            ),
+          );
+        }
+      }
+
+      _scanEngineLabel = (data['engine_label_vi'] ?? '').toString();
+      _scanWarnings = warnings;
+      if (rawLegs.isNotEmpty) {
+        _scanSummaryText = store.bi(
+          '✅ Đã điền tự động ${_legs.length} chặng từ ảnh phiếu giấy ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Hãy kiểm tra lại trước khi bấm Ký & Gửi!',
+          '✅ 用紙画像から ${_legs.length} 区間（$_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd）を自動入力しました。確認して提出してください！',
+          '✅ Auto-filled ${_legs.length} legs from paper photo ($_computedTotalKm km · ODO $_computedDayOdoStart → $_computedDayOdoEnd). Review before submitting!',
+        );
+      } else {
+        _scanSummaryText = store.bi(
+          '⚠️ Đã tải ảnh nhưng chưa bóc tách rõ dòng chặng đi. Bạn có thể chụp lại thẳng mặt giấy hoặc chỉnh tay bên dưới.',
+          '⚠️ 画像を読み込みましたが区間行が不鮮明です。正面から再撮影するか手入力してください。',
+          '⚠️ Image loaded, but table rows were unclear. Retake upright or edit manually below.',
+        );
+      }
+    });
+
+    if (rawLegs.isNotEmpty) {
+      store.emitToast(
+        store.bi(
+          '📷 Đã đọc ảnh phiếu giấy & tự điền ${_legs.length} chặng ($_computedTotalKm km) vào form!',
+          '📷 日報画像を読み取り、${_legs.length}区間（$_computedTotalKm km）を自動入力しました！',
+          '📷 Scanned paper report & auto-filled ${_legs.length} legs ($_computedTotalKm km)!',
+        ),
+        forceType: NoriMsgType.success,
+      );
     }
   }
 
@@ -650,6 +812,20 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                             color: Color(0xFF92400E),
                           ),
                         ),
+                      ),
+                    if (!_isReadOnly)
+                      DailyReportPaperScannerBanner(
+                        store: store,
+                        scanning: _scanningPaper,
+                        scannedPreviewBytes: _scannedPreviewBytes,
+                        scannedFileName: _scannedFileName,
+                        scanSummaryText: _scanSummaryText,
+                        scanEngineLabel: _scanEngineLabel,
+                        scanWarnings: _scanWarnings,
+                        onCaptureCamera: () =>
+                            _pickAndScanPaperPhoto(preferCamera: true),
+                        onPickGallery: () =>
+                            _pickAndScanPaperPhoto(preferCamera: false),
                       ),
                     // 1. Rental Mode + Live ODO Summary Strip
                     Container(

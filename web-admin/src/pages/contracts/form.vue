@@ -897,7 +897,7 @@ async function saveContract(): Promise<void> {
         paired_vehicle_id: pairedVehId || undefined,
         km_calc_mode: form.model === 'spot' ? 'DAILY' : 'MONTHLY_POOL',
         daily_km_limit: Number(form.limitKm) || 100,
-        monthly_km_limit: Number(form.monthlyLimitKm) || ((Number(form.limitKm) || 100) * standardWorkingDays.value),
+        monthly_km_limit: form.model === 'spot' ? 0 : (Number(form.monthlyLimitKm) || ((Number(form.limitKm) || 100) * standardWorkingDays.value)),
         excess_km_rate_vnd: Number(form.overRate) || 15000,
         cca_no: form.ccaNo.trim() || undefined,
         cutoff_start_day: Number(form.cutoffStartDay) || 1,
@@ -912,9 +912,7 @@ async function saveContract(): Promise<void> {
         vat_percent: Number(form.vatPercent) >= 0 ? Number(form.vatPercent) : 8,
         fuel_norm_l_per_100km: Number(form.fuelNorm) > 0 ? Number(form.fuelNorm) : 13,
         fuel_price_mode: form.fuelPriceMode,
-        fixed_fuel_price_ex_vat_vnd: form.fuelPriceMode === 'CONTRACT_FIXED'
-          ? Math.max(0, Math.round(Number(form.fixedFuelPriceExVat) || 0))
-          : 0,
+        fixed_fuel_price_ex_vat_vnd: form.fuelPriceMode === 'CONTRACT_FIXED' ? Math.max(0, Math.round(Number(form.fixedFuelPriceExVat) || 0)) : 0,
         fuel_terms_note: form.fuelTermsNote.trim(),
         effective_from_month: form.effectiveFromMonth || TODAY.slice(0, 7),
         contract_note: form.contractNote.trim(),
@@ -927,9 +925,7 @@ async function saveContract(): Promise<void> {
       return
     }
 
-    let generatedCount = typeof envelope.data?.generated_count === 'number'
-      ? envelope.data.generated_count
-      : undefined
+    let generatedCount = typeof envelope.data?.generated_count === 'number' ? envelope.data.generated_count : undefined
     const targetYm = (form.contractStart && form.contractStart > TODAY ? form.contractStart : TODAY).slice(0, 7)
     let generatedYm = envelope.data?.generated_month || targetYm
 
@@ -937,18 +933,13 @@ async function saveContract(): Promise<void> {
       try {
         const genRes = await apiRequest<{ generated_count: number }>(
           `/contracts/${encodeURIComponent(envelope.data.contract_id)}/generate-monthly-bookings`,
-          {
-            method: 'POST',
-            body: { year_month: targetYm }
-          }
+          { method: 'POST', body: { year_month: targetYm } }
         )
         if (genRes.status === 200 && genRes.envelope.ok && genRes.envelope.data) {
           generatedCount = genRes.envelope.data.generated_count
           generatedYm = targetYm
         }
-      } catch {
-        // Ignore fallback generation errors if contract date range is outside target month
-      }
+      } catch { /* Ignore fallback generation outside month */ }
     }
 
     const extraQuery: Record<string, string> = { saved_contract: '1' }

@@ -81,7 +81,7 @@
       <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
         <thead>
           <tr>
-            <th class="sticky left-0 z-10 min-w-[195px] sm:min-w-[235px] lg:min-w-[265px] !bg-[#EFF6FF]">
+            <th class="sticky left-0 z-10 min-w-[195px] sm:min-w-[235px] lg:min-w-[265px] bg-[#EFF6FF]!">
               {{ stickyColumnHeader }}
             </th>
             <th
@@ -176,12 +176,12 @@
                     ? 'border-t-indigo-300 border-b-indigo-200'
                     : 'border-t-teal-300 border-b-teal-200',
                   day.iso === filterDate
-                    ? '!bg-blue-100/80'
+                    ? 'bg-blue-100/80!'
                     : dayMeta(day.iso).isHoliday
-                      ? '!bg-[#FFE4E6]/85'
+                      ? 'bg-[#FFE4E6]/85!'
                       : dayMeta(day.iso).isSunday
-                        ? '!bg-[#FEF2F2]/85'
-                        : (row.profileType === 'corp' ? '!bg-indigo-50/55' : '!bg-teal-50/55')
+                        ? 'bg-[#FEF2F2]/85!'
+                        : (row.profileType === 'corp' ? 'bg-indigo-50/55!' : 'bg-teal-50/55!')
                 ]"
                 :title="buildDayColumnTooltip(day.iso, lang)"
               >
@@ -200,7 +200,7 @@
 
             <tr :data-testid="`row_mat_${rowKindOf(row)}_${row.id}`">
               <td
-                class="sticky left-0 z-10 !bg-white"
+                class="sticky left-0 z-10 bg-white!"
                 :class="[
                   rowKindOf(row) === 'mat_acc'
                     ? (row.profileType === 'corp'
@@ -358,9 +358,9 @@
                 class="text-[11px] align-top !p-1.5 transition-colors select-none"
                 :class="[
                   isCellSelected(rowUid(row), dayIdx)
-                    ? '!bg-blue-600 !text-white ring-1 ring-inset ring-blue-300 cursor-pointer'
+                    ? 'nr-mat-cell-selected ring-1 ring-inset ring-blue-300 cursor-pointer'
                     : matrixCellClass(row, cell),
-                  isDaySelectable(row, dayIdx) ? 'cursor-pointer hover:opacity-95' : 'cursor-not-allowed',
+                  isDaySelectable(row, dayIdx) ? 'cursor-pointer' : 'cursor-not-allowed',
                   isLastInCustomerAccountGroup(rowIdx, row) ? 'border-b-2 border-b-slate-300' : ''
                 ]"
                 :data-testid="`cell_mat_${rowKindOf(row)}_${row.id}_${cell.date}`"
@@ -412,7 +412,8 @@
                     {{ bi('+ chuyến kế', '+ 次便', '+ next trip') }}
                   </div>
                   <div
-                    class="group cursor-pointer mb-0.5 rounded px-1 py-0.5 hover:bg-black/5 flex items-start justify-between gap-1"
+                    class="nr-mat-trip-chip group cursor-pointer flex items-start justify-between gap-1"
+                    :class="tripChipClass(bk)"
                     :title="bi('Click để sửa chuyến này', 'クリックして予約を編集', 'Click to edit booking')"
                     @mousedown.stop
                     @click.stop="emit('edit', bk.id)"
@@ -537,10 +538,10 @@ function dayMeta(iso: string): DayOffVisualMeta {
 }
 
 function matrixHeaderClass(iso: string): string {
-  if (iso === props.filterDate) return '!bg-[#1D4ED8] !text-white'
+  if (iso === props.filterDate) return 'nr-mat-th-focus'
   const m = dayMeta(iso)
-  if (m.isHoliday) return '!bg-[#FFE4E6] !text-[#9F1239] !border-b-2 !border-b-[#F43F5E]'
-  if (m.isSunday) return '!bg-[#FEF2F2] !text-[#DC2626] !border-b-2 !border-b-[#FCA5A5]'
+  if (m.isHoliday) return 'nr-mat-th-holiday'
+  if (m.isSunday) return 'nr-mat-th-sunday'
   return ''
 }
 
@@ -836,32 +837,46 @@ onBeforeUnmount(() => {
   }
 })
 
+function tripChipClass(bk: MatrixTripCell): string {
+  const st = (bk.status || '').toLowerCase()
+  const step = (bk.tripStep || '').toLowerCase()
+  const col = (bk.colorState || '').toLowerCase()
+  if (st === 'need_sub' || st === 'pending_corp' || col === 'yellow') return 'is-yellow'
+  if (st === 'sub_assigned') return 'is-sub'
+  if (col === 'keep') return 'is-keep'
+  if (step === 'done') return 'is-done'
+  return 'is-green'
+}
+
 function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
   const kind = rowKindOf(row)
   const meta = dayMeta(cell.date)
   const offBorder = meta.isHoliday
-    ? ' !border-x !border-x-rose-200/90'
+    ? ' border-x! border-x-rose-200/90!'
     : meta.isSunday
-      ? ' !border-x !border-x-red-200/75'
+      ? ' border-x! border-x-red-200/75!'
       : ''
   if (kind === 'mat_veh') {
-    if (cell.maint) return `!bg-[#FEE2E2] text-[#991B1B]${offBorder}`
-    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return `!bg-[#FEF3C7] text-[#92400E]${offBorder}`
+    if (cell.maint) return `nr-mat-cell-maint${offBorder}`
+    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return `nr-mat-cell-yellow text-[#92400E]${offBorder}`
   } else if (kind === 'mat_drv') {
-    if (cell.leave) return `!bg-[#FFEDD5] text-[#9A3412]${offBorder}`
-    if (cell.uncheckin_alert) return `!bg-rose-50 ring-2 ring-inset ring-rose-500${offBorder}`
+    if (cell.leave) return `nr-mat-cell-leave${offBorder}`
+    if (cell.uncheckin_alert) return `bg-rose-50! ring-2 ring-inset ring-rose-500${offBorder}`
   }
   if (!cell.trips.length) {
-    if (cell.monthlyOff) return `!bg-[#CCFBF1] text-[#0F766E]${offBorder}`
-    if (meta.isHoliday) return '!bg-[#FFF1F2] !border-x !border-x-rose-200/90'
-    if (meta.isSunday) return '!bg-[#FEF2F2]/85 !border-x !border-x-red-200/75'
-    if (cell.date === props.filterDate) return '!bg-[#EFF6FF]/60'
+    if (cell.monthlyOff) return `nr-mat-cell-moff${offBorder}`
+    if (meta.isHoliday) return 'nr-mat-cell-holiday'
+    if (meta.isSunday) return 'nr-mat-cell-sunday'
+    if (cell.date === props.filterDate) return 'nr-mat-cell-focus'
     return ''
   }
   if (cell.trips.some(x => x.status === 'need_sub' || x.colorState === 'yellow' || x.status === 'pending_corp')) {
-    return `!bg-[#FEF9C3]${offBorder}`
+    return `nr-mat-cell-yellow${offBorder}`
   }
-  if (cell.trips.some(x => x.colorState === 'keep')) return `!bg-[#F1F5F9]${offBorder}`
-  return `!bg-[#DCFCE7]${offBorder}`
+  if (cell.trips.some(x => x.status === 'sub_assigned')) {
+    return `nr-mat-cell-sub${offBorder}`
+  }
+  if (cell.trips.some(x => x.colorState === 'keep')) return `nr-mat-cell-keep${offBorder}`
+  return `nr-mat-cell-green${offBorder}`
 }
 </script>

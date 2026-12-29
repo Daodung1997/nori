@@ -215,8 +215,13 @@
               <td class="border border-black px-1 py-0.5 text-center tabular-nums">
                 {{ d.holiday_day_count > 0 ? d.holiday_day_count : '' }}
               </td>
-              <td class="border border-black px-1 py-0.5 text-center tabular-nums bg-[#FFFFCC] text-[11px]">
-                {{ d.sunday_sub_day_count > 0 ? d.sunday_sub_day_count : '' }}
+              <td
+                class="border border-black px-1 py-0.5 text-center tabular-nums bg-[#FFFFCC] text-[10.5px] leading-tight"
+                :title="daySwapTooltip(d)"
+              >
+                <div>{{ d.sunday_sub_day_count > 0 ? d.sunday_sub_day_count : '' }}</div>
+                <div v-if="d.is_substitute_vehicle" class="font-bold text-slate-900">BU</div>
+                <div v-else-if="d.is_substitute_driver" class="font-semibold text-slate-800">LT</div>
               </td>
             </tr>
           </tbody>
@@ -260,6 +265,31 @@
             </tr>
           </tfoot>
         </table>
+      </div>
+
+      <!-- Monochrome Footnote when Contract had 1+ Substitute Vehicle (BU) or Relief Driver days -->
+      <div
+        v-if="buSwapDays.length > 0 && bundle.view_mode !== 'driver'"
+        class="border border-black bg-white px-3 py-2 text-[12px] leading-relaxed"
+        data-testid="box_bu_swap_footnote"
+      >
+        <div class="font-bold">
+          * Ghi chú điều xe dự phòng / lái thay trong kỳ (BU = Xe thay thế · LT = Lái phụ thay ca — Cự ly Km &amp; giờ làm việc đã cộng gộp vào Tổng hợp đồng):
+        </div>
+        <div
+          v-for="sw in buSwapDays"
+          :key="`bu_fn_${sw.date_iso}`"
+          class="pl-2"
+        >
+          • <b>{{ sw.date_dmy }} ({{ sw.weekday_short }})</b>:
+          <span v-if="sw.is_substitute_vehicle">
+            Xe BU <b>{{ sw.vehicle_model }} {{ sw.plate_no }}</b> (ODO {{ sw.odo_start_km }} → {{ sw.odo_end_km }} = <b>{{ sw.distance_km }} km</b>)
+          </span>
+          <span v-else>
+            Xe HĐ <b>{{ bundle.terms.plate_no }}</b> ({{ sw.distance_km }} km)
+          </span>
+          · Lái xe thực chạy: <b>{{ sw.driver_name }}</b>{{ sw.is_substitute_driver ? ' (Lái thay)' : '' }}
+        </div>
       </div>
 
       <!-- Bottom Summary Boxes matching Rows 46-47 of `Details 24-23` (Pure White, Black Border) -->
@@ -357,7 +387,7 @@
 import { computed } from 'vue'
 import { FileSpreadsheet } from 'lucide-vue-next'
 import { useNori } from '~/composables/useNori'
-import type { BillingStatementBundleDto } from '~/types/billingReports'
+import type { BillingStatementBundleDto, DailyActivityRowDto } from '~/types/billingReports'
 
 const props = defineProps<{
   bundle: BillingStatementBundleDto
@@ -370,6 +400,26 @@ const emit = defineEmits<{
 
 const { bi } = useNori()
 const calc = computed(() => props.bundle.calculation)
+
+const buSwapDays = computed(() =>
+  props.bundle.activity_days.filter(
+    d => (Boolean(d.work_start_time) || d.odo_end_km > 0 || d.distance_km > 0)
+      && (Boolean(d.is_substitute_vehicle) || Boolean(d.is_substitute_driver))
+  )
+)
+
+function daySwapTooltip(d: DailyActivityRowDto): string {
+  if (d.is_substitute_vehicle && d.is_substitute_driver) {
+    return `Xe BU thay thế: ${d.plate_no || ''} · Lái thay: ${d.driver_name}`
+  }
+  if (d.is_substitute_vehicle) {
+    return `Xe BU thay thế: ${d.plate_no || ''}`
+  }
+  if (d.is_substitute_driver) {
+    return `Lái phụ thay ca: ${d.driver_name}`
+  }
+  return ''
+}
 
 function fmtNum(val: number): string {
   return Math.round(val || 0).toLocaleString('en-US')
