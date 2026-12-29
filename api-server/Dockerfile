@@ -4,6 +4,10 @@
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 
+# Keep peak LLVM/rustc memory well within Render Free-tier Docker build RAM cap
+ENV CARGO_BUILD_JOBS=2
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+
 COPY Cargo.toml Cargo.lock* ./
 COPY migrations ./migrations
 COPY migrations_postgres ./migrations_postgres
@@ -24,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 ENV HOST=0.0.0.0
 ENV PORT=8088
-ENV NORI_DEMO_TODAY=2026-12-07
+ENV NORI_DEMO_TODAY=LIVE
 ENV RUST_LOG=nori_api_server=info,tower_http=info
 
 COPY --from=builder /app/target/release/nori-api-server /app/nori-api-server
