@@ -1350,6 +1350,139 @@ void main() {
       expect(find.byKey(const Key('sel_cus_chat_trip')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Customer App deduplicates overlapping Admin dispatch & Customer calendar schedules and sums recorded ODO deltas for today mileage',
+    (WidgetTester tester) async {
+      final baseRepo = MockCustomerRepository();
+      final baseSnap = baseRepo.loadInitialData();
+
+      // Simulate Tanaka Kenji (U-C01) on 2026-12-07 with:
+      // - Trip 1 DONE: 07:45-09:00 (Admin shifted pickup by 15m from 08:00), ODO 45200 -> 45224 (24 km)
+      // - Trip 2 DONE: 10:00-11:15, ODO 45234 -> 45256 (22 km, with 10 km deadhead gap between Trip 1 & Trip 2)
+      // - Trip 3 PICKUP (not started yet): 14:00-15:15, estimated kmToday = 28.0 (odoStart=0, odoEnd=0)
+      final bookings = <Booking>[
+        const Booking(
+          id: 'BK-DEDUP-T1',
+          bookingNo: 'CT-261207-01',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '07:45',
+          end: '09:00',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Myrcella Đào Tấn, Ba Đình → Cổng A KCN Thăng Long',
+          status: 'confirmed',
+          tripStep: 'done',
+          kmToday: 24.0,
+          odoStartKm: 45200,
+          odoEndKm: 45224,
+        ),
+        const Booking(
+          id: 'BK-DEDUP-T2',
+          bookingNo: 'CT-261207-11',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '10:00',
+          end: '11:15',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'KCN Thăng Long → Sân bay Nội Bài T2',
+          status: 'confirmed',
+          tripStep: 'done',
+          kmToday: 22.0,
+          odoStartKm: 45234,
+          odoEndKm: 45256,
+        ),
+        const Booking(
+          id: 'BK-DEDUP-T3',
+          bookingNo: 'CT-261207-12',
+          date: '2026-12-07',
+          endDate: '2026-12-07',
+          start: '14:00',
+          end: '15:15',
+          cusId: 'C01',
+          userId: 'U-C01',
+          passenger: 'Tanaka Kenji',
+          vehicleId: 'V01',
+          driverId: 'D01',
+          routeVi: 'Sân bay Nội Bài T2 → Lotte Center Đào Tấn',
+          status: 'confirmed',
+          tripStep: 'picking',
+          kmToday: 28.0,
+        ),
+      ];
+
+      final repo = _FixedSnapshotRepo(
+        CustomerDataSnapshot(
+          today: '2026-12-07',
+          vehicles: baseSnap.vehicles,
+          drivers: baseSnap.drivers,
+          companyProfiles: baseSnap.companyProfiles,
+          users: baseSnap.users,
+          contracts: baseSnap.contracts,
+          bookings: bookings,
+          monthlyOffPool: const <MonthlyOffItem>[],
+          memberRequests: baseSnap.memberRequests,
+          mileageLogs: const <MileageLog>[],
+          chatRooms: baseSnap.chatRooms,
+          chatMessages: baseSnap.chatMessages,
+          subReminders: const <SubReminder>[],
+        ),
+      );
+
+      await tester.pumpWidget(NoriCustomerApp(repository: repo));
+      await tester.pumpAndSettle();
+      final store = CustomerStoreScope.of(tester.element(find.byType(Scaffold)));
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+
+      // 1) Attempting to self-create an overlapping schedule over an existing schedule OR dispatched trip is strictly blocked
+      final overlapCalErr = store.previewCalendarConflict(
+        dates: const ['2026-12-07'],
+        startTime: '08:00',
+        endTime: '09:30',
+      );
+      expect(overlapCalErr, isNotNull);
+
+      final overlapDispErr = store.previewCalendarConflict(
+        dates: const ['2026-12-07'],
+        startTime: '14:30',
+        endTime: '15:00',
+      );
+      expect(overlapDispErr, isNotNull);
+      expect(overlapDispErr, contains('CT-261207-12'));
+
+      // 2) Even if an unlinked CalendarScheduleItem exists at 08:00-09:15 (slightly different start & route from 07:45-09:00),
+      //    resolveCalendarScheduleStatus, todayAllTrips, and personalTimelineItemsForDate deduplicate 1-to-1!
+      final unlinkedCal = CalendarScheduleItem(
+        id: 'CAL-UNLINKED-MORNING',
+        ownerAccountId: 'U-C01',
+        scheduleDate: '2026-12-07',
+        startTime: '08:00',
+        endTime: '09:15',
+        title: 'Đi nhà máy Thăng Long',
+        routeText: 'Đào Tấn -> Thăng Long',
+        passengerName: 'Tanaka Kenji',
+        assignedDriverId: 'D01',
+        assignedVehicleId: 'V01',
+      );
+      final resolved = store.resolveCalendarScheduleStatus(unlinkedCal);
+      expect(resolved.linkedBooking?.id, 'BK-DEDUP-T1');
+      expect(resolved.code, 'COMPLETED');
+
+      // 3) Today vehicle total km sums ONLY recorded pickup->dropoff ODO deltas (24 + 22 = 46 km),
+      //    ignoring the 10 km deadhead gap and ignoring Trip 3's unstarted 28 km estimate!
+      expect(store.todayVehicleTotalKmForBooking(store.activeHomeBooking), 46);
+    },
+  );
 }
 
 class _FixedSnapshotRepo extends CustomerRepository {

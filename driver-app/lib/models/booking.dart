@@ -124,10 +124,14 @@ class Booking {
   bool get isCashPayment => paymentType == 'cash';
   bool get hasAirportInfo => flightInfo.trim().isNotEmpty;
 
+  bool get hasRecordedOdoPair =>
+      odoStartKm > 0 && odoEndKm >= odoStartKm && odoEndKm > 0;
+
+  int get recordedOdoDeltaKm =>
+      hasRecordedOdoPair ? (odoEndKm - odoStartKm) : 0;
+
   double get effectiveKm =>
-      (odoEndKm >= odoStartKm && odoEndKm > 0 && odoStartKm > 0)
-          ? (odoEndKm - odoStartKm).toDouble()
-          : kmToday;
+      hasRecordedOdoPair ? recordedOdoDeltaKm.toDouble() : kmToday;
 
   static int? parseHhMmToMinutes(String raw) {
     final clean = raw.trim();
@@ -292,15 +296,35 @@ class Booking {
       limitKm: (json['limitKm'] as num?)?.toInt() ?? 100,
       status: json['status'] as String? ?? 'confirmed',
       tripStep: TripStep.fromCode(json['tripStep'] as String?),
-      actualPickupTime: json['actualPickupTime'] as String? ?? '',
-      actualDropoffTime: json['actualDropoffTime'] as String? ?? '',
-      actualPickupLocation: json['actualPickupLocation'] as String? ?? '',
-      actualDropoffLocation: json['actualDropoffLocation'] as String? ?? '',
-      odoStartKm: (json['odoStartKm'] as num?)?.toInt() ?? 0,
-      odoEndKm: (json['odoEndKm'] as num?)?.toInt() ?? 0,
-      parkingTollFeeVnd: (json['parkingTollFeeVnd'] as num?)?.toInt() ?? 0,
-      acvAirportFeeVnd: (json['acvAirportFeeVnd'] as num?)?.toInt() ?? 0,
-      vetcExVatVnd: (json['vetcExVatVnd'] as num?)?.toInt() ?? 0,
+      actualPickupTime:
+          (json['actualPickupTime'] ?? json['actual_pickup_time'] ?? '')
+              .toString(),
+      actualDropoffTime:
+          (json['actualDropoffTime'] ?? json['actual_dropoff_time'] ?? '')
+              .toString(),
+      actualPickupLocation:
+          (json['actualPickupLocation'] ?? json['actual_pickup_location'] ?? '')
+              .toString(),
+      actualDropoffLocation: (json['actualDropoffLocation'] ??
+              json['actual_dropoff_location'] ??
+              '')
+          .toString(),
+      odoStartKm:
+          ((json['odoStartKm'] ?? json['odo_start_km']) as num?)?.toInt() ?? 0,
+      odoEndKm:
+          ((json['odoEndKm'] ?? json['odo_end_km']) as num?)?.toInt() ?? 0,
+      parkingTollFeeVnd: ((json['parkingTollFeeVnd'] ??
+                  json['parking_toll_fee_vnd']) as num?)
+              ?.toInt() ??
+          0,
+      acvAirportFeeVnd: ((json['acvAirportFeeVnd'] ??
+                  json['acv_airport_fee_vnd']) as num?)
+              ?.toInt() ??
+          0,
+      vetcExVatVnd:
+          ((json['vetcExVatVnd'] ?? json['vetc_ex_vat_vnd']) as num?)
+                  ?.toInt() ??
+              0,
     );
   }
 

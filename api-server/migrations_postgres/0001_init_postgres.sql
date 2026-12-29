@@ -925,3 +925,105 @@ UPDATE contract_billing_terms
 SET vendor_address = 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam',
     vendor_tel_fax = 'Tel: 024. 3558 2131/ 024. 3558 2132   Fax: 024. 3558 2133'
 WHERE vendor_address LIKE '%Vsip Bac Ninh%';
+
+-- 41. Three-Tier Fuel & Consumption Norm Architecture:
+--   Tier 1 (Master Vehicle): fuel_type (GASOLINE / DIESEL) + technical suggested default norm (fuel_norm_l_per_100km)
+--   Tier 2 (Master Contract): committed contract Norm + fuel_price_mode (MONTHLY_TABLE | CONTRACT_FIXED) + effective-month revision history
+--   Tier 3 (Monthly Fuel Price Table): period-indexed ex-VAT Gasoline & Diesel prices by YYYY-MM so past months never mutate
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fuel_norm_l_per_100km DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fuel_price_mode TEXT NOT NULL DEFAULT 'MONTHLY_TABLE';
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fixed_fuel_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fuel_terms_note TEXT NOT NULL DEFAULT '';
+
+-- Backfill contract committed Norm from contract_billing_terms / paired vehicle suggested norm
+UPDATE contracts ct
+SET fuel_norm_l_per_100km = COALESCE(
+      NULLIF(cbt.fuel_norm_l_per_100km, 0),
+      NULLIF(v.fuel_norm_l_per_100km, 0),
+      CASE
+        WHEN COALESCE(v.seats, 7) >= 29 THEN 22.0
+        WHEN COALESCE(v.seats, 7) >= 12 THEN 14.5
+        WHEN COALESCE(v.seats, 7) <= 5 THEN 9.5
+        ELSE 13.0
+      END
+    )
+FROM vehicles v, contract_billing_terms cbt
+WHERE cbt.contract_id = ct.id
+  AND v.id = COALESCE(
+        ct.paired_vehicle_id,
+        (SELECT dp.default_vehicle_id FROM driver_profiles dp WHERE dp.id = ct.paired_driver_id LIMIT 1)
+      )
+  AND ct.fuel_norm_l_per_100km <= 0;
+
+UPDATE contracts ct
+SET fuel_norm_l_per_100km = COALESCE(
+      (SELECT NULLIF(cbt.fuel_norm_l_per_100km, 0) FROM contract_billing_terms cbt WHERE cbt.contract_id = ct.id LIMIT 1),
+      (SELECT NULLIF(v.fuel_norm_l_per_100km, 0)
+       FROM vehicles v
+       LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
+       WHERE v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
+       LIMIT 1),
+      13.0
+    )
+WHERE ct.fuel_norm_l_per_100km <= 0;
+
+UPDATE contracts
+SET fuel_norm_l_per_100km = 13.0,
+    fuel_price_mode = 'MONTHLY_TABLE'
+WHERE id = 'C-M30-25' AND fuel_norm_l_per_100km <= 0;
+
+CREATE TABLE IF NOT EXISTS monthly_fuel_prices (
+  billing_month TEXT PRIMARY KEY,
+  gasoline_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 20843,
+  diesel_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 17850,
+  retail_gasoline_inc_vat_vnd BIGINT NOT NULL DEFAULT 22510,
+  retail_diesel_inc_vat_vnd BIGINT NOT NULL DEFAULT 19278,
+  vat_percent DOUBLE PRECISION NOT NULL DEFAULT 8.0,
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+);
+
+INSERT INTO monthly_fuel_prices (
+  billing_month, gasoline_price_ex_vat_vnd, diesel_price_ex_vat_vnd,
+  retail_gasoline_inc_vat_vnd, retail_diesel_inc_vat_vnd, vat_percent, note
+) VALUES
+  ('2026-10', 20463, 17593, 22100, 19000, 8.0, 'Giá bán lẻ Petrolimex Vùng 1 chốt kỳ 10/2026 (trước VAT 8%)'),
+  ('2026-11', 20657, 17731, 22310, 19150, 8.0, 'Giá bán lẻ Petrolimex Vùng 1 chốt kỳ 11/2026 (trước VAT 8%)'),
+  ('2026-12', 20843, 17850, 22510, 19278, 8.0, 'Giá bán lẻ Petrolimex Vùng 1 chốt kỳ 12/2026 (Fuel price on Dec.2026)')
+ON CONFLICT (billing_month) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS contract_fuel_term_revisions (
+  id TEXT PRIMARY KEY,
+  contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  effective_month TEXT NOT NULL,
+  fuel_norm_l_per_100km DOUBLE PRECISION NOT NULL DEFAULT 13.0,
+  fuel_price_mode TEXT NOT NULL DEFAULT 'MONTHLY_TABLE',
+  fixed_fuel_price_ex_vat_vnd BIGINT NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT TO_CHAR(CLOCK_TIMESTAMP() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
+  UNIQUE (contract_id, effective_month)
+);
+
+CREATE INDEX IF NOT EXISTS idx_contract_fuel_revs_lookup
+  ON contract_fuel_term_revisions(contract_id, effective_month DESC);
+
+INSERT INTO contract_fuel_term_revisions (
+  id, contract_id, effective_month, fuel_norm_l_per_100km,
+  fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note
+)
+SELECT
+  'CFR-' || ct.id || '-BASE',
+  ct.id,
+  CASE
+    WHEN LENGTH(COALESCE(BTRIM(ct.start_date), '')) >= 7
+      AND SUBSTRING(BTRIM(ct.start_date) FROM 1 FOR 7) <= '2026-12'
+      THEN SUBSTRING(BTRIM(ct.start_date) FROM 1 FOR 7)
+    ELSE '2025-01'
+  END,
+  CASE WHEN ct.fuel_norm_l_per_100km > 0 THEN ct.fuel_norm_l_per_100km ELSE 13.0 END,
+  COALESCE(NULLIF(BTRIM(ct.fuel_price_mode), ''), 'MONTHLY_TABLE'),
+  COALESCE(ct.fixed_fuel_price_ex_vat_vnd, 0),
+  COALESCE(ct.fuel_terms_note, '')
+FROM contracts ct
+ON CONFLICT (contract_id, effective_month) DO NOTHING;

@@ -476,15 +476,40 @@ impl DispatchConflictSnapshot {
         self.vehicles_with_window_moff.contains(vehicle_id)
     }
 
+    /// Restricts `window_days` to a comma-separated list of explicit `YYYY-MM-DD` dates
+    /// (e.g. `T2–T6` or `T2–T7` schedule creation) so off-pattern days do not trigger false conflicts.
+    pub fn filter_window_dates(&mut self, target_dates_csv: Option<&str>) {
+        let Some(csv) = target_dates_csv.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let allowed: HashSet<String> = csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| s.len() == 10)
+            .map(ToString::to_string)
+            .collect();
+        if allowed.is_empty() {
+            return;
+        }
+        self.window_days.retain(|(_, iso)| allowed.contains(iso));
+        if let Some((_, last_iso)) = self.window_days.last() {
+            self.end_date = last_iso.clone();
+        }
+    }
+
     pub fn vehicle_has_any_fixed_contract(&self, vehicle_id: &str) -> bool {
         self.vehicles_with_any_fixed_contract.contains(vehicle_id)
     }
 
     pub fn driver_has_any_leave_in_window(&self, driver_id: &str) -> bool {
-        self.leaves_by_driver
-            .get(driver_id)
-            .map(|v| !v.is_empty())
-            .unwrap_or(false)
+        let Some(leaves) = self.leaves_by_driver.get(driver_id) else {
+            return false;
+        };
+        leaves.iter().any(|l| {
+            self.window_days.iter().any(|(_, ds)| {
+                ds.as_str() >= l.from_date.as_str() && ds.as_str() <= l.to_date.as_str()
+            })
+        })
     }
 
     pub fn vehicle_same_day_trips(&self, vehicle_id: &str) -> Vec<serde_json::Value> {
@@ -584,16 +609,23 @@ impl DispatchConflictSnapshot {
         // 2. Vehicle Maintenance + 2b. Inspection Expiry
         if let Some(v) = vid {
             if let Some(m) = self.maint_by_vehicle.get(v) {
-                return Some(format!(
-                    "Xe {} đang khóa bảo dưỡng ({}: {} → {})",
-                    m.plate_no, m.maint_type, m.from_date, m.to_date
-                ));
+                let hits_active_day = self.window_days.iter().any(|(_, ds)| {
+                    ds.as_str() >= m.from_date.as_str() && ds.as_str() <= m.to_date.as_str()
+                });
+                if hits_active_day {
+                    return Some(format!(
+                        "Xe {} đang khóa bảo dưỡng ({}: {} → {})",
+                        m.plate_no, m.maint_type, m.from_date, m.to_date
+                    ));
+                }
             }
             if let Some(i) = self.insp_expired_by_vehicle.get(v) {
-                return Some(format!(
-                    "Xe {} hết hạn đăng kiểm ({}) trước ngày hoàn thành chuyến ({})",
-                    i.plate_no, i.inspection_expiry_date, self.end_date
-                ));
+                if !self.end_date.is_empty() && i.inspection_expiry_date <= self.end_date {
+                    return Some(format!(
+                        "Xe {} hết hạn đăng kiểm ({}) trước ngày hoàn thành chuyến ({})",
+                        i.plate_no, i.inspection_expiry_date, self.end_date
+                    ));
+                }
             }
         }
 
@@ -601,6 +633,12 @@ impl DispatchConflictSnapshot {
         if let Some(d) = did {
             if let Some(leaves) = self.leaves_by_driver.get(d) {
                 for l in leaves {
+                    let hits_active_day = self.window_days.iter().any(|(_, ds)| {
+                        ds.as_str() >= l.from_date.as_str() && ds.as_str() <= l.to_date.as_str()
+                    });
+                    if !hits_active_day {
+                        continue;
+                    }
                     let (lv_start, lv_end) = match l.session.as_str() {
                         "AM" => (0, 12 * 60),
                         "PM" => (12 * 60, 24 * 60),

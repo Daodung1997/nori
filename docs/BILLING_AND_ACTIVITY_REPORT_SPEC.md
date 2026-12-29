@@ -98,3 +98,18 @@ Công thức chuẩn hóa khớp 100% với chứng từ mẫu (`45,428,458 VND`
      - **Tab 2: Báo cáo Hoạt động Xe (`Details of Car Activity 24–23`)**
      - **Tab 3: Phiếu Báo cáo Hàng ngày & Kiểm tra Xe (`Daily Working Report`)**
    - Bấm **"📥 Xuất Excel trọn bộ (.xlsx)"** để tải file Excel chuẩn 3 Sheet (`Request`, `Details 24-23`, `E`) chứa công thức Excel sống (`=SUM(...)`, `=ROUND(...)`), hoặc xuất riêng file Excel/PDF của từng biểu mẫu để gửi khách hàng ký thanh toán.
+
+---
+
+## 4. Kiến trúc 3 Tầng Quản lý Định mức Tiêu hao (Norm) & Đơn giá Xăng/Dầu theo Tháng (Bảo toàn Lịch sử Kỳ cũ)
+
+Để đảm bảo tính chính xác kế toán khi giá xăng/dầu biến động hàng tháng và định mức tiêu hao (`Norm L/100km`) có thể điều chỉnh khi gia hạn hợp đồng hàng năm mà **không bao giờ làm nhảy lại số tiền các Giấy Yêu cầu Thanh toán của những tháng đã chốt**:
+
+1. **Tầng 1 — Master Xe (`/vehicles`):**
+   - Chỉ lưu thuộc tính kỹ thuật vật lý của xe: **`Loại nhiên liệu vật lý (GASOLINE / DIESEL)`** và **`Định mức tiêu hao kỹ thuật gợi ý (L/100km)`** (dùng để gợi ý tự động ban đầu khi gắn xe vào Hợp đồng mới). Không lưu đơn giá xăng/dầu trên Master Xe.
+2. **Tầng 2 — Master Hợp đồng (`/contracts/form` + bảng `contract_fuel_term_revisions`):**
+   - Lưu **`Định mức tiêu hao cam kết trên Hợp đồng — Norm (L/100km)`**, **`Cơ chế áp giá nhiên liệu`** (`MONTHLY_TABLE` mặc định theo bảng giá tháng hoặc `CONTRACT_FIXED` cố định giá riêng trên HĐ), **`Ghi chú điều khoản nhiên liệu / phụ lục`**, và **`Tháng bắt đầu áp dụng (effective_month YYYY-MM)`**.
+   - Khi tra cứu Giấy Yêu cầu Thanh toán kỳ `YYYY-MM`, hệ thống tự động lấy bản ghi `effective_month <= YYYY-MM` gần nhất của Hợp đồng đó. Khi ký phụ lục năm mới (ví dụ áp dụng từ `2027-01`), các kỳ cũ (`2026-12`, `2026-11`) giữ nguyên 100% Norm cũ.
+3. **Tầng 3 — Bảng giá Xăng/Dầu trước thuế theo Kỳ tháng (`monthly_fuel_prices` trên `/billing-reports`):**
+   - Lưu đơn giá trước thuế của **Xăng** và **Dầu DO** theo từng khóa `billing_month` (`YYYY-MM`), hỗ trợ công cụ tách nhanh VAT (`÷1.08` / `÷1.10`) từ giá bán lẻ Petrolimex.
+   - Kế toán chỉ cần chốt 1 dòng cho tháng mới là tự động áp dụng đồng loạt cho toàn bộ Hợp đồng chạy trong tháng đó, đồng thời bảo toàn tuyệt đối chứng từ các tháng trước.

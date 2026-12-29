@@ -24,6 +24,7 @@ export interface DispatchBookingSelectContext {
     endTime: string
     driverId: string
     vehicleId: string
+    targetDatesCsv?: string
   }
 }
 
@@ -189,6 +190,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       end_date: win.endDate || win.startDate || TODAY,
       start_time: win.startTime || '08:00',
       end_time: win.endTime || '17:00',
+      target_dates: win.targetDatesCsv || undefined,
       exclude_booking_id: ctx.editId.value || undefined,
       include_driver_id: win.driverId || undefined,
       ensure_value: currentValue || undefined
@@ -279,6 +281,7 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
       end_date: win.endDate || win.startDate || TODAY,
       start_time: win.startTime || '08:00',
       end_time: win.endTime || '17:00',
+      target_dates: win.targetDatesCsv || undefined,
       exclude_booking_id: ctx.editId.value || undefined,
       include_vehicle_id: win.vehicleId || undefined,
       ensure_value: currentValue || undefined

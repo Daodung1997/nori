@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../core/utils/vn_holidays.dart';
 import '../services/nori_route_map_engine.dart';
 import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
 import 'nori_badge.dart';
 import 'nori_map_picker_dialog.dart';
+import 'nori_vn_date_picker_dialog.dart';
 
 /// Draft state passed into and returned from [CustomerScheduleComposerSheet]
 /// so form state resets cleanly after saving while preserving full edit/prefill support.
@@ -235,6 +237,26 @@ class _CustomerScheduleComposerSheetState
         ..addAll(week.take(5).map(_fmtIso));
       _validationError = null;
     });
+  }
+
+  Future<void> _pickScheduleDateFromCalendar() async {
+    final pickedIso = await showNoriVnDatePickerDialog(
+      context: context,
+      lang: store.lang,
+      initialDateIso: _selectedDateIso,
+      todayIso: store.today.isNotEmpty
+          ? store.today
+          : CustomerStore.resolveLiveTodayIso(),
+    );
+    if (pickedIso != null && mounted) {
+      setState(() {
+        _selectedDateIso = pickedIso;
+        _selectedBatchDates
+          ..clear()
+          ..add(pickedIso);
+        _validationError = null;
+      });
+    }
   }
 
   Future<void> _pickTime({required bool isStart}) async {
@@ -648,6 +670,131 @@ class _CustomerScheduleComposerSheetState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          // Calendar Date Picker Box (with VN Holiday & Sunday Highlight)
+                          Builder(
+                            builder: (_) {
+                              final selHoliday =
+                                  VnHolidays.getHoliday(_selectedDateIso);
+                              final selSunday =
+                                  VnHolidays.isSundayIso(_selectedDateIso);
+                              final selWd = VnHolidays.weekdayShortByIso(
+                                _selectedDateIso,
+                                lang,
+                              );
+                              return InkWell(
+                                key: const Key('inp_composer_pick_date'),
+                                onTap: _pickScheduleDateFromCalendar,
+                                borderRadius: BorderRadius.circular(8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selHoliday != null
+                                        ? const Color(0xFFFFF1F2)
+                                        : selSunday
+                                            ? const Color(0xFFFEF2F2)
+                                            : const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: selHoliday != null
+                                          ? const Color(0xFFFDA4AF)
+                                          : selSunday
+                                              ? const Color(0xFFFECACA)
+                                              : NoriTheme.inputBorder,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.calendar_month_rounded,
+                                        size: 17,
+                                        color: selHoliday != null
+                                            ? const Color(0xFFBE123C)
+                                            : selSunday
+                                                ? const Color(0xFFDC2626)
+                                                : NoriTheme.primary,
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Expanded(
+                                        child: Text(
+                                          '$_selectedDateIso ($selWd)',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w800,
+                                            color: selHoliday != null
+                                                ? const Color(0xFF9F1239)
+                                                : selSunday
+                                                    ? const Color(0xFFDC2626)
+                                                    : NoriTheme.text,
+                                          ),
+                                        ),
+                                      ),
+                                      if (selHoliday != null)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFFE4E6),
+                                            borderRadius:
+                                                BorderRadius.circular(5),
+                                            border: Border.all(
+                                              color: const Color(0xFFFDA4AF),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '🇻🇳 ${selHoliday.shortByLang(lang)}',
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: Color(0xFF9F1239),
+                                            ),
+                                          ),
+                                        )
+                                      else if (selSunday)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFFE4E6),
+                                            borderRadius:
+                                                BorderRadius.circular(5),
+                                          ),
+                                          child: Text(
+                                            selWd,
+                                            style: const TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: Color(0xFFDC2626),
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        Text(
+                                          bi(
+                                            lang,
+                                            'Chọn lịch tháng ▾',
+                                            'カレンダー ▾',
+                                            'Pick date ▾',
+                                          ),
+                                          style: const TextStyle(
+                                            fontSize: 11.2,
+                                            fontWeight: FontWeight.w700,
+                                            color: NoriTheme.primary,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 9),
                           if (_editingId == null) ...[
                             Wrap(
                               spacing: 5,
@@ -659,6 +806,11 @@ class _CustomerScheduleComposerSheetState
                                       final iso = _fmtIso(dt);
                                       final checked =
                                           _selectedBatchDates.contains(iso);
+                                      final holiday =
+                                          VnHolidays.getHoliday(iso);
+                                      final isHoliday = holiday != null;
+                                      final isSun =
+                                          dt.weekday == DateTime.sunday;
                                       final dayHasConflict = _isTimeOrderValid &&
                                           store.previewCalendarConflict(
                                                 dates: <String>[iso],
@@ -692,24 +844,40 @@ class _CustomerScheduleComposerSheetState
                                             color: checked
                                                 ? (dayHasConflict
                                                     ? NoriTheme.danger
-                                                    : NoriTheme.primary)
+                                                    : isHoliday
+                                                        ? const Color(
+                                                            0xFFBE123C)
+                                                        : NoriTheme.primary)
                                                 : (dayHasConflict
                                                     ? const Color(0xFFFFF1F2)
-                                                    : const Color(0xFFF8FAFC)),
+                                                    : isHoliday
+                                                        ? const Color(
+                                                            0xFFFFE4E6)
+                                                        : isSun
+                                                            ? const Color(
+                                                                0xFFFEF2F2)
+                                                            : const Color(
+                                                                0xFFF8FAFC)),
                                             borderRadius:
                                                 BorderRadius.circular(8),
                                             border: Border.all(
                                               color: checked
                                                   ? (dayHasConflict
                                                       ? NoriTheme.danger
-                                                      : NoriTheme.primary)
-                                                  : (dayHasConflict
+                                                      : isHoliday
+                                                          ? const Color(
+                                                              0xFFBE123C)
+                                                          : NoriTheme.primary)
+                                                  : (dayHasConflict || isHoliday
                                                       ? const Color(0xFFFDA4AF)
-                                                      : NoriTheme.border),
+                                                      : isSun
+                                                          ? const Color(
+                                                              0xFFFECACA)
+                                                          : NoriTheme.border),
                                             ),
                                           ),
                                           child: Text(
-                                            '${dayHasConflict ? '⛔ ' : (checked ? '✓ ' : '')}${_weekdayShort(lang, dt.weekday)} ${dt.day}/${dt.month}',
+                                            '${dayHasConflict ? '⛔ ' : (checked ? '✓ ' : (isHoliday ? '🇻🇳 ' : ''))}${_weekdayShort(lang, dt.weekday)} ${dt.day}/${dt.month}',
                                             style: TextStyle(
                                               fontSize: 11.2,
                                               fontWeight: FontWeight.w700,
@@ -717,7 +885,14 @@ class _CustomerScheduleComposerSheetState
                                                   ? Colors.white
                                                   : (dayHasConflict
                                                       ? NoriTheme.danger
-                                                      : NoriTheme.textBody),
+                                                      : isHoliday
+                                                          ? const Color(
+                                                              0xFF9F1239)
+                                                          : isSun
+                                                              ? const Color(
+                                                                  0xFFDC2626)
+                                                              : NoriTheme
+                                                                  .textBody),
                                             ),
                                           ),
                                         ),

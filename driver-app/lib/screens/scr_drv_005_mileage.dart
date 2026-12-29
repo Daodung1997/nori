@@ -93,9 +93,9 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                                   children: [
                                     Text(
                                       _store.bi(
-                                        '📡 Quãng đường GPS tự động đo hôm nay',
-                                        '📡 GPS自動計測 本日走行距離',
-                                        '📡 GPS Auto-Tracked Distance Today',
+                                        '📟 Tổng chiều dài chuyến hôm nay (Σ KM cuối − KM đầu)',
+                                        '📟 本日総運行距離（Σ降車ODO − 乗車ODO）',
+                                        '📟 Total Trip Length Today (Σ End ODO − Start ODO)',
                                       ),
                                       style: const TextStyle(
                                         color: Color(0xEBFFFFFF),
@@ -261,7 +261,7 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 3),
                                   child: Text(
-                                    '• ${leg.hasAnyActualTime ? '${_store.bi('Đặt', '予定', 'Sch')} ${leg.start}–${leg.end} | ${_store.bi('TT', '実', 'Act')} ${leg.actualPickupTime.isNotEmpty ? leg.actualPickupTime : leg.start}–${leg.actualDropoffTime.isNotEmpty ? leg.actualDropoffTime : '…'}' : '${leg.start}–${leg.end}'}: ${leg.bookingNo} ${leg.passenger} — ${leg.odoStartKm > 0 && leg.odoEndKm > 0 ? 'ODO ${leg.odoStartKm}→${leg.odoEndKm} (${leg.effectiveKm.toStringAsFixed(0)} km)' : '${leg.effectiveKm.toStringAsFixed(0)} km'}',
+                                    '• ${leg.hasAnyActualTime ? '${_store.bi('Đặt', '予定', 'Sch')} ${leg.start}–${leg.end} | ${_store.bi('TT', '実', 'Act')} ${leg.actualPickupTime.isNotEmpty ? leg.actualPickupTime : leg.start}–${leg.actualDropoffTime.isNotEmpty ? leg.actualDropoffTime : '…'}' : '${leg.start}–${leg.end}'}: ${leg.bookingNo} ${leg.passenger} — ${leg.hasRecordedOdoPair ? 'ODO ${leg.odoStartKm}→${leg.odoEndKm} (= ${leg.recordedOdoDeltaKm} km)' : leg.odoStartKm > 0 ? 'ODO đón ${leg.odoStartKm} (đang chạy)' : _store.bi('Chưa nhập ODO đón/trả', 'ODO未記録', 'Pending ODO')}',
                                     style: const TextStyle(
                                       fontSize: 11.8,
                                       color: Color(0xFF1E3A8A),
@@ -354,7 +354,7 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '✅ Hôm nay: $legCnt chặng · ODO ${todayReport['odo_start_km'] ?? 0} → ${todayReport['odo_end_km'] ?? 0} (${todayReport['distance_km'] ?? 0} km) · KT xe $chkCnt/16 đạt',
+                                        '✅ Hôm nay: $legCnt chặng · Tổng ${totalKm.toStringAsFixed(0)} km (ODO ${todayReport['odo_start_km'] ?? 0} → ${todayReport['odo_end_km'] ?? 0}) · KT xe $chkCnt/16 đạt',
                                         style: const TextStyle(
                                           fontSize: 11.6,
                                           fontWeight: FontWeight.w800,
@@ -476,9 +476,9 @@ class _ScrDrv005MileageState extends State<ScrDrv005Mileage> {
                                     Expanded(
                                       child: Text(
                                         _store.bi(
-                                          'Tổng Km GPS hôm nay:',
-                                          '本日のGPS走行距離:',
-                                          'Total GPS Km Today:',
+                                          'Tổng Km phục vụ hôm nay (Σ Đón → Trả):',
+                                          '本日の運行距離合計（Σ乗車→降車）:',
+                                          'Total Served Km Today (Σ Pickup → Dropoff):',
                                         ),
                                         style: const TextStyle(fontSize: 13),
                                       ),

@@ -117,11 +117,13 @@ class _DriverTodayMultiTripStripState extends State<DriverTodayMultiTripStrip> {
     final isSelected = item.id == widget.activeBookingId;
     final isDone = item.tripStep == TripStep.done;
     final isOnboard = item.tripStep == TripStep.onboard;
-    final statusTag = item.odoEndKm > 0 || isDone
-        ? '${item.effectiveKm.toStringAsFixed(0)}km'
-        : isOnboard
-            ? store.bi('Trên xe', '乗車中', 'Onboard')
-            : store.bi('Đón', '迎車', 'Pickup');
+    final statusTag = item.hasRecordedOdoPair
+        ? '${item.recordedOdoDeltaKm}km'
+        : isDone
+            ? '${item.effectiveKm.toStringAsFixed(0)}km'
+            : isOnboard
+                ? store.bi('Trên xe', '乗車中', 'Onboard')
+                : store.bi('Đón', '迎車', 'Pickup');
 
     return SizedBox(
       width: width,
@@ -239,7 +241,9 @@ class _DriverTodayMultiTripStripState extends State<DriverTodayMultiTripStrip> {
       0,
       (acc, t) =>
           acc +
-          (t.odoEndKm > 0 || t.tripStep == TripStep.done ? t.effectiveKm : 0),
+          (t.hasRecordedOdoPair
+              ? t.recordedOdoDeltaKm.toDouble()
+              : (t.tripStep == TripStep.done ? t.effectiveKm : 0)),
     );
 
     return Container(

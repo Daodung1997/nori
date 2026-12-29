@@ -9,12 +9,24 @@
         <span class="badge info text-[10.5px]">
           {{ matrixRows.length }} {{ bi('dòng trên trang', '行表示中', 'rows shown') }}
         </span>
+        <span
+          data-testid="legend_matrix_holiday"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10.5px] font-extrabold"
+        >
+          🇻🇳 {{ bi('Ngày lễ VN', 'ベトナム祝日', 'VN Holiday') }}
+        </span>
+        <span
+          data-testid="legend_matrix_sunday"
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10.5px] font-extrabold"
+        >
+          🔴 {{ bi('Chủ nhật (CN)', '日曜日', 'Sunday') }}
+        </span>
       </div>
       <div class="text-[11.5px] font-bold text-blue-700">
         👆 {{ bi(
-          'Kéo chuột qua một dải ô ngày (hoặc click ngày đầu → click ngày cuối) để mở form điều phối · Click mã chuyến có sẵn để chỉnh sửa',
-          '日付セルをドラッグ（または開始日→終了日をクリック）して配車登録 · 既存予約をクリックして編集',
-          'Drag across day cells (or click start → end day) to dispatch range · Click an existing booking to edit'
+          'Kéo chuột qua một dải ô ngày (hoặc click ngày đầu → click ngày cuối) để mở form điều phối · Click mã chuyến để sửa · Click 🗑️ để xóa ô lịch điều phối',
+          '日付セルをドラッグ（または開始日→終了日クリック）して配車登録 · 予約クリックで編集 · 🗑️で配車セル削除',
+          'Drag across day cells (or click start → end) to dispatch · Click booking to edit · Click 🗑️ to delete dispatched cell'
         ) }}
       </div>
     </div>
@@ -75,11 +87,25 @@
             <th
               v-for="day in matrixDays"
               :key="day.iso"
-              class="min-w-[96px] !text-center"
-              :class="day.iso === filterDate ? '!bg-[#1D4ED8] !text-white' : ''"
+              class="min-w-[96px] !text-center leading-tight"
+              :class="matrixHeaderClass(day.iso)"
+              :title="buildDayColumnTooltip(day.iso, lang)"
+              :data-holiday="dayMeta(day.iso).isHoliday ? 'true' : undefined"
+              :data-sunday="dayMeta(day.iso).isSunday ? 'true' : undefined"
               :data-scroll-focus="day.iso === filterDate ? 'true' : undefined"
             >
-              {{ day.label }}{{ day.iso === filterDate ? ' ★' : '' }}
+              <div class="flex items-center justify-center gap-1">
+                <span>{{ day.label }}</span>
+                <span class="text-[10px] opacity-85">({{ dayMeta(day.iso).weekdayShort }})</span>
+                <span v-if="day.iso === filterDate">★</span>
+              </div>
+              <div
+                v-if="dayMeta(day.iso).isHoliday"
+                class="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.1 rounded text-[9.5px] font-extrabold"
+                :class="day.iso === filterDate ? 'bg-rose-500 text-white' : 'bg-rose-600/15 text-[#9F1239]'"
+              >
+                🇻🇳 {{ dayMeta(day.iso).holidayShortLabel }}
+              </div>
             </th>
           </tr>
         </thead>
@@ -151,8 +177,13 @@
                     : 'border-t-teal-300 border-b-teal-200',
                   day.iso === filterDate
                     ? '!bg-blue-100/80'
-                    : (row.profileType === 'corp' ? '!bg-indigo-50/55' : '!bg-teal-50/55')
+                    : dayMeta(day.iso).isHoliday
+                      ? '!bg-[#FFE4E6]/85'
+                      : dayMeta(day.iso).isSunday
+                        ? '!bg-[#FEF2F2]/85'
+                        : (row.profileType === 'corp' ? '!bg-indigo-50/55' : '!bg-teal-50/55')
                 ]"
+                :title="buildDayColumnTooltip(day.iso, lang)"
               >
                 <span
                   v-if="groupDayTripCount(customerGroupKey(row), gDayIdx) > 0"
@@ -183,9 +214,6 @@
                   <div class="min-w-0 flex-1">
                     <template v-if="rowKindOf(row) === 'mat_veh'">
                       <div class="flex items-center gap-1 flex-wrap">
-                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-blue-100 text-blue-800 text-[9.5px] font-extrabold">
-                          🚘 {{ bi('XE', '車両', 'VEH') }}
-                        </span>
                         <b>{{ row.plate }}</b>
                         <span class="badge text-[10px]">{{ row.branch }}</span>
                       </div>
@@ -197,9 +225,6 @@
 
                     <template v-else-if="rowKindOf(row) === 'mat_drv'">
                       <div class="flex items-center gap-1 flex-wrap">
-                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 text-[9.5px] font-extrabold">
-                          👤 {{ bi('TÀI XẾ', '運転手', 'DRV') }}
-                        </span>
                         <b>{{ row.name }}</b>
                         <span class="badge info text-[10px]">{{ row.license }}</span>
                       </div>
@@ -285,9 +310,6 @@
 
                     <template v-else>
                       <div class="flex items-center gap-1 flex-wrap leading-snug">
-                        <span v-if="scope === 'all'" class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold">
-                          🏢 {{ bi('KHÁCH', '顧客', 'CUS') }}
-                        </span>
                         <b>{{ row.customer_name || row.name }}</b>
                       </div>
                       <div class="mt-0.5 flex gap-1 flex-wrap items-center">
@@ -390,27 +412,40 @@
                     {{ bi('+ chuyến kế', '+ 次便', '+ next trip') }}
                   </div>
                   <div
-                    class="cursor-pointer mb-0.5 rounded px-1 py-0.5 hover:bg-black/5"
+                    class="group cursor-pointer mb-0.5 rounded px-1 py-0.5 hover:bg-black/5 flex items-start justify-between gap-1"
                     :title="bi('Click để sửa chuyến này', 'クリックして予約を編集', 'Click to edit booking')"
                     @mousedown.stop
                     @click.stop="emit('edit', bk.id)"
                   >
-                    <b>
-                      {{ bk.bookingNo || bk.id }} {{ (bk.passenger || '').split(' ')[0] }}
-                      <span v-if="bk.mailSent && (bk.type !== 'fixed' || bk.status === 'sub_assigned')">✉️</span>
-                      <span v-if="bk.status === 'sub_assigned'">🔄</span>
-                    </b>
-                    <div class="text-[10px] opacity-85">
-                      <template v-if="rowKindOf(row) === 'mat_veh'">
-                        {{ bk.driverName || '' }}
-                      </template>
-                      <template v-else-if="rowKindOf(row) === 'mat_drv'">
-                        {{ bk.vehiclePlate || '' }}
-                      </template>
-                      <template v-else>
-                        {{ [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ') || (bk.start && bk.end ? `${bk.start}–${bk.end}` : '') }}
-                      </template>
+                    <div class="min-w-0 flex-1">
+                      <b class="block leading-tight">
+                        {{ bk.bookingNo || bk.id }} {{ (bk.passenger || '').split(' ')[0] }}
+                        <span v-if="bk.mailSent && (bk.type !== 'fixed' || bk.status === 'sub_assigned')">✉️</span>
+                        <span v-if="bk.status === 'sub_assigned'">🔄</span>
+                      </b>
+                      <div class="text-[10px] opacity-85">
+                        <template v-if="rowKindOf(row) === 'mat_veh'">
+                          {{ bk.driverName || '' }}
+                        </template>
+                        <template v-else-if="rowKindOf(row) === 'mat_drv'">
+                          {{ bk.vehiclePlate || '' }}
+                        </template>
+                        <template v-else>
+                          {{ [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ') || (bk.start && bk.end ? `${bk.start}–${bk.end}` : '') }}
+                        </template>
+                      </div>
                     </div>
+                    <button
+                      v-if="isDeletableDispatchedTrip(bk)"
+                      type="button"
+                      class="w-4 h-4 rounded inline-flex items-center justify-center border-0 bg-transparent p-0 text-slate-400 hover:text-rose-600 hover:bg-rose-100/90 transition-colors cursor-pointer shrink-0 mt-0.5"
+                      :data-testid="`btn_del_matrix_trip_${bk.id}_${cell.date}`"
+                      :title="bi('Xóa ô lịch điều phối này', 'この配車セルを削除', 'Delete this dispatched schedule cell')"
+                      @mousedown.stop
+                      @click.stop="emit('deleteTrip', { booking: bk, cellDate: cell.date })"
+                    >
+                      <Trash2 class="w-3 h-3" />
+                    </button>
                   </div>
                 </div>
                 <div v-if="rowKindOf(row) === 'mat_drv'" class="mt-1">
@@ -437,7 +472,20 @@
               </template>
 
               <template v-else>
-                <div class="muted text-center">—</div>
+                <div
+                  v-if="dayMeta(cell.date).isHoliday"
+                  class="text-center text-[10px] font-extrabold text-[#BE123C]"
+                  :title="dayMeta(cell.date).holidayFullName"
+                >
+                  🇻🇳 {{ dayMeta(cell.date).holidayShortLabel }}
+                </div>
+                <div
+                  v-else-if="dayMeta(cell.date).isSunday"
+                  class="text-center text-[10px] font-bold text-[#DC2626]/80"
+                >
+                  {{ dayMeta(cell.date).weekdayShort }}
+                </div>
+                <div v-else class="muted text-center">—</div>
               </template>
             </td>
             </tr>
@@ -450,15 +498,23 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import { Trash2 } from 'lucide-vue-next'
 import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
+import {
+  buildDayColumnTooltip,
+  getDayOffVisualMeta,
+  type DayOffVisualMeta
+} from '~/lib/vnHolidays'
 import type {
   DayColumnHeader,
   DispatchPrefillPayload,
   MatrixCell,
   MatrixEntityKind,
   MatrixRowDto,
-  MatrixScopeOption
+  MatrixScopeOption,
+  MatrixTripCell,
+  MatrixTripDeletePayload
 } from '~/types/dispatch'
 
 const props = defineProps<{
@@ -471,9 +527,22 @@ const props = defineProps<{
 const emit = defineEmits<{
   edit: [id: string]
   dispatchRange: [payload: DispatchPrefillPayload]
+  deleteTrip: [payload: MatrixTripDeletePayload]
 }>()
 
-const { TODAY, bi, shortDate, msgText, leaveTypeLabel, leaveSessionLabel, maintTypeLabel } = useNori()
+const { TODAY, lang, bi, shortDate, msgText, leaveTypeLabel, leaveSessionLabel, maintTypeLabel } = useNori()
+
+function dayMeta(iso: string): DayOffVisualMeta {
+  return getDayOffVisualMeta(iso, lang.value)
+}
+
+function matrixHeaderClass(iso: string): string {
+  if (iso === props.filterDate) return '!bg-[#1D4ED8] !text-white'
+  const m = dayMeta(iso)
+  if (m.isHoliday) return '!bg-[#FFE4E6] !text-[#9F1239] !border-b-2 !border-b-[#F43F5E]'
+  if (m.isSunday) return '!bg-[#FEF2F2] !text-[#DC2626] !border-b-2 !border-b-[#FCA5A5]'
+  return ''
+}
 
 const scopeHeaderTitle = computed(() => {
   if (props.scope === 'mat_veh') return bi('🚘 Lưới 30 ngày · Theo Xe', '🚘 30日表 · 車両別', '🚘 30-Day Grid · By Vehicle')
@@ -491,9 +560,15 @@ const stickyColumnHeader = computed(() => {
   return bi('🌐 Đối tượng (Xe / TX / KH)', '🌐 対象（車両・運転手・顧客）', '🌐 Entity (Veh / Drv / Cus)')
 })
 
+function isDeletableDispatchedTrip(bk: MatrixTripCell): boolean {
+  const st = (bk.status || '').trim().toLowerCase()
+  const step = (bk.tripStep || 'waiting').trim().toLowerCase()
+  return st !== 'completed' && st !== 'cancelled' && st !== 'rejected' && step !== 'done' && step !== 'onboard'
+}
+
 function rowKindOf(row: MatrixRowDto): MatrixEntityKind {
   if (row.rowKind) return row.rowKind
-  return props.scope === 'all' ? 'mat_veh' : props.scope
+  return props.scope
 }
 
 function rowUid(row: MatrixRowDto): string {
@@ -763,22 +838,30 @@ onBeforeUnmount(() => {
 
 function matrixCellClass(row: MatrixRowDto, cell: MatrixCell): string {
   const kind = rowKindOf(row)
+  const meta = dayMeta(cell.date)
+  const offBorder = meta.isHoliday
+    ? ' !border-x !border-x-rose-200/90'
+    : meta.isSunday
+      ? ' !border-x !border-x-red-200/75'
+      : ''
   if (kind === 'mat_veh') {
-    if (cell.maint) return '!bg-[#FEE2E2] text-[#991B1B]'
-    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return '!bg-[#FEF3C7] text-[#92400E]'
+    if (cell.maint) return `!bg-[#FEE2E2] text-[#991B1B]${offBorder}`
+    if ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length) return `!bg-[#FEF3C7] text-[#92400E]${offBorder}`
   } else if (kind === 'mat_drv') {
-    if (cell.leave) return '!bg-[#FFEDD5] text-[#9A3412]'
-    if (cell.uncheckin_alert) return '!bg-rose-50 ring-2 ring-inset ring-rose-500'
+    if (cell.leave) return `!bg-[#FFEDD5] text-[#9A3412]${offBorder}`
+    if (cell.uncheckin_alert) return `!bg-rose-50 ring-2 ring-inset ring-rose-500${offBorder}`
   }
   if (!cell.trips.length) {
-    if (cell.monthlyOff) return '!bg-[#CCFBF1] text-[#0F766E]'
+    if (cell.monthlyOff) return `!bg-[#CCFBF1] text-[#0F766E]${offBorder}`
+    if (meta.isHoliday) return '!bg-[#FFF1F2] !border-x !border-x-rose-200/90'
+    if (meta.isSunday) return '!bg-[#FEF2F2]/85 !border-x !border-x-red-200/75'
     if (cell.date === props.filterDate) return '!bg-[#EFF6FF]/60'
     return ''
   }
   if (cell.trips.some(x => x.status === 'need_sub' || x.colorState === 'yellow' || x.status === 'pending_corp')) {
-    return '!bg-[#FEF9C3]'
+    return `!bg-[#FEF9C3]${offBorder}`
   }
-  if (cell.trips.some(x => x.colorState === 'keep')) return '!bg-[#F1F5F9]'
-  return '!bg-[#DCFCE7]'
+  if (cell.trips.some(x => x.colorState === 'keep')) return `!bg-[#F1F5F9]${offBorder}`
+  return `!bg-[#DCFCE7]${offBorder}`
 }
 </script>

@@ -27,7 +27,10 @@ function fmtNum(val: number): string {
 }
 
 export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto): Uint8Array {
-  const { terms, bank_accounts: banks, calculation: calc } = bundle
+  const terms = bundle.contract_rop_terms || bundle.terms
+  const banks = bundle.bank_accounts
+  const calc = bundle.contract_rop_calculation || bundle.calculation
+  const fuelBasisKm = calc.monthly_km_quota > 0 ? calc.monthly_km_quota : calc.total_actual_km
   const fullW = 10540
 
   const leftHeaderParas: DocxParaSpec[] = [
@@ -218,14 +221,14 @@ export function buildPaymentRequestDocxBytes(bundle: BillingStatementBundleDto):
       spaceAfterTwip: 14,
       runs: [
         { text: 'o. Fuel charge    ' },
-        { text: `[(${fmtNum(calc.monthly_km_quota)} km x ${calc.fuel_norm_l_per_100km}/100) x ${fmtNum(calc.fuel_price_ex_vat_vnd)} VND]` }
+        { text: `[(${fmtNum(fuelBasisKm)} km x ${calc.fuel_norm_l_per_100km}/100) x ${fmtNum(calc.fuel_price_ex_vat_vnd)} VND]` }
       ]
     },
     calc.fuel_charge_vnd
   )
 
   const fuelLabel = calc.fuel_type.toUpperCase() === 'DIESEL' ? 'diesel' : 'gasoline'
-  pushBodyRow('', { indentLeftTwip: 420, spaceAfterTwip: 10, runs: [{ text: 'Km contract                    ', italic: true }, { text: `${fmtNum(calc.monthly_km_quota)}   km` }] }, null)
+  pushBodyRow('', { indentLeftTwip: 420, spaceAfterTwip: 10, runs: [{ text: calc.monthly_km_quota > 0 ? 'Km contract                    ' : 'Km actual trips                ', italic: true }, { text: `${fmtNum(fuelBasisKm)}   km` }] }, null)
   pushBodyRow('', { indentLeftTwip: 420, spaceAfterTwip: 10, runs: [{ text: 'Norm                               ', italic: true }, { text: `${calc.fuel_norm_l_per_100km}   L/100km` }] }, null)
   pushBodyRow('', { indentLeftTwip: 420, spaceAfterTwip: 10, runs: [{ text: 'Consumtion fuel             ', italic: true }, { text: `${calc.fuel_consumption_liters}   L/month` }] }, null)
   pushBodyRow(

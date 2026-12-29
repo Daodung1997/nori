@@ -210,14 +210,35 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
         : store.historyTripsForCurrentDriver
             .where((b) => b.date == targetDate && b.vehicleId == widget.vehicleId)
             .toList();
-    if (dateTrips.isNotEmpty) {
-      _passengerSignCtrl.text = dateTrips.first.passenger;
-      for (final t in dateTrips) {
-        final stepKm = t.effectiveKm.round().clamp(5, 300);
-        final legStart = t.odoStartKm > 0 ? t.odoStartKm : cursorOdo;
-        final legEnd = t.odoEndKm >= legStart && t.odoEndKm > 0
-            ? t.odoEndKm
-            : (legStart + stepKm);
+    final recordedOrStarted = dateTrips
+        .where((t) =>
+            t.hasRecordedOdoPair ||
+            t.odoStartKm > 0 ||
+            t.tripStep.code == 'onboard' ||
+            t.tripStep.code == 'done')
+        .toList();
+    final seedTrips =
+        recordedOrStarted.isNotEmpty ? recordedOrStarted : dateTrips;
+
+    if (seedTrips.isNotEmpty) {
+      _passengerSignCtrl.text = seedTrips.first.passenger;
+      for (final t in seedTrips) {
+        final int legStart;
+        final int legEnd;
+        if (t.hasRecordedOdoPair) {
+          legStart = t.odoStartKm;
+          legEnd = t.odoEndKm;
+        } else if (t.odoStartKm > 0) {
+          legStart = t.odoStartKm;
+          legEnd = t.odoStartKm;
+        } else if (!store.isLiveMode && recordedOrStarted.isEmpty) {
+          final stepKm = t.effectiveKm.round().clamp(5, 300);
+          legStart = cursorOdo;
+          legEnd = cursorOdo + stepKm;
+        } else {
+          legStart = cursorOdo;
+          legEnd = cursorOdo;
+        }
         _legs.add(
           _EditableLegItem(
             from: t.pickupStopGuess,
@@ -233,7 +254,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
             vetcFee: t.vetcExVatVnd,
           ),
         );
-        cursorOdo = legEnd;
+        if (legEnd > 0) cursorOdo = legEnd;
       }
     } else {
       _legs.add(
@@ -243,7 +264,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
           startTime: '08:00',
           endTime: '17:30',
           odoStart: cursorOdo,
-          odoEnd: cursorOdo + 35,
+          odoEnd: store.isLiveMode ? cursorOdo : cursorOdo + 35,
         ),
       );
     }
@@ -394,16 +415,34 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
     });
   }
 
-  int get _computedDayOdoStart => _legs.isEmpty
-      ? 0
-      : (int.tryParse(_legs.first.odoStartCtrl.text.trim()) ?? 0);
+  int _legDeltaKm(_EditableLegItem leg) {
+    final os = int.tryParse(leg.odoStartCtrl.text.trim()) ?? 0;
+    final oe = int.tryParse(leg.odoEndCtrl.text.trim()) ?? 0;
+    return (os > 0 && oe >= os) ? (oe - os) : 0;
+  }
 
-  int get _computedDayOdoEnd => _legs.isEmpty
-      ? 0
-      : (int.tryParse(_legs.last.odoEndCtrl.text.trim()) ?? 0);
+  int get _computedDayOdoStart {
+    var minOs = 0;
+    for (final l in _legs) {
+      final os = int.tryParse(l.odoStartCtrl.text.trim()) ?? 0;
+      if (os > 0 && (minOs == 0 || os < minOs)) minOs = os;
+    }
+    return minOs;
+  }
 
+  int get _computedDayOdoEnd {
+    var maxOe = 0;
+    for (final l in _legs) {
+      final oe = int.tryParse(l.odoEndCtrl.text.trim()) ?? 0;
+      if (oe > maxOe) maxOe = oe;
+    }
+    return maxOe;
+  }
+
+  /// Strictly sums `(KM cuối - KM đầu)` across every served leg (pickup → dropoff),
+  /// NEVER `last.odoEnd - first.odoStart` (which wrongly includes empty deadhead km between trips)!
   int get _computedTotalKm =>
-      (_computedDayOdoEnd - _computedDayOdoStart).clamp(0, 999999);
+      _legs.fold<int>(0, (sum, l) => sum + _legDeltaKm(l)).clamp(0, 999999);
 
   int get _computedTotalParking => _legs.fold<int>(
         0,
@@ -671,7 +710,12 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                             ),
                           ),
                           Text(
-                            'ODO: $_computedDayOdoStart ➔ $_computedDayOdoEnd ($_computedTotalKm km)',
+                            store.bi(
+                              'Tổng KM (Σ Đón→Trả): $_computedTotalKm km${_computedDayOdoStart > 0 && _computedDayOdoEnd > 0 ? ' · ODO $_computedDayOdoStart→$_computedDayOdoEnd' : ''}',
+                              '合計走行距離（Σ乗車→降車）: $_computedTotalKm km${_computedDayOdoStart > 0 && _computedDayOdoEnd > 0 ? ' · ODO $_computedDayOdoStart→$_computedDayOdoEnd' : ''}',
+                              'Total Km (Σ Pickup→Dropoff): $_computedTotalKm km${_computedDayOdoStart > 0 && _computedDayOdoEnd > 0 ? ' · ODO $_computedDayOdoStart→$_computedDayOdoEnd' : ''}',
+                            ),
+                            key: const ValueKey('lbl_drv_report_total_km'),
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w900,
@@ -751,6 +795,29 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                                     store.bi('Đến (To)', '到着地', 'To'),
                                   ),
                                 ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  key: ValueKey('lbl_drv_leg_delta_km_$idx'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: NoriColors.tealLight,
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(
+                                      color: NoriColors.tealBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${_legDeltaKm(_legs[idx])} km',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      color: NoriColors.tealDark,
+                                    ),
+                                  ),
+                                ),
                                 if (_legs.length > 1 && !_isReadOnly)
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
@@ -802,8 +869,15 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
                                     onChanged: (val) {
                                       if (idx + 1 < _legs.length &&
                                           val.trim().isNotEmpty) {
-                                        _legs[idx + 1].odoStartCtrl.text =
-                                            val.trim();
+                                        final nextStart = _legs[idx + 1]
+                                            .odoStartCtrl
+                                            .text
+                                            .trim();
+                                        if (nextStart.isEmpty ||
+                                            nextStart == '0') {
+                                          _legs[idx + 1].odoStartCtrl.text =
+                                              val.trim();
+                                        }
                                       }
                                       setState(() {});
                                     },

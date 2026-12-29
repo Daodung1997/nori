@@ -100,15 +100,18 @@ export function resolveApiBase(overrideHostname?: string, overrideConfiguredBase
       .toLowerCase()
 
     if (rawConfigured) {
+      const normalizedBase = /^https?:\/\/[^/]+$/i.test(rawConfigured)
+        ? `${rawConfigured}/api/v1`
+        : rawConfigured
       if (
         pageHost
         && pageHost !== 'localhost'
         && pageHost !== '127.0.0.1'
-        && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(rawConfigured)
+        && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(normalizedBase)
       ) {
-        return rawConfigured.replace(/\/\/(localhost|127\.0\.0\.1)/i, `//${pageHost}`)
+        return normalizedBase.replace(/\/\/(localhost|127\.0\.0\.1)/i, `//${pageHost}`)
       }
-      return rawConfigured
+      return normalizedBase
     }
 
     if (pageHost === 'localhost' || pageHost === '127.0.0.1') {

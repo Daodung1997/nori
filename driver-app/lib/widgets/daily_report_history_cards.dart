@@ -157,12 +157,12 @@ class DailyReportHistoryBody extends StatelessWidget {
                   children: [
                     _buildKpiTile(
                       label: store.bi(
-                        '📟 Tổng ODO & Quãng đường',
-                        '📟 ODO・総走行距離',
-                        '📟 Total ODO & Distance',
+                        '📟 Tổng chiều dài (Σ KM cuối − KM đầu)',
+                        '📟 総運行距離（Σ降車ODO−乗車ODO）',
+                        '📟 Total Length (Σ End − Start ODO)',
                       ),
                       value: odoStart > 0 && odoEnd > 0
-                          ? '$odoStart → $odoEnd ($distKm km)'
+                          ? '$distKm km (ODO $odoStart → $odoEnd)'
                           : '$distKm km',
                     ),
                     _buildKpiTile(
@@ -365,8 +365,8 @@ class DailyReportHistoryBody extends StatelessWidget {
                         borderRadius: BorderRadius.circular(7),
                       ),
                       child: Text(
-                        leg.odoStartKm > 0 && leg.odoEndKm > 0
-                            ? '📟 ODO lúc đón: ${leg.odoStartKm} km  →  ODO kết thúc: ${leg.odoEndKm} km'
+                        leg.odoStartKm > 0 && leg.odoEndKm >= leg.odoStartKm && leg.odoEndKm > 0
+                            ? '📟 ODO lúc đón: ${leg.odoStartKm}  →  ODO trả khách: ${leg.odoEndKm}  (= ${leg.odoEndKm - leg.odoStartKm} km)'
                             : '📟 Quãng đường chuyến: ${leg.distanceKm} km',
                         style: const TextStyle(
                           fontSize: 11.5,

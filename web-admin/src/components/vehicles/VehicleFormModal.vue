@@ -104,12 +104,12 @@
               <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
             </div>
             <div class="field">
-              <div class="flex items-center justify-between gap-1.5 mb-1">
-                <label class="!mb-0">{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
-                <div class="flex items-center gap-1">
+              <div class="field-head">
+                <label>{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
+                <div class="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(6)"
                   >
@@ -117,7 +117,7 @@
                   </button>
                   <button
                     type="button"
-                    class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(12)"
                   >
@@ -125,7 +125,7 @@
                   </button>
                   <button
                     type="button"
-                    class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
+                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(24)"
                   >
@@ -176,33 +176,32 @@
             </template>
           </div>
 
-          <!-- Master Fuel Type, Consumption Norm (L/100km) & Ex-VAT Fuel Unit Price Section -->
-          <div class="mt-4 rounded-xl border border-amber-200/90 bg-amber-50/45 p-3.5 space-y-3" data-testid="sec_veh_fuel_norm">
+          <!-- Tier 1: Physical Vehicle Fuel Type & Technical Suggested Default Norm (L/100km) -->
+          <div class="mt-4 rounded-xl border border-amber-200/90 bg-amber-50/45 p-3.5 space-y-2.5" data-testid="sec_veh_fuel_norm">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="font-extrabold text-[13.5px] text-amber-950">
                 ⛽ {{ bi(
-                  'Định mức Tiêu hao Nhiên liệu (Norm) & Đơn giá Xăng/Dầu (Áp dụng tự động cho Báo cáo Thanh toán)',
-                  '燃料種別・燃費基準 (Norm L/100km) および税抜燃料単価（請求精算へ自動反映）',
-                  'Fuel Type, Consumption Norm (L/100km) & Ex-VAT Fuel Price (Auto-applied to Billing Statements)'
+                  'Loại Nhiên liệu Vật lý & Định mức Tiêu hao Kỹ thuật Gợi ý',
+                  '使用燃料種別・技術参考燃費基準（契約作成時の初期提案値）',
+                  'Physical Fuel Type & Suggested Technical Consumption Norm'
                 ) }}
               </div>
               <span class="badge warn text-[11px]">
                 {{ form.fuelType === 'DIESEL'
-                  ? bi(`🛢️ Dầu DO · ${form.fuelNorm} L/100km · ${(form.fuelPriceExVat || 0).toLocaleString()} ₫/L`, `🛢️ 軽油 · ${form.fuelNorm} L/100km`, `🛢️ Diesel · ${form.fuelNorm} L/100km`)
-                  : bi(`⛽ Xăng · ${form.fuelNorm} L/100km · ${(form.fuelPriceExVat || 0).toLocaleString()} ₫/L`, `⛽ ガソリン · ${form.fuelNorm} L/100km`, `⛽ Gasoline · ${form.fuelNorm} L/100km`)
+                  ? bi(`🛢️ Dầu DO · Gợi ý ${form.fuelNorm} L/100km`, `🛢️ 軽油 · 参考 ${form.fuelNorm} L/100km`, `🛢️ Diesel · Suggested ${form.fuelNorm} L/100km`)
+                  : bi(`⛽ Xăng · Gợi ý ${form.fuelNorm} L/100km`, `⛽ ガソリン · 参考 ${form.fuelNorm} L/100km`, `⛽ Gasoline · Suggested ${form.fuelNorm} L/100km`)
                 }}
               </span>
             </div>
 
             <div class="form-grid">
               <div class="field">
-                <label class="req">{{ bi('Loại nhiên liệu của xe', '使用燃料種別', 'Vehicle Fuel Type') }}</label>
+                <label class="req">{{ bi('Loại nhiên liệu vật lý của xe', '車両の使用燃料種別', 'Vehicle Physical Fuel Type') }}</label>
                 <select
                   v-model="form.fuelType"
                   class="input"
                   data-testid="sel_veh_fuel_type"
                   :disabled="savingVeh"
-                  @change="onFuelTypeChange"
                 >
                   <option value="GASOLINE">{{ bi('⛽ Xăng (Gasoline — RON 95)', '⛽ ガソリン (Gasoline)', '⛽ Gasoline (RON 95)') }}</option>
                   <option value="DIESEL">{{ bi('🛢️ Dầu DO (Diesel)', '🛢️ 軽油 (Diesel)', '🛢️ Diesel (DO)') }}</option>
@@ -210,7 +209,7 @@
               </div>
 
               <div class="field">
-                <label class="req">{{ bi('Định mức tiêu hao Norm (L / 100km)', '燃費基準 Norm (L / 100km)', 'Fuel Consumption Norm (L / 100km)') }}</label>
+                <label class="req">{{ bi('Định mức tiêu hao kỹ thuật gợi ý (L / 100km)', '技術参考燃費 (L / 100km)', 'Suggested Technical Norm (L / 100km)') }}</label>
                 <input
                   v-model.number="form.fuelNorm"
                   type="number"
@@ -227,58 +226,14 @@
                 >
                 <div v-if="err('fuelNorm')" class="field-error">{{ err('fuelNorm') }}</div>
               </div>
+            </div>
 
-              <div class="field">
-                <label class="req">{{ bi('Đơn giá nhiên liệu trước thuế (VND / Lít)', '税抜燃料単価 (VND / L)', 'Fuel Price Ex-VAT (VND / L)') }}</label>
-                <input
-                  v-model.number="form.fuelPriceExVat"
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="input font-bold !bg-white"
-                  :class="{ invalid: Boolean(err('fuelPriceExVat')) }"
-                  data-testid="inp_veh_fuel_price_ex_vat"
-                  :disabled="savingVeh"
-                  placeholder="VD: 20843"
-                  @input="touch('fuelPriceExVat')"
-                  @blur="touch('fuelPriceExVat')"
-                >
-                <div v-if="err('fuelPriceExVat')" class="field-error">{{ err('fuelPriceExVat') }}</div>
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Quy đổi nhanh từ Giá bán lẻ gồm VAT (Tùy chọn)', '税込小売価格から税抜単価を逆算（任意）', 'Quick Strip-VAT from Retail Price (Optional)') }}</label>
-                <div class="flex items-center gap-1.5">
-                  <input
-                    v-model.number="retailFuelHelperInput"
-                    type="number"
-                    min="0"
-                    step="10"
-                    class="input flex-1"
-                    data-testid="inp_veh_retail_fuel_helper"
-                    :disabled="savingVeh"
-                    :placeholder="bi('Nhập giá bán lẻ (VD: 22510)', '税込単価 (例: 22510)', 'Retail price (e.g. 22510)')"
-                  >
-                  <button
-                    type="button"
-                    class="btn btn-sm !h-[38px] shrink-0"
-                    data-testid="btn_veh_strip_vat_8"
-                    :disabled="savingVeh || !retailFuelHelperInput"
-                    @click="stripRetailFuelVat(8)"
-                  >
-                    ÷1.08
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm !h-[38px] shrink-0"
-                    data-testid="btn_veh_strip_vat_10"
-                    :disabled="savingVeh || !retailFuelHelperInput"
-                    @click="stripRetailFuelVat(10)"
-                  >
-                    ÷1.10
-                  </button>
-                </div>
-              </div>
+            <div class="text-[11.5px] text-slate-600 leading-relaxed">
+              💡 {{ bi(
+                'Master Xe chỉ lưu Loại nhiên liệu và Định mức kỹ thuật gợi ý ban đầu. Định mức tính tiền cam kết (Norm) được chốt độc lập trên từng Hợp đồng và Đơn giá Xăng/Dầu được quản lý theo Bảng giá từng tháng tại màn Báo cáo Thanh toán.',
+                '車両マスタは燃料種別と初期参考燃費のみを保持します。請求用の契約燃費基準 (Norm) は各契約ごとに管理され、燃料単価は月次燃料単価テーブルで月別に管理されます。',
+                'Vehicle Master stores only the physical fuel type and suggested technical norm. Committed billing Norm is locked per Contract, and fuel unit prices are managed per month in the Monthly Fuel Price Table.'
+              ) }}
             </div>
           </div>
 
@@ -433,7 +388,6 @@ const savingVeh = ref(false)
 const editingMaintPeriods = ref<MaintPeriodDto[]>([])
 const routingProfileManuallyEdited = ref(false)
 const fuelNormManuallyEdited = ref(false)
-const retailFuelHelperInput = ref<number>(0)
 
 function suggestFuelNormBySeats(seats: number): number {
   if (seats >= 29) return 22
@@ -469,13 +423,12 @@ const form = reactive({
   allowTollHighway: true,
   fuelType: 'GASOLINE' as 'GASOLINE' | 'DIESEL',
   fuelNorm: 13,
-  fuelPriceExVat: 20843,
   maintType: '' as MaintType,
   maintFrom: TODAY,
   maintTo: TODAY
 })
 
-type VehField = 'plate' | 'model' | 'seats' | 'odo' | 'fuelNorm' | 'fuelPriceExVat' | 'gpsDeviceId' | 'maintFrom' | 'maintTo'
+type VehField = 'plate' | 'model' | 'seats' | 'odo' | 'fuelNorm' | 'gpsDeviceId' | 'maintFrom' | 'maintTo'
 
 const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<VehField>(() => {
   const plate = form.plate.trim()
@@ -483,7 +436,6 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
   const seatsNum = Number(form.seats)
   const odoNum = Number(form.odo)
   const normNum = Number(form.fuelNorm)
-  const fpriceNum = Number(form.fuelPriceExVat)
   return {
     plate: !plate
       ? msgText('MSG-COM-E02', ['Biển số xe', '車両番号', 'License Plate'])
@@ -498,10 +450,7 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
       ? bi('Chỉ số ODO không được âm.', 'ODOメーターは0以上で入力してください。', 'ODO cannot be negative.')
       : '',
     fuelNorm: !Number.isFinite(normNum) || normNum <= 0 || normNum > 60
-      ? bi('Định mức Norm phải trong khoảng 1–60 L/100km.', '燃費基準は1〜60 L/100kmで入力してください。', 'Fuel norm must be 1–60 L/100km.')
-      : '',
-    fuelPriceExVat: Number.isNaN(fpriceNum) || fpriceNum < 0
-      ? bi('Đơn giá nhiên liệu không được âm.', '燃料単価は0以上で入力してください。', 'Fuel price cannot be negative.')
+      ? bi('Định mức gợi ý phải trong khoảng 1–60 L/100km.', '参考燃費は1〜60 L/100kmで入力してください。', 'Suggested norm must be 1–60 L/100km.')
       : '',
     gpsDeviceId: form.gpsProvider !== 'APP_ONLY' && !form.gpsDeviceId.trim()
       ? msgText('MSG-COM-E02', ['Mã thiết bị Hộp đen / Số IMEI GPS', '車載GPS端末ID / IMEI', 'OBD Device ID / IMEI'])
@@ -544,22 +493,6 @@ function onSeatsInput(): void {
   }
   if (!fuelNormManuallyEdited.value) {
     form.fuelNorm = suggestFuelNormBySeats(s)
-  }
-}
-
-function onFuelTypeChange(): void {
-  if (form.fuelType === 'DIESEL' && form.fuelPriceExVat === 20843) {
-    form.fuelPriceExVat = 17850
-  } else if (form.fuelType === 'GASOLINE' && form.fuelPriceExVat === 17850) {
-    form.fuelPriceExVat = 20843
-  }
-}
-
-function stripRetailFuelVat(vatPct: number): void {
-  const retail = Number(retailFuelHelperInput.value) || 0
-  if (retail > 0) {
-    form.fuelPriceExVat = Math.round(retail / (1 + vatPct / 100))
-    touch('fuelPriceExVat')
   }
 }
 
@@ -641,10 +574,6 @@ async function openForVehicle(id: string | null, cached: VehicleRowDto | null = 
     form.allowTollHighway = v.allow_toll_highway !== false
     form.fuelType = String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'DIESEL' : 'GASOLINE'
     form.fuelNorm = Number(v.fuel_norm_l_per_100km) > 0 ? Number(v.fuel_norm_l_per_100km) : suggestFuelNormBySeats(v.seats)
-    form.fuelPriceExVat = Number(v.fuel_price_ex_vat_vnd) > 0
-      ? Number(v.fuel_price_ex_vat_vnd)
-      : (form.fuelType === 'DIESEL' ? 17850 : 20843)
-    retailFuelHelperInput.value = Math.round(form.fuelPriceExVat * 1.08)
     routingProfileManuallyEdited.value = true
     fuelNormManuallyEdited.value = true
     form.maintType = curM ? curM.type : ''
@@ -670,8 +599,6 @@ async function openForVehicle(id: string | null, cached: VehicleRowDto | null = 
     form.allowTollHighway = true
     form.fuelType = 'GASOLINE'
     form.fuelNorm = 13
-    form.fuelPriceExVat = 20843
-    retailFuelHelperInput.value = Math.round(20843 * 1.08)
     form.maintType = ''
     form.maintFrom = TODAY
     form.maintTo = TODAY
@@ -706,8 +633,7 @@ async function saveVeh(): Promise<void> {
         routing_profile: form.routingProfile,
         allow_toll_highway: form.allowTollHighway,
         fuel_type: form.fuelType,
-        fuel_norm_l_per_100km: Number(form.fuelNorm) || 13,
-        fuel_price_ex_vat_vnd: Math.max(0, Math.round(Number(form.fuelPriceExVat) || 0))
+        fuel_norm_l_per_100km: Number(form.fuelNorm) || 13
       }
     })
     if (status !== 200 || !envelope.ok || !envelope.data) {

@@ -50,8 +50,8 @@
 
     <!-- Filter Bar -->
     <div class="filter-bar border-b border-[var(--nr-border)]">
-      <!-- 30-Day Matrix Entity Scope Select (All / By Vehicle / By Driver / By Customer / By Customer Account) -->
-      <div v-if="curView === 'matrix'" class="field w-[276px]">
+      <!-- 30-Day Matrix Entity Scope Select (By Vehicle / By Driver / By Customer / By Customer Account) -->
+      <div v-if="curView === 'matrix'" class="field w-[260px]">
         <label class="req">{{ bi('Đối tượng xem Lưới 30 ngày', '30日表の表示対象', '30-Day Grid Scope') }}</label>
         <select
           :value="matrixScope"
@@ -59,7 +59,6 @@
           data-testid="sel_matrix_scope"
           @change="emit('update:matrixScope', ($event.target as HTMLSelectElement).value as MatrixScopeOption); emit('filterChange')"
         >
-          <option value="all">🌐 {{ bi('Tất cả (Xe · Tài xế · Khách hàng)', 'すべて（車両・運転手・顧客）', 'All (Vehicles · Drivers · Customers)') }}</option>
           <option value="mat_veh">🚘 {{ bi('Theo Xe', '車両別', 'By Vehicle') }}</option>
           <option value="mat_drv">👤 {{ bi('Theo Tài xế', '運転手別', 'By Driver') }}</option>
           <option value="mat_cus">🏢 {{ bi('Theo Khách hàng', '顧客別', 'By Customer') }}</option>

@@ -1,4 +1,5 @@
 import type { NoriLang } from '~/types/nori'
+import { getVnHoliday, type VnHolidayInfo } from '~/lib/vnHolidays'
 
 export interface ParsedIsoDate {
   year: number
@@ -12,6 +13,8 @@ export interface CalendarDayCell {
   inMonth: boolean
   isSaturday: boolean
   isSunday: boolean
+  isHoliday: boolean
+  holiday: VnHolidayInfo | null
 }
 
 const EN_MONTHS_SHORT = [
@@ -123,12 +126,16 @@ export function buildCalendarCells(year: number, month: number): CalendarDayCell
     const cm = cur.getUTCMonth() + 1
     const cd = cur.getUTCDate()
     const dow = cur.getUTCDay()
+    const iso = toIsoDate(cy, cm, cd)
+    const holiday = getVnHoliday(iso)
     cells.push({
-      iso: toIsoDate(cy, cm, cd),
+      iso,
       day: cd,
       inMonth: cy === year && cm === month,
       isSaturday: dow === 6,
-      isSunday: dow === 0
+      isSunday: dow === 0,
+      isHoliday: Boolean(holiday),
+      holiday
     })
   }
   return cells

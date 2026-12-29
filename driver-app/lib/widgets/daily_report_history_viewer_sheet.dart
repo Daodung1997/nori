@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../core/utils/vn_holidays.dart';
 import '../state/driver_store.dart';
 import 'daily_report_history_cards.dart';
+import 'nori_vn_date_picker_dialog.dart';
 import 'daily_working_report_sheet.dart';
 
 /// Pure Display-Only Historical Daily Working Reports Popup (ZERO editable inputs).
@@ -263,8 +265,9 @@ class _DailyReportHistoryViewerSheetState
       final os = (m['odo_start_km'] as num?)?.toInt() ?? 0;
       final oe = (m['odo_end_km'] as num?)?.toInt() ?? 0;
       final rawDist = (m['distance_km'] as num?)?.toInt() ?? 0;
-      final dist =
-          rawDist > 0 ? rawDist : ((oe >= os && oe > 0) ? (oe - os) : 0);
+      final dist = (os > 0 && oe >= os)
+          ? (oe - os)
+          : (rawDist > 0 ? rawDist : 0);
       out.add(
         ReadOnlyLegView(
           seq: (m['leg_seq'] as num?)?.toInt() ?? (i + 1),
@@ -294,8 +297,11 @@ class _DailyReportHistoryViewerSheetState
 
     final odoStart = (data['odo_start_km'] as num?)?.toInt() ?? 0;
     final odoEnd = (data['odo_end_km'] as num?)?.toInt() ?? 0;
-    final distKm = (data['distance_km'] as num?)?.toInt() ??
-        ((odoEnd >= odoStart && odoEnd > 0) ? (odoEnd - odoStart) : 0);
+    final legsSumKm = legs.fold<int>(0, (acc, l) => acc + l.distanceKm);
+    final distKm = legs.isNotEmpty
+        ? legsSumKm
+        : ((data['distance_km'] as num?)?.toInt() ??
+            ((odoStart > 0 && odoEnd >= odoStart) ? (odoEnd - odoStart) : 0));
     final workStart = (data['work_start_time'] ?? '08:00').toString();
     final workEnd = (data['work_end_time'] ?? '17:00').toString();
     final legCount = legs.isNotEmpty
@@ -446,17 +452,69 @@ class _DailyReportHistoryViewerSheetState
                   ),
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  _store.bi(
-                    '📅 Chọn ngày báo cáo (${allDates.length} ngày):',
-                    '📅 日付を選択（${allDates.length}日分）:',
-                    '📅 Select report date (${allDates.length} days):',
-                  ),
-                  style: const TextStyle(
-                    fontSize: 11.4,
-                    fontWeight: FontWeight.w800,
-                    color: NoriColors.text,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _store.bi(
+                          '📅 Chọn ngày báo cáo (${allDates.length} ngày):',
+                          '📅 日付を選択（${allDates.length}日分）:',
+                          '📅 Select report date (${allDates.length} days):',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w800,
+                          color: NoriColors.text,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      key: const ValueKey('btn_drv_history_pick_calendar'),
+                      onTap: () async {
+                        final picked = await showNoriVnDatePickerDialog(
+                          context: context,
+                          lang: _store.lang,
+                          initialDateIso: _selectedDateIso,
+                          todayIso: NoriI18n.todayIso,
+                          maxDateIso: NoriI18n.todayIso,
+                        );
+                        if (picked != null && mounted) {
+                          _selectDate(picked);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(7),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: NoriColors.tealBorder),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.calendar_month_rounded,
+                              size: 14,
+                              color: NoriColors.tealDark,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _store.bi('Lịch tháng', 'カレンダー', 'Calendar'),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: NoriColors.tealDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
                 SingleChildScrollView(
@@ -468,6 +526,9 @@ class _DailyReportHistoryViewerSheetState
                         Builder(
                           builder: (_) {
                             final isSelected = dt == _selectedDateIso;
+                            final holiday = VnHolidays.getHoliday(dt);
+                            final isHoliday = holiday != null;
+                            final isSun = VnHolidays.isSundayIso(dt);
                             final sumRow = _store.dailyWorkingReportForDate(dt);
                             final mRow = _store.driverMileageHistory
                                 .where((m) => m.date == dt)
@@ -500,13 +561,25 @@ class _DailyReportHistoryViewerSheetState
                                   ),
                                   decoration: BoxDecoration(
                                     color: isSelected
-                                        ? NoriColors.tealDark
-                                        : Colors.white,
+                                        ? (isHoliday
+                                            ? const Color(0xFFBE123C)
+                                            : NoriColors.tealDark)
+                                        : isHoliday
+                                            ? const Color(0xFFFFE4E6)
+                                            : isSun
+                                                ? const Color(0xFFFEF2F2)
+                                                : Colors.white,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
                                       color: isSelected
-                                          ? NoriColors.tealDark
-                                          : NoriColors.inputBorder,
+                                          ? (isHoliday
+                                              ? const Color(0xFFBE123C)
+                                              : NoriColors.tealDark)
+                                          : isHoliday
+                                              ? const Color(0xFFFDA4AF)
+                                              : isSun
+                                                  ? const Color(0xFFFECACA)
+                                                  : NoriColors.inputBorder,
                                       width: isSelected ? 1.5 : 1,
                                     ),
                                   ),
@@ -515,24 +588,30 @@ class _DailyReportHistoryViewerSheetState
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '${isToday ? '🟢 ' : ''}$dt${hasDiesel ? ' 🛢️' : hasGas ? ' ⛽' : ''}',
+                                        '${isToday ? '🟢 ' : isHoliday ? '🇻🇳 ' : ''}$dt${isSun && !isHoliday ? ' (${VnHolidays.weekdayShortByIso(dt, _store.lang)})' : ''}${hasDiesel ? ' 🛢️' : hasGas ? ' ⛽' : ''}',
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w800,
                                           color: isSelected
                                               ? Colors.white
-                                              : NoriColors.text,
+                                              : isHoliday
+                                                  ? const Color(0xFF9F1239)
+                                                  : isSun
+                                                      ? const Color(0xFFDC2626)
+                                                      : NoriColors.text,
                                         ),
                                       ),
                                       const SizedBox(height: 1.5),
                                       Text(
-                                        '$chipKm km${chipLegs > 0 ? ' · $chipLegs chuyến' : ''}',
+                                        '${isHoliday ? '${holiday.shortByLang(_store.lang)} · ' : ''}$chipKm km${chipLegs > 0 ? ' · $chipLegs chuyến' : ''}',
                                         style: TextStyle(
                                           fontSize: 10.6,
                                           fontWeight: FontWeight.w700,
                                           color: isSelected
                                               ? const Color(0xFFE2E8F0)
-                                              : NoriColors.tealDark,
+                                              : isHoliday
+                                                  ? const Color(0xFFBE123C)
+                                                  : NoriColors.tealDark,
                                         ),
                                       ),
                                     ],

@@ -27,6 +27,9 @@ export function buildMonthlyBillingXlsxBytes(
 ): Uint8Array {
   const includePaymentRequest = options?.includePaymentRequestSheet !== false
   const { terms, bank_accounts: banks, calculation: calc, activity_days: days, vetc_transactions: vetc } = bundle
+  const ropTerms = bundle.contract_rop_terms || terms
+  const ropCalc = bundle.contract_rop_calculation || calc
+  const ropFuelBasisKm = ropCalc.monthly_km_quota > 0 ? ropCalc.monthly_km_quota : ropCalc.total_actual_km
 
   // ---------------- SHEET 2: `Details 24-23` ----------------
   const s2Cells: XlsxCellInput[] = [
@@ -299,20 +302,21 @@ export function buildMonthlyBillingXlsxBytes(
     cells: s2Cells
   }
 
-  // ---------------- SHEET 1: `Request ` (REQUEST OF PAYMENT) ----------------
+  // ---------------- SHEET 1: `Request ` (REQUEST OF PAYMENT — Always per Contract!) ----------------
+  const isSubAccountFiltered = Boolean(bundle.selected_sub_account_id && bundle.selected_sub_account_id !== 'ALL')
   const s1Cells: XlsxCellInput[] = [
-    { row: 2, col: 1, value: terms.vendor_company_en, style: 'bold' },
+    { row: 2, col: 1, value: ropTerms.vendor_company_en, style: 'bold' },
     { row: 2, col: 7, value: 'No/ Số:', style: 'bold' },
-    { row: 2, col: 8, value: `CCA: ${terms.cca_no || terms.contract_id}`, style: 'bold' },
+    { row: 2, col: 8, value: `CCA: ${ropTerms.cca_no || ropTerms.contract_id}`, style: 'bold' },
 
-    { row: 3, col: 1, value: terms.vendor_company_vi, style: 'bold' },
+    { row: 3, col: 1, value: ropTerms.vendor_company_vi, style: 'bold' },
     { row: 3, col: 7, value: 'Date/NT:', style: 'bold' },
-    { row: 3, col: 8, value: calc.billing_month_display, style: 'bold' },
+    { row: 3, col: 8, value: ropCalc.billing_month_display, style: 'bold' },
 
-    { row: 4, col: 1, value: terms.vendor_address },
+    { row: 4, col: 1, value: ropTerms.vendor_address },
     { row: 4, col: 7, value: 'To/ Gửi:', style: 'bold' },
-    { row: 5, col: 1, value: terms.vendor_tel_fax },
-    { row: 5, col: 7, value: terms.customer_name.toUpperCase(), style: 'bold' }
+    { row: 5, col: 1, value: ropTerms.vendor_tel_fax },
+    { row: 5, col: 7, value: ropTerms.customer_name.toUpperCase(), style: 'bold' }
   ]
 
   let bankRow = 6
@@ -334,52 +338,52 @@ export function buildMonthlyBillingXlsxBytes(
     { row: 18, col: 9, value: '', style: 'tableHeader' },
 
     { row: 20, col: 2, value: 'CAR RENTAL CHARGE', style: 'subtitle' },
-    { row: 22, col: 2, value: `${terms.vehicle_model}  ${terms.plate_no}`, style: 'subtitle' },
-    { row: 23, col: 1, value: calc.billing_month_display, style: 'borderCenter' },
-    { row: 23, col: 2, value: `schedule : ${terms.schedule_label}` },
+    { row: 22, col: 2, value: `${ropTerms.vehicle_model}  ${ropTerms.plate_no}`, style: 'subtitle' },
+    { row: 23, col: 1, value: ropCalc.billing_month_display, style: 'borderCenter' },
+    { row: 23, col: 2, value: `schedule : ${ropTerms.schedule_label}` },
 
     // Line 1: Base monthly fee
     { row: 24, col: 2, value: 'o. Payment as contract per day', style: 'bold' },
     { row: 24, col: 8, value: 'VND', style: 'bold' },
-    { row: 24, col: 9, value: calc.base_monthly_fee_vnd, style: 'currencyBold' },
+    { row: 24, col: 9, value: ropCalc.base_monthly_fee_vnd, style: 'currencyBold' },
 
     // Line 2: Fuel charge
     {
       row: 25,
       col: 2,
-      value: `o. Fuel charge   [(${calc.monthly_km_quota.toLocaleString('en-US')} km x ${calc.fuel_norm_l_per_100km}/100) x ${calc.fuel_price_ex_vat_vnd.toLocaleString('en-US')} VND]`
+      value: `o. Fuel charge   [(${ropFuelBasisKm.toLocaleString('en-US')} km x ${ropCalc.fuel_norm_l_per_100km}/100) x ${ropCalc.fuel_price_ex_vat_vnd.toLocaleString('en-US')} VND]`
     },
     { row: 25, col: 8, value: 'VND' },
     {
       row: 25,
       col: 9,
       formula: 'ROUND((C26/100)*C27*ROUND(C29,0),0)',
-      value: calc.fuel_charge_vnd,
+      value: ropCalc.fuel_charge_vnd,
       style: 'currencyBold'
     },
-    { row: 26, col: 2, value: '    Km contract' },
-    { row: 26, col: 3, value: calc.monthly_km_quota, style: 'currency' },
+    { row: 26, col: 2, value: ropCalc.monthly_km_quota > 0 ? '    Km contract' : '    Km actual trips' },
+    { row: 26, col: 3, value: ropFuelBasisKm, style: 'currency' },
     { row: 26, col: 4, value: 'km' },
     { row: 27, col: 2, value: '    Norm' },
-    { row: 27, col: 3, value: calc.fuel_norm_l_per_100km, style: 'currency' },
+    { row: 27, col: 3, value: ropCalc.fuel_norm_l_per_100km, style: 'currency' },
     { row: 27, col: 4, value: 'L/100km' },
     { row: 28, col: 2, value: '    Consumption fuel' },
-    { row: 28, col: 3, formula: 'C26/100*C27', value: calc.fuel_consumption_liters, style: 'currency' },
+    { row: 28, col: 3, formula: 'C26/100*C27', value: ropCalc.fuel_consumption_liters, style: 'currency' },
     { row: 28, col: 4, value: 'L/month' },
-    { row: 29, col: 2, value: `Fuel price on ${calc.billing_month_display}` },
-    { row: 29, col: 3, value: calc.fuel_price_ex_vat_vnd, style: 'yellowCurrency' },
-    { row: 29, col: 4, value: `VND/L (${calc.fuel_type.toLowerCase()})` },
+    { row: 29, col: 2, value: `Fuel price on ${ropCalc.billing_month_display}` },
+    { row: 29, col: 3, value: ropCalc.fuel_price_ex_vat_vnd, style: 'yellowCurrency' },
+    { row: 29, col: 4, value: `VND/L (${ropCalc.fuel_type.toLowerCase()})` },
 
     // Line 3: Over time
     { row: 30, col: 2, value: 'o. Over time :' },
-    { row: 30, col: 3, value: calc.overtime_hourly_rate_vnd, style: 'currency' },
+    { row: 30, col: 3, value: ropCalc.overtime_hourly_rate_vnd, style: 'currency' },
     { row: 30, col: 4, value: 'VND' },
     { row: 30, col: 5, value: 'x' },
     {
       row: 30,
       col: 6,
-      formula: `'Details 24-23'!C${overTimeRow}`,
-      value: calc.total_overtime_hours,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!C${overTimeRow}`,
+      value: ropCalc.total_overtime_hours,
       style: 'borderDecimal2'
     },
     { row: 30, col: 7, value: 'h' },
@@ -388,20 +392,20 @@ export function buildMonthlyBillingXlsxBytes(
       row: 30,
       col: 9,
       formula: 'ROUND(C30*F30,0)',
-      value: calc.overtime_charge_vnd,
+      value: ropCalc.overtime_charge_vnd,
       style: 'currencyBold'
     },
 
     // Line 4: Over distance
     { row: 31, col: 2, value: 'o. Over distance :' },
-    { row: 31, col: 3, value: calc.excess_km_rate_vnd, style: 'currency' },
+    { row: 31, col: 3, value: ropCalc.excess_km_rate_vnd, style: 'currency' },
     { row: 31, col: 4, value: 'VND' },
     { row: 31, col: 5, value: 'x' },
     {
       row: 31,
       col: 6,
-      formula: `'Details 24-23'!C${overDistRow}`,
-      value: calc.excess_km,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!C${overDistRow}`,
+      value: ropCalc.excess_km,
       style: 'currency'
     },
     { row: 31, col: 7, value: 'km' },
@@ -410,20 +414,20 @@ export function buildMonthlyBillingXlsxBytes(
       row: 31,
       col: 9,
       formula: 'ROUND(C31*F31,0)',
-      value: calc.excess_km_charge_vnd,
+      value: ropCalc.excess_km_charge_vnd,
       style: 'currency'
     },
 
     // Line 5: Sunday & substitute days
     { row: 32, col: 2, value: 'o. Sunday & substitute days charge :' },
-    { row: 32, col: 3, value: calc.sunday_sub_day_rate_vnd, style: 'currency' },
+    { row: 32, col: 3, value: ropCalc.sunday_sub_day_rate_vnd, style: 'currency' },
     { row: 32, col: 4, value: 'VND' },
     { row: 32, col: 5, value: 'x' },
     {
       row: 32,
       col: 6,
-      formula: `'Details 24-23'!O${totalRow}`,
-      value: calc.total_sunday_sub_days,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!O${totalRow}`,
+      value: ropCalc.total_sunday_sub_days,
       style: 'borderDecimal2'
     },
     { row: 32, col: 7, value: 'day' },
@@ -432,20 +436,20 @@ export function buildMonthlyBillingXlsxBytes(
       row: 32,
       col: 9,
       formula: 'ROUND(C32*F32,0)',
-      value: calc.sunday_sub_charge_vnd,
+      value: ropCalc.sunday_sub_charge_vnd,
       style: 'currency'
     },
 
     // Line 6: National holidays
     { row: 33, col: 2, value: 'o. National days :' },
-    { row: 33, col: 3, value: calc.national_holiday_rate_vnd, style: 'currency' },
+    { row: 33, col: 3, value: ropCalc.national_holiday_rate_vnd, style: 'currency' },
     { row: 33, col: 4, value: 'VND' },
     { row: 33, col: 5, value: 'x' },
     {
       row: 33,
       col: 6,
-      formula: `'Details 24-23'!N${totalRow}`,
-      value: calc.total_national_holiday_days,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!N${totalRow}`,
+      value: ropCalc.total_national_holiday_days,
       style: 'borderDecimal2'
     },
     { row: 33, col: 7, value: 'day' },
@@ -454,20 +458,20 @@ export function buildMonthlyBillingXlsxBytes(
       row: 33,
       col: 9,
       formula: 'ROUND(C33*F33,0)',
-      value: calc.national_holiday_charge_vnd,
+      value: ropCalc.national_holiday_charge_vnd,
       style: 'currency'
     },
 
     // Line 7: Overnight
     { row: 34, col: 2, value: 'o. Over night :' },
-    { row: 34, col: 3, value: calc.overnight_rate_vnd, style: 'currency' },
+    { row: 34, col: 3, value: ropCalc.overnight_rate_vnd, style: 'currency' },
     { row: 34, col: 4, value: 'VND' },
     { row: 34, col: 5, value: 'x' },
     {
       row: 34,
       col: 6,
-      formula: `'Details 24-23'!G${overDistRow}`,
-      value: calc.total_overnight_nights,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!G${overDistRow}`,
+      value: ropCalc.total_overnight_nights,
       style: 'borderDecimal2'
     },
     { row: 34, col: 7, value: 'night' },
@@ -476,7 +480,7 @@ export function buildMonthlyBillingXlsxBytes(
       row: 34,
       col: 9,
       formula: 'ROUND(C34*F34,0)',
-      value: calc.overnight_charge_vnd,
+      value: ropCalc.overnight_charge_vnd,
       style: 'currency'
     },
 
@@ -486,8 +490,8 @@ export function buildMonthlyBillingXlsxBytes(
     {
       row: 35,
       col: 9,
-      formula: `'Details 24-23'!K${totalRow}`,
-      value: calc.total_vetc_ex_vat_vnd,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!K${totalRow}`,
+      value: ropCalc.total_vetc_ex_vat_vnd,
       style: 'currencyBold'
     },
 
@@ -498,17 +502,17 @@ export function buildMonthlyBillingXlsxBytes(
       row: 37,
       col: 9,
       formula: 'SUM(I24:I35)',
-      value: calc.subtotal_a_vnd,
+      value: ropCalc.subtotal_a_vnd,
       style: 'borderCurrencyBold'
     },
 
-    { row: 38, col: 2, value: `o. VAT ( ${calc.vat_percent}% )` },
+    { row: 38, col: 2, value: `o. VAT ( ${ropCalc.vat_percent}% )` },
     { row: 38, col: 8, value: 'VND' },
     {
       row: 38,
       col: 9,
-      formula: `ROUND(I37*${calc.vat_percent / 100},0)`,
-      value: calc.vat_amount_vnd,
+      formula: `ROUND(I37*${ropCalc.vat_percent / 100},0)`,
+      value: ropCalc.vat_amount_vnd,
       style: 'borderCurrency'
     },
 
@@ -518,7 +522,7 @@ export function buildMonthlyBillingXlsxBytes(
       row: 39,
       col: 9,
       formula: 'SUM(I37:I38)',
-      value: calc.subtotal_b_vnd,
+      value: ropCalc.subtotal_b_vnd,
       style: 'borderCurrencyBold'
     },
 
@@ -527,8 +531,8 @@ export function buildMonthlyBillingXlsxBytes(
     {
       row: 40,
       col: 9,
-      formula: `'Details 24-23'!G${overTimeRow}+'Details 24-23'!J${totalRow}`,
-      value: calc.bridge_parking_acv_reimburse_vnd,
+      formula: isSubAccountFiltered ? undefined : `'Details 24-23'!G${overTimeRow}+'Details 24-23'!J${totalRow}`,
+      value: ropCalc.bridge_parking_acv_reimburse_vnd,
       style: 'borderCurrency'
     },
 
@@ -538,7 +542,7 @@ export function buildMonthlyBillingXlsxBytes(
       row: 41,
       col: 9,
       formula: 'SUM(I39:I40)',
-      value: calc.grand_total_vnd,
+      value: ropCalc.grand_total_vnd,
       style: 'totalHighlight'
     },
 
@@ -551,8 +555,8 @@ export function buildMonthlyBillingXlsxBytes(
     { row: 45, col: 3, value: 'Giám đốc' },
     { row: 45, col: 5, value: 'Kế toán trưởng' },
     { row: 45, col: 9, value: 'Người lập' },
-    { row: 49, col: 5, value: terms.chief_accountant_name, style: 'bold' },
-    { row: 49, col: 9, value: terms.author_name, style: 'bold' }
+    { row: 49, col: 5, value: ropTerms.chief_accountant_name, style: 'bold' },
+    { row: 49, col: 9, value: ropTerms.author_name, style: 'bold' }
   )
 
   const sheet1: XlsxSheetInput = {

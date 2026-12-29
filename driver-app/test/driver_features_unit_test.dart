@@ -1635,4 +1635,56 @@ void main() {
       store.dispose();
     },
   );
+
+  testWidgets(
+    'Driver App total trip distance strictly sums per-leg (odoEnd - odoStart) excluding deadhead gaps and unstarted trips',
+    (WidgetTester tester) async {
+      final store = DriverStore();
+      await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+
+      // Submit a multi-leg daily working report where:
+      // - Leg 1: 45200 -> 45224 (24 km)
+      // - Deadhead gap between Leg 1 dropoff and Leg 2 pickup: 45224 -> 45234 (10 km empty)
+      // - Leg 2: 45234 -> 45256 (22 km)
+      // Total MUST be 24 + 22 = 46 km (NOT 45256 - 45200 = 56 km!)
+      store.applySubmittedDailyWorkingReportLocal({
+        'report_date': NoriI18n.todayIso,
+        'vehicle_id': 'V01',
+        'work_start_time': '08:00',
+        'work_end_time': '11:45',
+        'odo_start_km': 45200,
+        'odo_end_km': 45256,
+        'legs': [
+          {
+            'leg_seq': 1,
+            'from_place': 'Myrcella Đào Tấn',
+            'to_place': 'KCN Thăng Long',
+            'start_time': '08:00',
+            'end_time': '09:00',
+            'odo_start_km': 45200,
+            'odo_end_km': 45224,
+          },
+          {
+            'leg_seq': 2,
+            'from_place': 'KCN Thăng Long',
+            'to_place': 'Sân bay Nội Bài T2',
+            'start_time': '10:00',
+            'end_time': '11:45',
+            'odo_start_km': 45234,
+            'odo_end_km': 45256,
+          },
+        ],
+      });
+
+      expect(store.totalGpsKmTodayForVehicle('V01'), 46.0);
+      final todayRep = store.todayDailyWorkingReportForVehicle('V01');
+      expect(todayRep, isNotNull);
+      expect(todayRep!['distance_km'], 46);
+
+      store.dispose();
+    },
+  );
 }

@@ -319,6 +319,7 @@ pub struct BookingConflictParams<'a> {
     pub start_time: &'a str,
     pub end_time: &'a str,
     pub exclude_booking_id: Option<&'a str>,
+    pub exclude_calendar_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +391,7 @@ async fn is_fixed_trip_monthly_off(
     Ok(hit.is_some())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn detect_passenger_conflict(
     pool: &PgPool,
     customer_profile_id: Option<&str>,
@@ -403,6 +405,38 @@ pub async fn detect_passenger_conflict(
     end_time: &str,
     exclude_booking_id: Option<&str>,
 ) -> Result<Option<PassengerConflictInfo>, ApiError> {
+    detect_passenger_conflict_with_cal_exclusion(
+        pool,
+        customer_profile_id,
+        requester_account_id,
+        passenger_name,
+        is_walk_in,
+        guest_phone,
+        start_date,
+        end_date,
+        start_time,
+        end_time,
+        exclude_booking_id,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn detect_passenger_conflict_with_cal_exclusion(
+    pool: &PgPool,
+    customer_profile_id: Option<&str>,
+    requester_account_id: Option<&str>,
+    passenger_name: Option<&str>,
+    is_walk_in: bool,
+    guest_phone: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+    start_time: &str,
+    end_time: &str,
+    exclude_booking_id: Option<&str>,
+    exclude_calendar_id: Option<&str>,
+) -> Result<Option<PassengerConflictInfo>, ApiError> {
     let (sd, ed) = validate_date_range(start_date, end_date)?;
     let req_start_min = parse_hhmm(start_time)?;
     let req_end_min = parse_hhmm(end_time)?;
@@ -412,9 +446,23 @@ pub async fn detect_passenger_conflict(
 
     let req_acc = requester_account_id.map(str::trim).filter(|s| !s.is_empty());
     let cprof = customer_profile_id.map(str::trim).filter(|s| !s.is_empty());
-    let pname_key = passenger_name.and_then(normalize_passenger_key);
+    let mut pname_key = passenger_name.and_then(normalize_passenger_key);
     let gphone_key = guest_phone.and_then(digits_only_phone);
     let excl = exclude_booking_id.map(str::trim).unwrap_or("");
+    let excl_cal = exclude_calendar_id.map(str::trim).unwrap_or("");
+
+    if let Some(aid) = req_acc {
+        if pname_key.is_none() {
+            if let Ok(Some(acc_name)) =
+                crate::db::query_scalar::<_, String>("SELECT full_name FROM accounts WHERE id = ?")
+                    .bind(aid)
+                    .fetch_optional(pool)
+                    .await
+            {
+                pname_key = normalize_passenger_key(&acc_name);
+            }
+        }
+    }
 
     if req_acc.is_none() && cprof.is_none() && pname_key.is_none() && gphone_key.is_none() {
         return Ok(None);
@@ -537,10 +585,12 @@ pub async fn detect_passenger_conflict(
                 passenger_name, passenger_phone, schedule_date, start_time, end_time, status
          FROM customer_calendar_schedules
          WHERE status != 'CANCELLED'
+           AND id != ?
            AND schedule_date >= ?
            AND schedule_date <= ?
            AND (linked_booking_id IS NULL OR linked_booking_id != ?)",
     )
+    .bind(excl_cal)
     .bind(start_date)
     .bind(end_date)
     .bind(excl)
@@ -833,34 +883,17 @@ pub async fn check_booking_conflicts(
         .fetch_all(pool)
         .await?;
 
-        let req_acc_clean = params
-            .requester_account_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let req_cprof_clean = params
-            .customer_profile_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let req_pax_key = params.passenger_name.and_then(normalize_passenger_key);
-
+        let excl_cal = params.exclude_calendar_id.map(str::trim).unwrap_or("");
         for cal in &cal_candidates {
+            let cal_id: String = cal.get("id");
+            if !excl_cal.is_empty() && cal_id == excl_cal {
+                continue;
+            }
             let cal_dt: String = cal.get("schedule_date");
             if is_fixed_trip_monthly_off(pool, req_rtype, 0, vid, did, &cal_dt).await? {
                 continue;
             }
-            let cal_linked: Option<String> = cal.get("linked_booking_id");
-            let cal_owner: String = cal.get("owner_account_id");
-            let cal_cprof: Option<String> = cal.get("customer_profile_id");
             let cal_pax: String = cal.get("passenger_name");
-            let same_owner = req_acc_clean == Some(cal_owner.as_str())
-                || (req_cprof_clean.is_some()
-                    && req_cprof_clean == cal_cprof.as_deref()
-                    && req_pax_key.is_some()
-                    && req_pax_key == normalize_passenger_key(&cal_pax));
-            // Allow Admin converting an unlinked calendar plan of the SAME customer into an operational booking
-            if cal_linked.is_none() && same_owner {
-                continue;
-            }
 
             let c_st: String = cal.get("start_time");
             let c_et: String = cal.get("end_time");
@@ -905,6 +938,10 @@ pub async fn check_booking_conflicts(
         .await?;
 
         let req_cid_clean = params.contract_id.map(str::trim).filter(|s| !s.is_empty());
+        let req_cprof_clean = params
+            .customer_profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         for ct in &fixed_contracts {
             let ct_id: String = ct.get("id");
             let ct_cprof: String = ct.get("customer_profile_id");
@@ -1092,7 +1129,7 @@ pub async fn check_booking_conflicts(
     }
 
     // 6. Customer / Passenger person overlap check
-    if let Some(pconf) = detect_passenger_conflict(
+    if let Some(pconf) = detect_passenger_conflict_with_cal_exclusion(
         pool,
         params.customer_profile_id,
         params.requester_account_id,
@@ -1104,11 +1141,20 @@ pub async fn check_booking_conflicts(
         params.start_time,
         params.end_time,
         params.exclude_booking_id,
+        params.exclude_calendar_id,
     )
     .await?
     {
-        return Err(ApiError::conflict(
-            "MSG-WEB-E01",
+        let detail_msg = if pconf.booking_no.starts_with("CAL-") {
+            format!(
+                "Khách hàng '{}' đã tự đặt lịch #{} ({}–{}) ngày {} — vui lòng điều phối trực tiếp từ Lịch khách hàng thay vì tạo trùng",
+                pconf.passenger_name,
+                pconf.booking_no,
+                pconf.start_time,
+                pconf.end_time,
+                pconf.date
+            )
+        } else {
             format!(
                 "Hành khách '{}' đã có chuyến #{} ({}–{}) ngày {}",
                 pconf.passenger_name,
@@ -1116,8 +1162,9 @@ pub async fn check_booking_conflicts(
                 pconf.start_time,
                 pconf.end_time,
                 pconf.date
-            ),
-        ));
+            )
+        };
+        return Err(ApiError::conflict("MSG-WEB-E01", detail_msg));
     }
 
     Ok(())

@@ -15,7 +15,7 @@ use crate::{
         conflict_snapshot::DispatchConflictSnapshot,
         email_templates::send_and_log_email,
         validation::{
-            check_booking_conflicts, dates_between, detect_passenger_conflict,
+            check_booking_conflicts, dates_between, detect_passenger_conflict_with_cal_exclusion,
             ensure_driver_license, next_booking_no, parse_date, parse_hhmm, resolve_branch_id,
             validate_date_range, validate_within_contract, BookingConflictParams,
         },
@@ -1143,7 +1143,8 @@ async fn get_dispatch_matrix(
         } else {
             sqlx::query(
                 "SELECT b.id, b.booking_no, b.customer_profile_id, b.contract_id, b.passenger_name,
-                        b.rental_type, b.status, b.color_state, b.mail_sent,
+                        b.rental_type, b.status, COALESCE(b.trip_step, 'WAITING') AS trip_step,
+                        b.color_state, b.mail_sent,
                         b.start_date, b.end_date, b.start_time, b.end_time, b.vehicle_id,
                         v.plate_no, da.full_name AS driver_name
                  FROM bookings b
@@ -1308,8 +1309,11 @@ async fn get_dispatch_matrix(
                         "passenger": bk.get::<String, _>("passenger_name"),
                         "type": map_ui_rental_type(&rtype),
                         "status": bk.get::<String, _>("status").to_lowercase(),
+                        "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
                         "colorState": bk.get::<String, _>("color_state").to_lowercase(),
                         "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                        "startDate": bk.get::<String, _>("start_date"),
+                        "endDate": bk.get::<String, _>("end_date"),
                         "start": bk.get::<String, _>("start_time"),
                         "end": bk.get::<String, _>("end_time"),
                         "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
@@ -1632,6 +1636,7 @@ async fn get_dispatch_matrix(
                 sqlx::query(
                     "SELECT b.id, b.booking_no, b.customer_profile_id, b.requester_account_id,
                             b.contract_id, b.passenger_name, b.rental_type, b.status,
+                            COALESCE(b.trip_step, 'WAITING') AS trip_step,
                             b.color_state, b.mail_sent, b.start_date, b.end_date,
                             b.start_time, b.end_time, b.vehicle_id,
                             v.plate_no, da.full_name AS driver_name
@@ -1906,8 +1911,11 @@ async fn get_dispatch_matrix(
                         "passenger": bk.get::<String, _>("passenger_name"),
                         "type": map_ui_rental_type(&rtype),
                         "status": bk.get::<String, _>("status").to_lowercase(),
+                        "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
                         "colorState": bk.get::<String, _>("color_state").to_lowercase(),
                         "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                        "startDate": bk.get::<String, _>("start_date"),
+                        "endDate": bk.get::<String, _>("end_date"),
                         "start": bk.get::<String, _>("start_time"),
                         "end": bk.get::<String, _>("end_time"),
                         "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
@@ -2070,7 +2078,9 @@ async fn get_dispatch_matrix(
 
             let bks = crate::db::query(
                 "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
-                        b.color_state, b.mail_sent, b.start_date, b.end_date, b.vehicle_id,
+                        COALESCE(b.trip_step, 'WAITING') AS trip_step,
+                        b.color_state, b.mail_sent, b.start_date, b.end_date,
+                        b.start_time, b.end_time, b.vehicle_id,
                         v.plate_no
                  FROM bookings b
                  LEFT JOIN vehicles v ON v.id = b.vehicle_id
@@ -2158,8 +2168,13 @@ async fn get_dispatch_matrix(
                         "passenger": bk.get::<String, _>("passenger_name"),
                         "type": map_ui_rental_type(&rtype),
                         "status": bk.get::<String, _>("status").to_lowercase(),
+                        "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
                         "colorState": bk.get::<String, _>("color_state").to_lowercase(),
                         "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                        "startDate": bk.get::<String, _>("start_date"),
+                        "endDate": bk.get::<String, _>("end_date"),
+                        "start": bk.get::<String, _>("start_time"),
+                        "end": bk.get::<String, _>("end_time"),
                         "vehiclePlate": bk.get::<Option<String>, _>("plate_no").unwrap_or_default(),
                     }));
                 }
@@ -2335,7 +2350,9 @@ async fn get_dispatch_matrix(
 
             let bks = crate::db::query(
                 "SELECT b.id, b.booking_no, b.passenger_name, b.rental_type, b.status,
+                        COALESCE(b.trip_step, 'WAITING') AS trip_step,
                         b.color_state, b.mail_sent, b.start_date, b.end_date,
+                        b.start_time, b.end_time,
                         da.full_name AS driver_name
                  FROM bookings b
                  LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
@@ -2382,8 +2399,13 @@ async fn get_dispatch_matrix(
                             "passenger": bk.get::<String, _>("passenger_name"),
                             "type": map_ui_rental_type(&rtype),
                             "status": bk.get::<String, _>("status").to_lowercase(),
+                            "tripStep": bk.get::<String, _>("trip_step").to_lowercase(),
                             "colorState": bk.get::<String, _>("color_state").to_lowercase(),
                             "mailSent": bk.get::<i64, _>("mail_sent") != 0,
+                            "startDate": bk.get::<String, _>("start_date"),
+                            "endDate": bk.get::<String, _>("end_date"),
+                            "start": bk.get::<String, _>("start_time"),
+                            "end": bk.get::<String, _>("end_time"),
                             "driverName": bk.get::<Option<String>, _>("driver_name").unwrap_or_default(),
                         })
                     })
@@ -2620,6 +2642,7 @@ pub struct DispatchFormOptionsQuery {
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub exclude_booking_id: Option<String>,
+    pub exclude_calendar_id: Option<String>,
     pub include_driver_id: Option<String>,
     pub include_vehicle_id: Option<String>,
     pub customer_profile_id: Option<String>,
@@ -2627,6 +2650,7 @@ pub struct DispatchFormOptionsQuery {
     pub passenger_name: Option<String>,
     pub is_walk_in: Option<bool>,
     pub guest_phone: Option<String>,
+    pub target_dates: Option<String>,
 }
 
 /// SCR_WEB_004 Modal — Lightweight lookup options dynamically computed for the modal's date/time slot
@@ -2659,6 +2683,10 @@ async fn get_dispatch_form_options(
         .unwrap_or("17:00");
     let excl = q
         .exclude_booking_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    let excl_cal = q
+        .exclude_calendar_id
         .as_deref()
         .filter(|s| !s.trim().is_empty());
     let inc_drv = q
@@ -2762,11 +2790,17 @@ async fn get_dispatch_form_options(
             if valid_window {
                 DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
                     .await
-                    .map(Some)
+                    .map(|mut s| {
+                        s.filter_window_dates(q.target_dates.as_deref());
+                        Some(s)
+                    })
             } else if ed >= sd {
                 DispatchConflictSnapshot::load(&state.db, sd, ed, "00:00", "23:59", excl)
                     .await
-                    .map(Some)
+                    .map(|mut s| {
+                        s.filter_window_dates(q.target_dates.as_deref());
+                        Some(s)
+                    })
             } else {
                 Ok(None)
             }
@@ -2846,23 +2880,58 @@ async fn get_dispatch_form_options(
     }
 
     let passenger_conflict = if valid_window {
-        detect_passenger_conflict(
-            &state.db,
-            q.customer_profile_id.as_deref(),
-            q.requester_account_id.as_deref(),
-            q.passenger_name.as_deref(),
-            q.is_walk_in.unwrap_or(false),
-            q.guest_phone.as_deref(),
-            sd,
-            ed,
-            st,
-            et,
-            excl,
-        )
-        .await
-        .ok()
-        .flatten()
-        .map(|pc| {
+        let explicit_dates: Vec<&str> = q
+            .target_dates
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| s.len() == 10)
+            .collect();
+        let found_pc = if !explicit_dates.is_empty() {
+            let mut hit = None;
+            for d_str in explicit_dates {
+                if let Ok(Some(pc)) = detect_passenger_conflict_with_cal_exclusion(
+                    &state.db,
+                    q.customer_profile_id.as_deref(),
+                    q.requester_account_id.as_deref(),
+                    q.passenger_name.as_deref(),
+                    q.is_walk_in.unwrap_or(false),
+                    q.guest_phone.as_deref(),
+                    d_str,
+                    d_str,
+                    st,
+                    et,
+                    excl,
+                    excl_cal,
+                )
+                .await
+                {
+                    hit = Some(pc);
+                    break;
+                }
+            }
+            hit
+        } else {
+            detect_passenger_conflict_with_cal_exclusion(
+                &state.db,
+                q.customer_profile_id.as_deref(),
+                q.requester_account_id.as_deref(),
+                q.passenger_name.as_deref(),
+                q.is_walk_in.unwrap_or(false),
+                q.guest_phone.as_deref(),
+                sd,
+                ed,
+                st,
+                et,
+                excl,
+                excl_cal,
+            )
+            .await
+            .ok()
+            .flatten()
+        };
+        found_pc.map(|pc| {
             serde_json::json!({
                 "booking_no": pc.booking_no,
                 "date": pc.date,
@@ -2902,6 +2971,7 @@ pub struct DispatchSelectOptionsQuery {
     pub include_driver_id: Option<String>,
     pub include_vehicle_id: Option<String>,
     pub ensure_value: Option<String>,
+    pub target_dates: Option<String>,
 }
 
 async fn get_dispatch_select_options(
@@ -3212,7 +3282,10 @@ async fn get_dispatch_select_options(
                     if valid_window {
                         DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
                             .await
-                            .map(Some)
+                            .map(|mut s| {
+                                s.filter_window_dates(q.target_dates.as_deref());
+                                Some(s)
+                            })
                     } else {
                         Ok(None)
                     }
@@ -3350,11 +3423,17 @@ async fn get_dispatch_select_options(
                     if valid_window {
                         DispatchConflictSnapshot::load(&state.db, sd, ed, st, et, excl)
                             .await
-                            .map(Some)
+                            .map(|mut s| {
+                                s.filter_window_dates(q.target_dates.as_deref());
+                                Some(s)
+                            })
                     } else if ed >= sd {
                         DispatchConflictSnapshot::load(&state.db, sd, ed, "00:00", "23:59", excl)
                             .await
-                            .map(Some)
+                            .map(|mut s| {
+                                s.filter_window_dates(q.target_dates.as_deref());
+                                Some(s)
+                            })
                     } else {
                         Ok(None)
                     }
@@ -3579,6 +3658,41 @@ pub struct UpsertBookingReq {
     pub dropoff_lng: Option<f64>,
     pub route_vi: Option<String>,
     pub maps_url: Option<String>,
+    pub target_dates: Option<Vec<String>>,
+    pub source_calendar_id: Option<String>,
+}
+
+async fn resolve_account_for_customer_passenger(
+    pool: &sqlx::PgPool,
+    customer_profile_id: Option<&str>,
+    passenger_name: &str,
+) -> Option<String> {
+    let cprof = customer_profile_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let pax_clean = passenger_name.trim();
+    crate::db::query_scalar::<_, String>(
+        "SELECT a.id
+         FROM accounts a
+         JOIN customer_profiles cp ON cp.id = a.customer_profile_id
+         WHERE a.customer_profile_id = ?
+           AND a.status = 'ACTIVE'
+           AND (
+               (? != '' AND LOWER(TRIM(a.full_name)) = LOWER(?))
+               OR cp.profile_type = 'INDIVIDUAL'
+           )
+         ORDER BY CASE WHEN ? != '' AND LOWER(TRIM(a.full_name)) = LOWER(?) THEN 0 ELSE 1 END ASC,
+                  a.role ASC,
+                  a.id ASC
+         LIMIT 1",
+    )
+    .bind(cprof)
+    .bind(pax_clean)
+    .bind(pax_clean)
+    .bind(pax_clean)
+    .bind(pax_clean)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn ensure_trip_chat_room(
@@ -3621,6 +3735,38 @@ async fn create_booking(
     let ed = req.end_date.as_deref().unwrap_or(sd).trim();
     let (sd_dt, ed_dt) = validate_date_range(sd, ed)?;
 
+    // Optional explicit weekday-filtered schedule dates (e.g. T2–T6, T2–T7, Cả tuần, Đến cuối tháng)
+    let mut explicit_day_windows: Vec<(String, String, chrono::NaiveDate, chrono::NaiveDate)> = Vec::new();
+    if let Some(ref raw_dates) = req.target_dates {
+        let mut uniq: Vec<String> = Vec::new();
+        for raw_d in raw_dates {
+            let clean = raw_d.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if !uniq.iter().any(|x| x == clean) {
+                uniq.push(clean.to_string());
+            }
+        }
+        uniq.sort();
+        if uniq.len() > 120 {
+            return Err(ApiError::bad_request_detail(
+                "MSG-COM-E02",
+                "Số ngày tạo lịch hàng loạt tối đa 120 ngày mỗi lần.",
+            ));
+        }
+        for d in uniq {
+            let (dt_s, dt_e) = validate_date_range(&d, &d)?;
+            explicit_day_windows.push((d.clone(), d, dt_s, dt_e));
+        }
+    }
+    let effective_windows: Vec<(String, String, chrono::NaiveDate, chrono::NaiveDate)> =
+        if !explicit_day_windows.is_empty() {
+            explicit_day_windows
+        } else {
+            vec![(sd.to_string(), ed.to_string(), sd_dt, ed_dt)]
+        };
+
     let _mutation_guard = state.schedule_mutation_lock.lock().await;
 
     let payment_type = match req.payment_type.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {
@@ -3654,42 +3800,63 @@ async fn create_booking(
             let c_end: String = ct.get("end_date");
             let wdays: String = ct.get("operating_weekdays_csv");
             let chk_wdays = if rtype_norm == "FIXED" { Some(wdays.as_str()) } else { None };
-            validate_within_contract(sd_dt, &c_start, &c_end, chk_wdays)?;
-            validate_within_contract(ed_dt, &c_start, &c_end, chk_wdays)?;
+            for (_, _, w_sd_dt, w_ed_dt) in &effective_windows {
+                validate_within_contract(*w_sd_dt, &c_start, &c_end, chk_wdays)?;
+                validate_within_contract(*w_ed_dt, &c_start, &c_end, chk_wdays)?;
+            }
         }
     }
 
     let vid = req.vehicle_id.as_deref().filter(|s| !s.trim().is_empty());
     let did = req.driver_id.as_deref().filter(|s| !s.trim().is_empty());
-    let req_acc = if req.is_walk_in {
+    let resolved_req_acc_owned = if req.is_walk_in {
         None
+    } else if let Some(explicit_acc) = req
+        .requester_account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(explicit_acc.to_string())
     } else {
-        req.requester_account_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
+        resolve_account_for_customer_passenger(
+            &state.db,
+            req.customer_profile_id.as_deref(),
+            req.passenger_name.trim(),
+        )
+        .await
     };
+    let req_acc = resolved_req_acc_owned.as_deref();
+    let src_cal_id = req
+        .source_calendar_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let (status, color_state, msg_code) = if req.save_as_draft {
-        check_booking_conflicts(
-            &state.db,
-            &BookingConflictParams {
-                vehicle_id: None,
-                driver_id: None,
-                customer_profile_id: req.customer_profile_id.as_deref(),
-                requester_account_id: req_acc,
-                passenger_name: Some(req.passenger_name.trim()),
-                is_walk_in: req.is_walk_in,
-                guest_phone: req.guest_phone.as_deref(),
-                contract_id: req.contract_id.as_deref(),
-                rental_type: Some(rtype_norm),
-                start_date: sd,
-                end_date: ed,
-                start_time: req.start_time.trim(),
-                end_time: req.end_time.trim(),
-                exclude_booking_id: None,
-            },
-        )
-        .await?;
+        for (w_sd, w_ed, _, _) in &effective_windows {
+            check_booking_conflicts(
+                &state.db,
+                &BookingConflictParams {
+                    vehicle_id: None,
+                    driver_id: None,
+                    customer_profile_id: req.customer_profile_id.as_deref(),
+                    requester_account_id: req_acc,
+                    passenger_name: Some(req.passenger_name.trim()),
+                    is_walk_in: req.is_walk_in,
+                    guest_phone: req.guest_phone.as_deref(),
+                    contract_id: req.contract_id.as_deref(),
+                    rental_type: Some(rtype_norm),
+                    start_date: w_sd,
+                    end_date: w_ed,
+                    start_time: req.start_time.trim(),
+                    end_time: req.end_time.trim(),
+                    exclude_booking_id: None,
+                    exclude_calendar_id: src_cal_id,
+                },
+            )
+            .await?;
+        }
         ("DRAFT", "YELLOW", "MSG-WEB-S04")
     } else {
         if vid.is_none() || did.is_none() {
@@ -3698,26 +3865,29 @@ async fn create_booking(
                 "driver_id and vehicle_id are required to confirm dispatch",
             ));
         }
-        check_booking_conflicts(
-            &state.db,
-            &BookingConflictParams {
-                vehicle_id: vid,
-                driver_id: did,
-                customer_profile_id: req.customer_profile_id.as_deref(),
-                requester_account_id: req_acc,
-                passenger_name: Some(req.passenger_name.trim()),
-                is_walk_in: req.is_walk_in,
-                guest_phone: req.guest_phone.as_deref(),
-                contract_id: req.contract_id.as_deref(),
-                rental_type: Some(rtype_norm),
-                start_date: sd,
-                end_date: ed,
-                start_time: req.start_time.trim(),
-                end_time: req.end_time.trim(),
-                exclude_booking_id: None,
-            },
-        )
-        .await?;
+        for (w_sd, w_ed, _, _) in &effective_windows {
+            check_booking_conflicts(
+                &state.db,
+                &BookingConflictParams {
+                    vehicle_id: vid,
+                    driver_id: did,
+                    customer_profile_id: req.customer_profile_id.as_deref(),
+                    requester_account_id: req_acc,
+                    passenger_name: Some(req.passenger_name.trim()),
+                    is_walk_in: req.is_walk_in,
+                    guest_phone: req.guest_phone.as_deref(),
+                    contract_id: req.contract_id.as_deref(),
+                    rental_type: Some(rtype_norm),
+                    start_date: w_sd,
+                    end_date: w_ed,
+                    start_time: req.start_time.trim(),
+                    end_time: req.end_time.trim(),
+                    exclude_booking_id: None,
+                    exclude_calendar_id: src_cal_id,
+                },
+            )
+            .await?;
+        }
         let def_color = if vid.is_some() && did.is_some() {
             "GREEN"
         } else {
@@ -3737,8 +3907,6 @@ async fn create_booking(
     } else {
         "BK"
     };
-    let booking_no = next_booking_no(&state.db, prefix, sd).await?;
-    let id = format!("BK-{}", Uuid::new_v4());
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
     let rtype = rtype_norm;
     let pickup_txt = req.pickup_text.as_deref().unwrap_or("").trim().to_string();
@@ -3821,60 +3989,128 @@ async fn create_booking(
         }
     }
 
-    crate::db::query(
-        "INSERT INTO bookings (
-            id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
-            rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
-            start_date, end_date, start_time, end_time, requested_seats,
-            driver_id, vehicle_id, is_substitute_bu, color_state, status, trip_step,
-            payment_type, cash_amount_vnd, flight_info,
-            pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
-            route_vi, route_ja, route_en, maps_url
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(&booking_no)
-    .bind(&branch_id)
-    .bind(req.contract_id.as_deref().filter(|s| !s.is_empty()))
-    .bind(req.customer_profile_id.as_deref().filter(|s| !s.is_empty()))
-    .bind(req_acc)
-    .bind(rtype)
-    .bind(if req.is_walk_in { 1 } else { 0 })
-    .bind(req.passenger_name.trim())
-    .bind(&effective_guest_phone)
-    .bind(req.guest_email.as_deref().unwrap_or(""))
-    .bind(glang)
-    .bind(sd)
-    .bind(ed)
-    .bind(req.start_time.trim())
-    .bind(req.end_time.trim())
-    .bind(req.requested_seats.unwrap_or(7))
-    .bind(did)
-    .bind(vid)
-    .bind(if req.is_substitute_bu { 1 } else { 0 })
-    .bind(color_state)
-    .bind(status)
-    .bind(payment_type)
-    .bind(cash_amt)
-    .bind(req.flight_info.as_deref().unwrap_or(""))
-    .bind(&final_pickup_txt)
-    .bind(final_p_lat)
-    .bind(final_p_lng)
-    .bind(&final_dropoff_txt)
-    .bind(final_d_lat)
-    .bind(final_d_lng)
-    .bind(route)
-    .bind(route)
-    .bind(route)
-    .bind(&effective_maps_url)
-    .execute(&state.db)
-    .await?;
+    let mut created_ids = Vec::with_capacity(effective_windows.len());
+    let mut created_nos = Vec::with_capacity(effective_windows.len());
 
-    if status == "CONFIRMED" {
+    for (w_sd, w_ed, _, _) in &effective_windows {
+        let booking_no = next_booking_no(&state.db, prefix, w_sd).await?;
+        let id = format!("BK-{}", Uuid::new_v4());
+
+        crate::db::query(
+            "INSERT INTO bookings (
+                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                start_date, end_date, start_time, end_time, requested_seats,
+                driver_id, vehicle_id, is_substitute_bu, color_state, status, trip_step,
+                payment_type, cash_amount_vnd, flight_info,
+                pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
+                route_vi, route_ja, route_en, maps_url
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&booking_no)
+        .bind(&branch_id)
+        .bind(req.contract_id.as_deref().filter(|s| !s.is_empty()))
+        .bind(req.customer_profile_id.as_deref().filter(|s| !s.is_empty()))
+        .bind(req_acc)
+        .bind(rtype)
+        .bind(if req.is_walk_in { 1 } else { 0 })
+        .bind(req.passenger_name.trim())
+        .bind(&effective_guest_phone)
+        .bind(req.guest_email.as_deref().unwrap_or(""))
+        .bind(glang)
+        .bind(w_sd)
+        .bind(w_ed)
+        .bind(req.start_time.trim())
+        .bind(req.end_time.trim())
+        .bind(req.requested_seats.unwrap_or(7))
+        .bind(did)
+        .bind(vid)
+        .bind(if req.is_substitute_bu { 1 } else { 0 })
+        .bind(color_state)
+        .bind(status)
+        .bind(payment_type)
+        .bind(cash_amt)
+        .bind(req.flight_info.as_deref().unwrap_or(""))
+        .bind(&final_pickup_txt)
+        .bind(final_p_lat)
+        .bind(final_p_lng)
+        .bind(&final_dropoff_txt)
+        .bind(final_d_lat)
+        .bind(final_d_lng)
+        .bind(route)
+        .bind(route)
+        .bind(route)
+        .bind(&effective_maps_url)
+        .execute(&state.db)
+        .await?;
+
+        // Link source_calendar_id (or any matching unlinked customer_calendar_schedules on this date/time)
+        // so converting/dispatching a customer's plan never leaves an unlinked duplicate schedule!
+        if let Some(cal_id) = src_cal_id {
+            let _ = crate::db::query(
+                "UPDATE customer_calendar_schedules
+                 SET linked_booking_id = ?,
+                     assigned_driver_id = COALESCE(?, assigned_driver_id),
+                     assigned_vehicle_id = COALESCE(?, assigned_vehicle_id)
+                 WHERE id = ?
+                   AND schedule_date BETWEEN ? AND ?",
+            )
+            .bind(&id)
+            .bind(did)
+            .bind(vid)
+            .bind(cal_id)
+            .bind(w_sd)
+            .bind(w_ed)
+            .execute(&state.db)
+            .await;
+        }
+        if !req.is_walk_in {
+            let cprof_clean = req.customer_profile_id.as_deref().unwrap_or("").trim();
+            let pax_clean = req.passenger_name.trim();
+            let _ = crate::db::query(
+                "UPDATE customer_calendar_schedules
+                 SET linked_booking_id = ?,
+                     assigned_driver_id = COALESCE(?, assigned_driver_id),
+                     assigned_vehicle_id = COALESCE(?, assigned_vehicle_id)
+                 WHERE linked_booking_id IS NULL
+                   AND status != 'CANCELLED'
+                   AND schedule_date BETWEEN ? AND ?
+                   AND start_time < ?
+                   AND end_time > ?
+                   AND (
+                       (? IS NOT NULL AND owner_account_id = ?)
+                       OR (? != '' AND customer_profile_id = ? AND LOWER(TRIM(passenger_name)) = LOWER(?))
+                   )",
+            )
+            .bind(&id)
+            .bind(did)
+            .bind(vid)
+            .bind(w_sd)
+            .bind(w_ed)
+            .bind(req.end_time.trim())
+            .bind(req.start_time.trim())
+            .bind(req_acc)
+            .bind(req_acc)
+            .bind(cprof_clean)
+            .bind(cprof_clean)
+            .bind(pax_clean)
+            .execute(&state.db)
+            .await;
+        }
+
+        created_ids.push(id);
+        created_nos.push(booking_no);
+    }
+
+    let first_id = created_ids.first().cloned().unwrap_or_default();
+    let first_no = created_nos.first().cloned().unwrap_or_default();
+
+    if status == "CONFIRMED" && !first_id.is_empty() {
         ensure_trip_chat_room(
             &state,
-            &id,
-            &booking_no,
+            &first_id,
+            &first_no,
             req.passenger_name.trim(),
             req_acc,
             did,
@@ -3887,10 +4123,13 @@ async fn create_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
-    if status != "DRAFT" {
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
+    });
+    if status != "DRAFT" && !first_id.is_empty() {
         notify_booking_lifecycle_event(
             &state,
-            &id,
+            &first_id,
             if req.is_substitute_bu { "SUB_ASSIGNED" } else { "NEW_TRIP" },
             None,
             false,
@@ -3901,9 +4140,12 @@ async fn create_booking(
     Ok(api_ok_msg(
         msg_code,
         serde_json::json!({
-            "id": id,
-            "booking_no": booking_no,
-            "status": status
+            "id": first_id,
+            "booking_no": first_no,
+            "status": status,
+            "created_count": created_ids.len(),
+            "booking_ids": created_ids,
+            "booking_nos": created_nos
         }),
     ))
 }
@@ -3957,7 +4199,7 @@ async fn update_booking(
     } else {
         req.customer_profile_id.filter(|s| !s.is_empty())
     };
-    let eff_req_acc_id = if req.is_walk_in {
+    let mut eff_req_acc_id = if req.is_walk_in {
         None
     } else if let Some(raw_acc) = req.requester_account_id {
         if raw_acc.trim().is_empty() {
@@ -3970,6 +4212,14 @@ async fn update_booking(
     } else {
         None
     };
+    if !req.is_walk_in && eff_req_acc_id.is_none() {
+        eff_req_acc_id = resolve_account_for_customer_passenger(
+            &state.db,
+            eff_customer_id.as_deref(),
+            req.passenger_name.trim(),
+        )
+        .await;
+    }
     let eff_branch_id = if let Some(ref b_raw) = req.branch_id {
         if !b_raw.trim().is_empty() {
             resolve_branch_id(&state.db, Some(b_raw)).await?
@@ -4039,6 +4289,7 @@ async fn update_booking(
                 start_time: req.start_time.trim(),
                 end_time: req.end_time.trim(),
                 exclude_booking_id: Some(&id),
+                exclude_calendar_id: None,
             },
         )
         .await?;
@@ -4067,6 +4318,7 @@ async fn update_booking(
                 start_time: req.start_time.trim(),
                 end_time: req.end_time.trim(),
                 exclude_booking_id: Some(&id),
+                exclude_calendar_id: None,
             },
         )
         .await?;
@@ -4247,6 +4499,9 @@ async fn update_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
+    });
     let upd_kind = if matches!(status, "DRAFT" | "PENDING_CORP") {
         "DRAFT_SAVED"
     } else if (status == "SUB_ASSIGNED" && orig_status != "SUB_ASSIGNED") || orig_status == "NEED_SUB" {
@@ -4284,15 +4539,33 @@ pub struct BatchCancelBookingsReq {
     pub ids: Vec<String>,
 }
 
+#[derive(Deserialize, Default)]
+pub struct CancelBookingQuery {
+    pub cell_date: Option<String>,
+}
+
 async fn exec_cancel_booking_by_id(state: &AppState, id: &str) -> Result<u64, ApiError> {
-    let cur_status: Option<String> =
-        crate::db::query_scalar("SELECT status FROM bookings WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?;
-    if cur_status.is_none() {
+    let cur_row = crate::db::query(
+        "SELECT status, COALESCE(trip_step, 'WAITING') AS trip_step FROM bookings WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(cur_row) = cur_row else {
         return Ok(0);
+    };
+    let cur_status: String = cur_row.get("status");
+    let cur_step: String = cur_row.get("trip_step");
+    if cur_status.eq_ignore_ascii_case("COMPLETED")
+        || cur_step.eq_ignore_ascii_case("DONE")
+        || cur_step.eq_ignore_ascii_case("ONBOARD")
+    {
+        return Err(ApiError::conflict(
+            "MSG-WEB-E01",
+            "Chuyến xe đang phục vụ khách trên xe hoặc đã hoàn thành, không thể xóa lịch điều phối.",
+        ));
     }
+
     notify_booking_lifecycle_event(state, id, "TRIP_CANCELLED", None, false).await;
     // Reverse-sync linked customer calendar schedule to CANCELLED before deleting/cancelling booking
     let cal_cancelled = crate::db::query(
@@ -4309,7 +4582,7 @@ async fn exec_cancel_booking_by_id(state: &AppState, id: &str) -> Result<u64, Ap
             collection: "calendar_schedules".to_string(),
         });
     }
-    let res = if cur_status.as_deref() == Some("DRAFT") {
+    let res = if cur_status.eq_ignore_ascii_case("DRAFT") {
         crate::db::query("DELETE FROM bookings WHERE id = ?")
             .bind(id)
             .execute(&state.db)
@@ -4327,12 +4600,139 @@ async fn cancel_booking(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<String>,
+    Query(q): Query<CancelBookingQuery>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
     let _mutation_guard = state.schedule_mutation_lock.lock().await;
+
+    if let Some(cell_iso) = q.cell_date.as_deref().map(str::trim).filter(|s| s.len() == 10) {
+        if let Some(row) = crate::db::query(
+            "SELECT status, COALESCE(trip_step, 'WAITING') AS trip_step, start_date, end_date, rental_type, contract_id
+             FROM bookings WHERE id = ? LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        {
+            let st: String = row.get("status");
+            let step: String = row.get("trip_step");
+            if st.eq_ignore_ascii_case("COMPLETED")
+                || step.eq_ignore_ascii_case("DONE")
+                || step.eq_ignore_ascii_case("ONBOARD")
+            {
+                return Err(ApiError::conflict(
+                    "MSG-WEB-E01",
+                    "Chuyến xe đang phục vụ khách trên xe hoặc đã hoàn thành, không thể xóa lịch điều phối.",
+                ));
+            }
+            let bs: String = row.get("start_date");
+            let be: String = row.get("end_date");
+            if bs < be && cell_iso >= bs.as_str() && cell_iso <= be.as_str() {
+                if let (Ok(sd_dt), Ok(ed_dt), Ok(cd_dt)) = (
+                    chrono::NaiveDate::parse_from_str(&bs, "%Y-%m-%d"),
+                    chrono::NaiveDate::parse_from_str(&be, "%Y-%m-%d"),
+                    chrono::NaiveDate::parse_from_str(cell_iso, "%Y-%m-%d"),
+                ) {
+                    if cd_dt == sd_dt {
+                        let next_iso = (sd_dt + chrono::Duration::days(1))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        crate::db::query("UPDATE bookings SET start_date = ? WHERE id = ?")
+                            .bind(&next_iso)
+                            .bind(&id)
+                            .execute(&state.db)
+                            .await?;
+                        let _ = state.ws_tx.send(WsEvent::StateSynced {
+                            collection: "bookings".to_string(),
+                        });
+                        return Ok(api_ok_msg(
+                            "MSG-COM-S01",
+                            serde_json::json!({ "id": id, "status": "TRIMMED_START", "removed_date": cell_iso }),
+                        ));
+                    } else if cd_dt == ed_dt {
+                        let prev_iso = (ed_dt - chrono::Duration::days(1))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        crate::db::query("UPDATE bookings SET end_date = ? WHERE id = ?")
+                            .bind(&prev_iso)
+                            .bind(&id)
+                            .execute(&state.db)
+                            .await?;
+                        let _ = state.ws_tx.send(WsEvent::StateSynced {
+                            collection: "bookings".to_string(),
+                        });
+                        return Ok(api_ok_msg(
+                            "MSG-COM-S01",
+                            serde_json::json!({ "id": id, "status": "TRIMMED_END", "removed_date": cell_iso }),
+                        ));
+                    } else {
+                        let prev_iso = (cd_dt - chrono::Duration::days(1))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        let next_iso = (cd_dt + chrono::Duration::days(1))
+                            .format("%Y-%m-%d")
+                            .to_string();
+                        let rtype: String = row.get("rental_type");
+                        let cid_opt: Option<String> = row.get("contract_id");
+                        let prefix = if rtype.eq_ignore_ascii_case("FIXED") && cid_opt.is_some() {
+                            "CT"
+                        } else {
+                            "BK"
+                        };
+                        let tail_no = next_booking_no(&state.db, prefix, &next_iso).await?;
+                        let tail_id = format!("BK-{}", Uuid::new_v4());
+
+                        crate::db::query("UPDATE bookings SET end_date = ? WHERE id = ?")
+                            .bind(&prev_iso)
+                            .bind(&id)
+                            .execute(&state.db)
+                            .await?;
+                        crate::db::query(
+                            "INSERT INTO bookings (
+                                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                                start_date, end_date, start_time, end_time, requested_seats,
+                                driver_id, vehicle_id, is_substitute_bu, color_state, status, trip_step,
+                                payment_type, cash_amount_vnd, flight_info,
+                                pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
+                                route_vi, route_ja, route_en, maps_url
+                             )
+                             SELECT ?, ?, branch_id, contract_id, customer_profile_id, requester_account_id,
+                                    rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                                    ?, ?, start_time, end_time, requested_seats,
+                                    driver_id, vehicle_id, is_substitute_bu, color_state, status, trip_step,
+                                    payment_type, cash_amount_vnd, flight_info,
+                                    pickup_text, pickup_lat, pickup_lng, dropoff_text, dropoff_lat, dropoff_lng,
+                                    route_vi, route_ja, route_en, maps_url
+                             FROM bookings WHERE id = ?",
+                        )
+                        .bind(&tail_id)
+                        .bind(&tail_no)
+                        .bind(&next_iso)
+                        .bind(&be)
+                        .bind(&id)
+                        .execute(&state.db)
+                        .await?;
+
+                        let _ = state.ws_tx.send(WsEvent::StateSynced {
+                            collection: "bookings".to_string(),
+                        });
+                        return Ok(api_ok_msg(
+                            "MSG-COM-S01",
+                            serde_json::json!({ "id": id, "tail_id": tail_id, "status": "SPLIT_DAY", "removed_date": cell_iso }),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     exec_cancel_booking_by_id(&state, &id).await?;
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-COM-S01",
@@ -4368,6 +4768,9 @@ async fn batch_cancel_bookings(
     }
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-COM-S01",
@@ -4477,6 +4880,7 @@ async fn customer_request_booking(
             start_time: req.start_time.trim(),
             end_time: req.end_time.trim(),
             exclude_booking_id: None,
+            exclude_calendar_id: None,
         },
     )
     .await?;
@@ -4682,6 +5086,9 @@ async fn customer_request_booking(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
+    });
 
     let msg_code = if is_r04 { "MSG-CUS-S02" } else { "MSG-CUS-S01" };
     Ok(api_ok_msg(
@@ -4823,6 +5230,9 @@ async fn send_confirmation_email(
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
 
     Ok(api_ok_msg(
@@ -5174,6 +5584,9 @@ async fn report_monthly_off(
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
     });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
+    });
 
     let msg_code = if auth.0.role == "R01" {
         "MSG-WEB-S09"
@@ -5309,6 +5722,9 @@ async fn cancel_monthly_off(
     });
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
     Ok(api_ok_msg(
         "MSG-WEB-S09",
@@ -5452,12 +5868,22 @@ async fn get_driver_schedule_and_history(
         .to_lowercase();
 
     let rows = crate::db::query(
-        "SELECT b.id, b.booking_no, b.start_date, b.end_date, b.start_time, b.end_time,
+        "SELECT b.id, b.booking_no, b.contract_id, b.start_date, b.end_date, b.start_time, b.end_time,
                 b.passenger_name, b.is_walk_in,
                 COALESCE(NULLIF(b.guest_phone, ''), NULLIF(ra.phone, ''), NULLIF(c.phone, ''), '') AS guest_phone,
                 b.rental_type,
                 b.status, b.trip_step, b.payment_type, b.cash_amount_vnd,
+                b.flight_info, b.maps_url,
                 b.route_vi, b.route_ja, b.route_en, b.gps_service_km,
+                COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                COALESCE(b.actual_pickup_time, '') AS actual_pickup_time,
+                COALESCE(b.actual_dropoff_time, '') AS actual_dropoff_time,
+                COALESCE(b.actual_pickup_location, '') AS actual_pickup_location,
+                COALESCE(b.actual_dropoff_location, '') AS actual_dropoff_location,
+                COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
+                COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
+                COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
                 b.vehicle_id, COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS model_name,
                 COALESCE(c.name, ct.name, '') AS customer_name,
                 COALESCE(ct.daily_km_limit, 100) AS limit_km
@@ -5489,9 +5915,17 @@ async fn get_driver_schedule_and_history(
         let sdate: String = r.get("start_date");
         let edate: String = r.get("end_date");
         let tstep = r.get::<String, _>("trip_step").to_lowercase();
+        let odo_s: i64 = r.get("odo_start_km");
+        let odo_e: i64 = r.get("odo_end_km");
+        let eff_km = if odo_s > 0 && odo_e >= odo_s && odo_e > 0 {
+            (odo_e - odo_s) as f64
+        } else {
+            r.get::<f64, _>("gps_service_km")
+        };
         let item = serde_json::json!({
             "id": r.get::<String, _>("id"),
             "booking_no": r.get::<String, _>("booking_no"),
+            "contract_id": r.get::<Option<String>, _>("contract_id"),
             "start_date": sdate,
             "end_date": edate,
             "start_time": r.get::<String, _>("start_time"),
@@ -5506,10 +5940,23 @@ async fn get_driver_schedule_and_history(
             "trip_step": tstep,
             "payment_type": r.get::<String, _>("payment_type").to_lowercase(),
             "cash_amount_vnd": r.get::<i64, _>("cash_amount_vnd"),
+            "flight_info": r.get::<String, _>("flight_info"),
+            "maps_url": r.get::<String, _>("maps_url"),
             "route_vi": r.get::<String, _>("route_vi"),
             "route_ja": r.get::<String, _>("route_ja"),
             "route_en": r.get::<String, _>("route_en"),
-            "gps_service_km": r.get::<f64, _>("gps_service_km"),
+            "gps_service_km": eff_km,
+            "odo_start_km": odo_s,
+            "odo_end_km": odo_e,
+            "odoStartKm": odo_s,
+            "odoEndKm": odo_e,
+            "actual_pickup_time": r.get::<String, _>("actual_pickup_time"),
+            "actual_dropoff_time": r.get::<String, _>("actual_dropoff_time"),
+            "actual_pickup_location": r.get::<String, _>("actual_pickup_location"),
+            "actual_dropoff_location": r.get::<String, _>("actual_dropoff_location"),
+            "parking_toll_fee_vnd": r.get::<i64, _>("parking_toll_fee_vnd"),
+            "acv_airport_fee_vnd": r.get::<i64, _>("acv_airport_fee_vnd"),
+            "vetc_ex_vat_vnd": r.get::<i64, _>("vetc_ex_vat_vnd"),
             "limit_km": r.get::<i64, _>("limit_km"),
             "vehicle_id": r.get::<Option<String>, _>("vehicle_id"),
             "plate_no": r.get::<String, _>("plate_no"),
@@ -5792,7 +6239,18 @@ async fn advance_driver_trip_step(
             let cprof: Option<String> = row.get("customer_profile_id");
 
             let sum_km: f64 = crate::db::query_scalar(
-                "SELECT CAST(COALESCE(SUM(gps_service_km), 0.0) AS DOUBLE PRECISION) FROM bookings
+                "SELECT CAST(COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(odo_end_km, 0) >= COALESCE(odo_start_km, 0)
+                             AND COALESCE(odo_end_km, 0) > 0
+                             AND COALESCE(odo_start_km, 0) > 0
+                          THEN CAST(odo_end_km - odo_start_km AS DOUBLE PRECISION)
+                        WHEN trip_step = 'DONE'
+                          THEN COALESCE(gps_service_km, 0.0)
+                        ELSE 0.0
+                    END
+                 ), 0.0) AS DOUBLE PRECISION)
+                 FROM bookings
                  WHERE vehicle_id = ? AND start_date = ? AND status IN ('CONFIRMED', 'SUB_ASSIGNED')",
             )
             .bind(&vid)
@@ -5861,6 +6319,9 @@ async fn advance_driver_trip_step(
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
     if matches!(target_step.as_str(), "ONBOARD" | "DONE") {
         let _ = state.ws_tx.send(WsEvent::StateSynced {
@@ -6324,6 +6785,9 @@ async fn driver_simulate_km(
     });
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
 
     Ok(api_ok_msg(
@@ -7678,6 +8142,9 @@ async fn resolve_booking_status(
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "bookings".to_string(),
+    });
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "calendar_schedules".to_string(),
     });
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "mileageLogs".to_string(),

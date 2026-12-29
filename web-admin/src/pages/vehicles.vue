@@ -180,7 +180,7 @@
               <th>{{ bi('Bằng lái tối thiểu', '必要免許', 'Min License') }}</th>
               <th>{{ bi('Tài xế phụ trách', '担当運転手', 'Assigned Driver') }}</th>
               <th>{{ bi('ODO hiện tại', '現在ODO', 'Current ODO') }}</th>
-              <th>{{ bi('Nhiên liệu & Norm', '燃料・燃費基準', 'Fuel & Norm') }}</th>
+              <th>{{ bi('Nhiên liệu & Norm gợi ý', '燃料・参考燃費', 'Fuel & Suggested Norm') }}</th>
               <th>{{ bi('Định vị GPS & Dẫn đường', 'GPS連携・車体区分', 'GPS & Routing Profile') }}</th>
               <th>{{ bi('Hạn đăng kiểm', '車検満了日', 'Inspection Expiry') }}</th>
               <th>{{ bi('Số ngày đỗ', '未稼働日数', 'Idle Days') }}</th>
@@ -225,10 +225,9 @@
               <td class="whitespace-nowrap">
                 <div class="font-bold text-[12px]" :class="String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'text-amber-800' : 'text-emerald-800'">
                   {{ String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? '🛢️ Dầu DO' : '⛽ Xăng' }}
-                  · {{ v.fuel_norm_l_per_100km || 13 }} L/100km
                 </div>
-                <div class="text-[11px] text-slate-600 font-mono">
-                  {{ (v.fuel_price_ex_vat_vnd || 20843).toLocaleString() }} ₫/L ({{ bi('trước thuế', '税抜', 'ex-VAT') }})
+                <div class="text-[11px] text-slate-600">
+                  {{ bi('Gợi ý:', '参考:', 'Suggested:') }} {{ v.fuel_norm_l_per_100km || 13 }} L/100km
                 </div>
               </td>
               <td class="whitespace-nowrap">

@@ -20,17 +20,46 @@
         <Calendar
           :class="cn(
             'w-3.5 h-3.5 shrink-0',
-            disabled ? 'text-[#94A3B8]' : isOpen ? 'text-[var(--nr-primary)]' : 'text-[#64748B]'
+            disabled
+              ? 'text-[#94A3B8]'
+              : selectedDayMeta.isHoliday
+                ? 'text-[#BE123C]'
+                : selectedDayMeta.isSunday
+                  ? 'text-[#DC2626]'
+                  : isOpen
+                    ? 'text-[var(--nr-primary)]'
+                    : 'text-[#64748B]'
           )"
         />
         <span
           :class="cn(
             'truncate text-[13.5px]',
-            formattedValue ? 'text-[var(--nr-text)] font-medium' : 'text-[#64748B]'
+            formattedValue
+              ? selectedDayMeta.isHoliday
+                ? 'text-[#9F1239] font-bold'
+                : selectedDayMeta.isSunday
+                  ? 'text-[#DC2626] font-bold'
+                  : 'text-[var(--nr-text)] font-medium'
+              : 'text-[#64748B]'
           )"
-          :title="formattedValue || effectivePlaceholder"
+          :title="selectedTooltip || formattedValue || effectivePlaceholder"
         >
           {{ formattedValue || effectivePlaceholder }}
+        </span>
+        <span
+          v-if="formattedValue && selectedDayMeta.isHoliday"
+          data-testid="badge_datepicker_holiday"
+          class="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10px] font-extrabold leading-tight"
+          :title="selectedDayMeta.holidayFullName"
+        >
+          🇻🇳 {{ selectedDayMeta.holidayShortLabel }}
+        </span>
+        <span
+          v-else-if="formattedValue && selectedDayMeta.isSunday"
+          data-testid="badge_datepicker_sunday"
+          class="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10px] font-extrabold leading-tight"
+        >
+          {{ selectedDayMeta.weekdayShort }}
         </span>
       </div>
 
@@ -49,7 +78,7 @@
     <div
       v-if="isOpen && !disabled"
       :class="cn(
-        'absolute z-[130] w-[280px] bg-white border border-[#CBD5E1] rounded-[12px] shadow-[0_16px_38px_rgba(15,23,42,0.18)] p-2.5 select-none',
+        'absolute z-[130] w-[294px] bg-white border border-[#CBD5E1] rounded-[12px] shadow-[0_16px_38px_rgba(15,23,42,0.18)] p-2.5 select-none',
         openUpward ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]',
         alignRight ? 'right-0' : 'left-0'
       )"
@@ -130,8 +159,8 @@
             v-for="(wd, idx) in weekdayHeaders"
             :key="wd"
             :class="cn(
-              'h-6 flex items-center justify-center text-[11px] font-bold',
-              idx === 6 ? 'text-[#DC2626]' : idx === 5 ? 'text-[#2563EB]' : 'text-[#64748B]'
+              'h-6 flex items-center justify-center text-[11px] font-bold rounded-[5px]',
+              idx === 6 ? 'bg-[#FEF2F2] text-[#DC2626]' : idx === 5 ? 'text-[#2563EB]' : 'text-[#64748B]'
             )"
           >
             {{ wd }}
@@ -145,27 +174,75 @@
             type="button"
             :disabled="isOutOfBounds(cell.iso)"
             :data-testid="testId ? `${testId}_day_${cell.iso}` : undefined"
+            :data-holiday="cell.isHoliday ? 'true' : undefined"
+            :data-sunday="cell.isSunday ? 'true' : undefined"
+            :title="buildDayColumnTooltip(cell.iso, lang)"
             :class="cn(
-              'h-8 rounded-[7px] text-[12.5px] inline-flex items-center justify-center transition-colors border-0 bg-transparent',
+              'relative h-8 rounded-[7px] text-[12.5px] inline-flex flex-col items-center justify-center transition-colors border-0 bg-transparent leading-none',
               isOutOfBounds(cell.iso)
                 ? 'opacity-30 cursor-not-allowed text-[#94A3B8]'
                 : 'cursor-pointer',
               cell.iso === modelValue
-                ? '!bg-[var(--nr-primary)] !text-white font-bold shadow-xs'
-                : cell.iso === todayIso
-                  ? 'ring-1 ring-[var(--nr-primary)] text-[var(--nr-primary)] font-bold hover:bg-[#EFF6FF]'
-                  : !cell.inMonth
-                    ? 'text-[#94A3B8] hover:bg-[#F8FAFC]'
-                    : cell.isSunday
-                      ? 'text-[#DC2626] font-medium hover:bg-[#FEF2F2]'
-                      : cell.isSaturday
-                        ? 'text-[#2563EB] font-medium hover:bg-[#EFF6FF]'
-                        : 'text-[#0F172A] font-medium hover:bg-[#EFF6FF]'
+                ? cell.isHoliday
+                  ? '!bg-[#BE123C] !text-white font-extrabold shadow-xs'
+                  : cell.isSunday
+                    ? '!bg-[#DC2626] !text-white font-extrabold shadow-xs'
+                    : '!bg-[var(--nr-primary)] !text-white font-bold shadow-xs'
+                : cell.isHoliday && cell.inMonth
+                  ? '!bg-[#FFE4E6] !text-[#BE123C] font-extrabold ring-1 ring-inset ring-[#FDA4AF] hover:!bg-[#FECDD3]'
+                  : cell.isHoliday && !cell.inMonth
+                    ? '!bg-[#FFF1F2] !text-[#E11D48]/70 font-bold hover:!bg-[#FFE4E6]'
+                    : cell.isSunday && cell.inMonth
+                      ? '!bg-[#FEF2F2] !text-[#DC2626] font-bold hover:!bg-[#FEE2E2]'
+                      : cell.isSunday && !cell.inMonth
+                        ? '!bg-[#FEF2F2]/55 !text-[#EF4444]/60 hover:!bg-[#FEF2F2]'
+                        : cell.iso === todayIso
+                          ? 'ring-1 ring-[var(--nr-primary)] text-[var(--nr-primary)] font-bold hover:bg-[#EFF6FF]'
+                          : !cell.inMonth
+                            ? 'text-[#94A3B8] hover:bg-[#F8FAFC]'
+                            : cell.isSaturday
+                              ? 'text-[#2563EB] font-medium hover:bg-[#EFF6FF]'
+                              : 'text-[#0F172A] font-medium hover:bg-[#EFF6FF]'
             )"
             @click.stop="selectIso(cell.iso)"
           >
-            {{ cell.day }}
+            <span>{{ cell.day }}</span>
+            <span
+              v-if="cell.isHoliday"
+              :class="cn(
+                'w-1 h-1 rounded-full mt-0.5',
+                cell.iso === modelValue ? 'bg-white' : 'bg-[#BE123C]'
+              )"
+            />
           </button>
+        </div>
+
+        <!-- Legend & Viewed-Month Vietnam Public Holidays Banner -->
+        <div class="mt-2 pt-1.5 border-t border-dashed border-[#E2E8F0] space-y-1">
+          <div class="flex items-center justify-between gap-1 text-[10.5px] font-bold text-[#64748B]">
+            <span class="inline-flex items-center gap-1">
+              <span class="w-2.5 h-2.5 rounded-[3px] bg-[#FFE4E6] border border-[#FDA4AF] inline-block" />
+              <span class="text-[#9F1239]">{{ bi('Nghỉ lễ VN', 'ベトナム祝日', 'VN Holiday') }}</span>
+            </span>
+            <span class="inline-flex items-center gap-1">
+              <span class="w-2.5 h-2.5 rounded-[3px] bg-[#FEF2F2] border border-[#FECACA] inline-block" />
+              <span class="text-[#DC2626]">{{ bi('Chủ nhật', '日曜日', 'Sunday') }}</span>
+            </span>
+          </div>
+          <div
+            v-if="monthHolidaySummaries.length"
+            data-testid="box_datepicker_month_holidays"
+            class="px-2 py-1 rounded-[6px] bg-[#FFF1F2] border border-[#FECDD3] text-[10.5px] text-[#9F1239] space-y-0.5 max-h-[64px] overflow-y-auto"
+          >
+            <div
+              v-for="item in monthHolidaySummaries"
+              :key="item.key"
+              class="flex items-center justify-between gap-1 leading-snug"
+            >
+              <span class="font-extrabold shrink-0">🇻🇳 {{ item.dateLabel }}</span>
+              <span class="truncate font-semibold text-right">{{ item.title }}</span>
+            </div>
+          </div>
         </div>
       </template>
 
@@ -214,8 +291,15 @@ import {
   formatDateByLang,
   getMonthShortLabels,
   getWeekdayHeaders,
+  pad2,
   parseIsoDate
 } from '~/lib/dateTimeFormat'
+import {
+  buildDayColumnTooltip,
+  getDayOffVisualMeta,
+  getVnHolidaysInMonth,
+  holidayNameByLang
+} from '~/lib/vnHolidays'
 
 const props = withDefaults(defineProps<{
   modelValue: string
@@ -275,10 +359,38 @@ const effectivePlaceholder = computed(() => {
 })
 
 const formattedValue = computed(() => formatDateByLang(props.modelValue, lang.value))
+const selectedDayMeta = computed(() => getDayOffVisualMeta(props.modelValue, lang.value))
+const selectedTooltip = computed(() =>
+  props.modelValue ? buildDayColumnTooltip(props.modelValue, lang.value) : ''
+)
 const headerTitle = computed(() => formatCalendarHeaderByLang(viewYear.value, viewMonth.value, lang.value))
 const weekdayHeaders = computed(() => getWeekdayHeaders(lang.value))
 const monthLabels = computed(() => getMonthShortLabels(lang.value))
 const calendarCells = computed(() => buildCalendarCells(viewYear.value, viewMonth.value))
+
+const monthHolidaySummaries = computed(() => {
+  const list = getVnHolidaysInMonth(viewYear.value, viewMonth.value)
+  if (!list.length) return []
+  const grouped: Array<{ key: string; startDay: number; endDay: number; month: number; title: string }> = []
+  for (const h of list) {
+    const day = Number(h.iso.slice(8, 10))
+    const mon = Number(h.iso.slice(5, 7))
+    const baseTitle = holidayNameByLang(h, lang.value)
+    const prev = grouped[grouped.length - 1]
+    if (prev && prev.title === baseTitle && day === prev.endDay + 1) {
+      prev.endDay = day
+    } else {
+      grouped.push({ key: h.iso, startDay: day, endDay: day, month: mon, title: baseTitle })
+    }
+  }
+  return grouped.map(g => ({
+    key: g.key,
+    dateLabel: g.startDay === g.endDay
+      ? `${pad2(g.startDay)}/${pad2(g.month)}`
+      : `${pad2(g.startDay)}–${pad2(g.endDay)}/${pad2(g.month)}`,
+    title: g.title
+  }))
+})
 
 function isOutOfBounds(iso: string): boolean {
   if (props.min && iso < props.min) return true

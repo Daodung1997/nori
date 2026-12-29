@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
+import ContractBillingAndFuelSection from '../src/components/contracts/ContractBillingAndFuelSection.vue'
+import BillingMonthlyFuelPriceModal from '../src/components/billing/BillingMonthlyFuelPriceModal.vue'
 import BillingReportsPage from '../src/pages/billing-reports.vue'
 import {
   buildDriverActivityXlsxBytes,
@@ -463,7 +465,7 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(dailyText).toContain('Mr. Ohno (Tel: 0909 867 725)')
   })
 
-  it('supports Fuel Type, Consumption Norm (L/100km), Ex-VAT Price, and Reverse-VAT helper in VehicleFormModal', async () => {
+  it('keeps only Physical Fuel Type and Suggested Technical Norm on VehicleFormModal (Tier 1) without fuel unit price', async () => {
     const savedBodies: Array<Record<string, unknown>> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -488,14 +490,13 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     await (modal.vm as unknown as { openForVehicle: (id: string | null) => Promise<void> }).openForVehicle(null)
     await flushPromises()
 
+    // Verify fuel price inputs were cleanly removed from Master Vehicle UI
+    expect(modal.find('[data-testid="inp_veh_fuel_price_ex_vat"]').exists()).toBe(false)
+    expect(modal.find('[data-testid="inp_veh_retail_fuel_helper"]').exists()).toBe(false)
+
     await modal.find('[data-testid="inp_veh_plate"]').setValue('29E-440.32')
     await modal.find('[data-testid="inp_veh_model"]').setValue('MITSUBISHI XPANDER')
     await modal.find('[data-testid="inp_veh_fuel_norm"]').setValue('13')
-    await modal.find('[data-testid="inp_veh_retail_fuel_helper"]').setValue('22510')
-    await modal.find('[data-testid="btn_veh_strip_vat_8"]').trigger('click')
-
-    const exVatEl = modal.find('[data-testid="inp_veh_fuel_price_ex_vat"]').element as HTMLInputElement
-    expect(Number(exVatEl.value)).toBe(20843)
 
     await modal.find('[data-testid="btn_veh_save"]').trigger('click')
     await flushPromises()
@@ -503,7 +504,147 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(savedBodies.length).toBe(1)
     expect(savedBodies[0]?.fuel_type).toBe('GASOLINE')
     expect(savedBodies[0]?.fuel_norm_l_per_100km).toBe(13)
-    expect(savedBodies[0]?.fuel_price_ex_vat_vnd).toBe(20843)
+    expect(savedBodies[0]?.fuel_price_ex_vat_vnd).toBeUndefined()
+  })
+
+  it('supports Contract Committed Norm, Effective-Month Revisions (Tier 2), and Monthly Fuel Price Table (Tier 3)', async () => {
+    // 1. Tier 2: ContractBillingAndFuelSection
+    const contractForm = {
+      monthlyLimitKm: 2200,
+      baseMonthlyFee: 34500000,
+      overtimeHourlyRate: 94000,
+      ccaNo: 'M30-25',
+      cutoffStartDay: 24,
+      cutoffEndDay: 23,
+      weekendStart: '08:00',
+      weekendEnd: '17:00',
+      sundayRate: 1470000,
+      nationalHolidayRate: 1920000,
+      overnightRate: 520000,
+      vatPercent: 8,
+      fuelNorm: 13,
+      fuelPriceMode: 'MONTHLY_TABLE' as 'MONTHLY_TABLE' | 'CONTRACT_FIXED',
+      fixedFuelPriceExVat: 20843,
+      fuelTermsNote: 'Chốt giá Petrolimex Vùng 1 chia VAT 8%',
+      effectiveFromMonth: '2027-01'
+    }
+
+    const ctSec = mount(ContractBillingAndFuelSection, {
+      props: {
+        form: contractForm,
+        fixedStart: '08:00',
+        fixedEnd: '20:00',
+        limitKm: 100,
+        standardWorkingDays: 22,
+        pairedVehiclePlate: '29E-440.32',
+        pairedVehicleFuelType: 'GASOLINE',
+        pairedVehicleSuggestedNorm: 12.5,
+        latestMonthlyPrice: {
+          billing_month: '2026-12',
+          gasoline_price_ex_vat_vnd: 20843,
+          diesel_price_ex_vat_vnd: 17850
+        },
+        revisions: [
+          {
+            id: 'CFR-C-M30-25-202511',
+            contract_id: 'C-M30-25',
+            effective_month: '2025-11',
+            fuel_norm_l_per_100km: 13,
+            fuel_price_mode: 'MONTHLY_TABLE',
+            fixed_fuel_price_ex_vat_vnd: 0,
+            note: 'HĐ gốc 2025-2026',
+            updated_at: '2026-12-01 00:00:00'
+          }
+        ]
+      }
+    })
+
+    expect(ctSec.find('[data-testid="tbl_contract_fuel_revisions"]').text()).toContain('2025-11')
+    expect(ctSec.find('[data-testid="tbl_contract_fuel_revisions"]').text()).toContain('13 L/100km')
+    await ctSec.find('[data-testid="btn_apply_vehicle_suggested_norm"]').trigger('click')
+    expect(contractForm.fuelNorm).toBe(12.5)
+
+    // 2. Tier 3: BillingMonthlyFuelPriceModal
+    const putFuelPayloads: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.includes('/billing-reports/fuel-prices') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>
+        putFuelPayloads.push(body)
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: [
+              {
+                billing_month: String(body.billing_month || '2027-01'),
+                gasoline_price_ex_vat_vnd: Number(body.gasoline_price_ex_vat_vnd || 21296),
+                diesel_price_ex_vat_vnd: Number(body.diesel_price_ex_vat_vnd || 18056),
+                retail_gasoline_inc_vat_vnd: Number(body.retail_gasoline_inc_vat_vnd || 23000),
+                retail_diesel_inc_vat_vnd: Number(body.retail_diesel_inc_vat_vnd || 19500),
+                vat_percent: 8,
+                note: String(body.note || ''),
+                updated_at: '2026-12-29 10:00:00'
+              },
+              {
+                billing_month: '2026-12',
+                gasoline_price_ex_vat_vnd: 20843,
+                diesel_price_ex_vat_vnd: 17850,
+                retail_gasoline_inc_vat_vnd: 22510,
+                retail_diesel_inc_vat_vnd: 19278,
+                vat_percent: 8,
+                note: 'Kỳ 12/2026',
+                updated_at: '2026-12-23 10:00:00'
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: [
+            {
+              billing_month: '2026-12',
+              gasoline_price_ex_vat_vnd: 20843,
+              diesel_price_ex_vat_vnd: 17850,
+              retail_gasoline_inc_vat_vnd: 22510,
+              retail_diesel_inc_vat_vnd: 19278,
+              vat_percent: 8,
+              note: 'Kỳ 12/2026',
+              updated_at: '2026-12-23 10:00:00'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }))
+
+    const mfpModal = mount(BillingMonthlyFuelPriceModal, {
+      props: {
+        open: false,
+        activeBillingMonth: '2027-01',
+        initialPrices: []
+      }
+    })
+    await mfpModal.setProps({ open: true })
+    await flushPromises()
+
+    await mfpModal.find('[data-testid="inp_mfp_retail_gasoline"]').setValue('23000')
+    await mfpModal.find('[data-testid="btn_mfp_gas_strip_8"]').trigger('click')
+    await mfpModal.find('[data-testid="inp_mfp_retail_diesel"]').setValue('19500')
+    await mfpModal.find('[data-testid="btn_mfp_diesel_strip_8"]').trigger('click')
+    await mfpModal.find('[data-testid="inp_mfp_note"]').setValue('Giá Petrolimex kỳ 01/2027')
+    await mfpModal.find('[data-testid="btn_mfp_save"]').trigger('click')
+    await flushPromises()
+
+    expect(putFuelPayloads.length).toBe(1)
+    expect(putFuelPayloads[0]?.billing_month).toBe('2027-01')
+    expect(putFuelPayloads[0]?.gasoline_price_ex_vat_vnd).toBe(21296)
+    expect(putFuelPayloads[0]?.diesel_price_ex_vat_vnd).toBe(18056)
+    expect(mfpModal.find('[data-testid="tbl_monthly_fuel_prices"]').text()).toContain('2026-12')
+    expect(mfpModal.find('[data-testid="tbl_monthly_fuel_prices"]').text()).toContain('20,843')
   })
 
   it('generates valid monochrome OpenXML (.docx) Word documents (Portrait & Landscape) and 3-Sheet OpenXML (.xlsx) workbooks', () => {
@@ -567,12 +708,55 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
       ...baseBundle,
       view_mode: 'customer',
       selected_customer_id: 'CP-01',
+      customer_grand_total_vnd: 89785124,
+      customer_contract_summaries: [
+        {
+          contract_id: 'C01',
+          cca_no: 'CCA-C01',
+          contract_name: 'Sakura — Tanaka Kenji',
+          rental_model: 'FIXED',
+          vehicle_id: 'V01',
+          plate_no: '29LD-321.10',
+          vehicle_model: 'Toyota Camry 2.5Q',
+          driver_name: 'Nguyễn Văn Hùng',
+          active_working_days: 16,
+          total_actual_km: 1125,
+          total_overtime_hours: 5.03,
+          base_monthly_fee_vnd: 34500000,
+          fuel_charge_vnd: 3200032,
+          trip_surcharges_ex_vat_vnd: 3445227,
+          vat_amount_vnd: 3291621,
+          bridge_parking_acv_reimburse_vnd: 80000,
+          grand_total_vnd: 44516880
+        },
+        {
+          contract_id: 'C02',
+          cca_no: 'CCA-C02',
+          contract_name: 'Sakura — Xe chung VP',
+          rental_model: 'SHARED',
+          vehicle_id: 'V02',
+          plate_no: '29E-897.27',
+          vehicle_model: 'Toyota Innova Cross',
+          driver_name: 'Phó Đức Trung',
+          active_working_days: 4,
+          total_actual_km: 313,
+          total_overtime_hours: 1.75,
+          base_monthly_fee_vnd: 34500000,
+          fuel_charge_vnd: 7153318,
+          trip_surcharges_ex_vat_vnd: 229315,
+          vat_amount_vnd: 3350611,
+          bridge_parking_acv_reimburse_vnd: 35000,
+          grand_total_vnd: 45268244
+        }
+      ],
       sub_account_summaries: [
         {
           account_id: 'U-C01',
           full_name: 'Tanaka Kenji',
           role: 'R04',
           dept_vi: 'Ban Giám đốc',
+          primary_contract_id: 'C01',
+          primary_cca_no: 'CCA-C01',
           active_days: 8,
           leg_count: 18,
           total_km: 486,
@@ -586,6 +770,8 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
           full_name: 'Lê Thu Trang',
           role: 'R04',
           dept_vi: 'Phòng Kỹ thuật',
+          primary_contract_id: 'C02',
+          primary_cca_no: 'CCA-C02',
           active_days: 3,
           leg_count: 4,
           total_km: 133,
@@ -597,10 +783,11 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
       ],
       terms: {
         ...baseBundle.terms,
-        contract_id: 'ALL',
+        contract_id: 'C01',
+        cca_no: 'CCA-C01',
         customer_profile_id: 'CP-01',
         customer_name: 'Sakura Electronics VN',
-        plate_no: '29LD-321.10 / 29E-897.27',
+        plate_no: '29LD-321.10',
         driver_id: 'D01',
         driver_name: 'Nguyễn Văn Hùng'
       }
@@ -737,10 +924,17 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(reconTbl.text()).toContain('Lê Thu Trang')
     expect(reconTbl.text()).toContain('133 km')
 
-    // Click Lê Thu Trang row to filter statement by sub_account_id=U-TRANG01
+    // Customer Account Summary table shows per-contract totals + grand total across contracts (no merged fake ROP!)
+    const cusSummaryTbl = wrapper.find('[data-testid="tbl_customer_contracts_summary"]')
+    expect(cusSummaryTbl.exists()).toBe(true)
+    expect(cusSummaryTbl.text()).toContain('CCA-C01')
+    expect(cusSummaryTbl.text()).toContain('CCA-C02')
+    expect(cusSummaryTbl.text()).toContain('89,785,124')
+
+    // Click Lê Thu Trang row to auto-switch to her contract C02 & filter trips by sub_account_id=U-TRANG01
     await wrapper.find('[data-testid="row_sub_acc_U-TRANG01"]').trigger('click')
     await flushPromises()
-    expect(requestedUrls.some(u => u.includes('sub_account_id=U-TRANG01'))).toBe(true)
+    expect(requestedUrls.some(u => u.includes('contract_id=C02') && u.includes('sub_account_id=U-TRANG01'))).toBe(true)
 
     // 2. Switch to Driver Mode: Document Tab 1 disappears; ONLY Document Tabs 2 & 3 remain!
     await wrapper.find('[data-testid="mode_tab_driver"]').trigger('click')

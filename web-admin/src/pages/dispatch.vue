@@ -100,6 +100,7 @@
         :filter-date="filterDate"
         @edit="openModal"
         @dispatch-range="onDispatchRange"
+        @delete-trip="deleteMatrixDispatchedTrip"
       />
 
       <!-- View 4: Unified Free Vehicles & Free Drivers (2 Options: Free Vehicles vs Free Drivers) -->
@@ -219,6 +220,7 @@ import {
   type MatrixEntityKind,
   type MatrixRowDto,
   type MatrixScopeOption,
+  type MatrixTripDeletePayload,
   type MileageDaySummaryDto,
   type QuickResolvePayload
 } from '~/types/dispatch'
@@ -228,7 +230,7 @@ const { TODAY, bi, msgText, toast } = useNori()
 
 const kpiCollapsed = ref(false)
 const curView = ref<BoardView>('day')
-const matrixScope = ref<MatrixScopeOption>('all')
+const matrixScope = ref<MatrixScopeOption>('mat_veh')
 const availTarget = ref<AvailTargetOption>('veh')
 const filterDate = ref(TODAY)
 const filterBranch = ref('')
@@ -552,25 +554,11 @@ async function loadActiveView(): Promise<void> {
     }
 
     if (curView.value === 'matrix') {
-      if (matrixScope.value !== 'all') {
-        const res = await fetchSingleMatrixScope(matrixScope.value, page.value, pageSize.value)
-        if (res.kpi) kpi.value = res.kpi
-        matrixDates.value = res.dates
-        matrixRows.value = res.rows
-        totalCount.value = res.total
-      } else {
-        const [vehRes, drvRes, cusRes] = await Promise.all([
-          fetchSingleMatrixScope('mat_veh', 1, 100),
-          fetchSingleMatrixScope('mat_drv', 1, 100),
-          fetchSingleMatrixScope('mat_cus', 1, 100)
-        ])
-        if (vehRes.kpi) kpi.value = vehRes.kpi
-        matrixDates.value = vehRes.dates.length ? vehRes.dates : (drvRes.dates.length ? drvRes.dates : cusRes.dates)
-        const combined = [...vehRes.rows, ...drvRes.rows, ...cusRes.rows]
-        const startIdx = (page.value - 1) * pageSize.value
-        matrixRows.value = combined.slice(startIdx, startIdx + pageSize.value)
-        totalCount.value = combined.length
-      }
+      const res = await fetchSingleMatrixScope(matrixScope.value, page.value, pageSize.value)
+      if (res.kpi) kpi.value = res.kpi
+      matrixDates.value = res.dates
+      matrixRows.value = res.rows
+      totalCount.value = res.total
       return
     }
 
@@ -698,7 +686,8 @@ function dispatchFromCustomerCalendar(cal: CustomerCalendarPlanDto): void {
     passenger: cal.passenger_name || cal.title,
     guestPhone: cal.passenger_phone || '',
     route: cal.route_text || cal.title,
-    mapsUrl: cal.maps_url || ''
+    mapsUrl: cal.maps_url || '',
+    sourceCalendarId: cal.id
   })
 }
 
@@ -845,70 +834,18 @@ async function sendMailM(id: string): Promise<void> {
   }
 }
 
-async function deleteDraft(rowOrId: BookingRowDto | string): Promise<void> {
-  const id = typeof rowOrId === 'string' ? rowOrId : rowOrId.id
-  const b = typeof rowOrId === 'string' ? draftRows.value.find(r => r.id === id) : rowOrId
-  const label = b
-    ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}${b.date ? ` (${b.date})` : ''}`
-    : `#${id}`
-  const ok = await confirmNori({
-    tone: 'danger',
-    title: bi('Xác nhận xóa đơn nháp điều phối?', '下書き配車予約を削除しますか？', 'Delete draft dispatch booking?'),
-    description: msgText('MSG-COM-C01'),
-    items: [label],
-    impactNote: bi(
-      'Đơn nháp chưa phát hành sẽ được xóa vĩnh viễn khỏi danh sách nháp điều phối.',
-      '未確定の下書き予約はリストから完全に削除されます。',
-      'Unpublished draft booking will be permanently removed from the drafts queue.'
-    )
-  })
-  if (!ok) return
+async function execBookingDeleteRequest(
+  path: string,
+  method: 'DELETE' | 'POST' = 'DELETE',
+  body?: Record<string, unknown>,
+  onDone?: () => void
+): Promise<void> {
   savingDispatch.value = true
   try {
     markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(`/bookings/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    const { status, envelope } = await apiRequest(path, { method, body })
     if (status === 200 && envelope.ok) {
-      await loadActiveView()
-      toast('MSG-COM-S01', 'Success')
-    }
-  } catch {
-    toast('MSG-COM-E01', 'Error')
-  } finally {
-    savingDispatch.value = false
-  }
-}
-
-async function batchDeleteDrafts(payload: { ids: string[], clear: () => void }): Promise<void> {
-  if (!payload.ids.length || savingDispatch.value) return
-  const previewLabels = payload.ids.map((id) => {
-    const b = draftRows.value.find(r => r.id === id)
-    return b ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}` : `#${id}`
-  })
-  const ok = await confirmNori({
-    tone: 'danger',
-    title: bi(
-      `Xác nhận xóa ${payload.ids.length} đơn nháp đã chọn?`,
-      `選択した ${payload.ids.length} 件の下書き予約を削除しますか？`,
-      `Delete ${payload.ids.length} selected draft bookings?`
-    ),
-    description: msgText('MSG-COM-C01'),
-    items: previewLabels,
-    impactNote: bi(
-      'Toàn bộ các đơn nháp được đánh dấu sẽ được xóa hàng loạt chỉ trong 1 yêu cầu bảo mật.',
-      '選択された下書き予約は1回のセキュア通信で一括削除されます。',
-      'All checked draft bookings will be removed in a single authenticated batch operation.'
-    )
-  })
-  if (!ok) return
-  savingDispatch.value = true
-  try {
-    markLocalSyncActivity()
-    const { status, envelope } = await apiRequest('/bookings/batch-delete', {
-      method: 'POST',
-      body: { ids: payload.ids }
-    })
-    if (status === 200 && envelope.ok) {
-      payload.clear()
+      onDone?.()
       await loadActiveView()
       toast('MSG-COM-S01', 'Success')
     } else {
@@ -919,6 +856,52 @@ async function batchDeleteDrafts(payload: { ids: string[], clear: () => void }):
   } finally {
     savingDispatch.value = false
   }
+}
+
+async function deleteMatrixDispatchedTrip({ booking: bk, cellDate }: MatrixTripDeletePayload): Promise<void> {
+  if (savingDispatch.value) return
+  const slot = bk.start && bk.end ? ` (${bk.start}–${bk.end})` : ''
+  const isSpan = Boolean(bk.startDate && bk.endDate && bk.startDate !== bk.endDate)
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa ô lịch điều phối?', 'この配車スケジュールを削除しますか？', 'Delete this dispatched schedule cell?'),
+    description: msgText('MSG-COM-C01'),
+    items: [`#${bk.bookingNo || bk.id}${bk.passenger ? ` · ${bk.passenger}` : ''} · 📅 ${cellDate}${slot}`],
+    impactNote: isSpan
+      ? bi(`Chỉ xóa ngày ${cellDate} khỏi dải (${bk.startDate} → ${bk.endDate}); các ngày còn lại được giữ nguyên.`, `${cellDate} のみを期間 (${bk.startDate}〜${bk.endDate}) から削除し、他の日は維持します。`, `Removes only ${cellDate} from range (${bk.startDate} → ${bk.endDate}); remaining days stay intact.`)
+      : bi('Lịch điều phối này sẽ được hủy khỏi bảng lịch và giải phóng xe/tài xế trong khung giờ tương ứng.', 'この配車予定は取り消され、該当時間帯の車両・運転手が空き状態に戻ります。', 'This dispatched schedule will be cancelled, freeing up the driver and vehicle for this slot.')
+  })
+  if (ok) await execBookingDeleteRequest(`/bookings/${encodeURIComponent(bk.id)}${buildQuery({ cell_date: cellDate })}`)
+}
+
+async function deleteDraft(rowOrId: BookingRowDto | string): Promise<void> {
+  const id = typeof rowOrId === 'string' ? rowOrId : rowOrId.id
+  const b = typeof rowOrId === 'string' ? draftRows.value.find(r => r.id === id) : rowOrId
+  const label = b ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}${b.date ? ` (${b.date})` : ''}` : `#${id}`
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi('Xác nhận xóa đơn nháp điều phối?', '下書き配車予約を削除しますか？', 'Delete draft dispatch booking?'),
+    description: msgText('MSG-COM-C01'),
+    items: [label],
+    impactNote: bi('Đơn nháp chưa phát hành sẽ được xóa vĩnh viễn khỏi danh sách nháp điều phối.', '未確定の下書き予約はリストから完全に削除されます。', 'Unpublished draft booking will be permanently removed from the drafts queue.')
+  })
+  if (ok) await execBookingDeleteRequest(`/bookings/${encodeURIComponent(id)}`)
+}
+
+async function batchDeleteDrafts(payload: { ids: string[], clear: () => void }): Promise<void> {
+  if (!payload.ids.length || savingDispatch.value) return
+  const previewLabels = payload.ids.map((id) => {
+    const b = draftRows.value.find(r => r.id === id)
+    return b ? `#${b.bookingNo || b.id}${b.passenger ? ` · ${b.passenger}` : ''}` : `#${id}`
+  })
+  const ok = await confirmNori({
+    tone: 'danger',
+    title: bi(`Xác nhận xóa ${payload.ids.length} đơn nháp đã chọn?`, `選択した ${payload.ids.length} 件の下書き予約を削除しますか？`, `Delete ${payload.ids.length} selected draft bookings?`),
+    description: msgText('MSG-COM-C01'),
+    items: previewLabels,
+    impactNote: bi('Toàn bộ các đơn nháp được đánh dấu sẽ được xóa hàng loạt chỉ trong 1 yêu cầu bảo mật.', '選択された下書き予約は1回のセキュア通信で一括削除されます。', 'All checked draft bookings will be removed in a single authenticated batch operation.')
+  })
+  if (ok) await execBookingDeleteRequest('/bookings/batch-delete', 'POST', { ids: payload.ids }, payload.clear)
 }
 
 watch([page, pageSize], () => {

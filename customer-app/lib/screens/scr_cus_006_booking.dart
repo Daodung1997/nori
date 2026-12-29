@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../core/utils/vn_holidays.dart';
 import '../models/booking.dart';
 import '../models/calendar_schedule_item.dart';
 import '../services/nori_transport.dart';
@@ -12,6 +13,7 @@ import '../widgets/customer_schedule_composer_sheet.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_card.dart';
 import '../widgets/nori_mobile_web_overlays.dart';
+import '../widgets/nori_vn_date_picker_dialog.dart';
 
 /// SCR_CUS_006 — Google Calendar-Style Personal Trip & Weekly Schedule Planner
 /// - Replaces shared-car booking with personal weekly/daily itinerary planning
@@ -147,6 +149,22 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
     setState(() {
       _selectedDateIso = dateIso;
     });
+  }
+
+  Future<void> _pickCalendarDateDialog(CustomerStore store) async {
+    final pickedIso = await showNoriVnDatePickerDialog(
+      context: context,
+      lang: store.lang,
+      initialDateIso: _selectedDateIso,
+      todayIso: store.today.isNotEmpty
+          ? store.today
+          : CustomerStore.resolveLiveTodayIso(),
+    );
+    if (pickedIso != null && mounted) {
+      setState(() {
+        _selectedDateIso = pickedIso;
+      });
+    }
   }
 
   (String, String) _pickNextFreeWindow(CustomerStore store, String dateIso) {
@@ -528,12 +546,49 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                 ),
                               ),
                               Flexible(
-                                child: Text(
-                                  monthHeader,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                    color: NoriTheme.text,
+                                child: InkWell(
+                                  key: const Key('btn_cal_pick_month_date'),
+                                  onTap: () => _pickCalendarDateDialog(store),
+                                  borderRadius: BorderRadius.circular(7),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF8FAFC),
+                                      borderRadius: BorderRadius.circular(7),
+                                      border: Border.all(
+                                        color: NoriTheme.border,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.calendar_month_rounded,
+                                          size: 15,
+                                          color: NoriTheme.primary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            monthHeader,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: NoriTheme.text,
+                                            ),
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.arrow_drop_down,
+                                          size: 17,
+                                          color: NoriTheme.textSub,
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -599,7 +654,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                       ),
                       const SizedBox(height: 10),
 
-                      // 7-Day Google Calendar Week Strip (Mon -> Sun)
+                      // 7-Day Google Calendar Week Strip (Mon -> Sun, with VN Holiday & Sunday Highlight)
                       Row(
                         children: [
                           for (final dt in weekDays)
@@ -609,8 +664,56 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                   final iso = _fmtIso(dt);
                                   final isSelected = iso == _selectedDateIso;
                                   final isToday = iso == todayIso;
+                                  final holiday = VnHolidays.getHoliday(iso);
+                                  final isHoliday = holiday != null;
+                                  final isSun = dt.weekday == DateTime.sunday;
+                                  final isSat = dt.weekday == DateTime.saturday;
                                   final dayItems =
                                       store.personalTimelineItemsForDate(iso);
+
+                                  final chipBg = isSelected
+                                      ? (isHoliday
+                                          ? const Color(0xFFBE123C)
+                                          : isSun
+                                              ? const Color(0xFFDC2626)
+                                              : NoriTheme.primary)
+                                      : isHoliday
+                                          ? const Color(0xFFFFE4E6)
+                                          : isSun
+                                              ? const Color(0xFFFEF2F2)
+                                              : (isToday
+                                                  ? NoriTheme.primaryLight
+                                                  : const Color(0xFFF8FAFC));
+                                  final chipBorder = isSelected
+                                      ? (isHoliday
+                                          ? const Color(0xFF9F1239)
+                                          : isSun
+                                              ? const Color(0xFFB91C1C)
+                                              : NoriTheme.primary)
+                                      : isHoliday
+                                          ? const Color(0xFFFDA4AF)
+                                          : isSun
+                                              ? const Color(0xFFFECACA)
+                                              : (isToday
+                                                  ? NoriTheme.primaryBorder
+                                                  : NoriTheme.border);
+                                  final wdColor = isSelected
+                                      ? Colors.white
+                                      : isHoliday
+                                          ? const Color(0xFFBE123C)
+                                          : isSun
+                                              ? const Color(0xFFDC2626)
+                                              : isSat
+                                                  ? const Color(0xFF2563EB)
+                                                  : NoriTheme.textSub;
+                                  final dayNumColor = isSelected
+                                      ? Colors.white
+                                      : isHoliday
+                                          ? const Color(0xFF9F1239)
+                                          : isSun
+                                              ? const Color(0xFFDC2626)
+                                              : NoriTheme.text;
+
                                   return InkWell(
                                     key: Key('cal_day_chip_$iso'),
                                     onTap: () => _selectDay(iso),
@@ -620,33 +723,21 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                         horizontal: 1.5,
                                       ),
                                       padding: const EdgeInsets.symmetric(
-                                        vertical: 6,
+                                        vertical: 5.5,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: isSelected
-                                            ? NoriTheme.primary
-                                            : (isToday
-                                                ? NoriTheme.primaryLight
-                                                : const Color(0xFFF8FAFC)),
+                                        color: chipBg,
                                         borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: isSelected
-                                              ? NoriTheme.primary
-                                              : (isToday
-                                                  ? NoriTheme.primaryBorder
-                                                  : NoriTheme.border),
-                                        ),
+                                        border: Border.all(color: chipBorder),
                                       ),
                                       child: Column(
                                         children: [
                                           Text(
-                                            _weekdayShort(lang, dt.weekday),
+                                            '${isHoliday ? '🇻🇳' : ''}${_weekdayShort(lang, dt.weekday)}',
                                             style: TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: isSelected
-                                                  ? Colors.white
-                                                  : NoriTheme.textSub,
+                                              fontSize: 10.2,
+                                              fontWeight: FontWeight.w800,
+                                              color: wdColor,
                                             ),
                                           ),
                                           const SizedBox(height: 2),
@@ -655,9 +746,7 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                             style: TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w800,
-                                              color: isSelected
-                                                  ? Colors.white
-                                                  : NoriTheme.text,
+                                              color: dayNumColor,
                                             ),
                                           ),
                                           const SizedBox(height: 3),
@@ -681,7 +770,19 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
                                                           ).accent,
                                                   ),
                                                 ),
-                                              if (dayItems.isEmpty)
+                                              if (dayItems.isEmpty && isHoliday)
+                                                Container(
+                                                  width: 5,
+                                                  height: 5,
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: isSelected
+                                                        ? Colors.white
+                                                        : const Color(
+                                                            0xFFBE123C),
+                                                  ),
+                                                )
+                                              else if (dayItems.isEmpty)
                                                 const SizedBox(height: 5),
                                             ],
                                           ),
@@ -814,13 +915,24 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
   ) {
     final iso = _fmtIso(dt);
     final items = store.personalTimelineItemsForDate(iso);
+    final holiday = VnHolidays.getHoliday(iso);
+    final isHoliday = holiday != null;
+    final isSun = dt.weekday == DateTime.sunday;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: isToday ? const Color(0xFFF8FAFF) : Colors.white,
+        color: isHoliday
+            ? const Color(0xFFFFF1F2)
+            : isSun
+                ? const Color(0xFFFEF2F2)
+                : (isToday ? const Color(0xFFF8FAFF) : Colors.white),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: isToday ? const Color(0xFF93C5FD) : NoriTheme.border,
+          color: isHoliday
+              ? const Color(0xFFFDA4AF)
+              : isSun
+                  ? const Color(0xFFFECACA)
+                  : (isToday ? const Color(0xFF93C5FD) : NoriTheme.border),
         ),
       ),
       child: Column(
@@ -830,11 +942,15 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
             children: [
               Expanded(
                 child: Text(
-                  '${_weekdayFull(lang, dt)}${isToday ? ' · ${bi(lang, 'HÔM NAY', '今日', 'TODAY')}' : ''}',
+                  '${_weekdayFull(lang, dt)}${isToday ? ' · ${bi(lang, 'HÔM NAY', '今日', 'TODAY')}' : ''}${isHoliday ? ' · 🇻🇳 ${holiday.nameByLang(lang)}' : ''}',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
-                    color: isToday ? NoriTheme.primary : NoriTheme.text,
+                    color: isHoliday
+                        ? const Color(0xFF9F1239)
+                        : isSun
+                            ? const Color(0xFFDC2626)
+                            : (isToday ? NoriTheme.primary : NoriTheme.text),
                   ),
                 ),
               ),
@@ -948,18 +1064,53 @@ class _ScrCus006BookingState extends State<ScrCus006Booking> {
       }
     }
 
+    final dayHoliday = VnHolidays.getHoliday(dateIso);
+    final dayIsSunday = dt.weekday == DateTime.sunday;
+
     return Column(
       key: const Key('cal_day_hourly_timeline'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (dayHoliday != null || dayIsSunday)
+          Container(
+            margin: const EdgeInsets.only(bottom: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
+            decoration: BoxDecoration(
+              color: dayHoliday != null
+                  ? const Color(0xFFFFE4E6)
+                  : const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: dayHoliday != null
+                    ? const Color(0xFFFDA4AF)
+                    : const Color(0xFFFECACA),
+              ),
+            ),
+            child: Text(
+              dayHoliday != null
+                  ? '🇻🇳 ${dayHoliday.nameByLang(lang)}'
+                  : '🔴 ${bi(lang, 'Chủ nhật — Ngày nghỉ cuối tuần', '日曜日 — 週末休日', 'Sunday — Weekend Day Off')}',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: dayHoliday != null
+                    ? const Color(0xFF9F1239)
+                    : const Color(0xFFDC2626),
+              ),
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Text(
             '🕒 ${_weekdayFull(lang, dt)} — ${bi(lang, 'Chạm vào khung giờ trống để thêm lịch nhanh', '空き時間をタップして予定を追加', 'Tap any empty hour slot to add a trip')}',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w700,
-              color: NoriTheme.textBody,
+              color: dayHoliday != null
+                  ? const Color(0xFF9F1239)
+                  : dayIsSunday
+                      ? const Color(0xFFDC2626)
+                      : NoriTheme.textBody,
             ),
           ),
         ),

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
+import '../core/utils/vn_holidays.dart';
 import '../models/models.dart';
 import '../state/customer_store.dart';
 import 'nori_badge.dart';
+import 'nori_vn_date_picker_dialog.dart';
 
 Future<void> showMonthlyOffDialog({
   required BuildContext context,
@@ -105,16 +107,23 @@ class _MonthlyOffDialogState extends State<MonthlyOffDialog> {
         ? (DateTime.tryParse(widget.contract!.contractEnd) ??
             DateTime(2027, 12, 31))
         : DateTime(2027, 12, 31);
+    final safeMax =
+        maxDt.isBefore(base) ? base.add(const Duration(days: 365)) : maxDt;
+    final initialIso = _futureDateIso.isNotEmpty
+        ? _futureDateIso
+        : _fmtIso(base.add(const Duration(days: 1)));
 
-    final picked = await showDatePicker(
+    final pickedIso = await showNoriVnDatePickerDialog(
       context: context,
-      initialDate: base.add(const Duration(days: 1)),
-      firstDate: base,
-      lastDate: maxDt.isBefore(base) ? base.add(const Duration(days: 365)) : maxDt,
+      lang: store.lang,
+      initialDateIso: initialIso,
+      todayIso: store.today,
+      minDateIso: _fmtIso(base),
+      maxDateIso: _fmtIso(safeMax),
     );
-    if (picked != null && mounted) {
+    if (pickedIso != null && mounted) {
       setState(() {
-        _futureDateIso = _fmtIso(picked);
+        _futureDateIso = pickedIso;
       });
     }
   }
@@ -201,14 +210,29 @@ class _MonthlyOffDialogState extends State<MonthlyOffDialog> {
                           _wdLabels[k]![1],
                           _wdLabels[k]![2],
                         );
+                        final isSun = k == 'sun';
+                        final isSat = k == 'sat';
                         return Expanded(
-                          child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            margin: const EdgeInsets.symmetric(horizontal: 1),
+                            decoration: BoxDecoration(
+                              color: isSun
+                                  ? const Color(0xFFFEF2F2)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            alignment: Alignment.center,
                             child: Text(
                               lbl,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: NoriTheme.textSub,
+                                fontWeight: FontWeight.w800,
+                                color: isSun
+                                    ? const Color(0xFFDC2626)
+                                    : isSat
+                                        ? const Color(0xFF2563EB)
+                                        : NoriTheme.textSub,
                               ),
                             ),
                           ),
@@ -235,25 +259,44 @@ class _MonthlyOffDialogState extends State<MonthlyOffDialog> {
                         final valid = _isValidDay(iso, today);
                         final selected = _draftDates.contains(iso);
                         final isToday = iso == today;
+                        final holiday = VnHolidays.getHoliday(iso);
+                        final isHoliday = holiday != null;
+                        final isSun = dt.weekday == DateTime.sunday;
                         final label = dt.day == 1
                             ? '${dt.day}/${dt.month}'
                             : '${dt.day}';
 
                         final bg = selected
-                            ? NoriTheme.accent
-                            : (valid ? Colors.white : NoriTheme.pillBg);
+                            ? (isHoliday
+                                ? const Color(0xFFBE123C)
+                                : NoriTheme.accent)
+                            : isHoliday
+                                ? const Color(0xFFFFE4E6)
+                                : isSun
+                                    ? const Color(0xFFFEF2F2)
+                                    : (valid ? Colors.white : NoriTheme.pillBg);
                         final fg = selected
                             ? Colors.white
-                            : (valid
-                                ? NoriTheme.text
-                                : const Color(0xFF94A3B8));
+                            : isHoliday
+                                ? const Color(0xFFBE123C)
+                                : isSun
+                                    ? const Color(0xFFDC2626)
+                                    : (valid
+                                        ? NoriTheme.text
+                                        : const Color(0xFF94A3B8));
                         final borderCol = selected
-                            ? NoriTheme.accentDark
-                            : (valid
-                                ? (isToday
-                                    ? NoriTheme.primary
-                                    : NoriTheme.inputBorder)
-                                : const Color(0xFFE2E8F0));
+                            ? (isHoliday
+                                ? const Color(0xFF9F1239)
+                                : NoriTheme.accentDark)
+                            : (isToday
+                                ? NoriTheme.primary
+                                : isHoliday
+                                    ? const Color(0xFFFDA4AF)
+                                    : isSun
+                                        ? const Color(0xFFFECACA)
+                                        : (valid
+                                            ? NoriTheme.inputBorder
+                                            : const Color(0xFFE2E8F0)));
 
                         return Material(
                           color: bg,
@@ -267,18 +310,39 @@ class _MonthlyOffDialogState extends State<MonthlyOffDialog> {
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
                                   color: borderCol,
-                                  width: (selected || isToday) ? 1.5 : 1,
+                                  width: (selected || isToday || isHoliday)
+                                      ? 1.5
+                                      : 1,
                                 ),
                               ),
-                              child: Text(
-                                label,
-                                style: TextStyle(
-                                  color: fg,
-                                  fontSize: 12,
-                                  fontWeight: (selected || isToday)
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    label,
+                                    style: TextStyle(
+                                      color: fg,
+                                      fontSize: 12,
+                                      fontWeight:
+                                          (selected || isToday || isHoliday || isSun)
+                                              ? FontWeight.w800
+                                              : FontWeight.w600,
+                                      height: 1.05,
+                                    ),
+                                  ),
+                                  if (isHoliday)
+                                    Container(
+                                      width: 4,
+                                      height: 4,
+                                      margin: const EdgeInsets.only(top: 2),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: selected
+                                            ? Colors.white
+                                            : const Color(0xFFBE123C),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
@@ -290,47 +354,81 @@ class _MonthlyOffDialogState extends State<MonthlyOffDialog> {
                     Row(
                       children: [
                         Expanded(
-                          child: InkWell(
-                            onTap: () => _pickFutureDate(store),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              height: 36,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              alignment: Alignment.centerLeft,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
+                          child: Builder(
+                            builder: (_) {
+                              final futHoliday = _futureDateIso.isNotEmpty
+                                  ? VnHolidays.getHoliday(_futureDateIso)
+                                  : null;
+                              final futSun = _futureDateIso.isNotEmpty &&
+                                  VnHolidays.isSundayIso(_futureDateIso);
+                              return InkWell(
+                                onTap: () => _pickFutureDate(store),
                                 borderRadius: BorderRadius.circular(8),
-                                border:
-                                    Border.all(color: NoriTheme.inputBorder),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.calendar_today_outlined,
-                                    size: 15,
-                                    color: NoriTheme.textSub,
-                                  ),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    _futureDateIso.isNotEmpty
-                                        ? _futureDateIso
-                                        : bi(
-                                            lang,
-                                            'Chọn ngày nghỉ tương lai...',
-                                            '将来の運休日を選択...',
-                                            'Pick future date...',
-                                          ),
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: _futureDateIso.isNotEmpty
-                                          ? NoriTheme.text
-                                          : NoriTheme.textSub,
+                                child: Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10),
+                                  alignment: Alignment.centerLeft,
+                                  decoration: BoxDecoration(
+                                    color: futHoliday != null
+                                        ? const Color(0xFFFFF1F2)
+                                        : futSun
+                                            ? const Color(0xFFFEF2F2)
+                                            : Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: futHoliday != null
+                                          ? const Color(0xFFFDA4AF)
+                                          : futSun
+                                              ? const Color(0xFFFECACA)
+                                              : NoriTheme.inputBorder,
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.calendar_today_outlined,
+                                        size: 15,
+                                        color: futHoliday != null
+                                            ? const Color(0xFFBE123C)
+                                            : futSun
+                                                ? const Color(0xFFDC2626)
+                                                : NoriTheme.textSub,
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Expanded(
+                                        child: Text(
+                                          _futureDateIso.isNotEmpty
+                                              ? '$_futureDateIso${futHoliday != null ? ' · 🇻🇳 ${futHoliday.shortByLang(lang)}' : futSun ? ' (${VnHolidays.weekdayShortByIso(_futureDateIso, lang)})' : ''}'
+                                              : bi(
+                                                  lang,
+                                                  'Chọn ngày nghỉ tương lai...',
+                                                  '将来の運休日を選択...',
+                                                  'Pick future date...',
+                                                ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.2,
+                                            fontWeight: (futHoliday != null ||
+                                                    futSun)
+                                                ? FontWeight.w800
+                                                : FontWeight.w500,
+                                            color: futHoliday != null
+                                                ? const Color(0xFF9F1239)
+                                                : futSun
+                                                    ? const Color(0xFFDC2626)
+                                                    : (_futureDateIso.isNotEmpty
+                                                        ? NoriTheme.text
+                                                        : NoriTheme.textSub),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
                         const SizedBox(width: 6),

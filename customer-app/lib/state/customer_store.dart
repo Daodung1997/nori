@@ -3377,32 +3377,55 @@ class CustomerStore extends ChangeNotifier {
     }
 
     if (matched == null) {
+      final explicitlyClaimedBookingIds = <String>{
+        for (final other in _calendarSchedules)
+          if (other.id != ev.id &&
+              other.status.toUpperCase() != 'CANCELLED' &&
+              other.scheduleDate == ev.scheduleDate &&
+              other.linkedBookingId.isNotEmpty)
+            other.linkedBookingId,
+      };
       final calRouteKey = _normRouteCompareKey(ev.routeText);
+      final evStartMin = _clockToMin(ev.startTime);
+      final evEndMin = _clockToMin(ev.endTime);
+      var bestScore = -1;
+
       for (final b in _bookings) {
         if (b.id == 'BK-STANDBY' ||
             b.monthlyOff ||
             b.status == 'cancelled' ||
-            b.status == 'rejected') {
+            b.status == 'rejected' ||
+            explicitlyClaimedBookingIds.contains(b.id)) {
           continue;
         }
         if (!_isBookingActiveOnDate(b, ev.scheduleDate)) continue;
-        final sameOwner = (b.userId.isNotEmpty &&
-                b.userId == ev.ownerAccountId) ||
-            (_isCustomerBookingScope(b) &&
-                ev.passengerName.isNotEmpty &&
-                b.passenger.toLowerCase() == ev.passengerName.toLowerCase());
-        if (!sameOwner) continue;
+        final sameUser = b.userId.isNotEmpty && b.userId == ev.ownerAccountId;
+        final sameNamedPassenger = _isCustomerBookingScope(b) &&
+            ev.passengerName.isNotEmpty &&
+            b.passenger.trim().toLowerCase() ==
+                ev.passengerName.trim().toLowerCase();
+        if (!sameUser && !sameNamedPassenger) continue;
+
         final overlapsTime =
             b.start.compareTo(ev.endTime) < 0 &&
             b.end.compareTo(ev.startTime) > 0;
         if (!overlapsTime) continue;
 
+        final bStartMin = _clockToMin(b.start);
+        final bEndMin = _clockToMin(b.end);
+        final overlapMin =
+            (bEndMin < evEndMin ? bEndMin : evEndMin) -
+            (bStartMin > evStartMin ? bStartMin : evStartMin);
         final sameStart = b.start == ev.startTime;
         final sameRoute = calRouteKey.isNotEmpty &&
             _normRouteCompareKey(b.routeVi) == calRouteKey;
-        if (sameStart || sameRoute) {
+        final score = (sameStart ? 1000 : 0) +
+            (sameRoute ? 500 : 0) +
+            (sameUser ? 200 : 0) +
+            (overlapMin > 0 ? overlapMin : 1);
+        if (score > bestScore) {
+          bestScore = score;
           matched = b;
-          break;
         }
       }
     }
@@ -3543,15 +3566,40 @@ class CustomerStore extends ChangeNotifier {
             !dispatched.any((d) => d.id == b.id))
         .toList();
 
-    final combined = <Booking>[...dispatched, ...pendingBookings];
+    final combined = <Booking>[];
+    final seenBookingNos = <String>{};
+    for (final b in <Booking>[...dispatched, ...pendingBookings]) {
+      if (b.bookingNo.isNotEmpty && !seenBookingNos.add(b.bookingNo)) {
+        continue;
+      }
+      final overlapsIdenticalSlot = combined.any(
+        (ex) =>
+            ex.start == b.start &&
+            ex.end == b.end &&
+            ex.vehicleId == b.vehicleId &&
+            ex.driverId == b.driverId,
+      );
+      if (overlapsIdenticalSlot) continue;
+      combined.add(b);
+    }
+
     final todaySchedules = schedulesForDate(_today);
     for (final cal in todaySchedules) {
       final resolved = resolveCalendarScheduleStatus(cal);
       if (resolved.code == 'CANCELLED') continue;
       if (resolved.linkedBooking != null &&
-          combined.any((b) => b.id == resolved.linkedBooking!.id)) {
+          combined.any((b) =>
+              b.id == resolved.linkedBooking!.id ||
+              (b.bookingNo.isNotEmpty &&
+                  b.bookingNo == resolved.linkedBooking!.bookingNo))) {
         continue;
       }
+      final overlapsExistingPersonalTrip = combined.any(
+        (b) =>
+            b.start.compareTo(cal.endTime) < 0 &&
+            b.end.compareTo(cal.startTime) > 0,
+      );
+      if (overlapsExistingPersonalTrip) continue;
       combined.add(_calendarItemToHomeBooking(cal, resolved.code));
     }
 
@@ -3579,6 +3627,41 @@ class CustomerStore extends ChangeNotifier {
       _currentScreen = CustomerScreenId.scrCus005;
     }
     notifyListeners();
+  }
+
+  /// Computes today's cumulative served mileage (`Σ (KM cuối - KM đầu)`) across today's completed/recorded trips
+  /// for [activeBk]'s vehicle (or customer's today trips), avoiding showing an unstarted trip's estimated km!
+  int todayVehicleTotalKmForBooking(Booking activeBk) {
+    final todayTrips = todayAssignedBookings
+        .where((b) =>
+            activeBk.vehicleId.isEmpty || b.vehicleId == activeBk.vehicleId)
+        .toList();
+    if (todayTrips.isEmpty) {
+      return activeBk.effectiveKm.round();
+    }
+    var sumRecorded = 0.0;
+    var hasRecordedOrDone = false;
+    for (final t in todayTrips) {
+      final hasOdoPair =
+          t.odoStartKm > 0 && t.odoEndKm >= t.odoStartKm && t.odoEndKm > 0;
+      final isDone = t.tripStep.trim().toLowerCase() == 'done';
+      if (hasOdoPair) {
+        sumRecorded += (t.odoEndKm - t.odoStartKm).toDouble();
+        hasRecordedOrDone = true;
+      } else if (isDone && t.kmToday > 0) {
+        sumRecorded += t.kmToday;
+        hasRecordedOrDone = true;
+      }
+    }
+    if (hasRecordedOrDone) {
+      return sumRecorded.round();
+    }
+    // Offline/single-trip fallback before any trip completes (e.g. live ONBOARD GPS tracking)
+    final onboardSum = todayTrips
+        .where((t) => t.tripStep.trim().toLowerCase() == 'onboard')
+        .fold<double>(0, (acc, t) => acc + t.effectiveKm);
+    if (onboardSum > 0) return onboardSum.round();
+    return NoriCustomerApiClient.isTestEnv ? activeBk.effectiveKm.round() : 0;
   }
 
   bool get hasTodayTrip => todayAllTrips.isNotEmpty;

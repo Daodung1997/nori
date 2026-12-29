@@ -1,7 +1,7 @@
 import type { DispatchColorState, LicenseClass, NoriLang } from '~/types/nori'
 
 export type MatrixEntityKind = 'mat_veh' | 'mat_drv' | 'mat_cus' | 'mat_acc'
-export type MatrixScopeOption = 'all' | MatrixEntityKind
+export type MatrixScopeOption = MatrixEntityKind
 export type AvailTargetOption = 'veh' | 'drv'
 
 export type BoardView =
@@ -92,12 +92,20 @@ export interface MatrixTripCell {
   passenger: string
   type: string
   status: string
+  tripStep?: string
   colorState: string
   mailSent: boolean
+  startDate?: string
+  endDate?: string
   start?: string
   end?: string
   driverName?: string
   vehiclePlate?: string
+}
+
+export interface MatrixTripDeletePayload {
+  booking: MatrixTripCell
+  cellDate: string
 }
 
 export interface MatrixCell {
@@ -457,6 +465,7 @@ export interface DispatchPrefillPayload {
   guestPhone?: string
   route?: string
   mapsUrl?: string
+  sourceCalendarId?: string
 }
 
 export interface QuickResolvePayload {

@@ -40,6 +40,20 @@
         </span>
         <span class="badge ok">✅ {{ bi('TX đã Check-in:', '出勤済:', 'Checked In:') }} {{ summary.checked_in_count }}</span>
         <span class="badge danger">🚨 {{ bi('TX chưa Check-in:', '未出勤:', 'Not Checked In:') }} {{ summary.not_checked_in_count }}</span>
+        <template v-if="viewScale === 'month'">
+          <span
+            data-testid="legend_avail_veh_holiday"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10.5px] font-extrabold"
+          >
+            🇻🇳 {{ bi('Ngày lễ VN', 'ベトナム祝日', 'VN Holiday') }}
+          </span>
+          <span
+            data-testid="legend_avail_veh_sunday"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10.5px] font-extrabold"
+          >
+            🔴 {{ bi('Chủ nhật (CN)', '日曜日', 'Sunday') }}
+          </span>
+        </template>
       </div>
 
       <div class="text-[11.5px] font-bold text-blue-700">
@@ -227,11 +241,25 @@
             <th
               v-for="day in days"
               :key="day.iso"
-              class="min-w-[92px] !text-center"
-              :class="day.iso === availFrom ? '!bg-[#1D4ED8] !text-white' : ''"
+              class="min-w-[92px] !text-center leading-tight"
+              :class="availHeaderClass(day.iso)"
+              :title="buildDayColumnTooltip(day.iso, lang)"
+              :data-holiday="dayMeta(day.iso).isHoliday ? 'true' : undefined"
+              :data-sunday="dayMeta(day.iso).isSunday ? 'true' : undefined"
               :data-scroll-focus="day.iso === availFrom ? 'true' : undefined"
             >
-              {{ day.label }}{{ day.iso === availFrom ? ' ★' : '' }}
+              <div class="flex items-center justify-center gap-1">
+                <span>{{ day.label }}</span>
+                <span class="text-[10px] opacity-85">({{ dayMeta(day.iso).weekdayShort }})</span>
+                <span v-if="day.iso === availFrom">★</span>
+              </div>
+              <div
+                v-if="dayMeta(day.iso).isHoliday"
+                class="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.1 rounded text-[9.5px] font-extrabold"
+                :class="day.iso === availFrom ? 'bg-rose-500 text-white' : 'bg-rose-600/15 text-[#9F1239]'"
+              >
+                🇻🇳 {{ dayMeta(day.iso).holidayShortLabel }}
+              </div>
             </th>
           </tr>
         </thead>
@@ -318,31 +346,46 @@
                 <div class="font-extrabold text-[10.5px] text-white">✓ {{ shortDate(cell.date) }}</div>
                 <div class="text-[9.5px] text-blue-100">{{ bi('Đã chọn', '選択中', 'Selected') }}</div>
               </template>
-              <template v-else-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
-                <div class="font-extrabold text-[10.5px] text-emerald-900">
-                  🟢 {{ cell.state === 'MONTHLY_OFF_FREE' ? bi('Trống (MO)', '運休空き', 'Free (MO)') : bi('Trống cả ngày', '終日空き', 'Free All Day') }}
-                </div>
-              </template>
-              <template v-else-if="cell.state === 'FREE_SLOT'">
-                <div class="font-extrabold text-[10.5px] text-teal-900">
-                  ⏱️ {{ bi('Trống giờ chọn', '時間帯空き', 'Free Slot') }}
-                </div>
-                <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-600">
-                  {{ bi('Bận:', '既存:', 'Busy:') }} {{ sl }}
-                </div>
-              </template>
-              <template v-else-if="cell.state === 'MAINT'">
-                <div class="font-bold text-[10.5px] text-rose-900">
-                  🔴 {{ bi('Bảo dưỡng / ĐK', '整備・車検', 'Maintenance') }}
-                </div>
-              </template>
               <template v-else>
-                <div class="font-bold text-[10.5px] text-slate-600">
-                  🔒 {{ bi('Đã kín lịch', '予定あり', 'Busy') }}
+                <div
+                  v-if="dayMeta(cell.date).isHoliday"
+                  class="mb-0.5 inline-flex items-center gap-0.5 px-1 py-0.1 rounded bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[9px] font-extrabold"
+                  :title="dayMeta(cell.date).holidayFullName"
+                >
+                  🇻🇳 {{ dayMeta(cell.date).holidayShortLabel }}
                 </div>
-                <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-500">
-                  {{ sl }}
+                <div
+                  v-else-if="dayMeta(cell.date).isSunday"
+                  class="mb-0.5 inline-flex items-center px-1 py-0.1 rounded bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[9px] font-extrabold"
+                >
+                  {{ dayMeta(cell.date).weekdayShort }}
                 </div>
+                <template v-if="cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE'">
+                  <div class="font-extrabold text-[10.5px] text-emerald-900">
+                    🟢 {{ cell.state === 'MONTHLY_OFF_FREE' ? bi('Trống (MO)', '運休空き', 'Free (MO)') : bi('Trống cả ngày', '終日空き', 'Free All Day') }}
+                  </div>
+                </template>
+                <template v-else-if="cell.state === 'FREE_SLOT'">
+                  <div class="font-extrabold text-[10.5px] text-teal-900">
+                    ⏱️ {{ bi('Trống giờ chọn', '時間帯空き', 'Free Slot') }}
+                  </div>
+                  <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-600">
+                    {{ bi('Bận:', '既存:', 'Busy:') }} {{ sl }}
+                  </div>
+                </template>
+                <template v-else-if="cell.state === 'MAINT'">
+                  <div class="font-bold text-[10.5px] text-rose-900">
+                    🔴 {{ bi('Bảo dưỡng / ĐK', '整備・車検', 'Maintenance') }}
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="font-bold text-[10.5px] text-slate-600">
+                    🔒 {{ bi('Đã kín lịch', '予定あり', 'Busy') }}
+                  </div>
+                  <div v-for="sl in cell.busy_slots.slice(0, 2)" :key="sl" class="text-[9.5px] text-slate-500">
+                    {{ sl }}
+                  </div>
+                </template>
               </template>
             </td>
           </tr>
@@ -356,6 +399,11 @@
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
+import {
+  buildDayColumnTooltip,
+  getDayOffVisualMeta,
+  type DayOffVisualMeta
+} from '~/lib/vnHolidays'
 import {
   AVAIL_HOURS,
   cleanTel,
@@ -385,7 +433,19 @@ const emit = defineEmits<{
   'dispatchRange': [payload: DispatchPrefillPayload]
 }>()
 
-const { TODAY, bi, shortDate, msgText } = useNori()
+const { TODAY, lang, bi, shortDate, msgText } = useNori()
+
+function dayMeta(iso: string): DayOffVisualMeta {
+  return getDayOffVisualMeta(iso, lang.value)
+}
+
+function availHeaderClass(iso: string): string {
+  if (iso === props.availFrom) return '!bg-[#1D4ED8] !text-white'
+  const m = dayMeta(iso)
+  if (m.isHoliday) return '!bg-[#FFE4E6] !text-[#9F1239] !border-b-2 !border-b-[#F43F5E]'
+  if (m.isSunday) return '!bg-[#FEF2F2] !text-[#DC2626] !border-b-2 !border-b-[#FCA5A5]'
+  return ''
+}
 
 const revealedPhones = reactive<Record<string, boolean>>({})
 const rangeSel = reactive({
@@ -476,9 +536,20 @@ function hourTooltip(plateNo: string, hourLabel: string, slot: EvaluatedHourSlot
 }
 
 function dayCellClass(cell: AvailVehicleCellDto): string {
+  const meta = dayMeta(cell.date)
+  if (cell.state === 'MAINT') return '!bg-rose-50/85'
+  if (meta.isHoliday) {
+    return (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE' || cell.state === 'FREE_SLOT')
+      ? '!bg-[#FFF1F2] hover:!bg-[#FFE4E6]/85 !border-x !border-x-rose-300/85'
+      : '!bg-rose-50/65 !border-x !border-x-rose-300/85'
+  }
+  if (meta.isSunday) {
+    return (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE' || cell.state === 'FREE_SLOT')
+      ? '!bg-[#FEF2F2]/85 hover:!bg-[#FEE2E2]/80 !border-x !border-x-red-200/80'
+      : '!bg-red-50/50 !border-x !border-x-red-200/80'
+  }
   if (cell.state === 'FREE' || cell.state === 'MONTHLY_OFF_FREE') return '!bg-emerald-50 hover:!bg-emerald-100/80'
   if (cell.state === 'FREE_SLOT') return '!bg-teal-50/70 hover:!bg-teal-100/70'
-  if (cell.state === 'MAINT') return '!bg-rose-50/85'
   return '!bg-slate-100/80'
 }
 

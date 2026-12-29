@@ -73,6 +73,15 @@ pub fn router() -> Router<AppState> {
             "/billing-reports/catalog",
             get(crate::routes::billing_reports_views::get_billing_catalog),
         )
+        .route(
+            "/billing-reports/fuel-prices",
+            get(crate::routes::billing_reports_views::list_monthly_fuel_prices)
+                .put(crate::routes::billing_reports_views::upsert_monthly_fuel_price),
+        )
+        .route(
+            "/billing-reports/fuel-prices/{billing_month}",
+            axum::routing::delete(crate::routes::billing_reports_views::delete_monthly_fuel_price),
+        )
         .route("/billing-reports/contracts", get(list_billing_contracts))
         .route(
             "/billing-reports/contracts/{contract_id}/terms",
@@ -136,6 +145,16 @@ pub struct ContractBillingTermsDto {
     pub fuel_type: String,
     pub fuel_norm_l_per_100km: f64,
     pub fuel_price_ex_vat_vnd: i64,
+    #[serde(default)]
+    pub fuel_price_mode: String,
+    #[serde(default)]
+    pub fixed_fuel_price_ex_vat_vnd: i64,
+    #[serde(default)]
+    pub fuel_price_effective_month: String,
+    #[serde(default)]
+    pub fuel_norm_effective_month: String,
+    #[serde(default)]
+    pub fuel_terms_note: String,
     pub weekday_start_time: String,
     pub weekday_end_time: String,
     pub weekend_start_time: String,
@@ -286,6 +305,14 @@ pub struct PaymentRequestCalculationDto {
     pub fuel_consumption_liters: f64,
     pub fuel_price_ex_vat_vnd: i64,
     pub fuel_type: String,
+    #[serde(default)]
+    pub fuel_price_mode: String,
+    #[serde(default)]
+    pub fuel_price_effective_month: String,
+    #[serde(default)]
+    pub fuel_norm_effective_month: String,
+    #[serde(default)]
+    pub fuel_terms_note: String,
     pub fuel_charge_vnd: i64,
     pub total_overtime_minutes: i64,
     pub total_overtime_hms: String,
@@ -325,7 +352,16 @@ pub struct BillingStatementBundleDto {
     #[serde(default)]
     pub selected_driver_id: Option<String>,
     #[serde(default)]
+    pub customer_grand_total_vnd: i64,
+    #[serde(default)]
+    pub customer_contract_summaries:
+        Vec<crate::routes::billing_reports_views::CustomerContractBillingSummaryDto>,
+    #[serde(default)]
     pub sub_account_summaries: Vec<crate::routes::billing_reports_views::SubAccountUsageSummaryDto>,
+    #[serde(default)]
+    pub contract_rop_terms: Option<ContractBillingTermsDto>,
+    #[serde(default)]
+    pub contract_rop_calculation: Option<PaymentRequestCalculationDto>,
     pub terms: ContractBillingTermsDto,
     pub bank_accounts: Vec<BankAccountInfoDto>,
     pub calculation: PaymentRequestCalculationDto,
@@ -562,17 +598,36 @@ pub fn compute_statement_totals(
         total_acv_airport_vnd += d.acv_airport_fee_vnd.max(0);
     }
 
-    let extra_holiday_sunday_km = ((total_national_holiday_days + total_sunday_sub_days)
-        * (terms.sunday_holiday_extra_km as f64))
-        .round() as i64;
-    let effective_km_quota = terms.monthly_km_quota + extra_holiday_sunday_km;
+    let is_spot_no_quota =
+        terms.rental_model.eq_ignore_ascii_case("SPOT") && terms.monthly_km_quota <= 0;
+    let extra_holiday_sunday_km = if is_spot_no_quota {
+        0
+    } else {
+        ((total_national_holiday_days + total_sunday_sub_days)
+            * (terms.sunday_holiday_extra_km as f64))
+            .round() as i64
+    };
+    let effective_km_quota = if is_spot_no_quota {
+        if active_working_days > 0 {
+            terms.daily_km_limit.max(0) * active_working_days
+        } else {
+            0
+        }
+    } else {
+        terms.monthly_km_quota + extra_holiday_sunday_km
+    };
 
     let adjusted_km_for_quota = ((total_actual_km as f64) - total_ac_extra_hours).max(0.0);
     let excess_km = ((adjusted_km_for_quota - (effective_km_quota as f64)).max(0.0)).round() as i64;
     let excess_km_charge_vnd = excess_km * terms.excess_km_rate_vnd;
 
+    let fuel_basis_km = if is_spot_no_quota {
+        total_actual_km
+    } else {
+        terms.monthly_km_quota
+    };
     let fuel_consumption_liters =
-        round_2((terms.monthly_km_quota as f64 / 100.0) * terms.fuel_norm_l_per_100km);
+        round_2((fuel_basis_km as f64 / 100.0) * terms.fuel_norm_l_per_100km);
     let fuel_charge_vnd =
         (fuel_consumption_liters * (terms.fuel_price_ex_vat_vnd as f64)).round() as i64;
 
@@ -622,6 +677,18 @@ pub fn compute_statement_totals(
         fuel_consumption_liters,
         fuel_price_ex_vat_vnd: terms.fuel_price_ex_vat_vnd,
         fuel_type: terms.fuel_type.clone(),
+        fuel_price_mode: if terms.fuel_price_mode.is_empty() {
+            "MONTHLY_TABLE".to_string()
+        } else {
+            terms.fuel_price_mode.clone()
+        },
+        fuel_price_effective_month: if terms.fuel_price_effective_month.is_empty() {
+            billing_month.to_string()
+        } else {
+            terms.fuel_price_effective_month.clone()
+        },
+        fuel_norm_effective_month: terms.fuel_norm_effective_month.clone(),
+        fuel_terms_note: terms.fuel_terms_note.clone(),
         fuel_charge_vnd,
         total_overtime_minutes,
         total_overtime_hms: format_minutes_hms(total_overtime_minutes),
@@ -653,13 +720,26 @@ pub fn compute_statement_totals(
 /// reference contract, 25 daily activity rows (`25/11/2026..23/12/2026`), 6 multi-leg ODO entries
 /// on `25/11/2026` (`19930 -> 19975`), 16-item vehicle checklist, and VETC records in live mode.
 pub async fn ensure_live_billing_reference_seed(pool: &PgPool) -> Result<(), ApiError> {
-    // Keep Yomiuri Shimbun reference contract assigned to D05 (not D01 Nguyễn Văn Hùng) so D01's personal history stays 100% pure V01/C01
-    let _ = crate::db::query("UPDATE contracts SET paired_driver_id = 'D05' WHERE id = 'C-M30-25' AND paired_driver_id = 'D01'")
-        .execute(pool)
-        .await;
+    // Keep Yomiuri Shimbun reference contract assigned to D05 and paired strictly to V-29E44032 (MITSUBISHI XPANDER 29E-440.32)
+    let _ = crate::db::query(
+        "UPDATE contracts
+         SET paired_driver_id = 'D05', paired_vehicle_id = 'V-29E44032'
+         WHERE id = 'C-M30-25'
+           AND (paired_driver_id = 'D01' OR COALESCE(paired_vehicle_id, '') != 'V-29E44032')",
+    )
+    .execute(pool)
+    .await;
     let _ = crate::db::query("UPDATE driver_daily_working_reports SET driver_id = 'D05' WHERE contract_id = 'C-M30-25' AND driver_id = 'D01'")
         .execute(pool)
         .await;
+    // Heal SPOT per-trip contracts that inherited the 34,500,000 monthly column default
+    let _ = crate::db::query(
+        "UPDATE contracts
+         SET base_monthly_fee_vnd = 0, monthly_km_limit = 0
+         WHERE UPPER(rental_model) = 'SPOT' AND base_monthly_fee_vnd = 34500000",
+    )
+    .execute(pool)
+    .await;
     // Ensure standard NORI contracts (C01..C33) default to full calendar month 01..31 so end-of-month dates (24..31) appear directly in that month
     let _ = crate::db::query(
         "UPDATE contract_billing_terms
@@ -855,6 +935,14 @@ async fn ensure_contract_terms_hydrated(
     pool: &PgPool,
     contract_id: &str,
 ) -> Result<ContractBillingTermsDto, ApiError> {
+    ensure_contract_terms_hydrated_for_month(pool, contract_id, "2026-12").await
+}
+
+pub async fn ensure_contract_terms_hydrated_for_month(
+    pool: &PgPool,
+    contract_id: &str,
+    billing_month: &str,
+) -> Result<ContractBillingTermsDto, ApiError> {
     let ct_row = crate::db::query(
         "SELECT ct.id, ct.customer_profile_id, ct.name, ct.rental_model, ct.operating_weekdays_csv,
                 ct.fixed_start_time, ct.fixed_end_time,
@@ -872,6 +960,10 @@ async fn ensure_contract_terms_hydrated(
                 COALESCE(ct.national_holiday_rate_vnd, 1920000) AS ct_national_holiday_rate_vnd,
                 COALESCE(ct.overnight_rate_vnd, 520000) AS ct_overnight_rate_vnd,
                 COALESCE(ct.vat_percent, 8.0) AS ct_vat_percent,
+                COALESCE(ct.fuel_norm_l_per_100km, 0.0) AS ct_fuel_norm,
+                COALESCE(ct.fuel_price_mode, 'MONTHLY_TABLE') AS ct_fuel_price_mode,
+                COALESCE(ct.fixed_fuel_price_ex_vat_vnd, 0) AS ct_fixed_fuel_price,
+                COALESCE(ct.fuel_terms_note, '') AS ct_fuel_terms_note,
                 cp.name AS customer_name,
                 COALESCE(v.id, '') AS vehicle_id,
                 COALESCE(v.plate_no, '') AS plate_no,
@@ -879,7 +971,6 @@ async fn ensure_contract_terms_hydrated(
                 COALESCE(v.seats, 7) AS vehicle_seats,
                 COALESCE(v.fuel_type, 'GASOLINE') AS veh_fuel_type,
                 COALESCE(v.fuel_norm_l_per_100km, 0.0) AS veh_fuel_norm,
-                COALESCE(v.fuel_price_ex_vat_vnd, 0) AS veh_fuel_price,
                 COALESCE(dp.id, '') AS driver_id,
                 COALESCE(da.full_name, '') AS driver_name
          FROM contracts ct
@@ -903,12 +994,28 @@ async fn ensure_contract_terms_hydrated(
     let km_calc_mode: String = ct_row
         .try_get::<String, _>("km_calc_mode")
         .unwrap_or_else(|_| "DAILY".to_string());
-    let live_monthly_quota = if km_calc_mode == "MONTHLY_POOL" && raw_monthly_limit > 0 {
+    let rental_model_str: String = ct_row.get("rental_model");
+    let is_spot_contract = rental_model_str.trim().eq_ignore_ascii_case("SPOT");
+    let live_monthly_quota = if is_spot_contract {
+        if raw_monthly_limit > 0 && raw_monthly_limit != 2600 {
+            raw_monthly_limit
+        } else {
+            0
+        }
+    } else if km_calc_mode == "MONTHLY_POOL" && raw_monthly_limit > 0 {
         raw_monthly_limit
     } else if raw_monthly_limit > 0 && raw_monthly_limit != 2600 {
         raw_monthly_limit
     } else {
         daily_km_limit * std_days
+    };
+    let live_base_monthly_fee: i64 = {
+        let raw_base: i64 = ct_row.get("ct_base_monthly_fee_vnd");
+        if is_spot_contract && raw_base == 34500000 {
+            0
+        } else {
+            raw_base
+        }
     };
 
     let live_excess_rate: i64 = {
@@ -949,7 +1056,7 @@ async fn ensure_contract_terms_hydrated(
             .to_string()
     };
 
-    // Fuel Type, Norm (L/100km), and Ex-VAT Fuel Price ALWAYS come directly from Master Vehicle (`vehicles`)!
+    // Tier 1: Fuel Type (GASOLINE / DIESEL) + Technical Suggested Fallback Norm from Master Vehicle
     let raw_vft: String = ct_row
         .try_get::<String, _>("veh_fuel_type")
         .unwrap_or_else(|_| "GASOLINE".to_string());
@@ -969,15 +1076,96 @@ async fn ensure_contract_terms_hydrated(
         13.0
     };
     let raw_vnorm: f64 = ct_row.try_get::<f64, _>("veh_fuel_norm").unwrap_or(0.0);
-    let live_veh_norm = if raw_vnorm > 0.0 { raw_vnorm } else { fallback_norm };
-    let raw_vprice: i64 = ct_row.try_get::<i64, _>("veh_fuel_price").unwrap_or(0);
-    let live_veh_price = if raw_vprice > 0 {
-        raw_vprice
-    } else if live_veh_fuel_type == "DIESEL" {
-        17850
-    } else {
-        20843
+    let veh_suggested_norm = if raw_vnorm > 0.0 { raw_vnorm } else { fallback_norm };
+
+    // Tier 2: Committed Contract Norm & Price Mode for `billing_month` via effective-month revisions (`contract_fuel_term_revisions`)
+    let target_ym = crate::routes::contracts::normalize_year_month(Some(billing_month), "2026-12");
+    let matched_rev = match crate::db::query(
+        "SELECT effective_month, fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note
+         FROM contract_fuel_term_revisions
+         WHERE contract_id = ? AND effective_month <= ?
+         ORDER BY effective_month DESC
+         LIMIT 1",
+    )
+    .bind(contract_id)
+    .bind(&target_ym)
+    .fetch_optional(pool)
+    .await?
+    {
+        Some(r) => Some(r),
+        None => {
+            crate::db::query(
+                "SELECT effective_month, fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, note
+                 FROM contract_fuel_term_revisions
+                 WHERE contract_id = ?
+                 ORDER BY effective_month ASC
+                 LIMIT 1",
+            )
+            .bind(contract_id)
+            .fetch_optional(pool)
+            .await?
+        }
     };
+
+    let ct_norm_val: f64 = ct_row.try_get::<f64, _>("ct_fuel_norm").unwrap_or(0.0);
+    let (resolved_norm, resolved_mode, resolved_fixed_price, resolved_fuel_note, resolved_norm_ym) =
+        if let Some(rv) = matched_rev {
+            let rv_norm: f64 = rv.get("fuel_norm_l_per_100km");
+            (
+                if rv_norm > 0.0 {
+                    rv_norm
+                } else if ct_norm_val > 0.0 {
+                    ct_norm_val
+                } else {
+                    veh_suggested_norm
+                },
+                crate::routes::contracts::normalize_fuel_price_mode(
+                    rv.try_get::<String, _>("fuel_price_mode").ok().as_deref(),
+                ),
+                rv.get::<i64, _>("fixed_fuel_price_ex_vat_vnd").max(0),
+                rv.get::<String, _>("note"),
+                rv.get::<String, _>("effective_month"),
+            )
+        } else {
+            (
+                if ct_norm_val > 0.0 { ct_norm_val } else { veh_suggested_norm },
+                crate::routes::contracts::normalize_fuel_price_mode(
+                    ct_row
+                        .try_get::<String, _>("ct_fuel_price_mode")
+                        .ok()
+                        .as_deref(),
+                ),
+                ct_row
+                    .try_get::<i64, _>("ct_fixed_fuel_price")
+                    .unwrap_or(0)
+                    .max(0),
+                ct_row
+                    .try_get::<String, _>("ct_fuel_terms_note")
+                    .unwrap_or_default(),
+                String::new(),
+            )
+        };
+
+    // Tier 3: Monthly Fuel Price Table (`monthly_fuel_prices` by `billing_month <= target_ym`) unless contract uses `CONTRACT_FIXED`
+    let (resolved_fuel_price, resolved_price_ym) =
+        if resolved_mode == "CONTRACT_FIXED" && resolved_fixed_price > 0 {
+            (
+                resolved_fixed_price,
+                if resolved_norm_ym.is_empty() {
+                    target_ym.clone()
+                } else {
+                    resolved_norm_ym.clone()
+                },
+            )
+        } else {
+            let all_prices =
+                crate::routes::billing_reports_views::load_monthly_fuel_prices(pool).await?;
+            crate::routes::billing_reports_views::resolve_fuel_price_from_table(
+                &all_prices,
+                &target_ym,
+                &live_veh_fuel_type,
+            )
+        };
 
     let (def_cutoff_s, def_cutoff_e) = if contract_id == "C-M30-25" {
         (24_i64, 23_i64)
@@ -1006,8 +1194,8 @@ async fn ensure_contract_terms_hydrated(
     .bind(def_cutoff_s)
     .bind(def_cutoff_e)
     .bind(&live_veh_fuel_type)
-    .bind(live_veh_norm)
-    .bind(live_veh_price)
+    .bind(resolved_norm)
+    .bind(resolved_fuel_price)
     .bind(&default_sched)
     .bind(live_monthly_quota)
     .bind(live_excess_rate)
@@ -1050,13 +1238,18 @@ async fn ensure_contract_terms_hydrated(
             ct_row.get("ct_cutoff_end_day")
         },
         schedule_label: tr.get("schedule_label"),
-        base_monthly_fee_vnd: ct_row.get("ct_base_monthly_fee_vnd"),
+        base_monthly_fee_vnd: live_base_monthly_fee,
         daily_km_limit,
         monthly_km_quota: live_monthly_quota,
         sunday_holiday_extra_km: ct_row.get("ct_sunday_holiday_extra_km"),
         fuel_type: live_veh_fuel_type,
-        fuel_norm_l_per_100km: live_veh_norm,
-        fuel_price_ex_vat_vnd: live_veh_price,
+        fuel_norm_l_per_100km: resolved_norm,
+        fuel_price_ex_vat_vnd: resolved_fuel_price,
+        fuel_price_mode: resolved_mode,
+        fixed_fuel_price_ex_vat_vnd: resolved_fixed_price,
+        fuel_price_effective_month: resolved_price_ym,
+        fuel_norm_effective_month: resolved_norm_ym,
+        fuel_terms_note: resolved_fuel_note,
         weekday_start_time: live_wds,
         weekday_end_time: live_wde,
         weekend_start_time: ct_row.get("ct_weekend_start_time"),
@@ -1171,7 +1364,7 @@ async fn update_contract_billing_terms(
     .execute(&state.db)
     .await?;
 
-    // Sync contract fields back to Master Contract (`contracts`)
+    // Sync contract fields (including committed Norm) back to Master Contract (`contracts`) & revision history
     crate::db::query(
         "UPDATE contracts
          SET cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?,
@@ -1179,7 +1372,8 @@ async fn update_contract_billing_terms(
              fixed_start_time = ?, fixed_end_time = ?, weekend_start_time = ?, weekend_end_time = ?,
              overtime_hourly_rate_vnd = ?, excess_km_rate_vnd = ?,
              sunday_holiday_extra_km = ?, sunday_sub_day_rate_vnd = ?,
-             national_holiday_rate_vnd = ?, overnight_rate_vnd = ?, vat_percent = ?
+             national_holiday_rate_vnd = ?, overnight_rate_vnd = ?, vat_percent = ?,
+             fuel_norm_l_per_100km = ?
          WHERE id = ?",
     )
     .bind(&next_cca)
@@ -1198,23 +1392,31 @@ async fn update_contract_billing_terms(
     .bind(next_nat_rate)
     .bind(next_ovn_rate)
     .bind(next_vat)
+    .bind(next_norm)
     .bind(&contract_id)
     .execute(&state.db)
     .await?;
 
-    // Sync fuel type, norm, and ex-VAT fuel price back to Master Vehicle (`vehicles`)
+    let today_iso = state.active_today_iso().await;
+    let eff_ym = crate::routes::contracts::normalize_year_month(None, &today_iso);
+    let _ = crate::routes::contracts::upsert_contract_fuel_revision(
+        &state.db,
+        &contract_id,
+        &eff_ym,
+        next_norm,
+        &cur.fuel_price_mode,
+        cur.fixed_fuel_price_ex_vat_vnd,
+        &cur.fuel_terms_note,
+    )
+    .await;
+
+    // Only sync physical fuel_type (`GASOLINE` / `DIESEL`) on Master Vehicle if explicitly changed
     if !cur.vehicle_id.is_empty() {
-        let _ = crate::db::query(
-            "UPDATE vehicles
-             SET fuel_type = ?, fuel_norm_l_per_100km = ?, fuel_price_ex_vat_vnd = ?
-             WHERE id = ?",
-        )
-        .bind(if next_fuel_type == "DIESEL" { "DIESEL" } else { "GASOLINE" })
-        .bind(next_norm)
-        .bind(next_fprice)
-        .bind(&cur.vehicle_id)
-        .execute(&state.db)
-        .await;
+        let _ = crate::db::query("UPDATE vehicles SET fuel_type = ? WHERE id = ?")
+            .bind(if next_fuel_type == "DIESEL" { "DIESEL" } else { "GASOLINE" })
+            .bind(&cur.vehicle_id)
+            .execute(&state.db)
+            .await;
     }
 
     let updated = ensure_contract_terms_hydrated(&state.db, &contract_id).await?;
@@ -1253,7 +1455,8 @@ pub async fn build_statement_bundle(
     contract_id: &str,
     billing_month: &str,
 ) -> Result<BillingStatementBundleDto, ApiError> {
-    let terms = ensure_contract_terms_hydrated(pool, contract_id).await?;
+    let mut terms =
+        ensure_contract_terms_hydrated_for_month(pool, contract_id, billing_month).await?;
     let (p_start, p_end, month_disp) = resolve_billing_period(
         billing_month,
         terms.cutoff_start_day,
@@ -1262,15 +1465,24 @@ pub async fn build_statement_bundle(
     let p_start_iso = p_start.format("%Y-%m-%d").to_string();
     let p_end_iso = p_end.format("%Y-%m-%d").to_string();
 
+    let weekdays_csv: String = crate::db::query_scalar(
+        "SELECT COALESCE(operating_weekdays_csv, '') FROM contracts WHERE id = ?",
+    )
+    .bind(contract_id)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or_default();
+    let contract_includes_sunday = weekdays_csv.to_lowercase().contains("sun");
+
     let report_rows = if !terms.vehicle_id.is_empty() {
         crate::db::query(
             "SELECT * FROM driver_daily_working_reports
-             WHERE (vehicle_id = ? OR contract_id = ?)
+             WHERE (contract_id = ? OR (contract_id IS NULL AND vehicle_id = ?))
                AND report_date >= ? AND report_date <= ?
              ORDER BY report_date ASC",
         )
-        .bind(&terms.vehicle_id)
         .bind(contract_id)
+        .bind(&terms.vehicle_id)
         .bind(&p_start_iso)
         .bind(&p_end_iso)
         .fetch_all(pool)
@@ -1288,6 +1500,57 @@ pub async fn build_statement_bundle(
         .fetch_all(pool)
         .await?
     };
+
+    // Also load actual trips (`bookings`) of this contract so trip-based charges (OT, Distance, VETC, Tolls/ACV, Spot trip fees)
+    // are always reflected even on dates where a driver hasn't manually submitted a paper sheet yet.
+    let contract_bookings = crate::db::query(
+        "SELECT b.id, b.start_date, b.start_time, b.end_time, b.route_vi, b.passenger_name,
+                b.gps_service_km, b.driver_id, COALESCE(b.cash_amount_vnd, 0) AS cash_amount_vnd,
+                COALESCE(b.actual_pickup_time, '') AS actual_pickup_time,
+                COALESCE(b.actual_dropoff_time, '') AS actual_dropoff_time,
+                COALESCE(b.actual_pickup_location, '') AS actual_pickup_location,
+                COALESCE(b.actual_dropoff_location, '') AS actual_dropoff_location,
+                COALESCE(b.odo_start_km, 0) AS odo_start_km,
+                COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                COALESCE(b.parking_toll_fee_vnd, 0) AS parking_toll_fee_vnd,
+                COALESCE(b.acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
+                COALESCE(b.vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd,
+                COALESCE(b.requester_account_id, '') AS req_acc_id,
+                COALESCE(a.full_name, '') AS req_acc_name,
+                COALESCE(da.full_name, '') AS driver_name,
+                COALESCE(ms.adjusted_km, ms.gps_km, 0.0) AS settled_km
+         FROM bookings b
+         LEFT JOIN accounts a ON a.id = b.requester_account_id
+         LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
+         LEFT JOIN accounts da ON da.id = dp.account_id
+         LEFT JOIN daily_mileage_settlements ms ON ms.service_date = b.start_date AND ms.vehicle_id = b.vehicle_id
+         WHERE b.contract_id = ?
+           AND b.start_date >= ? AND b.start_date <= ?
+           AND b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT', 'PENDING_CORP')
+           AND (b.trip_step IN ('PICKUP', 'ONBOARD', 'DONE') OR COALESCE(b.odo_end_km, 0) > 0 OR b.gps_service_km > 0 OR COALESCE(ms.adjusted_km, ms.gps_km, 0.0) > 0)
+         ORDER BY b.start_date ASC, b.start_time ASC, b.id ASC",
+    )
+    .bind(contract_id)
+    .bind(&p_start_iso)
+    .bind(&p_end_iso)
+    .fetch_all(pool)
+    .await?;
+
+    if terms.rental_model.eq_ignore_ascii_case("SPOT") && terms.base_monthly_fee_vnd == 0 {
+        let spot_trip_amount: i64 = contract_bookings
+            .iter()
+            .map(|b| b.get::<i64, _>("cash_amount_vnd").max(0))
+            .sum();
+        if spot_trip_amount > 0 {
+            terms.base_monthly_fee_vnd = spot_trip_amount;
+        }
+    }
+
+    let mut bookings_by_date: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
+    for bk in contract_bookings {
+        let sd: String = bk.get("start_date");
+        bookings_by_date.entry(sd).or_default().push(bk);
+    }
 
     let report_ids: Vec<String> = report_rows
         .iter()
@@ -1370,10 +1633,24 @@ pub async fn build_statement_bundle(
             let odo_s: i64 = r.get("odo_start_km");
             let odo_e: i64 = r.get("odo_end_km");
             let raw_dist: i64 = r.get("distance_km");
-            let dist = if odo_e >= odo_s && odo_e > 0 {
+            let rep_legs = legs_by_report.remove(&rid).unwrap_or_default();
+            let dist = if !rep_legs.is_empty() {
+                rep_legs
+                    .iter()
+                    .map(|l| {
+                        if l.odo_start_km > 0 && l.odo_end_km >= l.odo_start_km {
+                            l.odo_end_km - l.odo_start_km
+                        } else {
+                            l.distance_km.max(0)
+                        }
+                    })
+                    .sum::<i64>()
+            } else if raw_dist > 0 {
+                raw_dist
+            } else if odo_s > 0 && odo_e >= odo_s {
                 odo_e - odo_s
             } else {
-                raw_dist.max(0)
+                0
             };
             let chk = parse_checklist_json(&r.get::<String, _>("checklist_json"));
             let passed_cnt = chk.values().filter(|v| **v).count();
@@ -1421,7 +1698,166 @@ pub async fn build_statement_bundle(
                 passenger_signed_name: r.get("passenger_signed_name"),
                 status: r.get("status"),
                 note: r.get("note"),
-                legs: legs_by_report.remove(&rid).unwrap_or_default(),
+                legs: rep_legs,
+            });
+        } else if let Some(day_bks) = bookings_by_date.remove(&d_iso) {
+            let mut legs: Vec<TripLegLogDto> = Vec::with_capacity(day_bks.len());
+            let mut earliest_ws = String::new();
+            let mut latest_we = String::new();
+            let mut day_dist = 0_i64;
+            let mut first_os = 0_i64;
+            let mut park_sum = 0_i64;
+            let mut acv_sum = 0_i64;
+            let mut vetc_sum = 0_i64;
+            let mut drv_id = terms.driver_id.clone();
+            let mut drv_name = terms.driver_name.clone();
+            let mut pax_first = String::new();
+
+            for (idx, b) in day_bks.iter().enumerate() {
+                let ap_t: String = b.get("actual_pickup_time");
+                let ad_t: String = b.get("actual_dropoff_time");
+                let eff_st = if !ap_t.trim().is_empty() { ap_t } else { b.get("start_time") };
+                let eff_et = if !ad_t.trim().is_empty() { ad_t } else { b.get("end_time") };
+                if earliest_ws.is_empty() || eff_st < earliest_ws {
+                    earliest_ws = eff_st.clone();
+                }
+                if latest_we.is_empty() || eff_et > latest_we {
+                    latest_we = eff_et.clone();
+                }
+                let os: i64 = b.get("odo_start_km");
+                let oe: i64 = b.get("odo_end_km");
+                let gps_km = b.get::<f64, _>("gps_service_km").round() as i64;
+                let settled_km = b.get::<f64, _>("settled_km").round() as i64;
+                let leg_km = if oe >= os && oe > 0 {
+                    oe - os
+                } else if gps_km > 0 {
+                    gps_km
+                } else if idx == 0 && settled_km > 0 {
+                    settled_km
+                } else {
+                    0
+                };
+                if idx == 0 && os > 0 {
+                    first_os = os;
+                }
+                day_dist += leg_km;
+                let pk: i64 = b.get("parking_toll_fee_vnd");
+                let acv: i64 = b.get("acv_airport_fee_vnd");
+                let vt: i64 = b.get("vetc_ex_vat_vnd");
+                park_sum += pk.max(0);
+                acv_sum += acv.max(0);
+                vetc_sum += vt.max(0);
+
+                if let Some(bd) = b.get::<Option<String>, _>("driver_id") {
+                    if !bd.is_empty() {
+                        drv_id = bd;
+                    }
+                }
+                let b_drv_name: String = b.get("driver_name");
+                if !b_drv_name.trim().is_empty() {
+                    drv_name = b_drv_name;
+                }
+                let pax: String = b.get("passenger_name");
+                if pax_first.is_empty() {
+                    pax_first = pax.clone();
+                }
+                let r_vi: String = b.get("route_vi");
+                let stops: Vec<&str> = r_vi
+                    .split('→')
+                    .flat_map(|s| s.split("->"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let p_loc: String = b.get("actual_pickup_location");
+                let d_loc: String = b.get("actual_dropoff_location");
+                let req_id: String = b.get("req_acc_id");
+                let req_name: String = b.get("req_acc_name");
+
+                legs.push(TripLegLogDto {
+                    id: format!("BKLEG-{}", b.get::<String, _>("id")),
+                    leg_seq: (idx + 1) as i64,
+                    booking_id: Some(b.get("id")),
+                    from_place: if !p_loc.trim().is_empty() {
+                        p_loc
+                    } else {
+                        stops.first().copied().unwrap_or("Điểm đón").to_string()
+                    },
+                    to_place: if !d_loc.trim().is_empty() {
+                        d_loc
+                    } else {
+                        stops.last().copied().unwrap_or("Điểm trả").to_string()
+                    },
+                    start_time: eff_st,
+                    end_time: eff_et,
+                    odo_start_km: os,
+                    odo_end_km: if os > 0 { os + leg_km } else { 0 },
+                    distance_km: leg_km,
+                    parking_toll_fee_vnd: pk,
+                    acv_airport_fee_vnd: acv,
+                    vetc_ex_vat_vnd: vt,
+                    passenger_signature: pax,
+                    note: String::new(),
+                    sub_account_id: if req_id.is_empty() { None } else { Some(req_id) },
+                    sub_account_name: if req_name.is_empty() { None } else { Some(req_name) },
+                });
+            }
+
+            let effective_day_kind = if is_sun { "SUNDAY".to_string() } else { "WEEKDAY".to_string() };
+            let ot_min = compute_daily_overtime_minutes(
+                &earliest_ws,
+                &latest_we,
+                &effective_day_kind,
+                &terms.weekday_start_time,
+                &terms.weekday_end_time,
+                &terms.weekend_start_time,
+                &terms.weekend_end_time,
+            );
+            let chk = default_all_passed_checklist_map();
+            let passed_cnt = chk.len();
+
+            activity_days.push(DailyActivityRowDto {
+                report_id: None,
+                date_iso: d_iso,
+                date_dmy: d_dmy,
+                weekday_short: weekday_short_label(wd).to_string(),
+                is_sunday_calendar: is_sun,
+                day_kind: effective_day_kind,
+                rental_pay_mode: if terms.rental_model.eq_ignore_ascii_case("SPOT") {
+                    "SPOT".to_string()
+                } else {
+                    "MONTHLY".to_string()
+                },
+                driver_id: drv_id,
+                driver_name: drv_name,
+                work_start_time: earliest_ws,
+                work_end_time: latest_we,
+                overtime_minutes: ot_min,
+                overtime_hms: format_minutes_hms(ot_min),
+                overtime_hours_decimal: round_2(ot_min as f64 / 60.0),
+                odo_start_km: first_os,
+                odo_end_km: if first_os > 0 { first_os + day_dist } else { 0 },
+                distance_km: day_dist,
+                next_day_deadhead_gap_km: None,
+                odo_gap_warning: None,
+                parking_bridge_fee_vnd: park_sum,
+                acv_airport_fee_vnd: acv_sum,
+                vetc_ex_vat_vnd: vetc_sum,
+                overnight_count: 0.0,
+                ac_extra_hours: 0.0,
+                holiday_day_count: 0.0,
+                sunday_sub_day_count: if is_sun && !contract_includes_sunday { 1.0 } else { 0.0 },
+                refuel_odo_km: 0,
+                refuel_station: String::new(),
+                fuel_gasoline_liters: 0.0,
+                fuel_diesel_liters: 0.0,
+                checklist: chk,
+                checklist_passed_count: passed_cnt,
+                driver_signed: true,
+                operator_signed: false,
+                passenger_signed_name: pax_first,
+                status: "SYNCED_BOOKING".to_string(),
+                note: String::new(),
+                legs,
             });
         } else {
             let chk = default_all_passed_checklist_map();
@@ -1547,7 +1983,11 @@ pub async fn build_statement_bundle(
         selected_sub_account_id: None,
         selected_sub_account_name: None,
         selected_driver_id: None,
+        customer_grand_total_vnd: calculation.grand_total_vnd,
+        customer_contract_summaries: Vec::new(),
         sub_account_summaries: Vec::new(),
+        contract_rop_terms: Some(terms.clone()),
+        contract_rop_calculation: Some(calculation.clone()),
         terms,
         bank_accounts: default_bank_accounts(),
         calculation,
@@ -1602,11 +2042,22 @@ async fn persist_daily_report_internal(
     let mut leg_parking_sum = 0_i64;
     let mut leg_acv_sum = 0_i64;
     let mut leg_vetc_sum = 0_i64;
+    let mut leg_dist_sum = 0_i64;
     let mut has_legs = false;
 
     if let Some(ref legs) = req.legs {
         if !legs.is_empty() {
             has_legs = true;
+            leg_dist_sum = legs
+                .iter()
+                .map(|l| {
+                    if l.odo_start_km > 0 && l.odo_end_km >= l.odo_start_km {
+                        l.odo_end_km - l.odo_start_km
+                    } else {
+                        0
+                    }
+                })
+                .sum();
             let min_leg_odo = legs
                 .iter()
                 .map(|l| l.odo_start_km)
@@ -1656,7 +2107,9 @@ async fn persist_daily_report_internal(
         }
     }
 
-    let dist = if odo_e >= odo_s && odo_e > 0 {
+    let dist = if has_legs {
+        leg_dist_sum
+    } else if odo_s > 0 && odo_e >= odo_s {
         odo_e - odo_s
     } else {
         0
@@ -1787,7 +2240,11 @@ async fn persist_daily_report_internal(
                 "LEG-{}",
                 Uuid::new_v4().simple().to_string()[..10].to_uppercase()
             );
-            let l_dist = (leg.odo_end_km - leg.odo_start_km).max(0);
+            let l_dist = if leg.odo_start_km > 0 && leg.odo_end_km >= leg.odo_start_km {
+                leg.odo_end_km - leg.odo_start_km
+            } else {
+                0
+            };
             crate::db::query(
                 "INSERT INTO driver_trip_leg_logs (
                     id, daily_report_id, leg_seq, booking_id, from_place, to_place,
@@ -2310,6 +2767,19 @@ async fn get_driver_daily_working_report(
         } else {
             veh_fuel_type.as_str()
         };
+        let eff_dist = if !legs.is_empty() {
+            legs.iter()
+                .map(|l| {
+                    if l.odo_start_km > 0 && l.odo_end_km >= l.odo_start_km {
+                        l.odo_end_km - l.odo_start_km
+                    } else {
+                        l.distance_km.max(0)
+                    }
+                })
+                .sum::<i64>()
+        } else {
+            r.get::<i64, _>("distance_km")
+        };
         return Ok(api_ok(serde_json::json!({
             "exists": true,
             "read_only": is_read_only,
@@ -2322,7 +2792,7 @@ async fn get_driver_daily_working_report(
             "work_end_time": r.get::<String, _>("work_end_time"),
             "odo_start_km": r.get::<i64, _>("odo_start_km"),
             "odo_end_km": r.get::<i64, _>("odo_end_km"),
-            "distance_km": r.get::<i64, _>("distance_km"),
+            "distance_km": eff_dist,
             "parking_bridge_fee_vnd": r.get::<i64, _>("parking_bridge_fee_vnd"),
             "acv_airport_fee_vnd": r.get::<i64, _>("acv_airport_fee_vnd"),
             "vetc_ex_vat_vnd": r.get::<i64, _>("vetc_ex_vat_vnd"),
@@ -2351,7 +2821,10 @@ async fn get_driver_daily_working_report(
                 COALESCE(acv_airport_fee_vnd, 0) AS acv_airport_fee_vnd,
                 COALESCE(vetc_ex_vat_vnd, 0) AS vetc_ex_vat_vnd
          FROM bookings
-         WHERE vehicle_id = ? AND start_date = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+         WHERE vehicle_id = ?
+           AND start_date = ?
+           AND status NOT IN ('CANCELLED', 'REJECTED')
+           AND (trip_step IN ('ONBOARD', 'DONE') OR COALESCE(odo_start_km, 0) > 0 OR COALESCE(odo_end_km, 0) > 0)
          ORDER BY start_time ASC",
     )
     .bind(&resolved_veh)
@@ -2374,8 +2847,8 @@ async fn get_driver_daily_working_report(
         let d_time: String = b.get("actual_dropoff_time");
         let os: i64 = b.get("odo_start_km");
         let oe: i64 = b.get("odo_end_km");
-        let g_km = b.get::<f64, _>("gps_service_km").round() as i64;
-        let dist = if oe >= os && oe > 0 { oe - os } else { g_km.max(0) };
+        let eff_oe = if os > 0 && oe >= os && oe > 0 { oe } else { os };
+        let dist = if os > 0 && eff_oe >= os { eff_oe - os } else { 0 };
         fallback_legs.push(TripLegLogDto {
             id: format!("BKLEG-{}", i + 1),
             leg_seq: (i + 1) as i64,
@@ -2393,7 +2866,7 @@ async fn get_driver_daily_working_report(
             start_time: if !p_time.trim().is_empty() { p_time } else { b.get("start_time") },
             end_time: if !d_time.trim().is_empty() { d_time } else { b.get("end_time") },
             odo_start_km: os,
-            odo_end_km: oe,
+            odo_end_km: eff_oe,
             distance_km: dist,
             parking_toll_fee_vnd: b.get("parking_toll_fee_vnd"),
             acv_airport_fee_vnd: b.get("acv_airport_fee_vnd"),
@@ -2472,7 +2945,8 @@ async fn get_driver_daily_working_reports_history(
     let rows = crate::db::query(
         "SELECT r.*, COALESCE(v.plate_no, r.vehicle_id) AS plate_no,
                 COALESCE(v.fuel_type, 'GASOLINE') AS vehicle_fuel_type,
-                CAST(COALESCE((SELECT COUNT(*) FROM driver_trip_leg_logs l WHERE l.daily_report_id = r.id), 0) AS BIGINT) AS leg_count
+                CAST(COALESCE((SELECT COUNT(*) FROM driver_trip_leg_logs l WHERE l.daily_report_id = r.id), 0) AS BIGINT) AS leg_count,
+                CAST(COALESCE((SELECT SUM(CASE WHEN l.odo_start_km > 0 AND l.odo_end_km >= l.odo_start_km THEN l.odo_end_km - l.odo_start_km ELSE GREATEST(l.distance_km, 0) END) FROM driver_trip_leg_logs l WHERE l.daily_report_id = r.id), -1) AS BIGINT) AS leg_dist_sum
          FROM driver_daily_working_reports r
          LEFT JOIN vehicles v ON v.id = r.vehicle_id
          WHERE r.driver_id = ?
@@ -2490,6 +2964,13 @@ async fn get_driver_daily_working_reports_history(
         let passed = chk.values().filter(|v| **v).count();
         let gas_l: f64 = r.get("fuel_gasoline_liters");
         let die_l: f64 = r.get("fuel_diesel_liters");
+        let leg_cnt: i64 = r.get("leg_count");
+        let leg_sum: i64 = r.get("leg_dist_sum");
+        let eff_dist = if leg_cnt > 0 && leg_sum >= 0 {
+            leg_sum
+        } else {
+            r.get::<i64, _>("distance_km")
+        };
         out.push(serde_json::json!({
             "report_id": r.get::<String, _>("id"),
             "report_date": dt.clone(),
@@ -2501,7 +2982,7 @@ async fn get_driver_daily_working_reports_history(
             "work_end_time": r.get::<String, _>("work_end_time"),
             "odo_start_km": r.get::<i64, _>("odo_start_km"),
             "odo_end_km": r.get::<i64, _>("odo_end_km"),
-            "distance_km": r.get::<i64, _>("distance_km"),
+            "distance_km": eff_dist,
             "leg_count": r.get::<i64, _>("leg_count"),
             "parking_bridge_fee_vnd": r.get::<i64, _>("parking_bridge_fee_vnd"),
             "acv_airport_fee_vnd": r.get::<i64, _>("acv_airport_fee_vnd"),
@@ -3136,6 +3617,22 @@ pub async fn ensure_nguyen_van_hung_multi_trip_demo(
         }
     }
 
+    // Backfill any stored daily report whose distance_km drifted from SUM(leg.odo_end_km - leg.odo_start_km)
+    let _ = crate::db::query(
+        "UPDATE driver_daily_working_reports r
+         SET distance_km = sub.leg_sum
+         FROM (
+             SELECT daily_report_id,
+                    CAST(SUM(CASE WHEN odo_start_km > 0 AND odo_end_km >= odo_start_km THEN odo_end_km - odo_start_km ELSE GREATEST(distance_km, 0) END) AS BIGINT) AS leg_sum
+             FROM driver_trip_leg_logs
+             GROUP BY daily_report_id
+         ) sub
+         WHERE r.id = sub.daily_report_id
+           AND r.distance_km != sub.leg_sum",
+    )
+    .execute(pool)
+    .await;
+
     let t2_id = format!("BK-LIVE-{}-D01-T2", ymd);
     let already_seeded: i64 =
         crate::db::query_scalar("SELECT COUNT(*) FROM bookings WHERE id = ?")
@@ -3152,10 +3649,12 @@ pub async fn ensure_nguyen_van_hung_multi_trip_demo(
         .bind(&t2_id)
         .execute(pool)
         .await;
+        let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(pool, today_iso, true).await;
+        let _ = sync_vehicle_day_report_from_bookings(pool, "V01", today_iso, "D01").await;
         let _ = crate::db::query(
             "UPDATE vehicles
              SET current_odo_km = COALESCE(
-                 (SELECT MAX(odo_end_km) FROM bookings WHERE vehicle_id = 'V01' AND COALESCE(odo_end_km, 0) > 0),
+                 (SELECT MAX(odo_end_km) FROM bookings WHERE vehicle_id = 'V01' AND status NOT IN ('CANCELLED', 'REJECTED') AND COALESCE(odo_end_km, 0) > 0),
                  45246
              )
              WHERE id = 'V01'",
@@ -3164,6 +3663,21 @@ pub async fn ensure_nguyen_van_hung_multi_trip_demo(
         .await;
         return Ok(());
     }
+
+    // Cancel any unstarted overlapping fixed-contract placeholder on V01 today before seeding D01's 3 multi-trip legs
+    let _ = crate::db::query(
+        "UPDATE bookings
+         SET status = 'CANCELLED'
+         WHERE vehicle_id = 'V01'
+           AND start_date = ?
+           AND id NOT LIKE 'BK-LIVE-%'
+           AND trip_step = 'WAITING'
+           AND start_time < '15:15'
+           AND end_time > '08:00'",
+    )
+    .bind(today_iso)
+    .execute(pool)
+    .await;
 
     // 2. Upgrade Today's BK-LIVE-<ymd>-01 to Trip 1 (08:00-09:00, DONE: ODO 45,200 -> 45,224 = 24 km)
     let b01_id = format!("BK-LIVE-{}-01", ymd);
@@ -3295,6 +3809,11 @@ mod tests {
             fuel_type: "GASOLINE".into(),
             fuel_norm_l_per_100km: 13.0,
             fuel_price_ex_vat_vnd: 20_843,
+            fuel_price_mode: "MONTHLY_TABLE".into(),
+            fixed_fuel_price_ex_vat_vnd: 0,
+            fuel_price_effective_month: "2026-12".into(),
+            fuel_norm_effective_month: "2025-11".into(),
+            fuel_terms_note: String::new(),
             weekday_start_time: "08:00".into(),
             weekday_end_time: "20:00".into(),
             weekend_start_time: "08:00".into(),
@@ -3409,5 +3928,63 @@ mod tests {
         assert_eq!(calc.subtotal_b_vnd, 45_402_458);
         assert_eq!(calc.bridge_parking_acv_reimburse_vnd, 26_000);
         assert_eq!(calc.grand_total_vnd, 45_428_458);
+    }
+
+    #[test]
+    fn monthly_fuel_price_table_resolves_exact_period_without_mutating_past_months() {
+        use crate::routes::billing_reports_views::{
+            resolve_fuel_price_from_table, MonthlyFuelPriceDto,
+        };
+
+        let table_desc = vec![
+            MonthlyFuelPriceDto {
+                billing_month: "2027-01".into(),
+                gasoline_price_ex_vat_vnd: 21_500,
+                diesel_price_ex_vat_vnd: 18_400,
+                retail_gasoline_inc_vat_vnd: 23_220,
+                retail_diesel_inc_vat_vnd: 19_872,
+                vat_percent: 8.0,
+                note: "Kỳ 01/2027".into(),
+                updated_at: "2027-01-01".into(),
+            },
+            MonthlyFuelPriceDto {
+                billing_month: "2026-12".into(),
+                gasoline_price_ex_vat_vnd: 20_843,
+                diesel_price_ex_vat_vnd: 17_850,
+                retail_gasoline_inc_vat_vnd: 22_510,
+                retail_diesel_inc_vat_vnd: 19_278,
+                vat_percent: 8.0,
+                note: "Kỳ 12/2026".into(),
+                updated_at: "2026-12-23".into(),
+            },
+            MonthlyFuelPriceDto {
+                billing_month: "2026-11".into(),
+                gasoline_price_ex_vat_vnd: 20_657,
+                diesel_price_ex_vat_vnd: 17_731,
+                retail_gasoline_inc_vat_vnd: 22_310,
+                retail_diesel_inc_vat_vnd: 19_150,
+                vat_percent: 8.0,
+                note: "Kỳ 11/2026".into(),
+                updated_at: "2026-11-23".into(),
+            },
+        ];
+
+        // Closed Dec-2026 stays strictly 20,843 VND/L even after Jan-2027 is added at 21,500 VND/L!
+        assert_eq!(
+            resolve_fuel_price_from_table(&table_desc, "2026-12", "GASOLINE"),
+            (20_843, "2026-12".to_string())
+        );
+        assert_eq!(
+            resolve_fuel_price_from_table(&table_desc, "2026-11", "GASOLINE"),
+            (20_657, "2026-11".to_string())
+        );
+        assert_eq!(
+            resolve_fuel_price_from_table(&table_desc, "2027-01", "GASOLINE"),
+            (21_500, "2027-01".to_string())
+        );
+        assert_eq!(
+            resolve_fuel_price_from_table(&table_desc, "2027-02", "DIESEL"),
+            (18_400, "2027-01".to_string())
+        );
     }
 }

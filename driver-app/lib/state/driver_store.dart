@@ -2012,19 +2012,28 @@ class DriverStore extends ChangeNotifier {
     final oe = (payload['odo_end_km'] as num?)?.toInt() ?? 0;
     final rawLegs = (payload['legs'] is List) ? (payload['legs'] as List) : const [];
     var legsDistSum = 0;
+    var minLegOdo = 0;
+    var maxLegOdo = 0;
     for (final l in rawLegs) {
       if (l is Map) {
         final los = (l['odo_start_km'] as num?)?.toInt() ?? 0;
         final loe = (l['odo_end_km'] as num?)?.toInt() ?? 0;
-        if (loe > los) legsDistSum += (loe - los);
+        if (los > 0 && (minLegOdo == 0 || los < minLegOdo)) minLegOdo = los;
+        if (loe > maxLegOdo) maxLegOdo = loe;
+        if (los > 0 && loe >= los) legsDistSum += (loe - los);
       }
     }
-    final dist = (oe >= os && oe > 0) ? (oe - os) : legsDistSum;
+    final effOs = os > 0 ? os : minLegOdo;
+    final effOe = oe > 0 ? oe : maxLegOdo;
+    // Strictly sum per-trip (odo_end_km - odo_start_km) whenever trip legs are present
+    final dist = rawLegs.isNotEmpty
+        ? legsDistSum
+        : ((effOs > 0 && effOe >= effOs) ? (effOe - effOs) : 0);
     final veh = vehicleById(vid);
-    if (oe > 0) {
+    if (effOe > 0) {
       final vIdx = _vehicles.indexWhere((v) => v.id == vid);
-      if (vIdx >= 0 && oe > _vehicles[vIdx].odo) {
-        _vehicles[vIdx] = _vehicles[vIdx].copyWith(odo: oe);
+      if (vIdx >= 0 && effOe > _vehicles[vIdx].odo) {
+        _vehicles[vIdx] = _vehicles[vIdx].copyWith(odo: effOe);
       }
     }
 
@@ -2041,8 +2050,8 @@ class DriverStore extends ChangeNotifier {
       'vehicle_fuel_type': veh?.fuelType ?? 'GASOLINE',
       'work_start_time': (payload['work_start_time'] ?? '').toString(),
       'work_end_time': (payload['work_end_time'] ?? '').toString(),
-      'odo_start_km': os,
-      'odo_end_km': oe,
+      'odo_start_km': effOs,
+      'odo_end_km': effOe,
       'distance_km': dist,
       'leg_count': rawLegs.isNotEmpty ? rawLegs.length : 1,
       'parking_bridge_fee_vnd':
@@ -2306,9 +2315,20 @@ class DriverStore extends ChangeNotifier {
       if (activeTodayLegs.isNotEmpty) {
         final existingTodayRep =
             todayDailyWorkingReportForVehicle(updated.vehicleId);
-        final firstOs = activeTodayLegs.first.odoStartKm;
-        final lastOe = activeTodayLegs.last.odoEndKm;
-        if (firstOs > 0 && lastOe > firstOs) {
+        var minOs = 0;
+        var maxOe = 0;
+        for (final legBk in activeTodayLegs) {
+          if (legBk.odoStartKm > 0 &&
+              (minOs == 0 || legBk.odoStartKm < minOs)) {
+            minOs = legBk.odoStartKm;
+          }
+          final legEnd =
+              legBk.odoEndKm > 0 ? legBk.odoEndKm : legBk.odoStartKm;
+          if (legEnd > maxOe) maxOe = legEnd;
+        }
+        final hasCompletedOdoLeg =
+            activeTodayLegs.any((b) => b.hasRecordedOdoPair);
+        if (minOs > 0 && (hasCompletedOdoLeg || existingTodayRep != null)) {
           applySubmittedDailyWorkingReportLocal({
             ...?existingTodayRep,
             'report_date': NoriI18n.todayIso,
@@ -2319,8 +2339,8 @@ class DriverStore extends ChangeNotifier {
             'work_end_time': activeTodayLegs.last.actualDropoffTime.isNotEmpty
                 ? activeTodayLegs.last.actualDropoffTime
                 : activeTodayLegs.last.end,
-            'odo_start_km': firstOs,
-            'odo_end_km': lastOe,
+            'odo_start_km': minOs,
+            'odo_end_km': maxOe,
             'parking_bridge_fee_vnd': activeTodayLegs.fold<int>(
               0,
               (s, b) => s + b.parkingTollFeeVnd,
@@ -2406,22 +2426,50 @@ class DriverStore extends ChangeNotifier {
     return true;
   }
 
+  /// Strictly computes today's cumulative served trip distance as `Σ (KM cuối - KM đầu)`
+  /// across each completed/recorded pickup→dropoff leg, NEVER `max(odoEnd) - min(odoStart)`
+  /// and NEVER adding unstarted (`WAITING`/`PICKUP`) afternoon trips' estimated km!
   double totalGpsKmTodayForVehicle(String vehicleId) {
     final todayRep = todayDailyWorkingReportForVehicle(vehicleId);
     if (todayRep != null) {
+      if (todayRep['legs'] is List && (todayRep['legs'] as List).isNotEmpty) {
+        var repLegsSum = 0;
+        for (final rawLeg in todayRep['legs'] as List) {
+          if (rawLeg is Map) {
+            final los = (rawLeg['odo_start_km'] as num?)?.toInt() ?? 0;
+            final loe = (rawLeg['odo_end_km'] as num?)?.toInt() ?? 0;
+            if (los > 0 && loe >= los) {
+              repLegsSum += (loe - los);
+            }
+          }
+        }
+        if (repLegsSum > 0) return repLegsSum.toDouble();
+      }
       final repKm = (todayRep['distance_km'] as num?)?.toDouble() ?? 0.0;
       if (repKm > 0) return repKm;
     }
+
     final legs = sameDayLegsForVehicle(vehicleId);
-    final completedOrTracked = legs
-        .where((b) =>
-            b.tripStep == TripStep.done ||
-            b.tripStep == TripStep.onboard ||
-            b.odoEndKm > 0 ||
-            !isLiveMode)
-        .toList();
-    final targetLegs = completedOrTracked.isNotEmpty ? completedOrTracked : legs;
-    final sum = targetLegs.fold<double>(0, (acc, b) => acc + b.effectiveKm);
+    final anyRecordedOdo = legs.any((b) => b.hasRecordedOdoPair);
+    if (anyRecordedOdo || isLiveMode) {
+      var odoSum = 0.0;
+      for (final b in legs) {
+        if (b.hasRecordedOdoPair) {
+          odoSum += b.recordedOdoDeltaKm.toDouble();
+        } else if (b.tripStep == TripStep.done && b.kmToday > 0) {
+          odoSum += b.kmToday;
+        }
+      }
+      if (odoSum > 0 || anyRecordedOdo) return odoSum;
+      final onboardFallback = legs
+          .where((b) => b.tripStep == TripStep.onboard && b.odoStartKm <= 0)
+          .fold<double>(0, (acc, b) => acc + b.kmToday);
+      if (onboardFallback > 0) return onboardFallback;
+      return 0.0;
+    }
+
+    // Offline simulation / widget-test fallback when no ODO pairs have been recorded yet
+    final sum = legs.fold<double>(0, (acc, b) => acc + b.effectiveKm);
     if (sum > 0) return sum;
     final log = todayMileageLogForVehicle(vehicleId);
     return log?.gpsKm ?? 0.0;
@@ -2432,6 +2480,7 @@ class DriverStore extends ChangeNotifier {
     final cur = activeBooking;
     final idx = _bookings.indexWhere((b) => b.id == cur.id);
     if (idx < 0) return;
+    final prevTotalKm = totalGpsKmTodayForVehicle(cur.vehicleId);
     _bookings[idx] = _bookings[idx].copyWith(kmToday: cur.kmToday + 15);
     final todayRepIdx = _dailyWorkingReportsHistory.indexWhere(
       (r) =>
@@ -2439,18 +2488,32 @@ class DriverStore extends ChangeNotifier {
           r['vehicle_id']?.toString() == cur.vehicleId,
     );
     if (todayRepIdx >= 0) {
-      final prevDist =
-          (_dailyWorkingReportsHistory[todayRepIdx]['distance_km'] as num?)
-                  ?.toInt() ??
-              0;
       final prevEnd =
           (_dailyWorkingReportsHistory[todayRepIdx]['odo_end_km'] as num?)
                   ?.toInt() ??
               0;
+      final existingLegs = _dailyWorkingReportsHistory[todayRepIdx]['legs'];
+      List<dynamic>? updatedLegs;
+      if (existingLegs is List && existingLegs.isNotEmpty) {
+        updatedLegs = List<dynamic>.from(existingLegs);
+        final lastIdx = updatedLegs.length - 1;
+        final lastLeg = updatedLegs[lastIdx];
+        if (lastLeg is Map) {
+          final lOs = (lastLeg['odo_start_km'] as num?)?.toInt() ?? 0;
+          final lOe = (lastLeg['odo_end_km'] as num?)?.toInt() ?? lOs;
+          if (lOs > 0) {
+            updatedLegs[lastIdx] = {
+              ...lastLeg,
+              'odo_end_km': (lOe >= lOs ? lOe : lOs) + 15,
+            };
+          }
+        }
+      }
       _dailyWorkingReportsHistory[todayRepIdx] = {
         ..._dailyWorkingReportsHistory[todayRepIdx],
-        'distance_km': prevDist + 15,
+        'distance_km': (prevTotalKm + 15).round(),
         if (prevEnd > 0) 'odo_end_km': prevEnd + 15,
+        'legs': ?updatedLegs,
       };
     }
     _syncDailyMileageForVehicle(cur.vehicleId, cur.cusId);

@@ -40,6 +40,9 @@ pub fn router() -> Router<AppState> {
 
 async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
     let today_iso = state.active_today_iso().await;
+    if !state.is_test_schema {
+        let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(&state.db, &today_iso, true).await;
+    }
 
     // Wave 1: Execute core master & child relation queries concurrently (ZERO N+1 loops!)
     let (
@@ -1369,6 +1372,9 @@ async fn build_mobile_screen_sync_payload(
 
     let today_iso = state.active_today_iso().await;
     let cols = resolve_mobile_sync_collections(q.screen.as_deref(), q.collection.as_deref());
+    if !state.is_test_schema && cols.contains("bookings") {
+        let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(&state.db, &today_iso, true).await;
+    }
 
     if cols.contains("chatRooms") || cols.contains("chatMessages") {
         crate::routes::chat::ensure_role_default_chat_rooms(&state.db, claims).await?;

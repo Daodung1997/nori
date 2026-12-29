@@ -548,15 +548,29 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(postedUrls.some(u => u.includes('/dispatch/reconcile-overdue'))).toBe(true)
 
-    // 2. Unified 30-Day Matrix tab (select: All / Vehicle / Driver / Customer + multi-cell drag & 2-click range selection)
+    // 2. Unified 30-Day Matrix tab (select: Vehicle / Driver / Customer / Customer Account — without slow 'all' option)
     await wrapper.find('[data-testid="tab_matrix_30d"]').trigger('click')
     await flushPromises()
-    expect((wrapper.find('[data-testid="sel_matrix_scope"]').element as HTMLSelectElement).value).toBe('all')
+    const matrixScopeSel = wrapper.find('[data-testid="sel_matrix_scope"]')
+    expect((matrixScopeSel.element as HTMLSelectElement).value).toBe('mat_veh')
+    expect(matrixScopeSel.find('option[value="all"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('30K-123.45')
-    expect(wrapper.text()).toContain('Phùng Văn Đạt')
-    expect(wrapper.text()).toContain('Sakura Electronics VN')
 
-    // Drag across 3 days on the Customer row directly inside Unified All 30-Day Matrix -> opens prefilled booking form!
+    // Test 2-click range selection bar on default 'mat_veh'
+    const vehMatD1 = wrapper.find('[data-testid="cell_mat_mat_veh_V01_2026-12-22"]')
+    await vehMatD1.trigger('mousedown', { button: 0 })
+    window.dispatchEvent(new MouseEvent('mouseup'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bar_matrix_range_selection"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_confirm_matrix_range"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
+    await flushPromises()
+
+    // Switch 30-day select to 'mat_cus' and drag across 3 days on the Customer row -> opens prefilled booking form!
+    await wrapper.find('[data-testid="sel_matrix_scope"]').setValue('mat_cus')
+    await flushPromises()
     const cusD1 = wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-22"]')
     const cusD3 = wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-24"]')
     expect(cusD1.exists()).toBe(true)
@@ -567,21 +581,6 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
     expect((wrapper.find('[data-testid="inp_disp_passenger"]').element as HTMLInputElement).value).toBe('Sakura Electronics VN')
-    await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
-    await flushPromises()
-
-    // Switch 30-day select to 'mat_veh' and test 2-click range selection bar
-    await wrapper.find('[data-testid="sel_matrix_scope"]').setValue('mat_veh')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="cell_mat_mat_cus_CUS-01_2026-12-22"]').exists()).toBe(false)
-    const vehMatD1 = wrapper.find('[data-testid="cell_mat_mat_veh_V01_2026-12-22"]')
-    await vehMatD1.trigger('mousedown', { button: 0 })
-    window.dispatchEvent(new MouseEvent('mouseup'))
-    await flushPromises()
-    expect(wrapper.find('[data-testid="bar_matrix_range_selection"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="btn_confirm_matrix_range"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="dlg_dispatch_form"]').exists()).toBe(true)
     await wrapper.find('[data-testid="btn_disp_cancel"]').trigger('click')
     await flushPromises()
 

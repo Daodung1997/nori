@@ -1,5 +1,29 @@
 export type BillingViewMode = 'customer' | 'driver'
 
+export type ContractFuelPriceMode = 'MONTHLY_TABLE' | 'CONTRACT_FIXED'
+
+export interface MonthlyFuelPriceDto {
+  billing_month: string
+  gasoline_price_ex_vat_vnd: number
+  diesel_price_ex_vat_vnd: number
+  retail_gasoline_inc_vat_vnd: number
+  retail_diesel_inc_vat_vnd: number
+  vat_percent: number
+  note: string
+  updated_at: string
+}
+
+export interface ContractFuelRevisionDto {
+  id: string
+  contract_id: string
+  effective_month: string
+  fuel_norm_l_per_100km: number
+  fuel_price_mode: ContractFuelPriceMode | string
+  fixed_fuel_price_ex_vat_vnd: number
+  note: string
+  updated_at: string
+}
+
 export interface BankAccountInfoDto {
   bank_line: string
   account_line: string
@@ -27,6 +51,11 @@ export interface ContractBillingTermsDto {
   fuel_type: 'GASOLINE' | 'DIESEL' | string
   fuel_norm_l_per_100km: number
   fuel_price_ex_vat_vnd: number
+  fuel_price_mode?: ContractFuelPriceMode | string
+  fixed_fuel_price_ex_vat_vnd?: number
+  fuel_price_effective_month?: string
+  fuel_norm_effective_month?: string
+  fuel_terms_note?: string
   weekday_start_time: string
   weekday_end_time: string
   weekend_start_time: string
@@ -98,11 +127,33 @@ export interface BillingDriverOptionDto {
   vehicles: BillingDriverVehicleOptionDto[]
 }
 
+export interface CustomerContractBillingSummaryDto {
+  contract_id: string
+  cca_no: string
+  contract_name: string
+  rental_model: string
+  vehicle_id: string
+  plate_no: string
+  vehicle_model: string
+  driver_name: string
+  active_working_days: number
+  total_actual_km: number
+  total_overtime_hours: number
+  base_monthly_fee_vnd: number
+  fuel_charge_vnd: number
+  trip_surcharges_ex_vat_vnd: number
+  vat_amount_vnd: number
+  bridge_parking_acv_reimburse_vnd: number
+  grand_total_vnd: number
+}
+
 export interface SubAccountUsageSummaryDto {
   account_id: string
   full_name: string
   role: string
   dept_vi: string
+  primary_contract_id?: string | null
+  primary_cca_no?: string | null
   active_days: number
   leg_count: number
   total_km: number
@@ -116,6 +167,7 @@ export interface BillingCatalogDto {
   customers: BillingCustomerOptionDto[]
   drivers: BillingDriverOptionDto[]
   contracts: ContractBillingTermsDto[]
+  monthly_fuel_prices?: MonthlyFuelPriceDto[]
 }
 
 export interface TripLegLogDto {
@@ -212,6 +264,10 @@ export interface PaymentRequestCalculationDto {
   fuel_consumption_liters: number
   fuel_price_ex_vat_vnd: number
   fuel_type: string
+  fuel_price_mode?: ContractFuelPriceMode | string
+  fuel_price_effective_month?: string
+  fuel_norm_effective_month?: string
+  fuel_terms_note?: string
   fuel_charge_vnd: number
   total_overtime_minutes: number
   total_overtime_hms: string
@@ -244,7 +300,11 @@ export interface BillingStatementBundleDto {
   selected_sub_account_id?: string | null
   selected_sub_account_name?: string | null
   selected_driver_id?: string | null
+  customer_grand_total_vnd?: number
+  customer_contract_summaries?: CustomerContractBillingSummaryDto[]
   sub_account_summaries?: SubAccountUsageSummaryDto[]
+  contract_rop_terms?: ContractBillingTermsDto | null
+  contract_rop_calculation?: PaymentRequestCalculationDto | null
   terms: ContractBillingTermsDto
   bank_accounts: BankAccountInfoDto[]
   calculation: PaymentRequestCalculationDto

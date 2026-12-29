@@ -393,7 +393,7 @@ class ScrCus005Home extends StatelessWidget {
       );
     }
 
-    final km = booking.kmToday.round();
+    final km = store.todayVehicleTotalKmForBooking(booking);
     final lim = booking.limitKm > 0 ? booking.limitKm : 100;
     final overKm = math.max(0, km - lim);
     final pct = (km / lim).clamp(0.0, 1.0);

@@ -22,9 +22,18 @@
       </div>
       <div class="spacer" />
       <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="btn"
+          data-testid="btn_open_monthly_fuel_prices"
+          @click="fuelPriceModalOpen = true"
+        >
+          <Fuel class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Bảng giá Xăng/Dầu theo tháng', '月次燃料単価設定', 'Monthly Fuel Prices') }}</span>
+        </button>
         <NuxtLink
-          v-if="viewMode === 'customer' && statement && statement.terms.contract_id && statement.terms.contract_id !== 'ALL'"
-          :to="`/contracts/form?id=${encodeURIComponent(statement.terms.contract_id)}`"
+          v-if="viewMode === 'customer' && activeRopContractId && !activeRopContractId.startsWith('SPOT-')"
+          :to="`/contracts/form?id=${encodeURIComponent(activeRopContractId)}`"
           class="btn"
           data-testid="lnk_edit_master_contract"
         >
@@ -161,15 +170,23 @@
         :bundle="statement"
       />
     </div>
+
+    <BillingMonthlyFuelPriceModal
+      v-model:open="fuelPriceModalOpen"
+      :active-billing-month="billingMonth"
+      :initial-prices="monthlyFuelPrices"
+      @saved="onMonthlyFuelPricesSaved"
+    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { Car, FileSpreadsheet, FileText, Users } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { Car, FileSpreadsheet, FileText, Fuel, Users } from 'lucide-vue-next'
 import BillingCarActivityTab from '~/components/billing/BillingCarActivityTab.vue'
 import BillingDailyWorkingReportTab from '~/components/billing/BillingDailyWorkingReportTab.vue'
 import BillingModeAndFilterBar from '~/components/billing/BillingModeAndFilterBar.vue'
+import BillingMonthlyFuelPriceModal from '~/components/billing/BillingMonthlyFuelPriceModal.vue'
 import BillingPaymentRequestTab from '~/components/billing/BillingPaymentRequestTab.vue'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import {
@@ -185,6 +202,7 @@ import type {
   BillingStatementBundleDto,
   BillingViewMode,
   ContractBillingTermsDto,
+  MonthlyFuelPriceDto,
   RecentDriverReportSummaryDto
 } from '~/types/billingReports'
 
@@ -194,7 +212,9 @@ const viewMode = ref<BillingViewMode>('customer')
 const customers = ref<BillingCustomerOptionDto[]>([])
 const drivers = ref<BillingDriverOptionDto[]>([])
 const contracts = ref<ContractBillingTermsDto[]>([])
+const monthlyFuelPrices = ref<MonthlyFuelPriceDto[]>([])
 const recentReports = ref<RecentDriverReportSummaryDto[]>([])
+const fuelPriceModalOpen = ref(false)
 
 const selectedCustomerId = ref('')
 const selectedSubAccountId = ref('ALL')
@@ -207,6 +227,10 @@ const statement = ref<BillingStatementBundleDto | null>(null)
 const activeTab = ref<'payment_request' | 'car_activity' | 'daily_working'>('payment_request')
 const selectedDailyDateIso = ref('2026-11-25')
 const loading = ref(false)
+
+const activeRopContractId = computed(() =>
+  statement.value?.contract_rop_terms?.contract_id || statement.value?.terms.contract_id || ''
+)
 
 function synthesizeCatalogFromContracts(list: ContractBillingTermsDto[]): void {
   const cusMap = new Map<string, BillingCustomerOptionDto>()
@@ -276,10 +300,10 @@ function synthesizeCatalogFromContracts(list: ContractBillingTermsDto[]): void {
 function applyDefaultContractForCustomer(cpId: string): void {
   const cp = customers.value.find(c => c.customer_id === cpId)
   if (!cp) return
-  if (cp.contracts.length === 1) {
+  if (cp.contracts.length > 0) {
     selectedContractId.value = cp.contracts[0]!.contract_id
   } else {
-    selectedContractId.value = 'ALL'
+    selectedContractId.value = `SPOT-${cpId}`
   }
 }
 
@@ -308,6 +332,7 @@ async function loadCatalogAndInitialStatement(): Promise<void> {
       customers.value = catRes.envelope.data.customers
       drivers.value = catRes.envelope.data.drivers || []
       contracts.value = catRes.envelope.data.contracts || []
+      monthlyFuelPrices.value = catRes.envelope.data.monthly_fuel_prices || []
     } else {
       const ctRes = await apiRequest<ContractBillingTermsDto[]>('/billing-reports/contracts')
       if (ctRes.status === 200 && ctRes.envelope.ok && Array.isArray(ctRes.envelope.data) && ctRes.envelope.data.length) {
@@ -345,7 +370,9 @@ async function loadStatement(): Promise<void> {
       params.set('vehicle_id', selectedDriverVehicleId.value || 'ALL')
     } else {
       if (selectedCustomerId.value) params.set('customer_id', selectedCustomerId.value)
-      params.set('contract_id', selectedContractId.value || 'ALL')
+      if (selectedContractId.value && !selectedContractId.value.startsWith('SPOT-')) {
+        params.set('contract_id', selectedContractId.value)
+      }
       params.set('sub_account_id', selectedSubAccountId.value || 'ALL')
     }
 
@@ -354,6 +381,10 @@ async function loadStatement(): Promise<void> {
     )
     if (status === 200 && envelope.ok && envelope.data) {
       statement.value = envelope.data
+      const resolvedCtId = envelope.data.contract_rop_terms?.contract_id || envelope.data.terms.contract_id
+      if (viewMode.value === 'customer' && resolvedCtId) {
+        selectedContractId.value = resolvedCtId
+      }
       const days = envelope.data.activity_days
       if (!days.some(d => d.date_iso === selectedDailyDateIso.value && (d.legs.length > 0 || d.distance_km > 0))) {
         const preferred = days.find(d => d.legs.length > 0) || days.find(d => d.distance_km > 0) || days[0]
@@ -387,16 +418,18 @@ async function onChangeCustomer(customerId: string): Promise<void> {
 
 async function onChangeSubAccount(subAccountId: string): Promise<void> {
   selectedSubAccountId.value = subAccountId
-  const cp = customers.value.find(c => c.customer_id === selectedCustomerId.value)
-  if (subAccountId !== 'ALL' && cp && cp.contracts.length > 1) {
-    // Scope across all contracts of this customer so trips on shared/secondary cars aren't missed
-    selectedContractId.value = 'ALL'
+  if (subAccountId !== 'ALL') {
+    const subMeta = statement.value?.sub_account_summaries?.find(s => s.account_id === subAccountId)
+    if (subMeta?.primary_contract_id) {
+      selectedContractId.value = subMeta.primary_contract_id
+    }
   }
   await loadStatement()
 }
 
 async function onChangeContract(contractId: string): Promise<void> {
   selectedContractId.value = contractId
+  selectedSubAccountId.value = 'ALL'
   await loadStatement()
 }
 
@@ -413,6 +446,11 @@ async function onChangeDriverVehicle(vehicleId: string): Promise<void> {
 
 async function onChangeMonth(month: string): Promise<void> {
   billingMonth.value = month
+  await loadStatement()
+}
+
+async function onMonthlyFuelPricesSaved(updated: MonthlyFuelPriceDto[]): Promise<void> {
+  monthlyFuelPrices.value = updated
   await loadStatement()
 }
 
@@ -465,8 +503,10 @@ function exportContextualWorkbookXlsx(): void {
   }
 
   const bytes = buildMonthlyBillingXlsxBytes(statement.value)
-  const safeCustomer = statement.value.terms.customer_name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 34)
-  triggerXlsxDownload(bytes, `${safeCustomer}_${safePlate}_${monthDisp}.xlsx`)
+  const ropTerms = statement.value.contract_rop_terms || statement.value.terms
+  const safeCca = (ropTerms.cca_no || ropTerms.contract_id).replace(/[^a-zA-Z0-9_-]+/g, '_')
+  const safeCustomer = ropTerms.customer_name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 28)
+  triggerXlsxDownload(bytes, `${safeCustomer}_${safeCca}_${safePlate}_${monthDisp}.xlsx`)
 }
 
 onNoriRealtime(['billingReports', 'vehicles', 'customers', 'drivers'], () => {

@@ -269,5 +269,6 @@ describe('noriApi client utilities & session management', () => {
     expect(resolveApiBase('nori-web-admin.vercel.app', 'https://custom-api.example.com/api/v1/')).toBe(
       'https://custom-api.example.com/api/v1'
     )
+    expect(resolveApiBase('localhost', 'http://localhost:8088')).toBe('http://localhost:8088/api/v1')
   })
 })

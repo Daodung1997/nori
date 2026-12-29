@@ -3,7 +3,20 @@
     <!-- Minimalist Export Bar (PDF & Word .docx) -->
     <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
       <div class="text-[12px] text-slate-600">
-        {{ bi('Mẫu Giấy Yêu cầu Thanh toán (Khổ A4 dọc — Chế độ xem bản in)', '請求書フォーマット（A4縦・閲覧専用）', 'Request of Payment (A4 Portrait — Read-only print view)') }}
+        <div>
+          {{ bi('Mẫu Giấy Yêu cầu Thanh toán theo Hợp đồng (Khổ A4 dọc — Chế độ xem bản in)', '契約別請求書フォーマット（A4縦・閲覧専用）', 'Contract Request of Payment (A4 Portrait — Read-only print view)') }}
+        </div>
+        <div
+          v-if="bundle.selected_sub_account_name"
+          class="text-[11.5px] text-slate-800 font-semibold mt-0.5"
+          data-testid="lbl_rop_contract_scope_notice"
+        >
+          {{ bi(
+            `Giấy Yêu cầu Thanh toán luôn tính cố định theo toàn bộ Hợp đồng [${ropTerms.cca_no || ropTerms.contract_id}]. Bộ lọc Tài khoản con (${bundle.selected_sub_account_name}) chỉ áp dụng đối chiếu chuyến đi tại Mẫu 2 & Mẫu 3.`,
+            `請求書は契約単位 [${ropTerms.cca_no || ropTerms.contract_id}] で算出されます。サブアカウント絞り込み (${bundle.selected_sub_account_name}) は帳票2・3の運行照合に適用されます。`,
+            `Request of Payment is always computed per Contract [${ropTerms.cca_no || ropTerms.contract_id}]. Sub-account filter (${bundle.selected_sub_account_name}) applies to trip drill-down on Templates 2 & 3.`
+          ) }}
+        </div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -47,10 +60,10 @@
             </svg>
             <div>
               <div class="font-bold text-[12.5px] uppercase tracking-tight">
-                {{ bundle.terms.vendor_company_en }}
+                {{ ropTerms.vendor_company_en }}
               </div>
               <div class="text-[11.5px] uppercase">
-                {{ bundle.terms.vendor_company_vi }}
+                {{ ropTerms.vendor_company_vi }}
               </div>
             </div>
           </div>
@@ -69,7 +82,7 @@
         <div class="md:col-span-4 md:pl-4 space-y-1 text-[12px] pt-0.5">
           <div>
             <span>No/ Số CCA: </span>
-            <span>{{ bundle.terms.cca_no || bundle.terms.contract_id }}</span>
+            <span>{{ ropTerms.cca_no || ropTerms.contract_id }}</span>
           </div>
           <div>
             <span>Date/NT: </span>
@@ -78,7 +91,7 @@
           <div class="pt-0.5">
             <div>To/ Gửi:</div>
             <div class="font-bold text-[13.5px] uppercase tracking-wide mt-0.5">
-              {{ bundle.terms.customer_name }}
+              {{ ropTerms.customer_name }}
             </div>
           </div>
         </div>
@@ -128,7 +141,7 @@
             <tr>
               <td class="border-x border-black px-2.5 pt-2 pb-0.5" />
               <td class="border-x border-black px-4 pt-2 pb-0.5 text-center font-bold underline uppercase">
-                {{ bundle.terms.vehicle_model }} &nbsp;{{ bundle.terms.plate_no }}
+                {{ ropTerms.vehicle_model }} &nbsp;{{ ropTerms.plate_no }}
               </td>
               <td class="border-x border-black px-3 pt-2 pb-0.5" />
             </tr>
@@ -139,7 +152,7 @@
                 {{ calc.billing_month_display }}
               </td>
               <td class="border-x border-black px-3 py-0.5">
-                schedule : {{ bundle.terms.schedule_label }}
+                schedule : {{ ropTerms.schedule_label }}
               </td>
               <td class="border-x border-black px-3 py-0.5" />
             </tr>
@@ -165,7 +178,7 @@
                 <div class="flex flex-wrap justify-between gap-2">
                   <span>o. Fuel charge</span>
                   <span>
-                    [({{ fmtDotNum(calc.monthly_km_quota) }} km x {{ calc.fuel_norm_l_per_100km }}/100) x &nbsp; {{ fmtNum(calc.fuel_price_ex_vat_vnd) }} &nbsp;<span class="italic">VND</span>]
+                    [({{ fmtDotNum(fuelBasisKm) }} km x {{ calc.fuel_norm_l_per_100km }}/100) x &nbsp; {{ fmtNum(calc.fuel_price_ex_vat_vnd) }} &nbsp;<span class="italic">VND</span>]
                   </span>
                 </div>
               </td>
@@ -182,8 +195,8 @@
               <td class="border-x border-black px-2.5 py-0.5" />
               <td class="border-x border-black px-3 py-0.5 pl-8">
                 <div class="grid grid-cols-12 max-w-[390px]">
-                  <span class="col-span-6 italic">Km contract</span>
-                  <span class="col-span-3 text-right tabular-nums">{{ calc.monthly_km_quota }}</span>
+                  <span class="col-span-6 italic">{{ calc.monthly_km_quota > 0 ? 'Km contract' : 'Km actual trips' }}</span>
+                  <span class="col-span-3 text-right tabular-nums">{{ fuelBasisKm }}</span>
                   <span class="col-span-3 pl-2">km</span>
                 </div>
               </td>
@@ -436,13 +449,13 @@
           <div>Chief Accountant</div>
           <div>Kế toán trưởng</div>
           <div class="h-16" />
-          <div>{{ bundle.terms.chief_accountant_name }}</div>
+          <div>{{ ropTerms.chief_accountant_name }}</div>
         </div>
         <div>
           <div>Author</div>
           <div>Người lập</div>
           <div class="h-16" />
-          <div>{{ bundle.terms.author_name }}</div>
+          <div>{{ ropTerms.author_name }}</div>
         </div>
       </div>
     </div>
@@ -466,18 +479,22 @@ const props = defineProps<{
 
 const { bi } = useNori()
 const paperRef = ref<HTMLElement | null>(null)
-const calc = computed(() => props.bundle.calculation)
+const ropTerms = computed(() => props.bundle.contract_rop_terms || props.bundle.terms)
+const calc = computed(() => props.bundle.contract_rop_calculation || props.bundle.calculation)
+const fuelBasisKm = computed(() =>
+  calc.value.monthly_km_quota > 0 ? calc.value.monthly_km_quota : calc.value.total_actual_km
+)
 const fuelLabelLower = computed(() =>
   calc.value.fuel_type?.toUpperCase() === 'DIESEL' ? 'diesel' : 'gasoline'
 )
 
 const displayVendorAddress = computed(() =>
-  props.bundle.terms.vendor_address?.trim()
+  ropTerms.value.vendor_address?.trim()
   || 'Tầng 4, tòa nhà CT4 Vimeco, đường Nguyễn Chánh, P. Yên Hòa, TP. Hà Nội, Việt Nam'
 )
 
 const displayVendorTelFax = computed(() =>
-  props.bundle.terms.vendor_tel_fax?.trim()
+  ropTerms.value.vendor_tel_fax?.trim()
   || 'Tel: 024. 3558 2131/ 024. 3558 2132        Fax: 024. 3558 2133'
 )
 
@@ -492,7 +509,7 @@ function fmtDotNum(val: number): string {
 function printPaymentRequestPdf(): void {
   if (!paperRef.value) return
   openPrintWindowA4(
-    `Request_of_Payment_${props.bundle.terms.cca_no || props.bundle.terms.contract_id}_${calc.value.billing_month_display}`,
+    `Request_of_Payment_${ropTerms.value.cca_no || ropTerms.value.contract_id}_${calc.value.billing_month_display}`,
     paperRef.value.innerHTML,
     false
   )
@@ -500,8 +517,8 @@ function printPaymentRequestPdf(): void {
 
 function exportPaymentRequestDocx(): void {
   const bytes = buildPaymentRequestDocxBytes(props.bundle)
-  const safeCca = (props.bundle.terms.cca_no || props.bundle.terms.contract_id).replace(/[^a-zA-Z0-9_-]+/g, '_')
-  const safePlate = props.bundle.terms.plate_no.replace(/[^a-zA-Z0-9._-]+/g, '_')
+  const safeCca = (ropTerms.value.cca_no || ropTerms.value.contract_id).replace(/[^a-zA-Z0-9_-]+/g, '_')
+  const safePlate = ropTerms.value.plate_no.replace(/[^a-zA-Z0-9._-]+/g, '_')
   triggerDocxDownload(
     bytes,
     `Request_of_Payment_${safeCca}_${safePlate}_${calc.value.billing_month_display}.docx`

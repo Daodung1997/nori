@@ -434,20 +434,16 @@ async fn query_schedules_for_claims(
                                AND b.start_time < s.end_time
                                AND b.end_time > s.start_time
                                AND (
-                                   b.start_time = s.start_time
-                                   OR LOWER(REPLACE(TRIM(b.route_vi), '→', '->')) = LOWER(REPLACE(TRIM(s.route_text), '→', '->'))
-                               )
-                               AND (
                                    s.assigned_driver_id IS NULL
                                    OR b.driver_id IS NULL
                                    OR b.driver_id = s.assigned_driver_id
                                )
-                               AND LOWER(b.passenger_name) = LOWER(s.passenger_name)
                                AND (
                                    b.requester_account_id = s.owner_account_id
                                    OR (
                                        s.customer_profile_id IS NOT NULL
                                        AND b.customer_profile_id = s.customer_profile_id
+                                       AND LOWER(TRIM(b.passenger_name)) = LOWER(TRIM(s.passenger_name))
                                    )
                                )
                            )
@@ -762,22 +758,66 @@ async fn validate_calendar_slot_conflicts(
         ));
     }
 
-    // 2. Self overlap in operational bookings
+    // 2. Self overlap in operational bookings (including Admin/Contract trips where requester_account_id was omitted)
+    let owner_meta = crate::db::query(
+        "SELECT COALESCE(a.full_name, '') AS full_name,
+                COALESCE(a.customer_profile_id, '') AS acc_cprof_id,
+                COALESCE(cp.profile_type, '') AS profile_type
+         FROM accounts a
+         LEFT JOIN customer_profiles cp ON cp.id = a.customer_profile_id
+         WHERE a.id = ?
+         LIMIT 1",
+    )
+    .bind(owner_account_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let owner_name_low = owner_meta
+        .as_ref()
+        .map(|r| r.get::<String, _>("full_name").trim().to_lowercase())
+        .unwrap_or_default();
+    let eff_cprof = customer_profile_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            owner_meta
+                .as_ref()
+                .map(|r| r.get::<String, _>("acc_cprof_id"))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_default();
+    let is_ind_owner = owner_meta
+        .as_ref()
+        .map(|r| r.get::<String, _>("profile_type").eq_ignore_ascii_case("INDIVIDUAL"))
+        .unwrap_or(false);
+
     let self_bks = crate::db::query(
         "SELECT id, booking_no, start_time, end_time, rental_type, is_substitute_bu, vehicle_id, driver_id
          FROM bookings
-         WHERE requester_account_id = ?
-           AND id != ?
+         WHERE id != ?
            AND status IN ('CONFIRMED', 'SUB_ASSIGNED', 'NEED_SUB', 'DRAFT', 'PENDING_CORP')
            AND ? BETWEEN start_date AND COALESCE(NULLIF(end_date, ''), start_date)
            AND start_time < ?
-           AND end_time > ?",
+           AND end_time > ?
+           AND (
+               requester_account_id = ?
+               OR (? != '' AND customer_profile_id = ? AND ? != '' AND LOWER(TRIM(passenger_name)) = ?)
+               OR (? = 1 AND ? != '' AND customer_profile_id = ?)
+           )",
     )
-    .bind(owner_account_id)
     .bind(excl_bk)
     .bind(dt)
     .bind(end_time)
     .bind(start_time)
+    .bind(owner_account_id)
+    .bind(&eff_cprof)
+    .bind(&eff_cprof)
+    .bind(&owner_name_low)
+    .bind(&owner_name_low)
+    .bind(if is_ind_owner { 1_i64 } else { 0_i64 })
+    .bind(&eff_cprof)
+    .bind(&eff_cprof)
     .fetch_all(pool)
     .await?;
 
@@ -1279,6 +1319,136 @@ pub async fn heal_unlinked_calendar_schedules(
     materialize_unlinked_user_schedules: bool,
 ) -> Result<bool, ApiError> {
     let mut changed = false;
+
+    // 0a. Backfill missing requester_account_id on non-walk-in bookings so customer ownership is always explicit
+    let backfilled = crate::db::query(
+        "UPDATE bookings b
+         SET requester_account_id = sub.acc_id
+         FROM (
+             SELECT b2.id AS bk_id,
+                    (
+                        SELECT a.id
+                        FROM accounts a
+                        JOIN customer_profiles cp ON cp.id = a.customer_profile_id
+                        WHERE a.customer_profile_id = b2.customer_profile_id
+                          AND a.status = 'ACTIVE'
+                          AND (
+                              LOWER(TRIM(a.full_name)) = LOWER(TRIM(b2.passenger_name))
+                              OR cp.profile_type = 'INDIVIDUAL'
+                          )
+                        ORDER BY CASE WHEN LOWER(TRIM(a.full_name)) = LOWER(TRIM(b2.passenger_name)) THEN 0 ELSE 1 END ASC,
+                                 a.role ASC,
+                                 a.id ASC
+                        LIMIT 1
+                    ) AS acc_id
+             FROM bookings b2
+             WHERE b2.requester_account_id IS NULL
+               AND b2.is_walk_in = 0
+               AND b2.customer_profile_id IS NOT NULL
+               AND b2.status NOT IN ('CANCELLED', 'REJECTED')
+         ) sub
+         WHERE b.id = sub.bk_id
+           AND sub.acc_id IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
+    if backfilled.rows_affected() > 0 {
+        changed = true;
+    }
+
+    // 0b. Heal redundant overlapping duplicate bookings on the same date for the same customer account / vehicle
+    //     (e.g. live seed BK-LIVE-* colliding with an existing Fixed Contract or Customer Calendar booking)
+    if materialize_unlinked_user_schedules {
+        // Case 1: If D01's 3-leg demo (`BK-LIVE-<ymd>-D01-T2`) is active on V01 today, cancel any overlapping
+        //         single-block morning CT-* booking on V01 (`07:30-11:30` / `07:30-17:30`) so V01's legs & ODO stay strictly 1:1
+        let d01_dup_cancelled = crate::db::query(
+            "UPDATE bookings b
+             SET status = 'CANCELLED'
+             WHERE b.vehicle_id = 'V01'
+               AND b.start_date = ?
+               AND b.id NOT LIKE 'BK-LIVE-%'
+               AND b.status NOT IN ('CANCELLED', 'REJECTED')
+               AND EXISTS (
+                   SELECT 1 FROM bookings lv
+                   WHERE lv.vehicle_id = 'V01'
+                     AND lv.start_date = b.start_date
+                     AND lv.id LIKE 'BK-LIVE-%'
+                     AND lv.status NOT IN ('CANCELLED', 'REJECTED')
+                     AND lv.start_time < b.end_time
+                     AND lv.end_time > b.start_time
+               )
+               AND EXISTS (
+                   SELECT 1 FROM bookings t2
+                   WHERE t2.vehicle_id = 'V01'
+                     AND t2.start_date = b.start_date
+                     AND t2.id LIKE 'BK-LIVE-%-D01-T2'
+                     AND t2.status NOT IN ('CANCELLED', 'REJECTED')
+               )",
+        )
+        .bind(today_iso)
+        .execute(pool)
+        .await?;
+        if d01_dup_cancelled.rows_affected() > 0 {
+            changed = true;
+            let _ = crate::routes::billing_reports::sync_vehicle_day_report_from_bookings(
+                pool, "V01", today_iso, "D01",
+            )
+            .await;
+            let _ = crate::db::query(
+                "UPDATE vehicles
+                 SET current_odo_km = COALESCE(
+                     (SELECT MAX(odo_end_km) FROM bookings WHERE vehicle_id = 'V01' AND status NOT IN ('CANCELLED', 'REJECTED') AND COALESCE(odo_end_km, 0) > 0),
+                     45246
+                 )
+                 WHERE id = 'V01'",
+            )
+            .execute(pool)
+            .await;
+        }
+
+        // Case 2: For any non-V01 passenger/account, if a generic BK-LIVE-* demo row overlaps a real contract/customer booking,
+        //         cancel the redundant BK-LIVE-* duplicate
+        let live_dup_cancelled = crate::db::query(
+            "UPDATE bookings lv
+             SET status = 'CANCELLED'
+             WHERE lv.id LIKE 'BK-LIVE-%'
+               AND COALESCE(lv.vehicle_id, '') != 'V01'
+               AND lv.start_date >= ?
+               AND lv.status NOT IN ('CANCELLED', 'REJECTED')
+               AND EXISTS (
+                   SELECT 1 FROM bookings real_b
+                   WHERE real_b.id != lv.id
+                     AND real_b.id NOT LIKE 'BK-LIVE-%'
+                     AND real_b.status NOT IN ('CANCELLED', 'REJECTED')
+                     AND lv.start_date BETWEEN real_b.start_date AND COALESCE(NULLIF(real_b.end_date, ''), real_b.start_date)
+                     AND lv.start_time < real_b.end_time
+                     AND lv.end_time > real_b.start_time
+                     AND (
+                         (lv.requester_account_id IS NOT NULL AND lv.requester_account_id = real_b.requester_account_id)
+                         OR LOWER(TRIM(lv.passenger_name)) = LOWER(TRIM(real_b.passenger_name))
+                         OR (lv.driver_id IS NOT NULL AND lv.driver_id = real_b.driver_id)
+                         OR (lv.vehicle_id IS NOT NULL AND lv.vehicle_id = real_b.vehicle_id)
+                     )
+               )",
+        )
+        .bind(today_iso)
+        .execute(pool)
+        .await?;
+        if live_dup_cancelled.rows_affected() > 0 {
+            changed = true;
+        }
+
+        // Clear any linked_booking_id pointing to a CANCELLED booking so Step 1 re-links cleanly to the surviving trip
+        let _ = crate::db::query(
+            "UPDATE customer_calendar_schedules s
+             SET linked_booking_id = NULL
+             FROM bookings b
+             WHERE s.linked_booking_id = b.id
+               AND b.status IN ('CANCELLED', 'REJECTED')",
+        )
+        .execute(pool)
+        .await;
+    }
 
     // 0. Clear any mismatched CAL-SEED-* link where passenger_name or assigned_driver_id differed
     let _ = crate::db::query(

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../core/utils/vn_holidays.dart';
 import '../models/nori_models.dart';
 import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
@@ -126,13 +127,16 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
             DateTime.saturday => store.bi('Thứ 7', '土曜', 'Sat'),
             _ => store.bi('Chủ nhật', '日曜', 'Sun'),
           };
+    final holiday = VnHolidays.getHoliday(dateIso);
+    final holidaySuffix =
+        holiday != null ? ' · 🇻🇳 ${holiday.nameByLang(store.lang)}' : '';
     if (dateIso == todayIso) {
-      return '📌 ${store.bi('HÔM NAY', '本日', 'TODAY')} · $wkLabel ($dateIso)';
+      return '📌 ${store.bi('HÔM NAY', '本日', 'TODAY')} · $wkLabel ($dateIso)$holidaySuffix';
     }
     if (dateIso == tomorrowIso) {
-      return '⏭️ ${store.bi('NGÀY MAI', '明日', 'TOMORROW')} · $wkLabel ($dateIso)';
+      return '⏭️ ${store.bi('NGÀY MAI', '明日', 'TOMORROW')} · $wkLabel ($dateIso)$holidaySuffix';
     }
-    return '📅 ${wkLabel.isNotEmpty ? '$wkLabel · ' : ''}$dateIso';
+    return '📅 ${wkLabel.isNotEmpty ? '$wkLabel · ' : ''}$dateIso$holidaySuffix';
   }
 
   List<Widget> _buildGroupedDriverCalendarWidgets(
@@ -159,10 +163,14 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
             ),
             child: Text(
               _formatDriverCalendarDayHeader(store, ev.scheduleDate),
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.8,
                 fontWeight: FontWeight.w900,
-                color: NoriColors.tealDark,
+                color: VnHolidays.isHolidayIso(ev.scheduleDate)
+                    ? const Color(0xFFBE123C)
+                    : VnHolidays.isSundayIso(ev.scheduleDate)
+                        ? const Color(0xFFDC2626)
+                        : NoriColors.tealDark,
                 letterSpacing: 0.2,
               ),
             ),

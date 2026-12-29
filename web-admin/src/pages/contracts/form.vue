@@ -40,9 +40,9 @@
         </div>
 
         <div class="field full">
-          <div class="flex items-center justify-between gap-2 mb-1">
+          <div class="field-head">
             <label class="req">{{ bi('Chọn Khách hàng / Công ty', '顧客・法人を選択', 'Select Customer / Company') }}</label>
-            <NuxtLink to="/customers/form" class="text-[11.5px] font-bold">
+            <NuxtLink to="/customers/form" class="text-[11.5px] font-bold leading-none">
               {{ bi('＋ Tạo Khách hàng mới', '＋ 新規顧客を作成', '+ New Customer') }}
             </NuxtLink>
           </div>
@@ -90,7 +90,7 @@
               v-model="form.contractStart"
               :invalid="Boolean(err('contractStart'))"
               test-id="inp_contract_start"
-              @input="touch('contractStart'); touch('contractEnd')"
+              @input="onContractStartInput(); touch('contractStart'); touch('contractEnd')"
               @blur="touch('contractStart')"
             />
             <div v-if="err('contractStart')" class="field-error">{{ err('contractStart') }}</div>
@@ -108,16 +108,16 @@
           </div>
 
           <div class="field full">
-            <div class="flex items-center justify-between gap-2 flex-wrap mb-1">
+            <div class="field-head flex-wrap">
               <label class="req">{{ bi('Các ngày chạy cố định trong tuần', '運行曜日（複数選択可）', 'Operating Weekdays (Select Days)') }}</label>
               <div class="flex gap-1">
-                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri']; touch('weekdays')">
+                <button type="button" class="nr-field-tag border border-slate-300 bg-white text-slate-700 hover:bg-slate-100" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri']; touch('weekdays')">
                   {{ bi('T2 – T6', '月〜金', 'Mon – Fri') }}
                 </button>
-                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']; touch('weekdays')">
+                <button type="button" class="nr-field-tag border border-slate-300 bg-white text-slate-700 hover:bg-slate-100" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']; touch('weekdays')">
                   {{ bi('T2 – T7', '月〜土', 'Mon – Sat') }}
                 </button>
-                <button type="button" class="btn btn-sm !h-[22px] !text-[11px] !px-2" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']; touch('weekdays')">
+                <button type="button" class="nr-field-tag border border-slate-300 bg-white text-slate-700 hover:bg-slate-100" @click="form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']; touch('weekdays')">
                   {{ bi('Cả tuần', '毎日', 'All Week') }}
                 </button>
               </div>
@@ -206,7 +206,7 @@
             :placeholder="bi('— Chưa gán tài xế —', '— 運転手未設定 —', '— No Driver Assigned —')"
             :search-placeholder="bi('Tìm mã, họ tên tài xế, SĐT, biển số xe...', 'ID・氏名・電話・ナンバーで検索...', 'Search driver ID, name, phone, plate...')"
             test-id="sel_pair_driver"
-            @change="touch('pairDriver')"
+            @change="onPairDriverChange(); touch('pairDriver')"
             @blur="touch('pairDriver')"
           />
           <div v-if="err('pairDriver')" class="field-error">{{ err('pairDriver') }}</div>
@@ -254,146 +254,23 @@
           <div v-if="err('overRate')" class="field-error">{{ err('overRate') }}</div>
         </div>
 
-        <template v-if="!isSpot">
-          <div class="field full rounded-xl border border-blue-200/90 bg-slate-50/90 p-3.5 space-y-3" data-testid="sec_contract_billing_rules">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-              <div class="font-extrabold text-[13.5px] text-[#1E3A8A]">
-                🧾 {{ bi(
-                  'Quy tắc Tính Overtime, Định mức Km Tháng & Đơn giá Thanh toán (Áp dụng cho Báo cáo ROP)',
-                  '残業計算・月間距離枠・請求精算ルール（ROP請求書へ自動連携）',
-                  'Overtime Window, Monthly Km Quota & Billing Rates (Auto-applied to ROP Statements)'
-                ) }}
-              </div>
-              <span class="badge info text-[11px]">
-                ⏱️ OT: {{ form.fixedStart }}–{{ form.fixedEnd }} · {{ (form.overtimeHourlyRate || 0).toLocaleString() }} ₫/h
-              </span>
-            </div>
-
-            <div class="form-grid">
-              <div class="field">
-                <div class="flex items-center justify-between gap-1 mb-1">
-                  <label class="!mb-0">{{ bi('Định mức Km / tháng (Tính bảng kê & Nhiên liệu)', '月間基本距離上限 (km)', 'Monthly Km Quota (ROP & Fuel)') }}</label>
-                  <button
-                    type="button"
-                    class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-[10.5px] font-bold cursor-pointer hover:bg-blue-100"
-                    @click="syncMonthlyFromDaily"
-                  >
-                    = {{ form.limitKm }} × {{ standardWorkingDays }}d
-                  </button>
-                </div>
-                <input
-                  v-model.number="form.monthlyLimitKm"
-                  type="number"
-                  min="1"
-                  class="input font-bold"
-                  data-testid="inp_monthly_limit_km"
-                  @input="monthlyKmManuallyEdited = true"
-                >
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Giá thuê xe cố định / tháng (₫)', '月極基本料金 (VND)', 'Base Monthly Rental Fee (VND)') }}</label>
-                <input
-                  v-model.number="form.baseMonthlyFee"
-                  type="number"
-                  min="0"
-                  step="100000"
-                  class="input font-bold"
-                  data-testid="inp_base_monthly_fee"
-                >
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Đơn giá Overtime ngoài giờ cố định (₫/giờ)', '残業単価 (VND/時間)', 'Overtime Hourly Rate (VND/hr)') }}</label>
-                <input
-                  v-model.number="form.overtimeHourlyRate"
-                  type="number"
-                  min="0"
-                  step="1000"
-                  class="input font-bold"
-                  data-testid="inp_overtime_hourly_rate"
-                >
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Số Hợp đồng / Số CCA trên Giấy YCTT', '契約番号 / CCA番号', 'Contract / CCA No. on Payment Request') }}</label>
-                <input
-                  v-model="form.ccaNo"
-                  class="input font-mono"
-                  data-testid="inp_contract_cca_no"
-                  :placeholder="bi('VD: M30-25', '例: M30-25', 'e.g. M30-25')"
-                  maxlength="40"
-                >
-              </div>
-
-              <div class="field">
-                <div class="flex items-center justify-between gap-1 mb-1">
-                  <label class="!mb-0">{{ bi('Kỳ chốt bảng kê hàng tháng (Từ ngày → Đến ngày)', '月次締め期間 (開始日 → 終了日)', 'Monthly Cutoff Period (Start → End Day)') }}</label>
-                  <div class="flex items-center gap-1">
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700 text-[10px] font-bold cursor-pointer"
-                      @click="form.cutoffStartDay = 1; form.cutoffEndDay = 31"
-                    >
-                      01→31
-                    </button>
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-800 text-[10px] font-bold cursor-pointer"
-                      @click="form.cutoffStartDay = 24; form.cutoffEndDay = 23"
-                    >
-                      24→23
-                    </button>
-                  </div>
-                </div>
-                <div class="grid grid-cols-2 gap-2">
-                  <input v-model.number="form.cutoffStartDay" type="number" min="1" max="28" class="input" data-testid="inp_cutoff_start_day">
-                  <input v-model.number="form.cutoffEndDay" type="number" min="1" max="31" class="input" data-testid="inp_cutoff_end_day">
-                </div>
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Khung giờ chuẩn Chủ nhật & Ngày lễ (Từ – Đến)', '日曜・祝日の標準時間', 'Sunday & Holiday Standard Hours') }}</label>
-                <div class="grid grid-cols-2 gap-2">
-                  <input v-model="form.weekendStart" class="input font-mono" placeholder="08:00" data-testid="inp_weekend_start">
-                  <input v-model="form.weekendEnd" class="input font-mono" placeholder="17:00" data-testid="inp_weekend_end">
-                </div>
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Phụ phí chạy Chủ nhật / Chạy bù (₫/ngày)', '日曜運行単価 (VND/日)', 'Sunday / Sub Day Rate (VND/day)') }}</label>
-                <input v-model.number="form.sundayRate" type="number" min="0" step="10000" class="input">
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Phụ phí chạy Ngày Lễ Quốc gia (₫/ngày)', '祝日運行単価 (VND/日)', 'National Holiday Rate (VND/day)') }}</label>
-                <input v-model.number="form.nationalHolidayRate" type="number" min="0" step="10000" class="input">
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Phụ phí Lưu đêm công tác (₫/đêm)', '宿泊手当単価 (VND/泊)', 'Overnight Allowance (VND/night)') }}</label>
-                <input v-model.number="form.overnightRate" type="number" min="0" step="10000" class="input">
-              </div>
-
-              <div class="field">
-                <label>{{ bi('Thuế suất VAT (%)', 'VAT税率 (%)', 'VAT Rate (%)') }}</label>
-                <select v-model.number="form.vatPercent" class="input" data-testid="sel_contract_vat">
-                  <option :value="8">8%</option>
-                  <option :value="10">10%</option>
-                  <option :value="0">0% (EPE)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="text-[11.5px] text-slate-600 pt-1">
-              💡 {{ bi(
-                'Định mức nhiên liệu (Norm L/100km) và Đơn giá xăng/dầu trước thuế được lấy trực tiếp từ Master Xe gắn với hợp đồng này.',
-                '燃費基準 (Norm L/100km) と税抜燃料単価は、割当車両マスタから自動取得されます。',
-                'Fuel consumption Norm (L/100km) and ex-VAT fuel unit price are automatically sourced from the paired Vehicle Master.'
-              ) }}
-            </div>
-          </div>
-        </template>
+        <ContractBillingAndFuelSection
+          v-if="!isSpot"
+          :form="form"
+          :fixed-start="form.fixedStart"
+          :fixed-end="form.fixedEnd"
+          :limit-km="form.limitKm"
+          :standard-working-days="standardWorkingDays"
+          :paired-vehicle-plate="pairedDriverVehicleMeta.plate"
+          :paired-vehicle-fuel-type="pairedDriverVehicleMeta.fuelType"
+          :paired-vehicle-suggested-norm="pairedDriverVehicleMeta.suggestedNorm"
+          :latest-monthly-price="latestMonthlyFuelPrice"
+          :revisions="fuelRevisions"
+          @sync-monthly-from-daily="syncMonthlyFromDaily"
+          @monthly-km-edited="monthlyKmManuallyEdited = true"
+          @fuel-norm-edited="fuelNormManuallyEdited = true"
+          @delete-revision="deleteFuelRevision"
+        />
 
         <div class="field full">
           <label>{{ bi('Ghi chú hợp đồng', '契約備考', 'Contract Notes') }}</label>
@@ -443,10 +320,14 @@ import {
   createDriverMasterLoader
 } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import ContractBillingAndFuelSection, {
+  type LatestMonthlyFuelSnapshot
+} from '~/components/contracts/ContractBillingAndFuelSection.vue'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
+import type { ContractFuelPriceMode, ContractFuelRevisionDto } from '~/types/billingReports'
 
 interface ProfileOptionDto {
   id: string
@@ -463,6 +344,9 @@ interface DriverOptionDto {
   defaultVeh: string
   plate: string
   vehicleModel: string
+  vehicleSeats?: number
+  vehicleFuelType?: 'GASOLINE' | 'DIESEL' | string
+  vehicleSuggestedNorm?: number
 }
 
 interface FixedContractSlotDto {
@@ -517,6 +401,15 @@ interface LoadedContractDto {
   national_holiday_rate_vnd?: number
   overnight_rate_vnd?: number
   vat_percent?: number
+  paired_vehicle_id?: string | null
+  paired_vehicle_plate?: string | null
+  paired_vehicle_fuel_type?: string
+  paired_vehicle_suggested_norm?: number
+  fuel_norm_l_per_100km?: number
+  fuel_price_mode?: ContractFuelPriceMode | string
+  fixed_fuel_price_ex_vat_vnd?: number
+  fuel_terms_note?: string
+  fuel_revisions?: ContractFuelRevisionDto[]
   contract_note: string
   assigned_account_ids: string[]
 }
@@ -570,10 +463,60 @@ const form = reactive({
   nationalHolidayRate: 1920000,
   overnightRate: 520000,
   vatPercent: 8,
+  fuelNorm: 13,
+  fuelPriceMode: 'MONTHLY_TABLE' as ContractFuelPriceMode,
+  fixedFuelPriceExVat: 20843,
+  fuelTermsNote: '',
+  effectiveFromMonth: TODAY.slice(0, 7),
   contractNote: ''
 })
 
 const monthlyKmManuallyEdited = ref(false)
+const fuelNormManuallyEdited = ref(false)
+const fuelRevisions = ref<ContractFuelRevisionDto[]>([])
+const loadedPairedDriverId = ref('')
+const loadedPairedVehicleId = ref('')
+const loadedPairedVehiclePlate = ref('')
+const loadedPairedVehicleFuelType = ref<'GASOLINE' | 'DIESEL'>('GASOLINE')
+const loadedPairedVehicleSuggestedNorm = ref(13)
+const loadedScheduleKey = ref('')
+const latestMonthlyFuelPrice = ref<LatestMonthlyFuelSnapshot>({
+  billing_month: '2026-12',
+  gasoline_price_ex_vat_vnd: 20843,
+  diesel_price_ex_vat_vnd: 17850
+})
+
+const pairedDriverVehicleMeta = computed(() => {
+  if (
+    editId.value
+    && form.pairDriver === loadedPairedDriverId.value
+    && (loadedPairedVehicleId.value || loadedPairedVehiclePlate.value)
+  ) {
+    return {
+      plate: loadedPairedVehiclePlate.value,
+      fuelType: loadedPairedVehicleFuelType.value,
+      suggestedNorm: loadedPairedVehicleSuggestedNorm.value
+    }
+  }
+  const drv = driverList.value.find(d => d.id === form.pairDriver)
+  return {
+    plate: drv?.plate || '',
+    fuelType: String(drv?.vehicleFuelType || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'DIESEL' : 'GASOLINE',
+    suggestedNorm: Number(drv?.vehicleSuggestedNorm) > 0 ? Number(drv?.vehicleSuggestedNorm) : 13
+  }
+})
+
+function onPairDriverChange(): void {
+  if (!editId.value && !fuelNormManuallyEdited.value) {
+    form.fuelNorm = pairedDriverVehicleMeta.value.suggestedNorm
+  }
+}
+
+function onContractStartInput(): void {
+  if (!editId.value && form.contractStart && form.contractStart.length >= 7) {
+    form.effectiveFromMonth = form.contractStart.slice(0, 7)
+  }
+}
 const standardWorkingDays = computed(() => {
   if (form.weekdays.includes('sun')) return 30
   if (form.weekdays.includes('sat')) return 26
@@ -712,16 +655,21 @@ async function initForm(): Promise<void> {
   loadingContract.value = true
   try {
     const { status, envelope } = await apiRequest<{
+      today?: string
       profiles: ProfileOptionDto[]
       drivers: DriverOptionDto[]
       users: UserOptionDto[]
       fixed_contracts?: FixedContractSlotDto[]
+      latest_monthly_fuel_price?: LatestMonthlyFuelSnapshot
     }>('/contracts/form-options')
     if (status === 200 && envelope.ok && envelope.data) {
       profileList.value = envelope.data.profiles
       driverList.value = envelope.data.drivers
       userList.value = envelope.data.users
       fixedContractList.value = envelope.data.fixed_contracts || []
+      if (envelope.data.latest_monthly_fuel_price) {
+        latestMonthlyFuelPrice.value = envelope.data.latest_monthly_fuel_price
+      }
     }
 
     const srcId = editId.value || cloneId.value
@@ -751,14 +699,39 @@ async function initForm(): Promise<void> {
         form.nationalHolidayRate = c.national_holiday_rate_vnd ?? 1920000
         form.overnightRate = c.overnight_rate_vnd ?? 520000
         form.vatPercent = c.vat_percent ?? 8
+        form.fuelNorm = Number(c.fuel_norm_l_per_100km) > 0
+          ? Number(c.fuel_norm_l_per_100km)
+          : (Number(c.paired_vehicle_suggested_norm) > 0 ? Number(c.paired_vehicle_suggested_norm) : 13)
+        fuelNormManuallyEdited.value = true
+        form.fuelPriceMode = c.fuel_price_mode === 'CONTRACT_FIXED' ? 'CONTRACT_FIXED' : 'MONTHLY_TABLE'
+        form.fixedFuelPriceExVat = Number(c.fixed_fuel_price_ex_vat_vnd) > 0
+          ? Number(c.fixed_fuel_price_ex_vat_vnd)
+          : 20843
+        form.fuelTermsNote = c.fuel_terms_note || ''
+        fuelRevisions.value = cloneId.value ? [] : (c.fuel_revisions || [])
+        form.effectiveFromMonth = cloneId.value
+          ? TODAY.slice(0, 7)
+          : (fuelRevisions.value[0]?.effective_month || TODAY.slice(0, 7))
         form.approverId = c.approver_account_id || ''
         form.pairDriver = c.paired_driver_id || ''
+        loadedPairedDriverId.value = cloneId.value ? '' : (c.paired_driver_id || '')
+        loadedPairedVehicleId.value = cloneId.value ? '' : (c.paired_vehicle_id || '')
+        loadedPairedVehiclePlate.value = cloneId.value ? '' : (c.paired_vehicle_plate || '')
+        loadedPairedVehicleFuelType.value = String(c.paired_vehicle_fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL'
+          ? 'DIESEL'
+          : 'GASOLINE'
+        loadedPairedVehicleSuggestedNorm.value = Number(c.paired_vehicle_suggested_norm) > 0
+          ? Number(c.paired_vehicle_suggested_norm)
+          : 13
         form.assignedUserIds = [...(c.assigned_account_ids || [])]
         form.contractStart = cloneId.value ? TODAY : (c.start_date || TODAY)
         form.contractEnd = cloneId.value ? addMonthsIso(TODAY, 12) : (c.end_date || '2027-06-30')
         form.weekdays = c.operating_weekdays?.length ? [...c.operating_weekdays] : ['mon', 'tue', 'wed', 'thu', 'fri']
         form.fixedStart = c.fixed_start_time || '07:30'
         form.fixedEnd = c.fixed_end_time || '17:30'
+        loadedScheduleKey.value = cloneId.value
+          ? ''
+          : `${form.model}|${form.contractStart}|${form.contractEnd}|${form.fixedStart}|${form.fixedEnd}|${[...form.weekdays].sort().join(',')}`
         form.contractNote = c.contract_note || ''
         return
       }
@@ -770,8 +743,11 @@ async function initForm(): Promise<void> {
     form.cusType = presetProf ? presetProf.type : 'corp'
     form.profileCode = presetProf ? presetProf.code : (matchingProfiles.value[0]?.code || 'SAKURA-VN')
     onProfileChange()
-    const freeDrv = driverList.value.find(d => !findFixedPairConflict(d.id))
+    const freeDrv = driverList.value.find(d => Boolean(d.defaultVeh) && !findFixedPairConflict(d.id))
+      || driverList.value.find(d => !findFixedPairConflict(d.id))
     form.pairDriver = freeDrv ? freeDrv.id : ''
+    form.fuelNorm = pairedDriverVehicleMeta.value.suggestedNorm
+    form.effectiveFromMonth = (form.contractStart || TODAY).slice(0, 7)
   } catch {
     // handled by apiRequest
   } finally {
@@ -787,6 +763,10 @@ const fixedContractList = ref<FixedContractSlotDto[]>([])
 
 function findFixedPairConflict(driverId: string): FixedContractSlotDto | null {
   if (!driverId || form.model !== 'fixed') return null
+  if (editId.value && driverId === loadedPairedDriverId.value) {
+    const curKey = `${form.model}|${form.contractStart}|${form.contractEnd}|${form.fixedStart}|${form.fixedEnd}|${[...form.weekdays].sort().join(',')}`
+    if (curKey === loadedScheduleKey.value) return null
+  }
   const drv = driverList.value.find(d => d.id === driverId)
   const vehId = drv?.defaultVeh || ''
   const sd = form.contractStart || TODAY
@@ -882,7 +862,13 @@ async function saveContract(): Promise<void> {
   const pairedDrvObj = form.model !== 'spot' && form.pairDriver
     ? driverList.value.find(d => d.id === form.pairDriver) || null
     : null
-  const pairedVehId = pairedDrvObj ? pairedDrvObj.defaultVeh : ''
+  const pairedVehId = (
+    editId.value
+    && form.pairDriver === loadedPairedDriverId.value
+    && loadedPairedVehicleId.value
+  )
+    ? loadedPairedVehicleId.value
+    : (pairedDrvObj ? pairedDrvObj.defaultVeh : '')
 
   savingContract.value = true
   try {
@@ -924,6 +910,13 @@ async function saveContract(): Promise<void> {
         national_holiday_rate_vnd: Math.max(0, Number(form.nationalHolidayRate) || 0),
         overnight_rate_vnd: Math.max(0, Number(form.overnightRate) || 0),
         vat_percent: Number(form.vatPercent) >= 0 ? Number(form.vatPercent) : 8,
+        fuel_norm_l_per_100km: Number(form.fuelNorm) > 0 ? Number(form.fuelNorm) : 13,
+        fuel_price_mode: form.fuelPriceMode,
+        fixed_fuel_price_ex_vat_vnd: form.fuelPriceMode === 'CONTRACT_FIXED'
+          ? Math.max(0, Math.round(Number(form.fixedFuelPriceExVat) || 0))
+          : 0,
+        fuel_terms_note: form.fuelTermsNote.trim(),
+        effective_from_month: form.effectiveFromMonth || TODAY.slice(0, 7),
         contract_note: form.contractNote.trim(),
         assigned_account_ids: form.model === 'shared' ? [] : [...form.assignedUserIds]
       }
@@ -973,6 +966,33 @@ async function saveContract(): Promise<void> {
     toast('MSG-COM-E01', 'Error')
   } finally {
     savingContract.value = false
+  }
+}
+
+async function deleteFuelRevision(effectiveMonth: string): Promise<void> {
+  if (!editId.value || fuelRevisions.value.length <= 1) return
+  try {
+    markLocalSyncActivity()
+    const { status, envelope } = await apiRequest(
+      `/contracts/${encodeURIComponent(editId.value)}/fuel-revisions/${encodeURIComponent(effectiveMonth)}`,
+      { method: 'DELETE' }
+    )
+    if (status === 200 && envelope.ok) {
+      fuelRevisions.value = fuelRevisions.value.filter(r => r.effective_month !== effectiveMonth)
+      if (fuelRevisions.value[0]) {
+        const latest = fuelRevisions.value[0]
+        form.effectiveFromMonth = latest.effective_month
+        form.fuelNorm = latest.fuel_norm_l_per_100km
+        form.fuelPriceMode = latest.fuel_price_mode === 'CONTRACT_FIXED' ? 'CONTRACT_FIXED' : 'MONTHLY_TABLE'
+        form.fixedFuelPriceExVat = latest.fixed_fuel_price_ex_vat_vnd || 0
+        form.fuelTermsNote = latest.note || ''
+      }
+      toast('MSG-COM-S01', 'Success')
+    } else {
+      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
+    }
+  } catch {
+    toast('MSG-COM-E01', 'Error')
   }
 }
 </script>

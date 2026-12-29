@@ -253,6 +253,7 @@ pub async fn init_state_with_schema(
         let _ = routes::billing_reports::ensure_live_billing_reference_seed(&pool).await;
         let _ = routes::billing_reports::ensure_nguyen_van_hung_multi_trip_demo(&pool, &live_today)
             .await;
+        let _ = routes::contracts::heal_orphaned_fixed_contract_drafts(&pool).await;
         let _ = routes::chat::consolidate_chat_rooms_by_participants(&pool).await;
         live_today
     } else {

@@ -130,7 +130,19 @@
             </template>
 
             <div class="field">
-              <label class="req">{{ bi('Ngày bắt đầu', '開始日', 'Start Date') }}</label>
+              <div class="field-head">
+                <label class="req">{{ bi('Ngày bắt đầu', '開始日', 'Start Date') }}</label>
+                <div v-if="!editId" class="flex gap-1">
+                  <button
+                    type="button"
+                    class="nr-field-tag border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    data-testid="btn_disp_preset_today"
+                    @click="applyQuickStartDate(TODAY)"
+                  >
+                    {{ bi('Hôm nay', '今日', 'Today') }}
+                  </button>
+                </div>
+              </div>
               <NoriDatePicker
                 v-model="form.date"
                 :invalid="Boolean(err('date'))"
@@ -141,7 +153,38 @@
               <div v-if="err('date')" class="field-error">{{ err('date') }}</div>
             </div>
             <div class="field">
-              <label class="req">{{ bi('Ngày kết thúc', '終了日', 'End Date') }}</label>
+              <div class="field-head flex-wrap">
+                <label class="req">{{ bi('Ngày kết thúc', '終了日', 'End Date') }}</label>
+                <div v-if="!editId" class="flex gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    class="nr-field-tag border transition-colors"
+                    :class="form.endDate === form.date ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'"
+                    data-testid="btn_disp_preset_1day"
+                    @click="applyQuickEndRange('single')"
+                  >
+                    {{ bi('1 ngày', '当日のみ', '1 Day') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="nr-field-tag border transition-colors"
+                    :class="form.endDate === endOfWeekIso(form.date) && form.endDate !== form.date ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'"
+                    data-testid="btn_disp_preset_eow"
+                    @click="applyQuickEndRange('week')"
+                  >
+                    {{ bi('Hết tuần', '今週末まで', 'End of Week') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="nr-field-tag border transition-colors"
+                    :class="form.endDate === endOfMonthIso(form.date) && form.endDate !== form.date ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'"
+                    data-testid="btn_disp_preset_eom"
+                    @click="applyQuickEndRange('month')"
+                  >
+                    {{ bi('Đến cuối tháng', '月末まで', 'End of Month') }}
+                  </button>
+                </div>
+              </div>
               <NoriDatePicker
                 v-model="form.endDate"
                 :invalid="Boolean(err('endDate'))"
@@ -151,6 +194,19 @@
               />
               <div v-if="err('endDate')" class="field-error">{{ err('endDate') }}</div>
             </div>
+
+            <!-- Contract-Style Quick Operating Weekdays & End-of-Month Schedule Generator (Create Mode) -->
+            <DispatchWeekdayPresetSection
+              v-if="!editId"
+              :weekdays="form.weekdays"
+              :skip-vn-holidays="form.skipVnHolidays"
+              :matched-dates="matchedTargetDates"
+              :error-msg="err('weekdays')"
+              @update:weekdays="form.weekdays = $event; onWeekdayFilterChange()"
+              @update:skip-vn-holidays="form.skipVnHolidays = $event; onWeekdayFilterChange()"
+              @apply-preset="applyWeekdayPreset"
+              @apply-end-of-month="applyEndOfMonthWithWeekdays"
+            />
             <div class="field">
               <label class="req">{{ bi('Giờ đón', '開始時刻', 'Pickup Time') }}</label>
               <NoriTimePicker
@@ -295,6 +351,14 @@ import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import { buildMultiStopGoogleMapsUrl, parseMultiStopRoute } from '~/lib/multiStopRoute'
+import {
+  ALL_WEEKDAY_KEYS,
+  computeMatchedDispatchDates,
+  endOfMonthIso,
+  endOfWeekIso,
+  weekdayKeyFromIso
+} from '~/lib/dispatchSchedulePresets'
+import DispatchWeekdayPresetSection from '~/components/dispatch/DispatchWeekdayPresetSection.vue'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
@@ -328,6 +392,7 @@ const modalLoading = ref(false)
 const savingDispatch = ref(false)
 const draftSaveMode = ref(false)
 const editId = ref<string | null>(null)
+const sourceCalendarId = ref('')
 const editingBooking = ref<BookingDetailDto | null>(null)
 const formErr = ref('')
 let modalOptTimer: ReturnType<typeof setTimeout> | null = null
@@ -353,6 +418,8 @@ const form = reactive({
   guestLang: 'vi' as NoriLang,
   date: TODAY,
   endDate: TODAY,
+  weekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as string[],
+  skipVnHolidays: false,
   start: '08:00',
   end: '17:00',
   driverId: '',
@@ -363,6 +430,20 @@ const form = reactive({
   route: '',
   mapsUrl: ''
 })
+
+const matchedTargetDates = computed<string[]>(() =>
+  computeMatchedDispatchDates({
+    startDate: form.date,
+    endDate: form.endDate || form.date,
+    weekdays: form.weekdays,
+    skipVnHolidays: form.skipVnHolidays,
+    isEdit: Boolean(editId.value)
+  })
+)
+
+const activeTargetDatesCsv = computed<string>(() =>
+  !editId.value && matchedTargetDates.value.length ? matchedTargetDates.value.join(',') : ''
+)
 
 const activeDispatchCusProfileId = computed(() =>
   form.cusSelect.startsWith('PROF:') ? form.cusSelect.slice(5) : ''
@@ -390,7 +471,8 @@ const {
     startTime: form.start,
     endTime: form.end,
     driverId: form.driverId,
-    vehicleId: form.vehicleId
+    vehicleId: form.vehicleId,
+    targetDatesCsv: activeTargetDatesCsv.value
   })
 })
 
@@ -419,7 +501,7 @@ const isSelectedCustomerCorp = computed(() => {
 })
 
 const dispatchWindowKey = computed(() =>
-  `${form.date}|${form.endDate || form.date}|${form.start}|${form.end}|${activeDispatchCusProfileId.value}|${editId.value || ''}`
+  `${form.date}|${form.endDate || form.date}|${activeTargetDatesCsv.value}|${form.start}|${form.end}|${activeDispatchCusProfileId.value}|${editId.value || ''}`
 )
 
 function closeModal(): void {
@@ -429,6 +511,13 @@ function closeModal(): void {
 const passengerConflictMsg = computed<string>(() => {
   const pc = formOptions.passenger_conflict
   if (!pc) return ''
+  if (pc.booking_no.startsWith('CAL-')) {
+    return bi(
+      `Trùng lịch khách tự tạo: "${pc.passenger_name}" đã lên lịch #${pc.booking_no} (${pc.start_time}–${pc.end_time}) ngày ${pc.date}. Vui lòng điều phối trực tiếp từ Lịch khách hàng.`,
+      `顧客登録予定と重複：「${pc.passenger_name}」様は ${pc.date} ${pc.start_time}–${pc.end_time} に予定 #${pc.booking_no} を登録済です。顧客カレンダーから配車してください。`,
+      `Customer schedule overlap: "${pc.passenger_name}" already scheduled #${pc.booking_no} (${pc.start_time}–${pc.end_time}) on ${pc.date}. Please dispatch from Customer Calendar.`
+    )
+  }
   return bi(
     `Trùng lịch khách hàng: "${pc.passenger_name}" đã có chuyến #${pc.booking_no} (${pc.start_time}–${pc.end_time}) ngày ${pc.date}.`,
     `乗客スケジュール重複：「${pc.passenger_name}」様は ${pc.date} ${pc.start_time}–${pc.end_time} に別便 #${pc.booking_no} があります。`,
@@ -457,7 +546,9 @@ async function loadFormOptions(): Promise<void> {
       end_date: form.endDate || form.date || TODAY,
       start_time: form.start || '08:00',
       end_time: form.end || '17:00',
+      target_dates: activeTargetDatesCsv.value || undefined,
       exclude_booking_id: editId.value || undefined,
+      exclude_calendar_id: !editId.value && sourceCalendarId.value ? sourceCalendarId.value : undefined,
       include_driver_id: form.driverId || undefined,
       include_vehicle_id: form.vehicleId || undefined,
       customer_profile_id: cusProfileId || undefined,
@@ -515,7 +606,7 @@ async function loadFormOptions(): Promise<void> {
   }
 }
 
-type DispField = 'passenger' | 'guestPhone' | 'guestEmail' | 'date' | 'endDate' | 'start' | 'end' | 'driverId' | 'vehicleId' | 'cashAmount' | 'route' | 'mapsUrl'
+type DispField = 'passenger' | 'guestPhone' | 'guestEmail' | 'date' | 'endDate' | 'weekdays' | 'start' | 'end' | 'driverId' | 'vehicleId' | 'cashAmount' | 'route' | 'mapsUrl'
 
 const { touch, err, resetValidation, validateAll } = useFormValidation<DispField>(() => {
   const isDraft = draftSaveMode.value
@@ -559,6 +650,9 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispField
     endDate: date && endDate && endDate < date
       ? bi('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
       : '',
+    weekdays: !editId.value && date && endDate && endDate >= date && matchedTargetDates.value.length === 0
+      ? bi('Không có ngày nào khớp với các thứ đã chọn trong khoảng ngày này.', '指定期間内に選択した運行曜日に該当する日がありません。', 'No dates match the selected weekdays in this date range.')
+      : '',
     start: !isDraft && !form.start ? msgText('MSG-COM-E02', ['Giờ đón', '開始時刻', 'Pickup Time']) : '',
     end: (!form.end || (form.start && form.end <= form.start))
       ? bi('Giờ kết thúc phải lớn hơn giờ đón.', '終了時刻は開始時刻より後にしてください。', 'End time must be after pickup time.')
@@ -587,8 +681,63 @@ function scheduleFormOptionsReload(): void {
 }
 
 function onModalWindowChange(field: 'date' | 'endDate' | 'start' | 'end'): void {
+  if (field === 'date' && form.date) {
+    if (!form.endDate || form.endDate < form.date) {
+      form.endDate = form.date
+    }
+    if (!editId.value && form.endDate === form.date) {
+      const wd = weekdayKeyFromIso(form.date)
+      if (!form.weekdays.includes(wd)) {
+        form.weekdays = [...form.weekdays, wd]
+      }
+    }
+  }
   touch(field)
   if (field === 'date' || field === 'start') touch(field === 'date' ? 'endDate' : 'end')
+  if (!editId.value) touch('weekdays')
+  touch('driverId')
+  touch('vehicleId')
+  scheduleFormOptionsReload()
+}
+
+function applyQuickStartDate(iso: string): void {
+  form.date = iso
+  if (!form.endDate || form.endDate < iso) form.endDate = iso
+  onModalWindowChange('date')
+}
+
+function applyQuickEndRange(mode: 'single' | 'week' | 'month'): void {
+  const base = form.date || TODAY
+  if (mode === 'single') {
+    form.endDate = base
+    const wd = weekdayKeyFromIso(base)
+    if (!form.weekdays.includes(wd)) form.weekdays = [...form.weekdays, wd]
+  } else if (mode === 'week') {
+    form.endDate = endOfWeekIso(base)
+  } else {
+    form.endDate = endOfMonthIso(base)
+  }
+  onModalWindowChange('endDate')
+}
+
+function applyWeekdayPreset(days: string[]): void {
+  form.weekdays = [...days]
+  if (form.endDate <= form.date) {
+    form.endDate = endOfMonthIso(form.date || TODAY)
+  }
+  onWeekdayFilterChange()
+}
+
+function applyEndOfMonthWithWeekdays(): void {
+  form.endDate = endOfMonthIso(form.date || TODAY)
+  if (form.weekdays.length === 7) {
+    form.weekdays = ['mon', 'tue', 'wed', 'thu', 'fri']
+  }
+  onWeekdayFilterChange()
+}
+
+function onWeekdayFilterChange(): void {
+  touch('weekdays')
   touch('driverId')
   touch('vehicleId')
   scheduleFormOptionsReload()
@@ -646,6 +795,7 @@ async function openForBooking(id: string | null, prefill?: DispatchPrefillPayloa
   draftSaveMode.value = false
   formErr.value = ''
   editId.value = id
+  sourceCalendarId.value = !id && prefill?.sourceCalendarId ? prefill.sourceCalendarId : ''
   editingBooking.value = null
   modalOpen.value = true
   modalLoading.value = true
@@ -690,6 +840,8 @@ async function openForBooking(id: string | null, prefill?: DispatchPrefillPayloa
       const defDate = prefill?.startDate || props.defaultDate || TODAY
       form.date = defDate
       form.endDate = prefill?.endDate || defDate
+      form.weekdays = [...ALL_WEEKDAY_KEYS]
+      form.skipVnHolidays = false
       form.start = prefill?.startTime || '08:00'
       form.end = prefill?.endTime || '17:00'
       form.driverId = prefill?.driverId || ''
@@ -778,8 +930,10 @@ async function saveDispatch(isDraft: boolean): Promise<void> {
         guest_phone: isWalkIn ? (form.guestPhone.trim() || undefined) : undefined,
         guest_email: isWalkIn ? (form.guestEmail.trim() || undefined) : undefined,
         guest_lang: isWalkIn ? form.guestLang : undefined,
-        start_date: form.date || TODAY,
-        end_date: form.endDate || form.date || TODAY,
+        start_date: (!editId.value && matchedTargetDates.value.length ? matchedTargetDates.value[0] : form.date) || TODAY,
+        end_date: (!editId.value && matchedTargetDates.value.length ? matchedTargetDates.value[matchedTargetDates.value.length - 1] : (form.endDate || form.date)) || TODAY,
+        target_dates: !editId.value && matchedTargetDates.value.length ? matchedTargetDates.value : undefined,
+        source_calendar_id: !editId.value && sourceCalendarId.value ? sourceCalendarId.value : undefined,
         start_time: form.start || '08:00',
         end_time: form.end || '17:00',
         requested_seats: vObj ? vObj.seats : 7,

@@ -1184,10 +1184,10 @@ pub async fn ensure_live_today_operational_data(
         (&b10_id, &b10_no, "BR-01", Some("C04"), Some("CP-03"), None, "SPOT", 0, "OMORI KAISOTEN — Mr. Morita", "0905554444", "yamada@fjf-hp.co.jp", "ja", today_iso, today_iso, "09:00", "18:00", 10, None, None, "YELLOW", "DRAFT", "WAITING", "CASH", 2500000, "✈️ JL751 · 14:30 · Bảng đón: Mr. MORITA", "Nội Bài T2 → Azumaya Linh Lang → KCN Thăng Long", "ノイバイ空港T2 → アズマヤ → タンロン工業団地", "Noi Bai T2 → Azumaya Linh Lang → Thang Long IP", "https://maps.google.com/?q=Azumaya+Hotel+Linh+Lang", 0, 0.0),
     ];
 
-    // Skip any demo row whose assigned driver, vehicle, or requester account already has an overlapping
-    // pre-scheduled booking on today_iso (e.g., created in advance via Customer Calendar).
+    // Skip any demo row whose assigned driver, vehicle, requester account, or named passenger already has an overlapping
+    // pre-scheduled booking on today_iso (e.g., created in advance via Customer Calendar or Fixed Contract).
     let existing_today_bks = crate::db::query(
-        "SELECT driver_id, vehicle_id, requester_account_id, start_time, end_time
+        "SELECT driver_id, vehicle_id, requester_account_id, customer_profile_id, passenger_name, start_time, end_time
          FROM bookings
          WHERE status NOT IN ('CANCELLED', 'REJECTED')
            AND ? BETWEEN start_date AND COALESCE(NULLIF(end_date, ''), start_date)",
@@ -1199,7 +1199,9 @@ pub async fn ensure_live_today_operational_data(
     let filtered_live_bookings: Vec<_> = live_bookings
         .into_iter()
         .filter(|r| {
+            let r_cprof = r.4;
             let r_req = r.5;
+            let r_pax_low = r.8.trim().to_lowercase();
             let r_st = r.14;
             let r_et = r.15;
             let r_did = r.17;
@@ -1213,9 +1215,13 @@ pub async fn ensure_live_today_operational_data(
                 let eb_did: Option<String> = eb.get("driver_id");
                 let eb_vid: Option<String> = eb.get("vehicle_id");
                 let eb_req: Option<String> = eb.get("requester_account_id");
+                let eb_cprof: Option<String> = eb.get("customer_profile_id");
+                let eb_pax_low = eb.get::<String, _>("passenger_name").trim().to_lowercase();
                 (r_did.is_some() && r_did == eb_did.as_deref())
                     || (r_vid.is_some() && r_vid == eb_vid.as_deref())
                     || (r_req.is_some() && r_req == eb_req.as_deref())
+                    || (!r_pax_low.is_empty() && r_pax_low == eb_pax_low)
+                    || (r_cprof == Some("CP-04") && eb_cprof.as_deref() == Some("CP-04"))
             })
         })
         .collect();

@@ -1907,6 +1907,7 @@ async fn review_booking_request(
                 start_time: &stime,
                 end_time: &etime,
                 exclude_booking_id: Some(&booking_id),
+                exclude_calendar_id: None,
             },
         )
         .await?;
