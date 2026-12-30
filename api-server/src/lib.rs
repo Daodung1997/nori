@@ -111,6 +111,41 @@ async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response
     res
 }
 
+async fn decrypt_display_pii_response_middleware(req: Request<Body>, next: Next) -> Response {
+    let res = next.run(req).await;
+    let is_json = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
+        .unwrap_or(false);
+    if !is_json {
+        return res;
+    }
+
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
+    if !bytes.windows(7).any(|w| w == b"enc:v1:") {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+
+    if let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        domain::crypto_vault::decrypt_display_fields_in_json(&mut json_val);
+        if let Ok(updated_bytes) = serde_json::to_vec(&json_val) {
+            if let Ok(cl) = HeaderValue::from_str(&updated_bytes.len().to_string()) {
+                parts.headers.insert(header::CONTENT_LENGTH, cl);
+            } else {
+                parts.headers.remove(header::CONTENT_LENGTH);
+            }
+            return Response::from_parts(parts, Body::from(updated_bytes));
+        }
+    }
+
+    Response::from_parts(parts, Body::from(bytes))
+}
+
 pub fn build_app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_check))
@@ -119,6 +154,7 @@ pub fn build_app(state: AppState) -> Router {
         // Security: 2 MB default payload cap prevents OOM DoS on JSON endpoints;
         // large upload routes (/chat/rooms/{id}/attachments & /app-versions/upload) declare explicit higher caps.
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn(decrypt_display_pii_response_middleware))
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(build_cors_layer())
         .layer(TraceLayer::new_for_http())

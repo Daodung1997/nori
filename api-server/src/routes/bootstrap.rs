@@ -237,7 +237,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "region_en": r.get::<String, _>("region_en"),
             "address": r.get::<String, _>("address"),
             "manager": r.get::<String, _>("manager_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "status": r.get::<String, _>("status").to_lowercase(),
         }));
     }
@@ -1590,7 +1590,10 @@ async fn build_mobile_screen_sync_payload(
                 "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
                 "userId": r.get::<Option<String>, _>("requester_account_id"),
                 "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
-                "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
+                "guestPhone": crate::domain::crypto_vault::decrypt_phone(
+                    &r.try_get::<String, _>("resolved_passenger_phone")
+                        .unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
+                ),
                 "guestEmail": r.get::<String, _>("guest_email"),
                 "guestLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")),
                 "passenger": r.get::<String, _>("passenger_name"),
@@ -1847,7 +1850,7 @@ async fn build_mobile_screen_sync_payload(
                 "license": r.get::<String, _>("license_class"),
                 "langs": langs,
                 "branch": bcode,
-                "phone": r.get::<String, _>("phone"),
+                "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                 "email": r.get::<String, _>("email"),
                 "rating": format!("{:.1}", r.get::<f64, _>("rating")),
                 "appLang": r.get::<String, _>("ui_lang"),
@@ -2154,7 +2157,7 @@ async fn build_mobile_screen_sync_payload(
                         "role": r_role,
                         "loginId": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
                         "name": r.get::<String, _>("full_name"),
-                        "phone": r.get::<String, _>("phone"),
+                        "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                         "email": r.get::<String, _>("email"),
                         "branch": bcode,
                         "companyCode": comp_code,
@@ -2197,7 +2200,7 @@ async fn build_mobile_screen_sync_payload(
                         "dept_vi": d,
                         "dept_ja": d,
                         "dept_en": d,
-                        "phone": r.get::<String, _>("phone"),
+                        "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                         "email": r.get::<String, _>("email"),
                         "createdAt": r.get::<String, _>("created_at"),
                         "status": r.get::<String, _>("status").to_lowercase(),

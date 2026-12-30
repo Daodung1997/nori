@@ -2254,7 +2254,7 @@ async fn review_booking_request(
 
     let bno: String = row.get("booking_no");
     let pname: String = row.get("passenger_name");
-    let gphone: String = row.get("guest_phone");
+    let gphone = crate::domain::crypto_vault::decrypt_phone(&row.get::<String, _>("guest_phone"));
     let sdate: String = row.get("start_date");
     let edate: String = row.get("end_date");
     let stime: String = row.get("start_time");

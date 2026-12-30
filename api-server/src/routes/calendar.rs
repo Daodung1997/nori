@@ -287,7 +287,9 @@ pub async fn resolve_assigned_driver_for_account(
             return Ok(AssignedDriverInfoDto {
                 driver_id: r.get("driver_id"),
                 driver_name: r.get("driver_name"),
-                driver_phone: r.get("driver_phone"),
+                driver_phone: crate::domain::crypto_vault::decrypt_phone(
+                    &r.get::<String, _>("driver_phone"),
+                ),
                 vehicle_id: r.get("vehicle_id"),
                 plate_no: r.get("plate_no"),
                 vehicle_model: r.get("vehicle_model"),
@@ -1220,6 +1222,7 @@ async fn upsert_operational_booking_for_calendar(
         }
     }
 
+    let enc_pax_phone = crate::domain::crypto_vault::encrypt_phone(passenger_phone.trim())?;
     let (bk_id, bk_no) = if let Some((bid, bno)) = target_bk_id {
         crate::db::query(
             "UPDATE bookings
@@ -1235,7 +1238,7 @@ async fn upsert_operational_booking_for_calendar(
         .bind(cprof)
         .bind(&rental_type)
         .bind(passenger_name.trim())
-        .bind(passenger_phone.trim())
+        .bind(&enc_pax_phone)
         .bind(dt)
         .bind(dt)
         .bind(start_time)
@@ -1282,7 +1285,7 @@ async fn upsert_operational_booking_for_calendar(
         .bind(owner_account_id)
         .bind(&rental_type)
         .bind(passenger_name.trim())
-        .bind(passenger_phone.trim())
+        .bind(&enc_pax_phone)
         .bind(&guest_email)
         .bind(&guest_lang)
         .bind(dt)

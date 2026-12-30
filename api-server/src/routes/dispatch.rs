@@ -985,6 +985,7 @@ async fn get_dispatch_matrix(
             }
             if let Some(kw) = search_kw {
                 let pat = format!("%{}%", kw.to_lowercase());
+                let (kw_bidx, kw_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(kw);
                 qb.push(" AND (LOWER(c.name) LIKE ")
                     .push_bind(pat.clone())
                     .push(" OR LOWER(c.code) LIKE ")
@@ -993,6 +994,10 @@ async fn get_dispatch_matrix(
                     .push_bind(pat.clone())
                     .push(" OR LOWER(COALESCE(c.phone, '')) LIKE ")
                     .push_bind(pat.clone())
+                    .push(" OR c.phone_bidx = ")
+                    .push_bind(kw_bidx)
+                    .push(" OR c.phone_last4_bidx = ")
+                    .push_bind(kw_l4)
                     .push(" OR LOWER(COALESCE(c.contact_info, '')) LIKE ")
                     .push_bind(pat.clone())
                     .push(
@@ -1384,12 +1389,17 @@ async fn get_dispatch_matrix(
             }
             if let Some(kw) = search_kw {
                 let pat = format!("%{}%", kw.to_lowercase());
+                let (kw_bidx, kw_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(kw);
                 qb.push(" AND (LOWER(a.full_name) LIKE ")
                     .push_bind(pat.clone())
                     .push(" OR LOWER(a.id) LIKE ")
                     .push_bind(pat.clone())
                     .push(" OR LOWER(COALESCE(a.phone, '')) LIKE ")
                     .push_bind(pat.clone())
+                    .push(" OR a.phone_bidx = ")
+                    .push_bind(kw_bidx.clone())
+                    .push(" OR a.phone_last4_bidx = ")
+                    .push_bind(kw_l4.clone())
                     .push(" OR LOWER(COALESCE(a.email, '')) LIKE ")
                     .push_bind(pat.clone())
                     .push(" OR LOWER(COALESCE(a.dept_vi, '')) LIKE ")
@@ -1404,6 +1414,10 @@ async fn get_dispatch_matrix(
                     .push_bind(pat.clone())
                     .push(" OR LOWER(COALESCE(c.phone, '')) LIKE ")
                     .push_bind(pat.clone())
+                    .push(" OR c.phone_bidx = ")
+                    .push_bind(kw_bidx)
+                    .push(" OR c.phone_last4_bidx = ")
+                    .push_bind(kw_l4)
                     .push(
                         " OR EXISTS (
                             SELECT 1 FROM bookings b_kw
@@ -3054,12 +3068,15 @@ async fn get_dispatch_select_options(
 
     match q.kind.trim().to_lowercase().as_str() {
         "customer" => {
+            let (kw_bidx, kw_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
             let where_sql = "
                 FROM customer_profiles p
                 WHERE (? = ''
                        OR LOWER(p.code) LIKE ?
                        OR LOWER(p.name) LIKE ?
                        OR LOWER(p.phone) LIKE ?
+                       OR p.phone_bidx = ?
+                       OR p.phone_last4_bidx = ?
                        OR LOWER(p.email) LIKE ?
                        OR LOWER(p.address) LIKE ?
                        OR LOWER(p.id) LIKE ?)
@@ -3069,6 +3086,8 @@ async fn get_dispatch_select_options(
                 .bind(&kw_like)
                 .bind(&kw_like)
                 .bind(&kw_like)
+                .bind(&kw_bidx)
+                .bind(&kw_l4)
                 .bind(&kw_like)
                 .bind(&kw_like)
                 .bind(&kw_like)
@@ -3087,6 +3106,8 @@ async fn get_dispatch_select_options(
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
+            .bind(&kw_bidx)
+            .bind(&kw_l4)
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
@@ -3146,6 +3167,7 @@ async fn get_dispatch_select_options(
         "member" => {
             let cprof_filter = q.customer_profile_id.unwrap_or_default().trim().to_string();
             let ccode_filter = q.company_code.unwrap_or_default().trim().to_uppercase();
+            let (kw_bidx, kw_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
             let where_sql = "
                 FROM accounts a
                 JOIN customer_profiles p ON p.id = a.customer_profile_id
@@ -3157,6 +3179,8 @@ async fn get_dispatch_select_options(
                   AND (? = ''
                        OR LOWER(a.full_name) LIKE ?
                        OR LOWER(a.phone) LIKE ?
+                       OR a.phone_bidx = ?
+                       OR a.phone_last4_bidx = ?
                        OR LOWER(a.email) LIKE ?
                        OR LOWER(COALESCE(a.dept_vi, '')) LIKE ?
                        OR LOWER(a.id) LIKE ?
@@ -3170,6 +3194,8 @@ async fn get_dispatch_select_options(
                 .bind(&kw)
                 .bind(&kw_like)
                 .bind(&kw_like)
+                .bind(&kw_bidx)
+                .bind(&kw_l4)
                 .bind(&kw_like)
                 .bind(&kw_like)
                 .bind(&kw_like)
@@ -3195,6 +3221,8 @@ async fn get_dispatch_select_options(
             .bind(&kw)
             .bind(&kw_like)
             .bind(&kw_like)
+            .bind(&kw_bidx)
+            .bind(&kw_l4)
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
@@ -3264,6 +3292,7 @@ async fn get_dispatch_select_options(
                 .filter(|s| !s.trim().is_empty())
                 .or(ensure_val)
                 .unwrap_or("");
+            let (kw_bidx, kw_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
             let where_sql = "
                 FROM driver_profiles d
                 JOIN accounts a ON a.id = d.account_id
@@ -3274,6 +3303,8 @@ async fn get_dispatch_select_options(
                        OR LOWER(a.full_name) LIKE ?
                        OR LOWER(d.id) LIKE ?
                        OR LOWER(a.phone) LIKE ?
+                       OR a.phone_bidx = ?
+                       OR a.phone_last4_bidx = ?
                        OR LOWER(d.license_class) LIKE ?
                        OR LOWER(d.spoken_langs_csv) LIKE ?
                        OR LOWER(COALESCE(v.plate_no, '')) LIKE ?
@@ -3298,6 +3329,8 @@ async fn get_dispatch_select_options(
                         .bind(&kw_like)
                         .bind(&kw_like)
                         .bind(&kw_like)
+                        .bind(&kw_bidx)
+                        .bind(&kw_l4)
                         .bind(&kw_like)
                         .bind(&kw_like)
                         .bind(&kw_like)
@@ -3333,6 +3366,8 @@ async fn get_dispatch_select_options(
                     .bind(&kw_like)
                     .bind(&kw_like)
                     .bind(&kw_like)
+                    .bind(&kw_bidx)
+                    .bind(&kw_l4)
                     .bind(&kw_like)
                     .bind(&kw_like)
                     .bind(&kw_like)
@@ -3564,12 +3599,14 @@ async fn get_booking(
     let r = crate::db::query(
         "SELECT b.*, br.code AS branch_code,
                 c.name AS customer_name, c.code AS customer_code,
+                COALESCE(NULLIF(b.guest_phone, ''), NULLIF(ra.phone, ''), NULLIF(c.phone, ''), '') AS resolved_guest_phone,
                 ct.id AS contract_code, ct.name AS contract_name,
                 ct.start_date AS contract_start, ct.end_date AS contract_end,
                 ct.rental_model AS contract_model
          FROM bookings b
          LEFT JOIN branches br ON br.id = b.branch_id
          LEFT JOIN customer_profiles c ON c.id = b.customer_profile_id
+         LEFT JOIN accounts ra ON ra.id = b.requester_account_id
          LEFT JOIN contracts ct ON ct.id = b.contract_id
          WHERE b.id = ? OR b.booking_no = ?",
     )
@@ -3622,7 +3659,10 @@ async fn get_booking(
         "type": map_ui_rental_type(&rtype),
         "is_walk_in": r.get::<i64, _>("is_walk_in") != 0,
         "passenger_name": r.get::<String, _>("passenger_name"),
-        "guest_phone": r.get::<String, _>("guest_phone"),
+        "guest_phone": crate::domain::crypto_vault::decrypt_phone(
+            &r.try_get::<String, _>("resolved_guest_phone")
+                .unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
+        ),
         "guest_email": r.get::<String, _>("guest_email"),
         "guest_lang": r.get::<String, _>("guest_lang"),
         "start_date": r.get::<String, _>("start_date"),
@@ -4214,7 +4254,9 @@ async fn update_booking(
     let orig_route_ja: String = existing.get("route_ja");
     let orig_route_en: String = existing.get("route_en");
     let orig_guest_lang: String = existing.get("guest_lang");
-    let orig_guest_phone: String = existing.get("guest_phone");
+    let orig_guest_phone = crate::domain::crypto_vault::decrypt_phone(
+        &existing.get::<String, _>("guest_phone"),
+    );
 
     let eff_contract_id = if req.is_walk_in {
         None

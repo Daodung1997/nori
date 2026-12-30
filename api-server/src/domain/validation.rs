@@ -9,7 +9,8 @@ use crate::error::ApiError;
 
 /// Normalize and validate phone number: 9..=11 ASCII digits (MSG-COM-E03)
 pub fn normalize_phone(raw: &str) -> Result<String, ApiError> {
-    let cleaned: String = raw
+    let plain = crate::domain::crypto_vault::decrypt_phone(raw);
+    let cleaned: String = plain
         .trim()
         .chars()
         .filter(|c| !matches!(c, ' ' | '-' | '.'))

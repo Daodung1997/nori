@@ -255,6 +255,70 @@ pub fn decrypt_opt_phone(stored: Option<String>) -> Option<String> {
     stored.map(|s| decrypt_phone(&s))
 }
 
+/// Returns `true` when a JSON object property name represents a secret credential
+/// (API key, SMTP password, password hash, secret token) that must NEVER be unwrapped into plaintext JSON.
+pub fn is_secret_json_field_name(field_name: &str) -> bool {
+    let k = field_name.trim().to_ascii_lowercase();
+    if is_secret_system_config_key(&k) {
+        return true;
+    }
+    k.contains("api_key")
+        || k.contains("apikey")
+        || k.contains("password")
+        || k.contains("secret")
+        || k.contains("token_hash")
+}
+
+/// Recursively unwraps any accidental `enc:v1:...` ciphertext in non-secret display fields
+/// (such as `phone`, `guestPhone`, `guest_phone`, `driver_phone`, `passenger_phone`) so Web Admin,
+/// Customer App, and Driver App ALWAYS render readable callable phone numbers while keeping
+/// API keys, passwords, and secrets strictly protected.
+pub fn decrypt_display_fields_in_json(value: &mut serde_json::Value) {
+    decrypt_json_inner(value, None);
+}
+
+fn decrypt_json_inner(value: &mut serde_json::Value, parent_key: Option<&str>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            // Protect `/configs` rows `{ "config_key": "..._api_key", "config_value": "enc:v1:..." }`
+            let row_cfg_is_secret = map
+                .get("config_key")
+                .or_else(|| map.get("key"))
+                .and_then(|v| v.as_str())
+                .map(is_secret_system_config_key)
+                .unwrap_or(false);
+
+            for (k, v) in map.iter_mut() {
+                if is_secret_json_field_name(k)
+                    || (row_cfg_is_secret && (k == "config_value" || k == "value"))
+                {
+                    continue;
+                }
+                decrypt_json_inner(v, Some(k.as_str()));
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                decrypt_json_inner(item, parent_key);
+            }
+        }
+        serde_json::Value::String(s) => {
+            if let Some(pk) = parent_key {
+                if is_secret_json_field_name(pk) {
+                    return;
+                }
+            }
+            if is_encrypted_value(s) {
+                let plain = decrypt_secret(s);
+                if !plain.is_empty() {
+                    *s = plain;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn clean_phone_digits(raw_or_encrypted: &str) -> String {
     let plain = decrypt_phone(raw_or_encrypted);
     plain.chars().filter(|c| c.is_ascii_digit()).collect()
@@ -676,5 +740,34 @@ mod tests {
         assert!(verify_otp_code("482910", &stored));
         assert!(verify_otp_code(" 482910 ", &stored));
         assert!(!verify_otp_code("482911", &stored));
+    }
+
+    #[test]
+    fn json_display_decryption_unwraps_phones_while_preserving_secrets() {
+        let enc_phone = encrypt_phone("0912345678").unwrap();
+        let enc_api_key = encrypt_secret("AIzaSySecretTrafficKey").unwrap();
+        let enc_smtp_pw = encrypt_secret("SmtpAppPass2026").unwrap();
+
+        let mut payload = serde_json::json!({
+            "data": {
+                "bookings": [{ "guestPhone": enc_phone, "guest_phone": enc_phone }],
+                "drivers": [{ "phone": enc_phone }],
+                "smtp_password": enc_smtp_pw,
+                "vietmap_api_key": enc_api_key,
+                "configs": [
+                    { "config_key": "map_engine_google_maps_api_key", "config_value": enc_api_key }
+                ]
+            }
+        });
+
+        decrypt_display_fields_in_json(&mut payload);
+
+        assert_eq!(payload["data"]["bookings"][0]["guestPhone"], "0912345678");
+        assert_eq!(payload["data"]["bookings"][0]["guest_phone"], "0912345678");
+        assert_eq!(payload["data"]["drivers"][0]["phone"], "0912345678");
+        // Secrets MUST remain encrypted!
+        assert!(payload["data"]["smtp_password"].as_str().unwrap().starts_with("enc:v1:"));
+        assert!(payload["data"]["vietmap_api_key"].as_str().unwrap().starts_with("enc:v1:"));
+        assert!(payload["data"]["configs"][0]["config_value"].as_str().unwrap().starts_with("enc:v1:"));
     }
 }
