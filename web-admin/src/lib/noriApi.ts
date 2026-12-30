@@ -1,5 +1,9 @@
 import { ref } from 'vue'
 import type { NoriLang } from '~/types/nori'
+import {
+  readProtectedLocalStorage,
+  writeProtectedLocalStorage
+} from '~/lib/noriLocalKvCipher'
 
 export interface ApiEnvelope<T> {
   ok: boolean
@@ -72,8 +76,18 @@ export interface NoriWsEvent {
 const TOKEN_KEY = 'nori_v02_jwt_token'
 const REFRESH_TOKEN_KEY = 'nori_v02_refresh_token'
 const ACCOUNT_KEY = 'nori_v02_auth_account'
+const LOGIN_DAY_KEY = 'nori_v02_login_day'
+const DAILY_RELOGIN_NOTICE_KEY = 'nori_v02_daily_relogin_notice'
 const LANG_KEY = 'nori_v02_ui_lang'
 const SENIOR_UI_KEY = 'nori_v02_senior_ui'
+
+/**
+ * Returns the current calendar day in Vietnam timezone (`Asia/Ho_Chi_Minh`, `UTC+7`) as `YYYY-MM-DD`.
+ */
+export function currentVietnamDayIso(nowMs = Date.now()): string {
+  const vnDate = new Date(nowMs + 7 * 3600 * 1000)
+  return vnDate.toISOString().slice(0, 10)
+}
 export const RENDER_API_BASE = 'https://nori-api-server.onrender.com/api/v1'
 export const LOCAL_API_PORT = 8088
 
@@ -134,10 +148,87 @@ export function buildQuery(
   return qs ? `?${qs}` : ''
 }
 
-export function getAuthToken(): string | null {
+function readStoredLoginDayRaw(): string | null {
   if (!isClientEnv()) return null
   try {
-    return window.localStorage.getItem(TOKEN_KEY)
+    return readProtectedLocalStorage(window.localStorage, LOGIN_DAY_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getSessionLoginDay(): string | null {
+  return readStoredLoginDayRaw()
+}
+
+export function isDailySessionExpired(nowMs = Date.now()): boolean {
+  if (!isClientEnv()) return false
+  try {
+    const hasStoredSession = Boolean(
+      window.localStorage.getItem(TOKEN_KEY)
+      || window.localStorage.getItem(REFRESH_TOKEN_KEY)
+      || window.localStorage.getItem(ACCOUNT_KEY)
+    )
+    if (!hasStoredSession) return false
+    const storedDay = readStoredLoginDayRaw()
+    if (!storedDay) return true
+    return storedDay !== currentVietnamDayIso(nowMs)
+  } catch {
+    return false
+  }
+}
+
+export function consumeDailyReLoginNotice(): boolean {
+  if (!isClientEnv()) return false
+  try {
+    const flag = window.localStorage.getItem(DAILY_RELOGIN_NOTICE_KEY)
+    if (flag === '1') {
+      window.localStorage.removeItem(DAILY_RELOGIN_NOTICE_KEY)
+      return true
+    }
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+export function enforceDailyReLoginBoundary(redirectOnExpire = false, nowMs = Date.now()): boolean {
+  if (!isDailySessionExpired(nowMs)) return false
+  try {
+    window.localStorage.setItem(DAILY_RELOGIN_NOTICE_KEY, '1')
+  } catch {
+    // ignore
+  }
+  setAuthSession(null, null, null)
+  if (redirectOnExpire && isClientEnv()) {
+    const p = window.location.pathname
+    if (!p.startsWith('/login') && !p.startsWith('/forgot-password') && !p.startsWith('/reset-password')) {
+      window.location.replace('/login')
+    }
+  }
+  return true
+}
+
+export function debugSetSessionLoginDayForTest(dayIso: string | null): void {
+  if (!isClientEnv()) return
+  try {
+    if (dayIso) {
+      writeProtectedLocalStorage(window.localStorage, LOGIN_DAY_KEY, dayIso)
+    } else {
+      window.localStorage.removeItem(LOGIN_DAY_KEY)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (!isClientEnv()) return null
+  if (enforceDailyReLoginBoundary(false)) {
+    return null
+  }
+  try {
+    return readProtectedLocalStorage(window.localStorage, TOKEN_KEY)
   } catch {
     return null
   }
@@ -145,8 +236,11 @@ export function getAuthToken(): string | null {
 
 export function getRefreshToken(): string | null {
   if (!isClientEnv()) return null
+  if (enforceDailyReLoginBoundary(false)) {
+    return null
+  }
   try {
-    return window.localStorage.getItem(REFRESH_TOKEN_KEY)
+    return readProtectedLocalStorage(window.localStorage, REFRESH_TOKEN_KEY)
   } catch {
     return null
   }
@@ -173,23 +267,32 @@ export function saveStoredSeniorMode(enabled: boolean): void {
 export function setAuthSession(
   token: string | null,
   account: ApiAuthAccount | null,
-  refreshToken?: string | null
+  refreshToken?: string | null,
+  loginDayVn?: string | null
 ): void {
   authAccountRef.value = account
   if (!isClientEnv()) return
   try {
     if (token) {
-      window.localStorage.setItem(TOKEN_KEY, token)
+      const effectiveDay = (loginDayVn && loginDayVn.trim())
+        ? loginDayVn.trim()
+        : (readStoredLoginDayRaw() || currentVietnamDayIso())
+      writeProtectedLocalStorage(window.localStorage, TOKEN_KEY, token)
+      writeProtectedLocalStorage(window.localStorage, LOGIN_DAY_KEY, effectiveDay)
       if (refreshToken !== undefined) {
-        if (refreshToken) window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+        if (refreshToken) writeProtectedLocalStorage(window.localStorage, REFRESH_TOKEN_KEY, refreshToken)
         else window.localStorage.removeItem(REFRESH_TOKEN_KEY)
       }
     } else {
       window.localStorage.removeItem(TOKEN_KEY)
       window.localStorage.removeItem(REFRESH_TOKEN_KEY)
+      window.localStorage.removeItem(LOGIN_DAY_KEY)
     }
-    if (account) window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account))
-    else window.localStorage.removeItem(ACCOUNT_KEY)
+    if (account && token) {
+      writeProtectedLocalStorage(window.localStorage, ACCOUNT_KEY, JSON.stringify(account))
+    } else {
+      window.localStorage.removeItem(ACCOUNT_KEY)
+    }
   } catch {
     // ignore storage errors
   }
@@ -213,8 +316,11 @@ export function setAuthSession(
 
 export function restoreAuthSession(): void {
   if (!isClientEnv()) return
+  if (enforceDailyReLoginBoundary(false)) {
+    return
+  }
   try {
-    const raw = window.localStorage.getItem(ACCOUNT_KEY)
+    const raw = readProtectedLocalStorage(window.localStorage, ACCOUNT_KEY)
     if (raw) {
       authAccountRef.value = JSON.parse(raw) as ApiAuthAccount
     }
@@ -247,6 +353,8 @@ interface RefreshTokenData {
   token: string
   refresh_token: string
   expires_in?: number
+  login_day_vn?: string
+  daily_expires_at?: string
   account: ApiAuthAccount
 }
 
@@ -278,6 +386,9 @@ function isJwtExpired(token: string, skewSeconds = 30): boolean {
 }
 
 export async function tryRefreshAccessToken(timeoutMs = 20000): Promise<boolean> {
+  if (enforceDailyReLoginBoundary(false)) {
+    return false
+  }
   if (activeRefreshPromise) return activeRefreshPromise
   const rt = getRefreshToken()
   if (!rt) return false
@@ -305,7 +416,8 @@ export async function tryRefreshAccessToken(timeoutMs = 20000): Promise<boolean>
         setAuthSession(
           envelope.data.token,
           envelope.data.account ?? authAccountRef.value,
-          envelope.data.refresh_token
+          envelope.data.refresh_token,
+          envelope.data.login_day_vn ?? readStoredLoginDayRaw()
         )
         return true
       }
@@ -322,8 +434,12 @@ export async function tryRefreshAccessToken(timeoutMs = 20000): Promise<boolean>
 }
 
 export async function logoutSessionRemote(allDevices = false): Promise<void> {
-  const prevToken = getAuthToken()
-  const prevRefresh = getRefreshToken()
+  const prevToken = isClientEnv()
+    ? readProtectedLocalStorage(window.localStorage, TOKEN_KEY)
+    : null
+  const prevRefresh = isClientEnv()
+    ? readProtectedLocalStorage(window.localStorage, REFRESH_TOKEN_KEY)
+    : null
   setAuthSession(null, null, null)
   if (!prevRefresh && !prevToken) return
   try {
@@ -370,6 +486,21 @@ async function executeApiRequest<T>(
   },
   allowRefreshRetry: boolean
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
+  if (!isAuthBypassRefreshPath(path) && enforceDailyReLoginBoundary(true)) {
+    return {
+      status: 401,
+      envelope: {
+        ok: false,
+        code: 'MSG-AUTH-E99',
+        detail: 'DAILY_RELOGIN_REQUIRED',
+        message: {
+          vi: 'Phiên đăng nhập ngày trước đã kết thúc (bảo mật đăng nhập lại 1 lần/ngày). Vui lòng đăng nhập cho ngày hôm nay.',
+          ja: '前日のセッションが終了しました（1日1回再ログイン保護）。本日の業務のため再ログインしてください。',
+          en: 'Previous day session ended (once-per-day re-login security). Please sign in for today.'
+        }
+      }
+    }
+  }
   const base = resolveApiBase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 45000)
@@ -460,6 +591,9 @@ async function executeDownloadText(
   timeoutMs: number,
   allowRefreshRetry: boolean
 ): Promise<string | null> {
+  if (!isAuthBypassRefreshPath(path) && enforceDailyReLoginBoundary(true)) {
+    return null
+  }
   const base = resolveApiBase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -548,11 +682,16 @@ function ensureWsVisibilityHooks(): void {
   if (!import.meta.client || wsVisibilityBound || typeof document === 'undefined') return
   wsVisibilityBound = true
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && wsListeners.size > 0 && getAuthToken()) {
-      if (!wsInstance || wsInstance.readyState === WebSocket.CLOSED || wsInstance.readyState === WebSocket.CLOSING) {
-        wsInstance = null
-        wsConnectedRef.value = false
-        connectNoriRealtimeWs()
+    if (document.visibilityState === 'visible') {
+      if (enforceDailyReLoginBoundary(true)) {
+        return
+      }
+      if (wsListeners.size > 0 && getAuthToken()) {
+        if (!wsInstance || wsInstance.readyState === WebSocket.CLOSED || wsInstance.readyState === WebSocket.CLOSING) {
+          wsInstance = null
+          wsConnectedRef.value = false
+          connectNoriRealtimeWs()
+        }
       }
     }
   })
@@ -596,6 +735,9 @@ export function connectNoriRealtimeWs(): void {
       wsConnectedRef.value = true
       if (wsHeartbeatTimer) clearInterval(wsHeartbeatTimer)
       wsHeartbeatTimer = setInterval(() => {
+        if (enforceDailyReLoginBoundary(true)) {
+          return
+        }
         if (ws.readyState === WebSocket.OPEN) {
           try {
             ws.send('ping')

@@ -289,18 +289,19 @@
             <div class="flex flex-col gap-3.5">
               <div class="field">
                 <label class="req">{{ bi('Km phục vụ thực tế (Đón → Trả)', '実走行距離（乗車→降車）', 'Actual Service Distance (km)') }}</label>
-                <input
+                <NoriNumberInput
                   v-model="editGpsKm"
+                  allow-decimal
+                  :max-decimals="1"
+                  empty-as="empty"
+                  :show-zero-when-cleared-on-blur="false"
                   class="input"
                   :class="{ invalid: Boolean(err('gpsKm')) }"
-                  type="number"
-                  min="0"
-                  step="0.1"
                   :disabled="savingKm"
                   data-testid="inp_edit_gps_km"
                   @input="touch('gpsKm')"
                   @blur="touch('gpsKm')"
-                >
+                />
                 <div v-if="err('gpsKm')" class="field-error">{{ err('gpsKm') }}</div>
               </div>
               <div class="field">
@@ -346,6 +347,7 @@ import { useFormValidation } from '~/composables/useFormValidation'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
 interface MileageRowDto {

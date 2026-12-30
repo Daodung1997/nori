@@ -349,7 +349,9 @@ fn map_vehicle_row_to_dto(
         needs_warmup: idle_days >= idle_threshold && active_maint.is_none(),
         paired_driver_id: r.get("paired_driver_id"),
         paired_driver_name: r.get("paired_driver_name"),
-        paired_driver_phone: r.get("paired_driver_phone"),
+        paired_driver_phone: crate::domain::crypto_vault::decrypt_opt_phone(
+            r.get("paired_driver_phone"),
+        ),
         inspection_expiry_date,
         inspection_days_left,
         inspection_status,

@@ -88,13 +88,12 @@
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <div class="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-slate-200">
                   <span class="text-[11px] font-bold text-slate-500">Km:</span>
-                  <input
-                    v-model.number="kmInputs[item.id]"
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    class="w-[68px] text-[12px] font-bold text-slate-900 focus:outline-none"
-                  >
+                  <NoriNumberInput
+                    v-model="kmInputs[item.id]"
+                    allow-decimal
+                    :max-decimals="1"
+                    class="w-[74px] text-[12px] font-bold text-slate-900 focus:outline-none"
+                  />
                 </div>
                 <button
                   type="button"
@@ -155,6 +154,7 @@
 import { reactive, watch } from 'vue'
 import { CalendarClock, CheckCheck, CheckCircle2, ClockAlert, Loader2, X, XCircle } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useNori } from '~/composables/useNori'
 import type { BookingRowDto, QuickResolvePayload } from '~/types/dispatch'
 

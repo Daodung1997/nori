@@ -149,6 +149,8 @@ pub async fn init_state_with_schema(
     jwt_secret: String,
     demo_today: String,
 ) -> Result<AppState, ApiError> {
+    domain::crypto_vault::init_crypto_vault(&jwt_secret);
+
     // Statement cache capacity 0 ensures 100% compatibility with Neon PgBouncer (-pooler)
     let mut opts = PgConnectOptions::from_str(database_url)
         .map_err(ApiError::internal)?
@@ -178,6 +180,7 @@ pub async fn init_state_with_schema(
         .await?;
     let schema_sql = include_str!("../migrations_postgres/0001_init_postgres.sql");
     sqlx::raw_sql(schema_sql).execute(&migration_pool).await?;
+    domain::crypto_vault::ensure_crypto_vault_schema(&migration_pool).await?;
     let _ = sqlx::raw_sql("DISCARD PLANS").execute(&migration_pool).await;
     migration_pool.close().await;
 
@@ -292,6 +295,8 @@ pub async fn init_state_with_schema(
     .execute(&pool)
     .await;
 
+    domain::crypto_vault::migrate_sensitive_data_at_rest(&pool).await?;
+
     let jwt_access_expires_minutes: i64 = env::var("JWT_ACCESS_EXPIRES_MINUTES")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -338,6 +343,9 @@ pub async fn init_state_with_schema(
     if isolated_schema.is_none() {
         let boot_today = app_state.today_iso();
         let _ = routes::contracts::ensure_fixed_contracts_rolling_2m(&app_state, &boot_today).await;
+        if is_clean_op_seed {
+            let _ = seed_operational::ensure_clean_demo_accounts_today(&app_state.db, &boot_today).await;
+        }
         routes::operations::spawn_morning_noshow_scheduler(app_state.clone());
         domain::s3_storage::spawn_chat_attachment_retention_cleaner(app_state.db.clone());
     }

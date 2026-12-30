@@ -760,6 +760,9 @@ class DriverStore extends ChangeNotifier {
 
   void onAppResumed() {
     if (NoriDriverApiClient.isTestEnv || _disposed || isAuthScreen) return;
+    if (_api.enforceDailyReLoginBoundary(notify: true)) {
+      return;
+    }
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
       unawaited(syncScreenFromRemote(screenId: _currentScreenId));
@@ -818,7 +821,9 @@ class DriverStore extends ChangeNotifier {
     );
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_disposed || isAuthScreen || _api.isWsConnected) return;
+      if (_disposed || isAuthScreen) return;
+      if (_api.enforceDailyReLoginBoundary(notify: true)) return;
+      if (_api.isWsConnected) return;
       if (_api.hasSessionCredentials) {
         unawaited(syncScreenFromRemote(screenId: _currentScreenId));
       }
@@ -1176,11 +1181,26 @@ class DriverStore extends ChangeNotifier {
   }
 
   Future<void> initRemoteSync() async {
+    final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
+    if (expiredDailyOnBoot) {
+      _loggedDriverId = '';
+      _currentScreenId = 'SCR_DRV_001';
+      emitToast(
+        bi(
+          '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+          '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+          '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+        ),
+        forceType: NoriMsgType.warning,
+      );
+      return;
+    }
     final savedDrvId = readLocalKV('nori_drv_driver_id');
     if (savedDrvId != null && savedDrvId.isNotEmpty) {
       _loggedDriverId = savedDrvId;
     }
-    final hasActiveSession = readLocalKV('nori_drv_active_session') == '1' &&
+    final hasActiveSession = !_api.enforceDailyReLoginBoundary(notify: false) &&
+        readLocalKV('nori_drv_active_session') == '1' &&
         _loggedDriverId.isNotEmpty &&
         _api.hasSessionCredentials;
     if (!hasActiveSession) {
@@ -3524,6 +3544,7 @@ class DriverStore extends ChangeNotifier {
     _syncInFlight = false;
     _screenDeltaInFlight = false;
     final wasAuthenticatedView = !isAuthScreen;
+    final dailyRollover = _api.consumeDailyBoundaryExpiryNotice();
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
@@ -3534,7 +3555,18 @@ class DriverStore extends ChangeNotifier {
     }
     _currentScreenId = 'SCR_DRV_001';
     if (wasAuthenticatedView) {
-      emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+      if (dailyRollover) {
+        emitToast(
+          bi(
+            '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+            '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+            '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+          ),
+          forceType: NoriMsgType.warning,
+        );
+      } else {
+        emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+      }
     } else {
       notifyListeners();
     }

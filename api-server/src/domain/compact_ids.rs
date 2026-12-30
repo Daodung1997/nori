@@ -263,10 +263,12 @@ pub async fn heal_oversized_entity_ids(pool: &PgPool) -> Result<(), ApiError> {
         let orig_login_id: Option<String> = a.get("login_id");
         let orig_phone: String = a.get("phone");
         let orig_email: String = a.get("email");
+        let orig_bidx = crate::domain::crypto_vault::phone_blind_index(&orig_phone);
+        let orig_l4 = crate::domain::crypto_vault::phone_last4_blind_index(&orig_phone);
         let nonce = &Uuid::new_v4().simple().to_string()[..10];
 
         sqlx::query(
-            "UPDATE accounts SET login_id = NULL, phone = $1, email = $2 WHERE id = $3",
+            "UPDATE accounts SET login_id = NULL, phone = $1, phone_bidx = NULL, phone_last4_bidx = NULL, email = $2 WHERE id = $3",
         )
         .bind(format!("__mig_p_{}", nonce))
         .bind(format!("__mig_e_{}@mig.local", nonce))
@@ -276,15 +278,17 @@ pub async fn heal_oversized_entity_ids(pool: &PgPool) -> Result<(), ApiError> {
 
         sqlx::query(
             "INSERT INTO accounts (
-                id, role, login_id, phone, email, password_hash, full_name,
+                id, role, login_id, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name,
                 branch_id, customer_profile_id, admin_title, dept_vi, dept_ja, dept_en,
                 ui_lang, face_id_enabled, status, created_at, updated_at
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
+             ) VALUES ($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
         )
         .bind(&new_id)
         .bind(a.get::<String, _>("role"))
         .bind(&orig_login_id)
         .bind(&orig_phone)
+        .bind(&orig_bidx)
+        .bind(&orig_l4)
         .bind(&orig_email)
         .bind(a.get::<String, _>("password_hash"))
         .bind(a.get::<String, _>("full_name"))

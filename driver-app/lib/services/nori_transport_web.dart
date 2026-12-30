@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
+import 'nori_local_kv_cipher.dart';
+
 abstract interface class NoriWsSubscription {
   void close();
 }
@@ -65,9 +67,30 @@ extension type _JSLocalStorage._(JSObject _) implements JSObject {
   external void removeItem(String key);
 }
 
-String? readLocalKV(String key) {
+String _resolveWebMasterSecret(_JSLocalStorage st) {
+  final existing = st.getItem(kNoriDeviceMasterKvSlot);
+  if (existing != null && existing.isNotEmpty) return existing;
+  final generated = generateDeviceMasterSecret();
+  st.setItem(kNoriDeviceMasterKvSlot, generated);
+  return generated;
+}
+
+String? readRawStoredLocalKV(String key) {
   try {
     return _jsLocalStorage?.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+String? readLocalKV(String key) {
+  try {
+    final st = _jsLocalStorage;
+    if (st == null) return null;
+    final raw = st.getItem(key);
+    if (raw == null) return null;
+    final master = _resolveWebMasterSecret(st);
+    return unprotectLocalKvValue(key: key, stored: raw, masterSecret: master);
   } catch (_) {
     return null;
   }
@@ -80,7 +103,13 @@ void writeLocalKV(String key, String? value) {
     if (value == null) {
       st.removeItem(key);
     } else {
-      st.setItem(key, value);
+      final master = _resolveWebMasterSecret(st);
+      final protectedVal = protectLocalKvValue(
+        key: key,
+        value: value,
+        masterSecret: master,
+      );
+      st.setItem(key, protectedVal);
     }
   } catch (_) {}
 }

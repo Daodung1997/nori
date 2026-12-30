@@ -59,16 +59,16 @@
 
             <div class="field">
               <label class="req">{{ bi('Mã Build (Build Number)', 'ビルド番号', 'Build Number') }}</label>
-              <input
-                v-model.number="form.build_number"
-                type="number"
-                min="1"
+              <NoriNumberInput
+                v-model="form.build_number"
+                :thousand-grouping="false"
+                :max-integer-digits="6"
                 class="input"
                 :class="{ invalid: Boolean(err('build_number')) }"
                 data-testid="inp_form_build_number"
                 @input="touch('build_number')"
                 @blur="touch('build_number')"
-              >
+              />
               <div v-if="err('build_number')" class="field-error">{{ err('build_number') }}</div>
             </div>
 
@@ -230,6 +230,7 @@
 import { reactive, ref, watch } from 'vue'
 import { Loader2, Save, Smartphone, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'
 import {

@@ -1024,6 +1024,7 @@ async fn update_smtp_settings(
     } else {
         String::new()
     };
+    let encrypted_final_password = crate::domain::crypto_vault::encrypt_secret(&final_password)?;
 
     let tls_mode = normalize_tls_mode(&req.tls_mode);
     let clean_username = req.smtp_username.unwrap_or_default().trim().to_string();
@@ -1068,7 +1069,7 @@ async fn update_smtp_settings(
     .bind(req.smtp_port as i64)
     .bind(tls_mode)
     .bind(&clean_username)
-    .bind(&final_password)
+    .bind(&encrypted_final_password)
     .bind(&clean_from_name)
     .bind(&clean_from_email)
     .bind(&clean_mailpit_url)

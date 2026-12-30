@@ -432,11 +432,12 @@ fn row_to_booking_dto(
     let ui_type = map_ui_rental_type(&rtype);
     let is_walk_in = r.get::<i64, _>("is_walk_in") != 0;
     let pname: String = r.get("passenger_name");
-    let gphone: String = r
-        .try_get::<String, _>("resolved_guest_phone")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| r.get("guest_phone"));
+    let gphone = crate::domain::crypto_vault::decrypt_phone(
+        &r.try_get::<String, _>("resolved_guest_phone")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| r.get("guest_phone")),
+    );
     let gemail: String = r.get("guest_email");
     let glang: String = r.get("guest_lang");
     let sdate: String = r.get("start_date");
@@ -523,7 +524,7 @@ fn row_to_booking_dto(
         driver_id: did.clone(),
         driver_id_camel: did.unwrap_or_default(),
         driver_name: r.get("driver_name"),
-        driver_phone: r.get("driver_phone"),
+        driver_phone: crate::domain::crypto_vault::decrypt_opt_phone(r.get("driver_phone")),
         driver_on_leave: r.get::<i64, _>("drv_leave_cnt") > 0,
         driver_checked_in: drv_checked_in,
         driver_checked_in_camel: drv_checked_in,
@@ -1185,7 +1186,7 @@ async fn get_dispatch_matrix(
             };
             let code: String = cus.get("code");
             let cname: String = cus.get("name");
-            let phone: String = cus.get("phone");
+            let phone = crate::domain::crypto_vault::decrypt_phone(&cus.get::<String, _>("phone"));
             let branch_code: String = cus
                 .get::<Option<String>, _>("branch_code")
                 .unwrap_or_else(|| "HN".to_string());
@@ -1675,7 +1676,7 @@ async fn get_dispatch_matrix(
             let status_raw: String = acc.get("account_status");
             let full_name: String = acc.get("full_name");
             let acc_name_low = full_name.trim().to_lowercase();
-            let phone: String = acc.get("phone");
+            let phone = crate::domain::crypto_vault::decrypt_phone(&acc.get::<String, _>("phone"));
             let email: String = acc.get("email");
             let dept: String = acc.get("dept_vi");
             let cpid_opt: Option<String> = acc.get("customer_profile_id");
@@ -2220,7 +2221,7 @@ async fn get_dispatch_matrix(
                 "driver_id": did,
                 "name": drv.get::<String, _>("full_name"),
                 "driver_name": drv.get::<String, _>("full_name"),
-                "phone": drv.get::<String, _>("phone"),
+                "phone": crate::domain::crypto_vault::decrypt_phone(&drv.get::<String, _>("phone")),
                 "license": drv.get::<String, _>("license_class"),
                 "license_class": drv.get::<String, _>("license_class"),
                 "langs": langs,
@@ -2772,7 +2773,7 @@ async fn get_dispatch_form_options(
         serde_json::json!({
             "id": r.get::<String, _>("id"),
             "name": r.get::<String, _>("full_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "dept_vi": r.get::<String, _>("dept_vi"),
             "dept_ja": r.get::<String, _>("dept_ja"),
             "dept_en": r.get::<String, _>("dept_en"),
@@ -3102,7 +3103,7 @@ async fn get_dispatch_select_options(
                     "id": pid,
                     "code": r.get::<String, _>("code"),
                     "name": r.get::<String, _>("name"),
-                    "phone": r.get::<String, _>("phone"),
+                    "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                     "type": if ptype == "CORP" { "corp" } else { "individual" },
                     "primaryUserId": r.get::<Option<String>, _>("primary_user_id").unwrap_or_default(),
                 })
@@ -3207,7 +3208,7 @@ async fn get_dispatch_select_options(
                 serde_json::json!({
                     "id": r.get::<String, _>("id"),
                     "name": r.get::<String, _>("full_name"),
-                    "phone": r.get::<String, _>("phone"),
+                    "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                     "email": r.get::<String, _>("email"),
                     "dept_vi": r.get::<String, _>("dept_vi"),
                     "dept_ja": r.get::<String, _>("dept_ja"),
@@ -3354,7 +3355,7 @@ async fn get_dispatch_select_options(
                 serde_json::json!({
                     "id": did,
                     "name": dr.get::<String, _>("full_name"),
-                    "phone": dr.get::<String, _>("phone"),
+                    "phone": crate::domain::crypto_vault::decrypt_phone(&dr.get::<String, _>("phone")),
                     "license": dr.get::<String, _>("license_class"),
                     "langs": langs,
                     "branch": dr.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
@@ -4017,6 +4018,7 @@ async fn create_booking(
             }
         }
     }
+    effective_guest_phone = crate::domain::crypto_vault::encrypt_phone(&effective_guest_phone)?;
 
     let mut created_ids = Vec::with_capacity(effective_windows.len());
     let mut created_nos = Vec::with_capacity(effective_windows.len());
@@ -4432,6 +4434,10 @@ async fn update_booking(
     let final_d_lat = d_lat.or_else(|| url_dest.map(|c| c.0));
     let final_d_lng = d_lng.or_else(|| url_dest.map(|c| c.1));
 
+    let enc_opt_guest_phone = match req.guest_phone.as_deref() {
+        Some(gp) => Some(crate::domain::crypto_vault::encrypt_phone(gp)?),
+        None => None,
+    };
     crate::db::query(
         "UPDATE bookings
          SET branch_id = ?, contract_id = ?, customer_profile_id = ?, requester_account_id = ?,
@@ -4452,7 +4458,7 @@ async fn update_booking(
     .bind(&eff_req_acc_id)
     .bind(eff_rental_type)
     .bind(if req.is_walk_in { 1 } else { 0 })
-    .bind(req.guest_phone.as_deref())
+    .bind(enc_opt_guest_phone.as_deref())
     .bind(req.guest_email.as_deref())
     .bind(eff_guest_lang)
     .bind(req.passenger_name.trim())
@@ -4856,7 +4862,9 @@ async fn customer_request_booking(
     .await?;
 
     let fname: String = acc.get("full_name");
-    let phone: String = acc.get("phone");
+    let raw_acc_phone: String = acc.get("phone");
+    let phone = crate::domain::crypto_vault::decrypt_phone(&raw_acc_phone);
+    let enc_acc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
     let email: String = acc.get("email");
     let lang: String = acc.get("ui_lang");
     let cprof: Option<String> = acc.get("customer_profile_id");
@@ -4984,7 +4992,7 @@ async fn customer_request_booking(
     .bind(&auth.0.sub)
     .bind(rtype)
     .bind(passenger)
-    .bind(&phone)
+    .bind(&enc_acc_phone)
     .bind(&email)
     .bind(&lang)
     .bind(req.purpose.as_deref().unwrap_or(""))
@@ -5223,7 +5231,9 @@ async fn send_confirmation_email(
         row.get::<Option<String>, _>("model_name").unwrap_or_default()
     );
     let dname = row.get::<Option<String>, _>("driver_name").unwrap_or_default();
-    let dphone = row.get::<Option<String>, _>("driver_phone").unwrap_or_default();
+    let dphone = crate::domain::crypto_vault::decrypt_phone(
+        &row.get::<Option<String>, _>("driver_phone").unwrap_or_default(),
+    );
     let route: String = row.get("route_vi");
 
     let rendered = send_and_log_email(
@@ -5806,7 +5816,7 @@ async fn get_customer_live_schedule(
             "gps_lat": r.get::<Option<f64>, _>("gps_lat"),
             "gps_lng": r.get::<Option<f64>, _>("gps_lng"),
             "driver_name": r.get::<Option<String>, _>("driver_name"),
-            "driver_phone": r.get::<Option<String>, _>("driver_phone"),
+            "driver_phone": crate::domain::crypto_vault::decrypt_opt_phone(r.get::<Option<String>, _>("driver_phone")),
         })
     })
     .collect::<Vec<_>>();
@@ -5951,6 +5961,7 @@ async fn get_driver_schedule_and_history(
         } else {
             r.get::<f64, _>("gps_service_km")
         };
+        let gp_plain = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("guest_phone"));
         let item = serde_json::json!({
             "id": r.get::<String, _>("id"),
             "booking_no": r.get::<String, _>("booking_no"),
@@ -5962,8 +5973,8 @@ async fn get_driver_schedule_and_history(
             "passenger_name": r.get::<String, _>("passenger_name"),
             "customer_name": r.get::<String, _>("customer_name"),
             "is_walk_in": r.get::<i64, _>("is_walk_in") != 0,
-            "guest_phone": r.get::<String, _>("guest_phone"),
-            "guestPhone": r.get::<String, _>("guest_phone"),
+            "guest_phone": gp_plain,
+            "guestPhone": gp_plain,
             "rental_type": r.get::<String, _>("rental_type").to_lowercase(),
             "status": r.get::<String, _>("status").to_lowercase(),
             "trip_step": tstep,
@@ -7792,7 +7803,11 @@ async fn get_dispatch_fleet_map(
             .or_else(|| vr.get::<Option<String>, _>("paired_driver_name"));
         let eff_drv_phone = chosen_booking
             .and_then(|b| b.driver_phone.clone())
-            .or_else(|| vr.get::<Option<String>, _>("paired_driver_phone"));
+            .or_else(|| {
+                crate::domain::crypto_vault::decrypt_opt_phone(
+                    vr.get::<Option<String>, _>("paired_driver_phone"),
+                )
+            });
         let langs_raw: String = vr.get("paired_driver_langs");
         let langs: Vec<String> = langs_raw
             .split(',')
@@ -8549,7 +8564,7 @@ async fn notify_booking_lifecycle_event(
     let gps_km: f64 = r.get("gps_service_km");
     let plate: String = r.get("plate_no");
     let dname: String = r.get("driver_name");
-    let dphone: String = r.get("driver_phone");
+    let dphone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("driver_phone"));
 
     if let Some(prev_drv) = removed_prev_driver_id {
         crate::routes::notifications::push_app_notification(

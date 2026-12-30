@@ -207,14 +207,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 13 · ${BUILD_TIME}): Đánh dấu ngày nghỉ lễ Việt Nam & Chủ nhật trên lịch, chống tạo trùng lịch điều phối & lịch khách tự tạo 2 chiều, chuẩn hóa tính tổng Km hôm nay theo Σ(KM cuối − KM đầu), và tối ưu nhóm chat 3 bên theo tài khoản."
+  "Bản phát hành v${APP_VERSION} (Build 15 · ${BUILD_TIME}): Bảo mật phiên đăng nhập theo ngày (00:00 ICT) + mã hóa AES-256-GCM, chuẩn hóa ô nhập số định dạng xxx,xxx,xxx, và gắn sẵn 2 tài khoản test (R03 Quản lý phê duyệt & R04 Chuyên gia xe cố định) với lịch điều phối chuẩn không trùng chuyến."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (${BUILD_TIME}): Tối ưu form Báo cáo Công việc Hàng ngày (mặc định mở thẳng ô nhập tay rộng >=52px dễ bấm, gom 2 công cụ Quét ảnh phiếu giấy OCR & Nhập bằng Giọng nói tiếng Việt vào nút gọn [Hỗ trợ] mở popup), tính tổng Km theo Σ(KM cuối − KM đầu)."
+  "Bản phát hành v${APP_VERSION} (Build 15 · ${BUILD_TIME}): Bảo mật phiên đăng nhập theo ngày (00:00 ICT) + mã hóa AES-256-GCM, chuẩn hóa ô nhập số ODO/chi phí xxx,xxx,xxx chặn nhập chữ, và gắn sẵn 2 tài khoản test (D01 HĐ cố định & D02 HĐ dùng chung) với lịch điều phối chuẩn không trùng chuyến."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

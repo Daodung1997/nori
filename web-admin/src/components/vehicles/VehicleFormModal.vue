@@ -67,16 +67,17 @@
             </div>
             <div class="field">
               <label>{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
-              <input
-                v-model.number="form.seats"
-                type="number"
+              <NoriNumberInput
+                v-model="form.seats"
+                :thousand-grouping="false"
+                :max-integer-digits="3"
                 class="input"
                 :class="{ invalid: Boolean(err('seats')) }"
                 data-testid="inp_veh_seats"
                 :disabled="savingVeh"
                 @input="onSeatsInput(); touch('seats')"
                 @blur="touch('seats')"
-              >
+              />
               <div v-if="err('seats')" class="field-error">{{ err('seats') }}</div>
             </div>
             <div class="field">
@@ -91,16 +92,15 @@
             </div>
             <div class="field">
               <label>{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
-              <input
-                v-model.number="form.odo"
-                type="number"
+              <NoriNumberInput
+                v-model="form.odo"
                 class="input"
                 :class="{ invalid: Boolean(err('odo')) }"
                 data-testid="inp_veh_odo"
                 :disabled="savingVeh"
                 @input="touch('odo')"
                 @blur="touch('odo')"
-              >
+              />
               <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
             </div>
             <div class="field">
@@ -210,12 +210,9 @@
 
               <div class="field">
                 <label class="req">{{ bi('Định mức tiêu hao kỹ thuật gợi ý (L / 100km)', '技術参考燃費 (L / 100km)', 'Suggested Technical Norm (L / 100km)') }}</label>
-                <input
-                  v-model.number="form.fuelNorm"
-                  type="number"
-                  min="1"
-                  max="60"
-                  step="0.5"
+                <NoriNumberInput
+                  v-model="form.fuelNorm"
+                  allow-decimal
                   class="input font-bold"
                   :class="{ invalid: Boolean(err('fuelNorm')) }"
                   data-testid="inp_veh_fuel_norm"
@@ -223,7 +220,7 @@
                   placeholder="VD: 13"
                   @input="fuelNormManuallyEdited = true; touch('fuelNorm')"
                   @blur="touch('fuelNorm')"
-                >
+                />
                 <div v-if="err('fuelNorm')" class="field-error">{{ err('fuelNorm') }}</div>
               </div>
             </div>
@@ -358,6 +355,7 @@ import { Car, Loader2, Save, X } from 'lucide-vue-next'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { useNori } from '~/composables/useNori'

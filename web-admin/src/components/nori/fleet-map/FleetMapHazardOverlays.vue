@@ -101,15 +101,13 @@
           :placeholder="newHazardDraft.kind === 'flood' ? 'Ngập 25cm' : 'Tắc +15p'"
           @input="emit('updateDraft', { badge: ($event.target as HTMLInputElement).value })"
         >
-        <input
-          :value="newHazardDraft.delayMin"
-          type="number"
-          min="1"
-          max="180"
+        <NoriNumberInput
+          :model-value="newHazardDraft.delayMin"
+          :max-integer-digits="4"
           class="input !h-7.5 !text-[11.5px]"
           :placeholder="bi('Phút chậm', '遅延分', 'Delay min')"
-          @input="emit('updateDraft', { delayMin: Number(($event.target as HTMLInputElement).value) || 0 })"
-        >
+          @update:model-value="v => emit('updateDraft', { delayMin: Number(v) || 0 })"
+        />
       </div>
       <input
         :value="newHazardDraft.detail"
@@ -140,6 +138,7 @@
 
 <script setup lang="ts">
 import { X } from 'lucide-vue-next'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { hazardBadgePillClass } from '~/composables/fleetMapHelpers'
 import { useNori } from '~/composables/useNori'
 import type { RoadHazardZone } from '~/lib/roadRoutingAndHazards'

@@ -656,7 +656,7 @@ async fn get_contract_form_options(
             "id": r.get::<String, _>("id"),
             "role": r.get::<String, _>("role"),
             "name": r.get::<String, _>("full_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "dept_vi": r.get::<String, _>("dept_vi"),
             "dept_ja": r.get::<String, _>("dept_ja"),
             "dept_en": r.get::<String, _>("dept_en"),
@@ -2071,7 +2071,7 @@ async fn generate_monthly_bookings_internal(
     let et_time: String = ct.get("fixed_end_time");
     let cprof_id: String = ct.get("customer_profile_id");
     let cname: String = ct.get("customer_name");
-    let cphone: String = ct.get("customer_phone");
+    let cphone = crate::domain::crypto_vault::decrypt_phone(&ct.get::<String, _>("customer_phone"));
     let cemail: String = ct.get("customer_email");
     let rmodel: String = ct.get("rental_model");
     let fixed_route_vi: String = ct.get("fixed_schedule_vi");
@@ -2125,11 +2125,12 @@ async fn generate_monthly_bookings_internal(
         .map(|r| r.get::<String, _>("full_name"))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cname.clone());
-    let eff_phone = primary_acc
+    let eff_phone_plain = primary_acc
         .as_ref()
-        .map(|r| r.get::<String, _>("phone"))
+        .map(|r| crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cphone.clone());
+    let eff_phone = crate::domain::crypto_vault::encrypt_phone(&eff_phone_plain)?;
     let eff_email = primary_acc
         .as_ref()
         .map(|r| r.get::<String, _>("email"))

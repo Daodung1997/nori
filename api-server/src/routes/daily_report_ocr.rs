@@ -153,6 +153,7 @@ async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
 
     let db_gemini = db_map
         .get("ocr_gemini_api_key")
+        .map(|s| crate::domain::crypto_vault::decrypt_secret(s))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let env_gemini = std::env::var("GEMINI_API_KEY")
@@ -166,6 +167,7 @@ async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
 
     let db_openai = db_map
         .get("ocr_openai_api_key")
+        .map(|s| crate::domain::crypto_vault::decrypt_secret(s))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let env_openai = std::env::var("OPENAI_API_KEY")
@@ -178,6 +180,7 @@ async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
 
     let ocrspace_key = db_map
         .get("ocr_ocrspace_api_key")
+        .map(|s| crate::domain::crypto_vault::decrypt_secret(s))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -196,13 +199,18 @@ async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
 }
 
 async fn upsert_sys_config(pool: &sqlx::PgPool, key: &str, val: &str, desc: &str) -> Result<(), ApiError> {
+    let stored_val = if crate::domain::crypto_vault::is_secret_system_config_key(key) {
+        crate::domain::crypto_vault::encrypt_secret(val)?
+    } else {
+        val.to_string()
+    };
     crate::db::query(
         "INSERT INTO system_configs (config_key, config_value, description)
          VALUES (?, ?, ?)
          ON CONFLICT (config_key) DO UPDATE SET config_value = EXCLUDED.config_value",
     )
     .bind(key)
-    .bind(val)
+    .bind(&stored_val)
     .bind(desc)
     .execute(pool)
     .await?;

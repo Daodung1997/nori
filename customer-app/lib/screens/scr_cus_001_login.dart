@@ -461,60 +461,83 @@ class _ScrCus001LoginState extends State<ScrCus001Login> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Quick Demo Credentials Helper
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      _DemoAccountChip(
-                        label: 'Tanaka (R04)',
-                        onTap: () {
-                          setState(() {
-                            _identCtrl.text = '0901234567';
-                            _pwCtrl.text = 'Nori2026';
-                            _identTouched = false;
-                            _pwTouched = false;
-                            _alertText = null;
-                          });
-                        },
-                      ),
-                      _DemoAccountChip(
-                        label: 'Phạm Thu Hà (R03)',
-                        onTap: () {
-                          setState(() {
-                            _identCtrl.text = '0908889999';
-                            _pwCtrl.text = 'Nori2026';
-                            _identTouched = false;
-                            _pwTouched = false;
-                            _alertText = null;
-                          });
-                        },
-                      ),
-                      _DemoAccountChip(
-                        label: 'Takahashi (R05)',
-                        onTap: () {
-                          setState(() {
-                            _identCtrl.text = 'mio.takahashi@gmail.com';
-                            _pwCtrl.text = 'Nori2026';
-                            _identTouched = false;
-                            _pwTouched = false;
-                            _alertText = null;
-                          });
-                        },
-                      ),
-                      _DemoAccountChip(
-                        label: 'Bảo (Pending R04)',
-                        onTap: () {
-                          setState(() {
-                            _identCtrl.text = '0987654321';
-                            _pwCtrl.text = 'Nori2026';
-                            _identTouched = false;
-                            _pwTouched = false;
-                            _alertText = null;
-                          });
-                        },
-                      ),
-                    ],
+                  // 2 Fixed Test Accounts with 2 Distinct RBAC & Scheduling Rules
+                  Container(
+                    key: const Key('box_cus_demo_accounts'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          bi(
+                            lang,
+                            '🧪 Tài khoản Test chuẩn (Chạm để điền nhanh — 2 quyền khác nhau):',
+                            '🧪 テスト用アカウント（2種類の権限・タップで自動入力）:',
+                            '🧪 Standard Test Accounts (Tap to fill — 2 distinct rules):',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.1,
+                            fontWeight: FontWeight.w700,
+                            color: NoriTheme.textSub,
+                          ),
+                        ),
+                        const SizedBox(height: 7),
+                        _DemoAccountChip(
+                          tileKey: const Key('btn_demo_cus_r03'),
+                          badgeText: 'R03 · Quản lý DN',
+                          titleText: 'Phạm Thu Hà · 0908-889-999',
+                          ruleText: bi(
+                            lang,
+                            'SAKURA-VN · Duyệt nhân sự/đơn xe & Lịch xe chung C02',
+                            'SAKURA-VN · 社員/配車承認・共有車スケジュール (C02)',
+                            'SAKURA-VN · Approve staff/trips & Shared car schedule (C02)',
+                          ),
+                          accentBg: const Color(0xFFFEF3C7),
+                          accentBorder: const Color(0xFFFCD34D),
+                          accentText: const Color(0xFF92400E),
+                          onTap: () {
+                            setState(() {
+                              _identCtrl.text = '0908889999';
+                              _pwCtrl.text = 'Nori@2026';
+                              _identTouched = false;
+                              _pwTouched = false;
+                              _alertText = null;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                        _DemoAccountChip(
+                          tileKey: const Key('btn_demo_cus_r04'),
+                          badgeText: 'R04 · Xe riêng HĐ',
+                          titleText: 'Tanaka Kenji · 0901-234-567',
+                          ruleText: bi(
+                            lang,
+                            'SAKURA-VN · HĐ cố định C01 (Camry 5c) · Tự đặt lịch thẳng',
+                            'SAKURA-VN · 専属固定契約 C01 (Camry 5席) · 直接予約',
+                            'SAKURA-VN · Dedicated car C01 (Camry 5-seat) · Direct booking',
+                          ),
+                          accentBg: const Color(0xFFDBEAFE),
+                          accentBorder: const Color(0xFF93C5FD),
+                          accentText: NoriTheme.primaryDark,
+                          onTap: () {
+                            setState(() {
+                              _identCtrl.text = '0901234567';
+                              _pwCtrl.text = 'Nori@2026';
+                              _identTouched = false;
+                              _pwTouched = false;
+                              _alertText = null;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
                   ),
 
                   const SizedBox(height: 16),
@@ -1581,31 +1604,92 @@ class _CheckVectorPainter extends CustomPainter {
 
 class _DemoAccountChip extends StatelessWidget {
   const _DemoAccountChip({
-    required this.label,
+    required this.tileKey,
+    required this.badgeText,
+    required this.titleText,
+    required this.ruleText,
+    required this.accentBg,
+    required this.accentBorder,
+    required this.accentText,
     required this.onTap,
   });
 
-  final String label;
+  final Key tileKey;
+  final String badgeText;
+  final String titleText;
+  final String ruleText;
+  final Color accentBg;
+  final Color accentBorder;
+  final Color accentText;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xFFDBEAFE).withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFF93C5FD)),
-        ),
-        child: Text(
-          '⚡ $label',
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: NoriTheme.primaryDark,
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        key: tileKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accentBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w800,
+                        color: NoriTheme.text,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6.5,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accentBg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      badgeText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.2,
+                        fontWeight: FontWeight.w800,
+                        color: accentText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2.5),
+              Text(
+                ruleText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.9,
+                  fontWeight: FontWeight.w600,
+                  color: NoriTheme.textSub,
+                ),
+              ),
+            ],
           ),
         ),
       ),

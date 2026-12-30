@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nori_driver/core/i18n/nori_i18n.dart';
+import 'package:nori_driver/core/utils/nori_number_formatter.dart';
 import 'package:nori_driver/main.dart';
 import 'package:nori_driver/models/nori_models.dart';
 import 'package:nori_driver/services/nori_driver_api_client.dart';
@@ -1907,9 +1908,9 @@ void main() {
       expect(toTf.controller?.text, 'KCN Thăng Long');
       expect(startTf.controller?.text, '07:30');
       expect(endTf.controller?.text, '11:30');
-      expect(odoStartTf.controller?.text, '45200');
-      expect(odoEndTf.controller?.text, '45262');
-      expect(parkingTf.controller?.text, '35000');
+      expect(odoStartTf.controller?.text, '45,200');
+      expect(odoEndTf.controller?.text, '45,262');
+      expect(parkingTf.controller?.text, '35,000');
       expect(litersTf.controller?.text, '38.5');
       expect(find.text('62 km'), findsOneWidget);
 
@@ -1921,9 +1922,205 @@ void main() {
       await tester.tap(odoEndMic);
       await tester.pumpAndSettle();
 
-      expect(odoEndTf.controller?.text, '45280');
+      expect(odoEndTf.controller?.text, '45,280');
       expect(find.text('80 km'), findsOneWidget);
 
+      store.dispose();
+    },
+  );
+
+  test(
+    'NoriThousandsNumberFormatter blocks letters, formats xxx,xxx,xxx, handles Backspace over comma & mid-string caret preservation',
+    () {
+      const intFmt = NoriThousandsNumberFormatter();
+      const decFmt = NoriThousandsNumberFormatter(allowDecimal: true);
+
+      // 1. Blocks letters & formats integer thousand separators
+      final r1 = intFmt.formatEditUpdate(
+        TextEditingValue.empty,
+        const TextEditingValue(
+          text: '34abc500xyz000',
+          selection: TextSelection.collapsed(offset: 14),
+        ),
+      );
+      expect(r1.text, '34,500,000');
+      expect(r1.selection.baseOffset, 10);
+      expect(NoriNumberFormat.parseInt(r1.text), 34500000);
+
+      // 2. Mid-string insertion preserves caret right after inserted digit as comma shifts
+      final rMid = intFmt.formatEditUpdate(
+        const TextEditingValue(
+          text: '34,500',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+        const TextEditingValue(
+          text: '3498,500',
+          selection: TextSelection.collapsed(offset: 4),
+        ),
+      );
+      expect(rMid.text, '3,498,500');
+      expect(rMid.selection.baseOffset, 5); // "3,498|,500"
+
+      // 3. Backspace directly after a comma ("12,|345" -> deletes ',' -> deletes '2' -> "1|,345")
+      final rBs = intFmt.formatEditUpdate(
+        const TextEditingValue(
+          text: '12,345',
+          selection: TextSelection.collapsed(offset: 3),
+        ),
+        const TextEditingValue(
+          text: '12345',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+      );
+      expect(rBs.text, '1,345');
+      expect(rBs.selection.baseOffset, 1);
+
+      // 4. Vietnamese virtual keypad decimal ',' press converts cleanly to '.' ("38," -> "38.")
+      final rDec = decFmt.formatEditUpdate(
+        const TextEditingValue(
+          text: '38',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+        const TextEditingValue(
+          text: '38,',
+          selection: TextSelection.collapsed(offset: 3),
+        ),
+      );
+      expect(rDec.text, '38.');
+      final rDec2 = decFmt.formatEditUpdate(
+        rDec,
+        const TextEditingValue(
+          text: '38.5',
+          selection: TextSelection.collapsed(offset: 4),
+        ),
+      );
+      expect(rDec2.text, '38.5');
+      expect(NoriNumberFormat.parseDouble(rDec2.text), 38.5);
+    },
+  );
+
+  test(
+    'Driver App encrypts sensitive local KV tokens/phones (nkv:v1) and enforces once-per-day re-login while preserving biometric token',
+    () async {
+      // 1) Encrypted at-rest local KV for tokens, driver phone, and login day
+      writeLocalKV('nori_drv_auth_token', 'jwt_drv_secret_789');
+      writeLocalKV('nori_drv_refresh_token', 'rt_drv_secret_012');
+      writeLocalKV('nori_drv_bio_ident', '0912345678');
+      writeLocalKV('nori_drv_login_day', '2026-12-30');
+
+      final rawJwt = readRawStoredLocalKV('nori_drv_auth_token') ?? '';
+      final rawRt = readRawStoredLocalKV('nori_drv_refresh_token') ?? '';
+      final rawPhone = readRawStoredLocalKV('nori_drv_bio_ident') ?? '';
+      final rawDay = readRawStoredLocalKV('nori_drv_login_day') ?? '';
+
+      expect(rawJwt.startsWith('nkv:v1:'), isTrue);
+      expect(rawRt.startsWith('nkv:v1:'), isTrue);
+      expect(rawPhone.startsWith('nkv:v1:'), isTrue);
+      expect(rawDay.startsWith('nkv:v1:'), isTrue);
+      expect(rawJwt.contains('jwt_drv_secret_789'), isFalse);
+      expect(rawPhone.contains('0912345678'), isFalse);
+
+      expect(readLocalKV('nori_drv_auth_token'), 'jwt_drv_secret_789');
+      expect(readLocalKV('nori_drv_refresh_token'), 'rt_drv_secret_012');
+      expect(readLocalKV('nori_drv_bio_ident'), '0912345678');
+      expect(readLocalKV('nori_drv_login_day'), '2026-12-30');
+
+      // 2) Intra-day requests stay authenticated, whereas cross-day rollover forces daily re-login
+      var protectedCalls = 0;
+      var logoutCalls = 0;
+      final api = NoriDriverApiClient(
+        baseUrl: 'http://nori-drv-daily-test.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/logout')) {
+            logoutCalls += 1;
+          } else {
+            protectedCalls += 1;
+          }
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      );
+      final store = DriverStore(apiClient: api);
+      final loginErr = await store.signInWithCredentials(
+        identifier: '0912345678',
+        password: 'Nori2026',
+      );
+      expect(loginErr, isNull);
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      api.commitDeviceBiometricEnrollment(
+        driverId: 'D01',
+        identifier: '0912345678',
+        displayName: 'Nguyễn Văn Hùng',
+        token: 'bio_faceid_tok_drv',
+      );
+      api.authToken = 'jwt_drv_today_valid';
+      api.refreshToken = 'rt_drv_today_valid';
+
+      // Same Vietnam calendar day -> API request succeeds without logout
+      final sameDayRes =
+          await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(sameDayRes.ok, isTrue);
+      expect(protectedCalls, 1);
+      expect(logoutCalls, 0);
+      expect(store.currentScreenId, 'SCR_DRV_004');
+
+      // Simulate crossing Vietnam midnight (previous login day was 2026-12-29)
+      api.debugSetSessionLoginDay('2026-12-29');
+      final nextDayRes =
+          await api.requestJson('/mobile/screen-sync?screen=drv_home');
+      expect(nextDayRes.statusCode, 401);
+      expect(protectedCalls, 1);
+      expect(logoutCalls, 1);
+      expect(api.authToken, isNull);
+      expect(api.refreshToken, isNull);
+      expect(api.biometricToken, 'bio_faceid_tok_drv');
+      expect(store.currentScreenId, 'SCR_DRV_001');
+      expect(store.latestToast?.message, isNotEmpty);
+
+      store.dispose();
+    },
+  );
+
+  testWidgets(
+    'SCR_DRV_001 renders 2 fixed test account cards (FIXED Dedicated & SHARED Corporate) and fills Nori@2026 cleanly',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = DriverStore();
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('box_drv_demo_accounts')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('btn_demo_drv_fixed')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_demo_drv_shared')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('btn_demo_drv_fixed')));
+      await tester.pumpAndSettle();
+      final loginTf =
+          tester.widget<TextField>(find.byKey(const ValueKey('inp_drv_login')));
+      final pwTf =
+          tester.widget<TextField>(find.byKey(const ValueKey('inp_drv_pw')));
+      expect(loginTf.controller?.text, '0912345678');
+      expect(pwTf.controller?.text, 'Nori@2026');
+
+      await tester.tap(find.byKey(const ValueKey('btn_demo_drv_shared')));
+      await tester.pumpAndSettle();
+      expect(loginTf.controller?.text, '0913456789');
+      expect(pwTf.controller?.text, 'Nori@2026');
+      expect(tester.takeException(), isNull);
       store.dispose();
     },
   );

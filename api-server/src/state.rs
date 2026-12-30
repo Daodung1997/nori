@@ -185,6 +185,12 @@ impl AppState {
                     self.invalidate_fixed_months_cache();
                     let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(self, &today)
                         .await;
+                    if is_clean {
+                        let _ = crate::seed_operational::ensure_clean_demo_accounts_today(
+                            &self.db, &today,
+                        )
+                        .await;
+                    }
                     let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(
                         &self.db,
                         &today,

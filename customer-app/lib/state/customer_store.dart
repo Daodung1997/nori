@@ -697,6 +697,9 @@ class CustomerStore extends ChangeNotifier {
     if (NoriCustomerApiClient.isTestEnv || _disposed || _currentScreen.isAuth) {
       return;
     }
+    if (_api.enforceDailyReLoginBoundary(notify: true)) {
+      return;
+    }
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
       unawaited(syncScreenFromRemote(screen: _currentScreen));
@@ -750,7 +753,9 @@ class CustomerStore extends ChangeNotifier {
     );
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (_disposed || _currentScreen.isAuth || _api.isWsConnected) return;
+      if (_disposed || _currentScreen.isAuth) return;
+      if (_api.enforceDailyReLoginBoundary(notify: true)) return;
+      if (_api.isWsConnected) return;
       if (_api.hasSessionCredentials) {
         unawaited(syncScreenFromRemote(screen: _currentScreen));
       }
@@ -879,7 +884,9 @@ class CustomerStore extends ChangeNotifier {
   }
   Future<void> initRemoteSync() async {
     _today = resolveLiveTodayIso();
-    final savedAccId = readLocalKV('nori_cus_account_id');
+    final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
+    final savedAccId =
+        expiredDailyOnBoot ? null : readLocalKV('nori_cus_account_id');
     if (savedAccId != null && savedAccId.isNotEmpty) {
       final hit = _users.where((u) => u.id == savedAccId).toList();
       if (hit.isNotEmpty) {
@@ -898,11 +905,34 @@ class CustomerStore extends ChangeNotifier {
       }
       _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
       _seedPrevBookingsBaseline();
-      if (readLocalKV('nori_cus_active_session') == '1' &&
+      if (!expiredDailyOnBoot &&
+          !_api.enforceDailyReLoginBoundary(notify: false) &&
+          readLocalKV('nori_cus_active_session') == '1' &&
+          _api.hasSessionCredentials &&
           _currentScreen == CustomerScreenId.scrCus001) {
         _currentScreen = CustomerScreenId.scrCus005;
+      } else if (expiredDailyOnBoot) {
+        _currentScreen = CustomerScreenId.scrCus001;
+        emitToast(
+          tr(
+            '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+            '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+            '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+          ),
+          forceType: NoriMsgType.warning,
+        );
       }
       notifyListeners();
+    } else if (expiredDailyOnBoot) {
+      _currentScreen = CustomerScreenId.scrCus001;
+      emitToast(
+        tr(
+          '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+          '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+          '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+        ),
+        forceType: NoriMsgType.warning,
+      );
     }
     if (_api.hasSessionCredentials) {
       _startLiveRealtimeSync();
@@ -5056,6 +5086,7 @@ class CustomerStore extends ChangeNotifier {
   void _handleRemoteSessionExpired() {
     if (_disposed) return;
     final wasAuthenticatedView = !_currentScreen.isAuth;
+    final dailyRollover = _api.consumeDailyBoundaryExpiryNotice();
     _livePollTimer?.cancel();
     _pushBannerTimer?.cancel();
     _activePushBanner = null;
@@ -5063,7 +5094,18 @@ class CustomerStore extends ChangeNotifier {
     _hasCompletedInitialRemoteSync = false;
     _currentScreen = CustomerScreenId.scrCus001;
     if (wasAuthenticatedView) {
-      emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+      if (dailyRollover) {
+        emitToast(
+          tr(
+            '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+            '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+            '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+          ),
+          forceType: NoriMsgType.warning,
+        );
+      } else {
+        emitToast('MSG-AUTH-E99', forceType: NoriMsgType.warning);
+      }
     } else {
       notifyListeners();
     }

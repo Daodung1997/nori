@@ -283,18 +283,18 @@
 
             <div v-if="form.paymentType === 'cash'" class="field full">
               <label class="req">{{ bi('Số tiền cần thu (VND)', '回収金額 (VND)', 'Cash Amount to Collect (VND)') }}</label>
-              <input
+              <NoriNumberInput
                 v-model="form.cashAmount"
-                type="number"
+                string-model
+                empty-as="empty"
+                :show-zero-when-cleared-on-blur="false"
                 class="input"
                 :class="{ invalid: Boolean(err('cashAmount')) }"
                 data-testid="inp_disp_cash_amount"
-                min="1000"
-                step="1000"
-                placeholder="VD: 2500000"
+                placeholder="VD: 2,500,000"
                 @input="touch('cashAmount')"
                 @blur="touch('cashAmount')"
-              >
+              />
               <div v-if="err('cashAmount')" class="field-error">{{ err('cashAmount') }}</div>
             </div>
 
@@ -363,6 +363,7 @@ import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 import NoriMultiStopRouteInput from '~/components/nori/NoriMultiStopRouteInput.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 import { useDispatchBookingSelects } from '~/composables/useDispatchBookingSelects'
 import type {

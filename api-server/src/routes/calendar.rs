@@ -223,7 +223,9 @@ pub async fn resolve_assigned_driver_for_account(
         return Ok(AssignedDriverInfoDto {
             driver_id: r.get("driver_id"),
             driver_name: r.get("driver_name"),
-            driver_phone: r.get("driver_phone"),
+            driver_phone: crate::domain::crypto_vault::decrypt_phone(
+                &r.get::<String, _>("driver_phone"),
+            ),
             vehicle_id: r.get("vehicle_id"),
             plate_no: r.get("plate_no"),
             vehicle_model: r.get("vehicle_model"),
@@ -252,7 +254,9 @@ pub async fn resolve_assigned_driver_for_account(
         return Ok(AssignedDriverInfoDto {
             driver_id: r.get("driver_id"),
             driver_name: r.get("driver_name"),
-            driver_phone: r.get("driver_phone"),
+            driver_phone: crate::domain::crypto_vault::decrypt_phone(
+                &r.get::<String, _>("driver_phone"),
+            ),
             vehicle_id: r.get("vehicle_id"),
             plate_no: r.get("plate_no"),
             vehicle_model: r.get("vehicle_model"),
@@ -587,7 +591,7 @@ async fn query_schedules_for_claims(
         };
 
         let driver_name: String = r.get("eff_driver_name");
-        let driver_phone: String = r.get("eff_driver_phone");
+        let driver_phone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("eff_driver_phone"));
         let plate_no: String = r.get("eff_plate_no");
         let title: String = r.get("title");
         let route_text: String = r.get("route_text");
@@ -627,7 +631,9 @@ async fn query_schedules_for_claims(
             assigned_vehicle_id: r.get("assigned_vehicle_id"),
             plate_no,
             passenger_name,
-            passenger_phone: r.get("passenger_phone"),
+            passenger_phone: crate::domain::crypto_vault::decrypt_phone(
+                &r.get::<String, _>("passenger_phone"),
+            ),
             dept_name: r.get("dept_name"),
             schedule_date: r.get("schedule_date"),
             start_time: r.get("start_time"),
@@ -1993,7 +1999,7 @@ async fn create_calendar_schedules(
     .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
 
     let pax_name: String = acc_row.get("full_name");
-    let pax_phone: String = acc_row.get("phone");
+    let pax_phone = crate::domain::crypto_vault::encrypt_phone(&acc_row.get::<String, _>("phone"))?;
     let dept_name: String = acc_row.get("dept_vi");
     let cprof: Option<String> = acc_row.get("customer_profile_id");
 

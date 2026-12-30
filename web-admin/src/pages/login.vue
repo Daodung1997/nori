@@ -27,6 +27,10 @@
         </h1>
       </div>
 
+      <div v-if="dailyNoticeMsg && !errorMsg" class="alert info mb-4" data-testid="lbl_daily_relogin_notice">
+        {{ dailyNoticeMsg }}
+      </div>
+
       <div v-if="errorMsg" class="alert error mb-4" data-testid="lbl_auth_error">
         {{ errorMsg }}
       </div>
@@ -77,30 +81,42 @@
           <div v-if="err('password')" class="field-error">{{ err('password') }}</div>
         </div>
 
-        <!-- Quick Demo Credentials -->
-        <div class="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-          <span class="muted font-semibold">{{ bi('Demo nhanh:', 'デモ入力:', 'Quick Demo:') }}</span>
-          <button
-            type="button"
-            class="btn btn-sm !h-6 !px-2 !text-[11px]"
-            @click="fillDemo('ADMIN-01')"
-          >
-            ADMIN-01
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm !h-6 !px-2 !text-[11px]"
-            @click="fillDemo('DISP-001')"
-          >
-            DISP-001
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm !h-6 !px-2 !text-[11px]"
-            @click="fillDemo('ADMIN-HP')"
-          >
-            ADMIN-HP
-          </button>
+        <!-- 2 Fixed Test Accounts with 2 Distinct Operational Rules -->
+        <div class="rounded-xl border border-slate-200 bg-slate-50/90 p-2.5 space-y-2" data-testid="box_web_demo_accounts">
+          <div class="text-[11.2px] font-bold text-slate-600">
+            🧪 {{ bi('Tài khoản Test chuẩn (Chạm để điền nhanh — 2 vai trò vận hành):', 'テスト用アカウント（2種類の運用ロール・クリックで自動入力）:', 'Standard Test Accounts (Tap to fill — 2 operational roles):') }}
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              class="text-left rounded-lg border border-blue-200 bg-white hover:bg-blue-50/70 px-2.5 py-2 transition-colors cursor-pointer"
+              data-testid="btn_demo_web_admin_01"
+              @click="fillDemo('ADMIN-01')"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="font-extrabold text-[12px] text-[#1E3A8A]">ADMIN-01 · Lê Hải Nam</span>
+                <span class="badge info !text-[10px] !px-1.5 !py-0">{{ bi('Quản trị', '管理者', 'SysAdmin') }}</span>
+              </div>
+              <div class="text-[10.8px] text-slate-500 truncate mt-0.5">
+                {{ bi('Toàn quyền Master, HĐ & Báo cáo ROP', '全マスタ・契約・ROP精算レポート', 'Full Master, Contracts & Billing ROP') }}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="text-left rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50/70 px-2.5 py-2 transition-colors cursor-pointer"
+              data-testid="btn_demo_web_disp_01"
+              @click="fillDemo('DISP-001')"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="font-extrabold text-[12px] text-emerald-900">DISP-001 · Trần Minh Quân</span>
+                <span class="badge ok !text-[10px] !px-1.5 !py-0">{{ bi('Điều phối', '配車担当', 'Dispatch') }}</span>
+              </div>
+              <div class="text-[10.8px] text-slate-500 truncate mt-0.5">
+                {{ bi('Lưới lịch 30 ngày, Gán BU & Cảnh báo sáng', '30日配車表・代車BU・朝礼アラート', '30-Day Matrix, BU Swap & Morning Alerts') }}
+              </div>
+            </button>
+          </div>
         </div>
 
         <button
@@ -130,13 +146,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Loader2, LogIn } from 'lucide-vue-next'
 import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { consumeDailyReLoginNotice } from '~/lib/noriApi'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
@@ -149,7 +166,18 @@ const staffId = ref('')
 const password = ref('')
 const showPw = ref(false)
 const errorMsg = ref('')
+const dailyNoticeMsg = ref('')
 const loggingIn = ref(false)
+
+onMounted(() => {
+  if (consumeDailyReLoginNotice()) {
+    dailyNoticeMsg.value = bi(
+      '🔒 Phiên đăng nhập ngày trước đã kết thúc (bảo mật đăng nhập lại 1 lần/ngày). Vui lòng đăng nhập cho ngày làm việc hôm nay.',
+      '🔒 前日のセッションが終了しました（1日1回再ログイン保護）。本日の業務のためログインしてください。',
+      '🔒 Previous day session ended (once-per-day re-login security). Please sign in for today.'
+    )
+  }
+})
 
 const { touch, err, resetValidation, validateAll } = useFormValidation<'staffId' | 'password'>(() => {
   const id = staffId.value.trim()

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../core/utils/nori_number_formatter.dart';
 import '../models/nori_models.dart';
 import '../state/driver_store.dart';
 
@@ -73,25 +74,29 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
 
     if (isPickupStep) {
       final suggestedStart = store.suggestedNextOdoForVehicle(bk.vehicleId);
-      _odoCtrl = TextEditingController(text: '$suggestedStart');
+      _odoCtrl = TextEditingController(
+        text: NoriNumberFormat.formatInt(suggestedStart),
+      );
       _locationCtrl = TextEditingController(text: bk.pickupStopGuess);
     } else {
       final startOdo = _basePickupOdo;
       final estDelta = bk.kmToday > 0 ? bk.kmToday.round().clamp(2, 400) : 20;
       final suggestedEnd =
           bk.odoEndKm >= startOdo && bk.odoEndKm > 0 ? bk.odoEndKm : (startOdo + estDelta);
-      _odoCtrl = TextEditingController(text: '$suggestedEnd');
+      _odoCtrl = TextEditingController(
+        text: NoriNumberFormat.formatInt(suggestedEnd),
+      );
       _locationCtrl = TextEditingController(text: bk.dropoffStopGuess);
     }
 
     _parkingCtrl = TextEditingController(
-      text: bk.parkingTollFeeVnd > 0 ? '${bk.parkingTollFeeVnd}' : '',
+      text: NoriNumberFormat.formatInt(bk.parkingTollFeeVnd, emptyWhenZero: true),
     );
     _acvCtrl = TextEditingController(
-      text: bk.acvAirportFeeVnd > 0 ? '${bk.acvAirportFeeVnd}' : '',
+      text: NoriNumberFormat.formatInt(bk.acvAirportFeeVnd, emptyWhenZero: true),
     );
     _vetcCtrl = TextEditingController(
-      text: bk.vetcExVatVnd > 0 ? '${bk.vetcExVatVnd}' : '',
+      text: NoriNumberFormat.formatInt(bk.vetcExVatVnd, emptyWhenZero: true),
     );
     _showFeeInputs = bk.parkingTollFeeVnd > 0 ||
         bk.acvAirportFeeVnd > 0 ||
@@ -112,11 +117,11 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
   }
 
   void _nudgeOdo(int delta) {
-    final cur = int.tryParse(_odoCtrl.text.trim()) ?? _basePickupOdo;
+    final cur = NoriNumberFormat.parseInt(_odoCtrl.text, _basePickupOdo);
     final minVal = isPickupStep ? 0 : _basePickupOdo;
     final next = (cur + delta).clamp(minVal, 9999999);
     setState(() {
-      _odoCtrl.text = '$next';
+      _odoCtrl.text = NoriNumberFormat.formatInt(next);
     });
   }
 
@@ -152,7 +157,7 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
   }
 
   void _confirmAndSave() {
-    final enteredOdo = int.tryParse(_odoCtrl.text.trim()) ?? 0;
+    final enteredOdo = NoriNumberFormat.parseInt(_odoCtrl.text);
     if (enteredOdo <= 0) {
       store.emitToast(
         store.bi(
@@ -183,11 +188,11 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
       actualTime: _timeCtrl.text.trim(),
       locationText: _locationCtrl.text.trim(),
       parkingTollFeeVnd:
-          isPickupStep ? null : (int.tryParse(_parkingCtrl.text.trim()) ?? 0),
+          isPickupStep ? null : NoriNumberFormat.parseInt(_parkingCtrl.text),
       acvAirportFeeVnd:
-          isPickupStep ? null : (int.tryParse(_acvCtrl.text.trim()) ?? 0),
+          isPickupStep ? null : NoriNumberFormat.parseInt(_acvCtrl.text),
       vetcExVatVnd:
-          isPickupStep ? null : (int.tryParse(_vetcCtrl.text.trim()) ?? 0),
+          isPickupStep ? null : NoriNumberFormat.parseInt(_vetcCtrl.text),
     );
     Navigator.of(context).pop();
   }
@@ -195,7 +200,7 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final currentOdo = int.tryParse(_odoCtrl.text.trim()) ?? 0;
+    final currentOdo = NoriNumberFormat.parseInt(_odoCtrl.text);
     final computedTripKm =
         !isPickupStep ? (currentOdo - _basePickupOdo).clamp(0, 999999) : 0;
 
@@ -330,6 +335,7 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
                       key: const ValueKey('inp_drv_step_odo'),
                       controller: _odoCtrl,
                       keyboardType: TextInputType.number,
+                      inputFormatters: const [NoriThousandsNumberFormatter()],
                       onChanged: (_) => setState(() {}),
                       style: const TextStyle(
                         fontSize: 17,
@@ -597,6 +603,7 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
     return TextField(
       controller: ctrl,
       keyboardType: TextInputType.number,
+      inputFormatters: const [NoriThousandsNumberFormatter()],
       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
       decoration: InputDecoration(
         labelText: label,

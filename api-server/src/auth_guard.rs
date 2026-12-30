@@ -21,13 +21,53 @@ pub struct Claims {
     pub token_use: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pwd_fp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_day: Option<String>,
 }
 
-/// Computes a 16-hex-char SHA-256 fingerprint of an account's `password_hash` so that
-/// changing or resetting a password immediately invalidates all in-flight access & biometric JWTs.
+/// Computes a 16-hex-char SHA-256 fingerprint of an account's underlying Argon2 `password_hash`
+/// (unwrapping at-rest AES-256-GCM ciphertext first) so changing/resetting a password immediately
+/// invalidates all in-flight access & biometric JWTs while at-rest DB encryption migration stays transparent.
 pub fn password_fingerprint(password_hash: &str) -> String {
-    let full = hash_refresh_token(password_hash);
+    let unwrapped = crate::domain::crypto_vault::decrypt_secret(password_hash);
+    let full = hash_refresh_token(&unwrapped);
     full[..16].to_string()
+}
+
+/// Returns the calendar day in Vietnam (`UTC+7`) as `YYYY-MM-DD`.
+pub fn current_vietnam_day_iso(now_utc: chrono::DateTime<Utc>) -> String {
+    (now_utc + Duration::hours(7)).format("%Y-%m-%d").to_string()
+}
+
+/// Returns the UTC timestamp corresponding to the next Vietnam midnight (`00:00:00+07:00`),
+/// enforcing the strict once-per-day re-login boundary.
+pub fn next_vietnam_midnight_utc(now_utc: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    let vn_now = now_utc + Duration::hours(7);
+    let next_vn_date = vn_now
+        .date_naive()
+        .succ_opt()
+        .unwrap_or_else(|| vn_now.date_naive());
+    let next_vn_midnight = next_vn_date
+        .and_hms_opt(0, 0, 0)
+        .expect("valid midnight timestamp");
+    chrono::DateTime::<Utc>::from_naive_utc_and_offset(next_vn_midnight, Utc) - Duration::hours(7)
+}
+
+/// Parses either RFC3339 or PostgreSQL `YYYY-MM-DD HH24:MI:SS` UTC timestamps.
+pub fn parse_utc_timestamp_flexible(raw: &str) -> Option<chrono::DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return Some(chrono::DateTime::<Utc>::from_naive_utc_and_offset(
+            naive, Utc,
+        ));
+    }
+    None
 }
 
 /// Extracts best-effort client IP from `X-Forwarded-For` / `X-Real-IP` headers for rate limiting.
@@ -60,8 +100,16 @@ fn encode_jwt_claims(
     driver_id: Option<String>,
     token_use: &str,
     pwd_fp: Option<String>,
+    login_day: Option<String>,
 ) -> Result<String, ApiError> {
-    let exp = (Utc::now() + Duration::minutes(expires_minutes)).timestamp() as usize;
+    let now = Utc::now();
+    let candidate_exp = now + Duration::minutes(expires_minutes);
+    let effective_exp = if token_use == "access" {
+        std::cmp::min(candidate_exp, next_vietnam_midnight_utc(now))
+    } else {
+        candidate_exp
+    };
+    let exp = effective_exp.timestamp().max(0) as usize;
     let claims = Claims {
         sub: account_id.to_string(),
         role: role.to_string(),
@@ -71,6 +119,7 @@ fn encode_jwt_claims(
         exp,
         token_use: Some(token_use.to_string()),
         pwd_fp,
+        login_day,
     };
     encode(
         &Header::default(),
@@ -89,6 +138,7 @@ pub fn issue_jwt_minutes(
     customer_profile_id: Option<String>,
     driver_id: Option<String>,
 ) -> Result<String, ApiError> {
+    let today_vn = current_vietnam_day_iso(Utc::now());
     encode_jwt_claims(
         secret,
         expires_minutes,
@@ -99,6 +149,7 @@ pub fn issue_jwt_minutes(
         driver_id,
         "access",
         None,
+        Some(today_vn),
     )
 }
 
@@ -113,6 +164,7 @@ pub fn issue_access_jwt_with_fp(
     driver_id: Option<String>,
     password_hash: &str,
 ) -> Result<String, ApiError> {
+    let today_vn = current_vietnam_day_iso(Utc::now());
     encode_jwt_claims(
         secret,
         expires_minutes,
@@ -123,6 +175,7 @@ pub fn issue_access_jwt_with_fp(
         driver_id,
         "access",
         Some(password_fingerprint(password_hash)),
+        Some(today_vn),
     )
 }
 
@@ -147,6 +200,7 @@ pub fn issue_biometric_jwt(
         driver_id,
         "biometric",
         Some(password_fingerprint(password_hash)),
+        None,
     )
 }
 
@@ -260,6 +314,13 @@ pub async fn verify_active_jwt(
     if claims.token_use.as_deref() == Some("biometric") {
         return Err(ApiError::unauthorized("MSG-AUTH-E99"));
     }
+    // Daily Re-Login Security Boundary: reject any access token minted on a previous Vietnam calendar day
+    if let Some(ref token_day) = claims.login_day {
+        let today_vn = current_vietnam_day_iso(Utc::now());
+        if token_day != &today_vn {
+            return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+        }
+    }
 
     let row = crate::db::query(
         "SELECT a.role, a.status, a.ui_lang, a.customer_profile_id, a.password_hash, d.id AS driver_id
@@ -358,6 +419,7 @@ mod tests {
             exp: 9_999_999_999,
             token_use: Some("access".into()),
             pwd_fp: None,
+            login_day: None,
         });
         assert!(admin.require_admin().is_ok());
         assert!(admin.require_driver().is_err());
@@ -372,6 +434,7 @@ mod tests {
             exp: 9_999_999_999,
             token_use: Some("access".into()),
             pwd_fp: None,
+            login_day: None,
         });
         assert_eq!(drv.require_driver().unwrap(), "D01");
         assert!(drv.require_admin().is_err());
@@ -385,6 +448,7 @@ mod tests {
             exp: 9_999_999_999,
             token_use: Some("access".into()),
             pwd_fp: None,
+            login_day: None,
         });
         assert!(r03.require_customer().is_ok());
         assert_eq!(r03.require_corp_manager().unwrap(), "CORP-01");
@@ -398,6 +462,7 @@ mod tests {
             exp: 9_999_999_999,
             token_use: Some("access".into()),
             pwd_fp: None,
+            login_day: None,
         });
         assert!(r04.require_customer().is_ok());
         let err = r04.require_corp_manager().unwrap_err();
@@ -458,5 +523,53 @@ mod tests {
         assert_ne!(hash1, hash2);
         assert_eq!(super::hash_refresh_token(&raw1), hash1);
         assert_ne!(raw1, hash1);
+    }
+
+    #[test]
+    fn daily_vietnam_midnight_boundary_and_encrypted_password_fp_hold() {
+        // 2026-12-30T16:59:59Z == 2026-12-30T23:59:59+07:00
+        let before_vn_midnight = chrono::DateTime::parse_from_rfc3339("2026-12-30T16:59:59Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            super::current_vietnam_day_iso(before_vn_midnight),
+            "2026-12-30"
+        );
+        let ceiling = super::next_vietnam_midnight_utc(before_vn_midnight);
+        assert_eq!(ceiling.to_rfc3339(), "2026-12-30T17:00:00+00:00");
+
+        // 2026-12-30T17:00:00Z == 2026-12-31T00:00:00+07:00 (new Vietnam day!)
+        let after_vn_midnight = chrono::DateTime::parse_from_rfc3339("2026-12-30T17:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            super::current_vietnam_day_iso(after_vn_midnight),
+            "2026-12-31"
+        );
+        assert_eq!(
+            super::next_vietnam_midnight_utc(after_vn_midnight).to_rfc3339(),
+            "2026-12-31T17:00:00+00:00"
+        );
+
+        // Encrypting an Argon2 hash at rest preserves its exact 16-char password_fingerprint
+        let raw_argon = "$argon2id$v=19$m=19456,t=2,p=1$demo_salt$demo_digest";
+        let enc_argon = crate::domain::crypto_vault::encrypt_secret(raw_argon).unwrap();
+        assert_ne!(raw_argon, enc_argon);
+        assert_eq!(
+            super::password_fingerprint(raw_argon),
+            super::password_fingerprint(&enc_argon)
+        );
+
+        // Peppered + AES-256-GCM encrypted password hash verifies cleanly
+        let pep_enc = crate::domain::validation::hash_password("Nori@2026").unwrap();
+        assert!(pep_enc.starts_with("enc:v1:"));
+        assert!(crate::domain::validation::verify_password(
+            "Nori@2026",
+            &pep_enc
+        ));
+        assert!(!crate::domain::validation::verify_password(
+            "Wrong@2026",
+            &pep_enc
+        ));
     }
 }

@@ -207,7 +207,7 @@
           </div>
           <div class="field">
             <label>{{ bi('Định mức Km / ngày', '基本距離上限 (km)', 'Daily Km Limit') }}</label>
-            <input v-model.number="form.conLimit" type="number" class="input" data-testid="inp_cu_con_limit">
+            <NoriNumberInput v-model="form.conLimit" class="input" data-testid="inp_cu_con_limit" />
           </div>
           <template v-if="form.conModel !== 'spot'">
             <div class="field">
@@ -271,6 +271,7 @@ import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 
 interface CorpOptionDto {

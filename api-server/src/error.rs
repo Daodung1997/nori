@@ -84,7 +84,10 @@ impl ApiError {
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
         let msg = err.to_string();
-        if msg.contains("accounts.phone") || msg.contains("accounts_phone_key") {
+        if msg.contains("accounts.phone")
+            || msg.contains("accounts_phone_key")
+            || msg.contains("idx_accounts_phone_bidx_unique")
+        {
             return Self::conflict("MSG-WEB-E04", "Duplicate phone across accounts");
         }
         if msg.contains("accounts.email") || msg.contains("accounts_email_key") {

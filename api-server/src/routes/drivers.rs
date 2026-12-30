@@ -157,7 +157,7 @@ fn map_driver_row_to_dto(
 ) -> DriverItemDto {
     let did: String = r.get("id");
     let dname: String = r.get("full_name");
-    let dphone: String = r.get("phone");
+    let dphone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone"));
     let bcode = r
         .get::<Option<String>, _>("branch_code")
         .unwrap_or_else(|| "HN".to_string());
@@ -223,7 +223,7 @@ async fn hydrate_driver_item(
 ) -> Result<DriverItemDto, ApiError> {
     let did: String = r.get("id");
     let dname: String = r.get("full_name");
-    let dphone: String = r.get("phone");
+    let dphone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone"));
     let bcode = r
         .get::<Option<String>, _>("branch_code")
         .unwrap_or_else(|| "HN".to_string());
@@ -311,6 +311,7 @@ async fn list_drivers(
     let st_filter = q.status.unwrap_or_default().trim().to_lowercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
+    let (kw_phone_bidx, kw_phone_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
     let today_iso = state.today_iso();
     let today = &today_iso;
 
@@ -326,6 +327,8 @@ async fn list_drivers(
           AND (? = ''
                OR LOWER(a.full_name) LIKE ?
                OR LOWER(a.phone) LIKE ?
+               OR a.phone_bidx = ?
+               OR a.phone_last4_bidx = ?
                OR LOWER(a.email) LIKE ?
                OR LOWER(COALESCE(v.plate_no, '')) LIKE ?)
           AND (
@@ -360,6 +363,8 @@ async fn list_drivers(
             .bind(&kw)
             .bind(&kw_like)
             .bind(&kw_like)
+            .bind(&kw_phone_bidx)
+            .bind(&kw_phone_l4)
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&st_filter)
@@ -394,6 +399,8 @@ async fn list_drivers(
         .bind(&kw)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&st_filter)
@@ -441,7 +448,7 @@ async fn list_drivers(
             r.get("id"),
             (
                 r.get("full_name"),
-                r.get("phone"),
+                crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                 r.get::<Option<String>, _>("branch_code")
                     .unwrap_or_else(|| "HN".to_string()),
             ),
@@ -566,6 +573,7 @@ async fn list_monthly_leaves(
         .to_uppercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
+    let (kw_phone_bidx, kw_phone_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
 
     let where_sql = "
         FROM driver_leave_periods l
@@ -578,6 +586,8 @@ async fn list_monthly_leaves(
           AND (? = ''
                OR LOWER(a.full_name) LIKE ?
                OR LOWER(a.phone) LIKE ?
+               OR a.phone_bidx = ?
+               OR a.phone_last4_bidx = ?
                OR LOWER(l.note) LIKE ?)
     ";
 
@@ -592,6 +602,8 @@ async fn list_monthly_leaves(
         .bind(&kw)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(&kw_like)
         .fetch_one(&state.db)
         .await?;
@@ -619,6 +631,8 @@ async fn list_monthly_leaves(
     .bind(&kw)
     .bind(&kw_like)
     .bind(&kw_like)
+    .bind(&kw_phone_bidx)
+    .bind(&kw_phone_l4)
     .bind(&kw_like)
     .bind(per_page)
     .bind(offset)
@@ -633,7 +647,7 @@ async fn list_monthly_leaves(
                 lv.get("id"),
                 lv.get("driver_id"),
                 lv.get("driver_name"),
-                lv.get("driver_phone"),
+                crate::domain::crypto_vault::decrypt_phone(&lv.get::<String, _>("driver_phone")),
                 lv.get("branch_code"),
                 lv.get("from_date"),
                 lv.get("to_date"),
@@ -716,12 +730,18 @@ async fn create_driver(
         req.spoken_langs.join(",").to_uppercase()
     };
 
+    let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+    let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+    let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
+
     crate::db::query(
-        "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
-         VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+        "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, branch_id, ui_lang, status)
+         VALUES (?, 'R02', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, 'ACTIVE')",
     )
     .bind(&acc_id)
-    .bind(&phone)
+    .bind(&enc_phone)
+    .bind(&p_bidx)
+    .bind(&p_l4_bidx)
     .bind(&email)
     .bind(&pw_hash)
     .bind(req.full_name.trim())
@@ -823,11 +843,17 @@ async fn update_driver(
         _ => "vi",
     };
 
+    let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+    let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+    let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
+
     crate::db::query(
-        "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ?, status = ? WHERE id = ?",
+        "UPDATE accounts SET full_name = ?, phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ?, branch_id = ?, ui_lang = ?, status = ? WHERE id = ?",
     )
     .bind(req.full_name.trim())
-    .bind(&phone)
+    .bind(&enc_phone)
+    .bind(&p_bidx)
+    .bind(&p_l4_bidx)
     .bind(&email)
     .bind(&branch_id)
     .bind(ui_lang)

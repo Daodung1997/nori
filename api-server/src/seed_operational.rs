@@ -1146,25 +1146,33 @@ pub async fn reset_operational_keep_masters_and_seed(
             route_vi, route_ja, route_en, mail_sent, gps_service_km,
             actual_pickup_time, actual_dropoff_time, odo_start_km, odo_end_km
          ) VALUES
-         ('BK-OP-TD-C02-1', 'BK-2612-0211', 'BR-01', 'C02', 'CP-01', 'U-C02',
-          'SHARED', 0, 'Nguyễn Hoàng Nam', '0905556677', 'nam.nguyen@sakura-vn.co.jp', 'vi',
-          ?, ?, '08:15', '11:15', 7, 'D02', 'V02',
+         ('BK-OP-TD-C02-1', 'BK-2612-0211', 'BR-01', 'C02', 'CP-01', 'U-AP01',
+          'SHARED', 0, 'Phạm Thu Hà', '0908889999', 'ha.pham@sakura-vn.co.jp', 'vi',
+          ?, ?, '08:30', '10:15', 7, 'D02', 'V02',
           'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0, '',
           'VP Sakura Kim Mã → KCN Thăng Long → Kim Mã',
           'キムマー → タンロン工業団地 → キムマー',
           'Kim Ma → Thang Long IP → Kim Ma',
-          1, 38.0, '08:15', '11:10', 31800, 31838),
+          1, 34.0, '08:30', '10:12', 31800, 31834),
          ('BK-OP-TD-C02-2', 'BK-2612-0212', 'BR-01', 'C02', 'CP-01', 'U-TRANG01',
           'SHARED', 0, 'Lê Thu Trang', '0905112233', 'trang.le@sakura-vn.co.jp', 'vi',
-          ?, ?, '13:30', '16:30', 7, 'D02', 'V02',
-          'GREEN', 'CONFIRMED', 'ONBOARD', 'INVOICE', 0, '',
+          ?, ?, '11:00', '12:30', 7, 'D02', 'V02',
+          'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0, '',
+          'VP Sakura Kim Mã → Đối tác Cầu Giấy → Kim Mã',
+          'キムマー → カウザイ取引先 → キムマー',
+          'Kim Ma → Cau Giay Partner → Kim Ma',
+          1, 22.0, '11:00', '12:25', 31834, 31856),
+         ('BK-OP-TD-C02-3', 'BK-2612-0217', 'BR-01', 'C02', 'CP-01', 'U-AP01',
+          'SHARED', 0, 'Phạm Thu Hà', '0908889999', 'ha.pham@sakura-vn.co.jp', 'vi',
+          ?, ?, '14:00', '16:30', 7, 'D02', 'V02',
+          'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0, '',
           'VP Sakura Kim Mã → Khu CNC Hòa Lạc',
           'キムマー → ホアラックハイテクパーク',
           'Kim Ma → Hoa Lac Hi-Tech Park',
-          1, 36.0, '13:32', '', 31838, 0),
+          1, 36.0, '', '', 0, 0),
          ('BK-OP-NX-C02-P', 'BK-2612-0213', 'BR-01', 'C02', 'CP-01', 'U-TRANG01',
           'SHARED', 0, 'Lê Thu Trang', '0905112233', 'trang.le@sakura-vn.co.jp', 'vi',
-          ?, ?, '14:00', '17:00', 7, 'D02', 'V02',
+          ?, ?, '09:00', '11:30', 7, 'D02', 'V02',
           'YELLOW', 'PENDING_CORP', 'WAITING', 'INVOICE', 0, '',
           'VP Sakura Kim Mã → KCN Đồng Văn III (Chờ TP Hành chính duyệt)',
           'キムマー → ドンバンIII工業団地（総務承認待ち）',
@@ -1195,6 +1203,8 @@ pub async fn reset_operational_keep_masters_and_seed(
           'Cau Giay → Tam Dao Golf Resort Round-trip',
           0, 0.0, '', '', 0, 0)",
     )
+    .bind(&today_str)
+    .bind(&today_str)
     .bind(&today_str)
     .bind(&today_str)
     .bind(&today_str)
@@ -1397,4 +1407,320 @@ pub async fn reset_operational_keep_masters_and_seed(
             "driver_daily_working_reports": daily_reports,
         }
     }))
+}
+
+/// Idempotently ensures the 4 Mobile Demo Login Accounts (`U-AP01` R03 Phạm Thu Hà,
+/// `U-C01` R04 Tanaka Kenji, `D01` R02 Nguyễn Văn Hùng, `D02` R02 Phó Đức Trung)
+/// always have accurate, active, 100% non-overlapping schedules on `today_iso`
+/// (even as calendar days roll forward automatically in `CLEAN_V2` live mode).
+pub async fn ensure_clean_demo_accounts_today(
+    pool: &PgPool,
+    today_iso: &str,
+) -> Result<(), ApiError> {
+    let Ok(today) = NaiveDate::parse_from_str(today_iso, "%Y-%m-%d") else {
+        return Ok(());
+    };
+    let ymd = today.format("%Y%m%d").to_string();
+    let yymm = today.format("%y%m").to_string();
+    let dd = today.format("%d").to_string();
+    let next_wday_iso = next_weekday_on_or_after(today + Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // 1. Ensure demo vehicles V01/V02 and drivers D01/D02 are never blocked by stale maintenance/leave on today
+    let _ = crate::db::query(
+        "DELETE FROM driver_leave_periods
+         WHERE driver_id IN ('D01', 'D02') AND from_date <= ? AND to_date >= ?",
+    )
+    .bind(today_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await;
+    let _ = crate::db::query(
+        "DELETE FROM vehicle_maintenance_periods
+         WHERE vehicle_id IN ('V01', 'V02') AND from_date <= ? AND to_date >= ?",
+    )
+    .bind(today_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await;
+
+    let enc_tanaka_ph = crate::domain::crypto_vault::encrypt_phone("0901234567")
+        .unwrap_or_else(|_| "0901234567".to_string());
+    let enc_ha_ph = crate::domain::crypto_vault::encrypt_phone("0908889999")
+        .unwrap_or_else(|_| "0908889999".to_string());
+    let enc_trang_ph = crate::domain::crypto_vault::encrypt_phone("0905112233")
+        .unwrap_or_else(|_| "0905112233".to_string());
+
+    // 2. Roll any pending corporate approval demo request (`BK-OP-NX-C02-P`) that landed on <= today
+    //    forward to `next_wday_iso` (`09:00–11:30`) so it NEVER collides with today's D02/V02 trips
+    //    and remains ready for R03 Phạm Thu Hà to approve cleanly!
+    let _ = crate::db::query(
+        "UPDATE bookings
+         SET start_date = ?, end_date = ?, start_time = '09:00', end_time = '11:30'
+         WHERE id = 'BK-OP-NX-C02-P' AND status = 'PENDING_CORP' AND start_date <= ?",
+    )
+    .bind(&next_wday_iso)
+    .bind(&next_wday_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await;
+    let _ = crate::db::query(
+        "UPDATE customer_calendar_schedules
+         SET schedule_date = ?, start_time = '09:00', end_time = '11:30'
+         WHERE linked_booking_id = 'BK-OP-NX-C02-P' AND schedule_date <= ?",
+    )
+    .bind(&next_wday_iso)
+    .bind(today_iso)
+    .execute(pool)
+    .await;
+
+    // 3. Pair #1 (`C01` FIXED: Customer `U-C01` Tanaka Kenji ⇄ Driver `D01` Nguyễn Văn Hùng · `V01`)
+    let c1_demo_id = format!("BK-DM-{}-C1-1", ymd);
+    let has_c1_multi: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM bookings WHERE start_date = ? AND (id = ? OR id = 'BK-OP-TD-C01-1')",
+    )
+    .bind(today_iso)
+    .bind(&c1_demo_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+
+    if has_c1_multi == 0 {
+        // Delete ONLY untouched single all-day 07:30-17:30 FIXED auto-generated placeholder on C01 today
+        let _ = crate::db::query(
+            "DELETE FROM customer_calendar_schedules
+             WHERE linked_booking_id IN (
+                 SELECT id FROM bookings
+                 WHERE contract_id = 'C01' AND start_date = ?
+                   AND start_time = '07:30' AND end_time = '17:30'
+                   AND COALESCE(odo_start_km, 0) = 0
+             )",
+        )
+        .bind(today_iso)
+        .execute(pool)
+        .await;
+        let _ = crate::db::query(
+            "DELETE FROM bookings
+             WHERE contract_id = 'C01' AND start_date = ?
+               AND start_time = '07:30' AND end_time = '17:30'
+               AND COALESCE(odo_start_km, 0) = 0",
+        )
+        .bind(today_iso)
+        .execute(pool)
+        .await;
+
+        let existing_d01_today: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE start_date = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND (driver_id = 'D01' OR vehicle_id = 'V01' OR requester_account_id = 'U-C01')",
+        )
+        .bind(today_iso)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+        if existing_d01_today == 0 {
+            let v01_base_odo: i64 = crate::db::query_scalar(
+                "SELECT GREATEST(
+                    COALESCE((SELECT current_odo_km FROM vehicles WHERE id = 'V01'), 45200),
+                    COALESCE((SELECT MAX(odo_end_km) FROM bookings WHERE vehicle_id = 'V01' AND start_date < ?), 45200),
+                    45200
+                 )",
+            )
+            .bind(today_iso)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(45200);
+
+            let _ = crate::db::query(
+                "INSERT INTO bookings (
+                    id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                    rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                    start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id,
+                    color_state, status, trip_step, payment_type, cash_amount_vnd, flight_info,
+                    route_vi, route_ja, route_en, maps_url, mail_sent, gps_service_km,
+                    actual_pickup_time, actual_dropoff_time, actual_pickup_location, actual_dropoff_location,
+                    odo_start_km, odo_end_km, parking_toll_fee_vnd, acv_airport_fee_vnd
+                 ) VALUES
+                 (?, ?, 'BR-01', 'C01', 'CP-01', 'U-C01', 'FIXED', 0, 'Tanaka Kenji', ?, 'tanaka@sakura-vn.co.jp', 'ja',
+                  ?, ?, '07:30', '08:45', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0, '',
+                  'Myrcella Đào Tấn → Nhà máy Sakura KCN Thăng Long',
+                  'ダオタン → タンロン工業団地サクラ工場',
+                  'Myrcella Dao Tan → Sakura Factory Thang Long IP',
+                  'https://maps.google.com/?q=KCN+Thang+Long+Hanoi', 1, 24.0,
+                  '07:30', '08:38', 'Myrcella Đào Tấn, Ba Đình', 'Cổng A KCN Thăng Long', ?, ?, 0, 0),
+                 (?, ?, 'BR-01', 'C01', 'CP-01', 'U-C01', 'FIXED', 0, 'Tanaka Kenji', ?, 'tanaka@sakura-vn.co.jp', 'ja',
+                  ?, ?, '10:00', '11:30', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0, '✈️ Tiễn đối tác ra Nội Bài T2',
+                  'KCN Thăng Long → Sân bay Nội Bài T2',
+                  'タンロン工業団地 → ノイバイ国際空港T2',
+                  'Thang Long IP → Noi Bai International Airport T2',
+                  'https://maps.google.com/?q=Noi+Bai+International+Airport+T2', 1, 22.0,
+                  '10:00', '11:20', 'Cổng A KCN Thăng Long', 'Sảnh đi Nhà ga T2 Nội Bài', ?, ?, 0, 15000),
+                 (?, ?, 'BR-01', 'C01', 'CP-01', 'U-C01', 'FIXED', 0, 'Tanaka Kenji', ?, 'tanaka@sakura-vn.co.jp', 'ja',
+                  ?, ?, '14:00', '15:30', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0, '',
+                  'Sân bay Nội Bài T2 → Lotte Center Đào Tấn',
+                  'ノイバイ国際空港T2 → ロッテセンター・ダオタン',
+                  'Noi Bai Airport T2 → Lotte Center Dao Tan',
+                  'https://maps.google.com/?q=Lotte+Center+Hanoi', 1, 28.0,
+                  '', '', '', '', 0, 0, 0, 0),
+                 (?, ?, 'BR-01', 'C01', 'CP-01', 'U-C01', 'FIXED', 0, 'Tanaka Kenji', ?, 'tanaka@sakura-vn.co.jp', 'ja',
+                  ?, ?, '16:45', '17:45', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0, '',
+                  'Lotte Center Đào Tấn → Myrcella Đào Tấn',
+                  'ロッテセンター → ミルセラ・ダオタン',
+                  'Lotte Center → Myrcella Dao Tan',
+                  'https://maps.google.com/?q=Dao+Tan+Ba+Dinh+Hanoi', 1, 6.0,
+                  '', '', '', '', 0, 0, 0, 0)
+                 ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(&c1_demo_id)
+            .bind(format!("CT-{}-{}51", yymm, dd))
+            .bind(&enc_tanaka_ph)
+            .bind(today_iso)
+            .bind(today_iso)
+            .bind(v01_base_odo)
+            .bind(v01_base_odo + 24)
+            .bind(format!("BK-DM-{}-C1-2", ymd))
+            .bind(format!("CT-{}-{}52", yymm, dd))
+            .bind(&enc_tanaka_ph)
+            .bind(today_iso)
+            .bind(today_iso)
+            .bind(v01_base_odo + 24)
+            .bind(v01_base_odo + 46)
+            .bind(format!("BK-DM-{}-C1-3", ymd))
+            .bind(format!("CT-{}-{}53", yymm, dd))
+            .bind(&enc_tanaka_ph)
+            .bind(today_iso)
+            .bind(today_iso)
+            .bind(format!("BK-DM-{}-C1-4", ymd))
+            .bind(format!("CT-{}-{}54", yymm, dd))
+            .bind(&enc_tanaka_ph)
+            .bind(today_iso)
+            .bind(today_iso)
+            .execute(pool)
+            .await;
+
+            let _ = crate::routes::billing_reports::sync_vehicle_day_report_from_bookings(
+                pool, "V01", today_iso, "D01",
+            )
+            .await;
+        }
+    }
+
+    // 4. Pair #2 (`C02` SHARED: Manager `U-AP01` Phạm Thu Hà & Staff `U-TRANG01` ⇄ Driver `D02` Phó Đức Trung · `V02`)
+    let c2_demo_id = format!("BK-DM-{}-C2-1", ymd);
+    let existing_d02_today: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM bookings
+         WHERE start_date = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+           AND (driver_id = 'D02' OR vehicle_id = 'V02' OR requester_account_id = 'U-AP01')",
+    )
+    .bind(today_iso)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+
+    if existing_d02_today == 0 {
+        let v02_base_odo: i64 = crate::db::query_scalar(
+            "SELECT GREATEST(
+                COALESCE((SELECT current_odo_km FROM vehicles WHERE id = 'V02'), 31800),
+                COALESCE((SELECT MAX(odo_end_km) FROM bookings WHERE vehicle_id = 'V02' AND start_date < ?), 31800),
+                31800
+             )",
+        )
+        .bind(today_iso)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(31800);
+
+        let _ = crate::db::query(
+            "INSERT INTO bookings (
+                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id,
+                color_state, status, trip_step, payment_type, cash_amount_vnd,
+                route_vi, route_ja, route_en, mail_sent, gps_service_km,
+                actual_pickup_time, actual_dropoff_time, odo_start_km, odo_end_km
+             ) VALUES
+             (?, ?, 'BR-01', 'C02', 'CP-01', 'U-AP01', 'SHARED', 0, 'Phạm Thu Hà', ?, 'ha.pham@sakura-vn.co.jp', 'vi',
+              ?, ?, '08:30', '10:15', 7, 'D02', 'V02', 'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0,
+              'VP Sakura Kim Mã → KCN Thăng Long → Kim Mã',
+              'キムマー → タンロン工業団地 → キムマー',
+              'Kim Ma → Thang Long IP → Kim Ma',
+              1, 34.0, '08:30', '10:12', ?, ?),
+             (?, ?, 'BR-01', 'C02', 'CP-01', 'U-TRANG01', 'SHARED', 0, 'Lê Thu Trang', ?, 'trang.le@sakura-vn.co.jp', 'vi',
+              ?, ?, '11:00', '12:30', 7, 'D02', 'V02', 'GREEN', 'CONFIRMED', 'DONE', 'INVOICE', 0,
+              'VP Sakura Kim Mã → Đối tác Cầu Giấy → Kim Mã',
+              'キムマー → カウザイ取引先 → キムマー',
+              'Kim Ma → Cau Giay Partner → Kim Ma',
+              1, 22.0, '11:00', '12:25', ?, ?),
+             (?, ?, 'BR-01', 'C02', 'CP-01', 'U-AP01', 'SHARED', 0, 'Phạm Thu Hà', ?, 'ha.pham@sakura-vn.co.jp', 'vi',
+              ?, ?, '14:00', '16:30', 7, 'D02', 'V02', 'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0,
+              'VP Sakura Kim Mã → Khu CNC Hòa Lạc',
+              'キムマー → ホアラックハイテクパーク',
+              'Kim Ma → Hoa Lac Hi-Tech Park',
+              1, 36.0, '', '', 0, 0)
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&c2_demo_id)
+        .bind(format!("BK-{}-{}61", yymm, dd))
+        .bind(&enc_ha_ph)
+        .bind(today_iso)
+        .bind(today_iso)
+        .bind(v02_base_odo)
+        .bind(v02_base_odo + 34)
+        .bind(format!("BK-DM-{}-C2-2", ymd))
+        .bind(format!("BK-{}-{}62", yymm, dd))
+        .bind(&enc_trang_ph)
+        .bind(today_iso)
+        .bind(today_iso)
+        .bind(v02_base_odo + 34)
+        .bind(v02_base_odo + 56)
+        .bind(format!("BK-DM-{}-C2-3", ymd))
+        .bind(format!("BK-{}-{}63", yymm, dd))
+        .bind(&enc_ha_ph)
+        .bind(today_iso)
+        .bind(today_iso)
+        .execute(pool)
+        .await;
+
+        let _ = crate::routes::billing_reports::sync_vehicle_day_report_from_bookings(
+            pool, "V02", today_iso, "D02",
+        )
+        .await;
+
+        let _ = crate::db::query(
+            "INSERT INTO chat_rooms (
+                id, room_type, booking_id, customer_account_id, driver_id,
+                customer_label, driver_label, booking_no_label, plate_no_label,
+                title_vi, title_ja, title_en, sub_vi, sub_ja, sub_en, is_substitute_bu
+             ) VALUES (
+                'ROOM-OP-C02-HA', 'TRIP_GROUP', ?, 'U-AP01', 'D02',
+                'Phạm Thu Hà', 'Phó Đức Trung', '', '29E-897.27',
+                'Phạm Thu Hà · TX Phó Đức Trung · Admin',
+                'ファム・トゥ・ハー · 運転手 フォー・ドゥック・チュン · Admin',
+                'Pham Thu Ha · Driver Pho Duc Trung · Admin',
+                'Nhóm 3 bên · Xe chung 29E-897.27',
+                '3者グループ · 共有車 29E-897.27',
+                '3-Party Group · Shared Car 29E-897.27', 0
+             ) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(format!("BK-DM-{}-C2-3", ymd))
+        .execute(pool)
+        .await;
+    }
+
+    // 5. Clean any dangling calendar entries pointing to deleted bookings, then 1:1 heal & consolidate chat
+    let _ = crate::db::query(
+        "DELETE FROM customer_calendar_schedules
+         WHERE linked_booking_id IS NOT NULL
+           AND linked_booking_id != ''
+           AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.id = customer_calendar_schedules.linked_booking_id)",
+    )
+    .execute(pool)
+    .await;
+    let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(pool, today_iso, true).await;
+    let _ = crate::routes::operations::ensure_operational_checkins_and_morning_alerts(pool, today_iso).await;
+    let _ = crate::routes::chat::consolidate_chat_rooms_by_participants(pool).await;
+
+    Ok(())
 }

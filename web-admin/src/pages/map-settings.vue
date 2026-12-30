@@ -402,15 +402,15 @@
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-4">
         <div class="field">
           <label>{{ bi('Cache lưu tuyến đường trùng (Phút)', '同一ルートキャッシュ保持（分）', 'Route Cache TTL (Min)') }}</label>
-          <input v-model.number="form.route_cache_ttl_minutes" type="number" min="1" max="60" class="input">
+          <NoriNumberInput v-model="form.route_cache_ttl_minutes" class="input" />
         </div>
         <div class="field">
           <label>{{ bi('Cửa sổ quét ETA trước giờ đón (Phút)', '迎車前ETAスキャン対象（分）', 'Morning Scan Window (Min)') }}</label>
-          <input v-model.number="form.morning_scan_window_minutes" type="number" min="15" max="240" class="input">
+          <NoriNumberInput v-model="form.morning_scan_window_minutes" class="input" />
         </div>
         <div class="field">
           <label>{{ bi('Khoảng cách xe di chuyển tối thiểu để gọi lại API (Mét)', '再計算する最小移動距離（m）', 'Min Move Distance to Re-query (m)') }}</label>
-          <input v-model.number="form.morning_scan_min_move_meters" type="number" min="50" max="2000" class="input">
+          <NoriNumberInput v-model="form.morning_scan_min_move_meters" class="input" />
         </div>
       </div>
 
@@ -597,6 +597,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Activity, Coins, Compass, KeyRound, Loader2, Navigation, Save } from 'lucide-vue-next'
 import { ensureMapEngineClientConfigLoaded } from '~/composables/useMapEngineClient'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useNori } from '~/composables/useNori'
 import { apiRequest } from '~/lib/noriApi'
 import { clearClientRoadRouteCaches } from '~/lib/roadRoutingAndHazards'

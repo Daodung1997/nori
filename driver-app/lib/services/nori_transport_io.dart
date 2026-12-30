@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'nori_local_kv_cipher.dart';
+
 const String _kNoriUserAgent =
     'NoriMobility/1.0.1 (vn.nori.partner.driver; +https://nori-web-admin.vercel.app; support@nori-car.vn)';
 
@@ -229,7 +231,23 @@ File _kvFile() {
   return File('${Directory.systemTemp.path}/nori_driver_local_kv.json');
 }
 
-String? readLocalKV(String key) {
+String _resolveIoMasterSecret(Map<String, dynamic>? diskData) {
+  final memHit = _ioMemKv[kNoriDeviceMasterKvSlot];
+  if (memHit != null && memHit.isNotEmpty) return memHit;
+  final diskHit = diskData?[kNoriDeviceMasterKvSlot]?.toString();
+  if (diskHit != null && diskHit.isNotEmpty) {
+    _ioMemKv[kNoriDeviceMasterKvSlot] = diskHit;
+    return diskHit;
+  }
+  final generated = generateDeviceMasterSecret();
+  _ioMemKv[kNoriDeviceMasterKvSlot] = generated;
+  if (diskData != null) {
+    diskData[kNoriDeviceMasterKvSlot] = generated;
+  }
+  return generated;
+}
+
+String? readRawStoredLocalKV(String key) {
   if (isFlutterTestEnv) return _ioMemKv[key];
   try {
     final f = _kvFile();
@@ -242,13 +260,64 @@ String? readLocalKV(String key) {
   return _ioMemKv[key];
 }
 
-void writeLocalKV(String key, String? value) {
-  if (value == null) {
-    _ioMemKv.remove(key);
-  } else {
-    _ioMemKv[key] = value;
+String? readLocalKV(String key) {
+  if (isFlutterTestEnv) {
+    final master = _resolveIoMasterSecret(null);
+    return unprotectLocalKvValue(
+      key: key,
+      stored: _ioMemKv[key],
+      masterSecret: master,
+    );
   }
-  if (isFlutterTestEnv) return;
+  try {
+    final f = _kvFile();
+    if (!f.existsSync()) {
+      final master = _resolveIoMasterSecret(null);
+      return unprotectLocalKvValue(
+        key: key,
+        stored: _ioMemKv[key],
+        masterSecret: master,
+      );
+    }
+    final decoded = jsonDecode(f.readAsStringSync());
+    if (decoded is Map) {
+      final map = Map<String, dynamic>.from(decoded);
+      final hadMaster = map.containsKey(kNoriDeviceMasterKvSlot);
+      final master = _resolveIoMasterSecret(map);
+      if (!hadMaster) {
+        try {
+          f.writeAsStringSync(jsonEncode(map), flush: true);
+        } catch (_) {}
+      }
+      return unprotectLocalKvValue(
+        key: key,
+        stored: map[key]?.toString(),
+        masterSecret: master,
+      );
+    }
+  } catch (_) {}
+  final master = _resolveIoMasterSecret(null);
+  return unprotectLocalKvValue(
+    key: key,
+    stored: _ioMemKv[key],
+    masterSecret: master,
+  );
+}
+
+void writeLocalKV(String key, String? value) {
+  if (isFlutterTestEnv) {
+    if (value == null) {
+      _ioMemKv.remove(key);
+    } else {
+      final master = _resolveIoMasterSecret(null);
+      _ioMemKv[key] = protectLocalKvValue(
+        key: key,
+        value: value,
+        masterSecret: master,
+      );
+    }
+    return;
+  }
   try {
     final f = _kvFile();
     Map<String, dynamic> data = <String, dynamic>{};
@@ -258,10 +327,18 @@ void writeLocalKV(String key, String? value) {
         data = Map<String, dynamic>.from(decoded);
       }
     }
+    final master = _resolveIoMasterSecret(data);
     if (value == null) {
+      _ioMemKv.remove(key);
       data.remove(key);
     } else {
-      data[key] = value;
+      final protectedVal = protectLocalKvValue(
+        key: key,
+        value: value,
+        masterSecret: master,
+      );
+      _ioMemKv[key] = protectedVal;
+      data[key] = protectedVal;
     }
     f.writeAsStringSync(jsonEncode(data), flush: true);
   } catch (_) {}

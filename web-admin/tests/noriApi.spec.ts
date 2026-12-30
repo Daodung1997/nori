@@ -5,8 +5,12 @@ import {
   apiRequest,
   authAccountRef,
   buildQuery,
+  consumeDailyReLoginNotice,
+  currentVietnamDayIso,
+  debugSetSessionLoginDayForTest,
   getAuthToken,
   getRefreshToken,
+  getSessionLoginDay,
   loadStoredLang,
   logoutSessionRemote,
   pendingApiCountRef,
@@ -270,5 +274,56 @@ describe('noriApi client utilities & session management', () => {
       'https://custom-api.example.com/api/v1'
     )
     expect(resolveApiBase('localhost', 'http://localhost:8088')).toBe('http://localhost:8088/api/v1')
+  })
+
+  it('encrypts JWT, refresh_token, and account phone/metadata in localStorage with authenticated cipher', () => {
+    setAuthSession('eyJhbGciOiJIUzI1NiJ9.super_secret_jwt', sampleAdmin, 'rt_secret_refresh_hex')
+
+    const rawJwt = window.localStorage.getItem('nori_v02_jwt_token')
+    const rawRefresh = window.localStorage.getItem('nori_v02_refresh_token')
+    const rawAccount = window.localStorage.getItem('nori_v02_auth_account')
+    const rawDay = window.localStorage.getItem('nori_v02_login_day')
+
+    expect(rawJwt).toMatch(/^nkv:v1:/)
+    expect(rawRefresh).toMatch(/^nkv:v1:/)
+    expect(rawAccount).toMatch(/^nkv:v1:/)
+    expect(rawDay).toMatch(/^nkv:v1:/)
+
+    // Never leaks raw JWT, refresh token, or phone number in raw localStorage
+    expect(rawJwt).not.toContain('super_secret_jwt')
+    expect(rawRefresh).not.toContain('rt_secret_refresh_hex')
+    expect(rawAccount).not.toContain('0900000001')
+
+    // Decrypts transparently via session getters
+    expect(getAuthToken()).toBe('eyJhbGciOiJIUzI1NiJ9.super_secret_jwt')
+    expect(getRefreshToken()).toBe('rt_secret_refresh_hex')
+    expect(getSessionLoginDay()).toBe(currentVietnamDayIso())
+
+    // Rejects tampered ciphertext (MAC verification failure)
+    const tampered = `${rawJwt!.slice(0, -4)}AAAA`
+    window.localStorage.setItem('nori_v02_jwt_token', tampered)
+    expect(getAuthToken()).toBeNull()
+  })
+
+  it('enforces once-per-day re-login boundary across Vietnam calendar days while keeping intra-day refresh', async () => {
+    const todayVn = currentVietnamDayIso()
+    setAuthSession('intra-day-jwt', sampleAdmin, 'rt_intraday_01', todayVn)
+    expect(getAuthToken()).toBe('intra-day-jwt')
+    expect(getRefreshToken()).toBe('rt_intraday_01')
+
+    // Simulate rolling into the next calendar day (previous session came from 2026-12-29)
+    debugSetSessionLoginDayForTest('2026-12-29')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    const res = await apiRequest('/vehicles?page=1')
+    expect(res.status).toBe(401)
+    expect(res.envelope.detail).toBe('DAILY_RELOGIN_REQUIRED')
+    // Did NOT attempt /auth/refresh across midnight boundary
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(getAuthToken()).toBeNull()
+    expect(getRefreshToken()).toBeNull()
+    expect(authAccountRef.value).toBeNull()
+    expect(consumeDailyReLoginNotice()).toBe(true)
+    expect(consumeDailyReLoginNotice()).toBe(false)
   })
 })

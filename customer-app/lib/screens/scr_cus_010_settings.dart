@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../state/customer_store.dart';
@@ -989,6 +990,9 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                         key: const Key('inp_email_otp'),
                         controller: _otpCtrl,
                         keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
                         maxLength: 6,
                         onChanged: (_) => setState(() {
                           _otpTouched = true;

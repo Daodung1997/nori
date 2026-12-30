@@ -391,6 +391,84 @@ class _ScrDrv001LoginState extends State<ScrDrv001Login> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+
+                  // 2 Fixed Test Accounts with 2 Distinct Dispatch / Contract Rules
+                  Container(
+                    key: const ValueKey('box_drv_demo_accounts'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          _store.bi(
+                            '🧪 Tài khoản Test chuẩn (Chạm để điền nhanh — 2 mô hình điều phối):',
+                            '🧪 テスト用乗務アカウント（2種類の契約運行ルール・タップで自動入力）:',
+                            '🧪 Standard Driver Test Accounts (Tap to fill — 2 dispatch models):',
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.1,
+                            fontWeight: FontWeight.w700,
+                            color: NoriColors.textSub,
+                          ),
+                        ),
+                        const SizedBox(height: 7),
+                        _DrvDemoAccountTile(
+                          tileKey: const ValueKey('btn_demo_drv_fixed'),
+                          badgeText: 'HĐ Cố định · FIXED',
+                          titleText: 'Nguyễn Văn Hùng · 0912-345-678',
+                          ruleText: _store.bi(
+                            'HĐ tháng C01 (Chuyên gia Tanaka · Camry 5c) · 4 chặng nối tiếp',
+                            '専属固定契約 C01（田中様 · Camry 5席）· 本日4区間連続',
+                            'Dedicated Contract C01 (Tanaka · Camry 5-seat) · 4 legs today',
+                          ),
+                          accentBg: const Color(0xFFD1FAE5),
+                          accentBorder: const Color(0xFF6EE7B7),
+                          accentText: NoriColors.tealDark,
+                          onTap: () {
+                            setState(() {
+                              _loginCtrl.text = '0912345678';
+                              _pwCtrl.text = 'Nori@2026';
+                              _loginTouched = false;
+                              _pwTouched = false;
+                              _errorMsg = null;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                        _DrvDemoAccountTile(
+                          tileKey: const ValueKey('btn_demo_drv_shared'),
+                          badgeText: 'HĐ Xe chung · SHARED',
+                          titleText: 'Phó Đức Trung · 0913-456-789',
+                          ruleText: _store.bi(
+                            'HĐ xe chung C02 (Đón nhiều khách VP Sakura · 7c) · 3 chặng sạch',
+                            '部署共有契約 C02（サクラ複数乗客 · 7席）· 本日3区間',
+                            'Shared Dept Contract C02 (Multi-passenger · 7-seat) · 3 legs',
+                          ),
+                          accentBg: const Color(0xFFDBEAFE),
+                          accentBorder: const Color(0xFF93C5FD),
+                          accentText: NoriColors.primary,
+                          onTap: () {
+                            setState(() {
+                              _loginCtrl.text = '0913456789';
+                              _pwCtrl.text = 'Nori@2026';
+                              _loginTouched = false;
+                              _pwTouched = false;
+                              _errorMsg = null;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+
                   const SizedBox(height: 16),
                   SizedBox(
                     height: 46,
@@ -1417,6 +1495,101 @@ class _RequiredLabel extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DrvDemoAccountTile extends StatelessWidget {
+  const _DrvDemoAccountTile({
+    required this.tileKey,
+    required this.badgeText,
+    required this.titleText,
+    required this.ruleText,
+    required this.accentBg,
+    required this.accentBorder,
+    required this.accentText,
+    required this.onTap,
+  });
+
+  final Key tileKey;
+  final String badgeText;
+  final String titleText;
+  final String ruleText;
+  final Color accentBg;
+  final Color accentBorder;
+  final Color accentText;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        key: tileKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accentBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w800,
+                        color: NoriColors.text,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6.5,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accentBg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      badgeText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.2,
+                        fontWeight: FontWeight.w800,
+                        color: accentText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2.5),
+              Text(
+                ruleText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.9,
+                  fontWeight: FontWeight.w600,
+                  color: NoriColors.textSub,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

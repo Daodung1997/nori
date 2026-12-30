@@ -68,19 +68,32 @@ pub fn generate_initial_password() -> String {
 
 pub fn hash_password(pw: &str) -> Result<String, ApiError> {
     let salt = SaltString::generate(&mut OsRng);
-    Argon2::default()
-        .hash_password(pw.as_bytes(), &salt)
-        .map(|h| h.to_string())
-        .map_err(ApiError::internal)
+    let peppered = crate::domain::crypto_vault::pepper_password_material(pw);
+    let argon_hash = Argon2::default()
+        .hash_password(peppered.as_bytes(), &salt)
+        .map(|h| format!("pep:v1:{}", h))
+        .map_err(ApiError::internal)?;
+    crate::domain::crypto_vault::encrypt_secret(&argon_hash)
 }
 
 pub fn verify_password(pw: &str, password_hash: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(password_hash) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(pw.as_bytes(), &parsed)
-        .is_ok()
+    let unwrapped = crate::domain::crypto_vault::decrypt_secret(password_hash);
+    if let Some(pep_argon) = unwrapped.strip_prefix("pep:v1:") {
+        let Ok(parsed) = PasswordHash::new(pep_argon) else {
+            return false;
+        };
+        let peppered = crate::domain::crypto_vault::pepper_password_material(pw);
+        Argon2::default()
+            .verify_password(peppered.as_bytes(), &parsed)
+            .is_ok()
+    } else {
+        let Ok(parsed) = PasswordHash::new(&unwrapped) else {
+            return false;
+        };
+        Argon2::default()
+            .verify_password(pw.as_bytes(), &parsed)
+            .is_ok()
+    }
 }
 
 /// Check global uniqueness across all accounts (R01..R05) — BR-AUTH-01
@@ -108,12 +121,19 @@ pub async fn ensure_account_unique(
         }
     }
 
-    let phone_exists: Option<String> =
-        crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1")
-            .bind(phone)
-            .bind(excl)
-            .fetch_optional(pool)
-            .await?;
+    let plain_phone = crate::domain::crypto_vault::decrypt_phone(phone);
+    let bidx = crate::domain::crypto_vault::phone_blind_index(&plain_phone);
+    let phone_exists: Option<String> = crate::db::query_scalar(
+        "SELECT id FROM accounts
+         WHERE ((? != '' AND phone_bidx = ?) OR phone = ?) AND id != ?
+         LIMIT 1",
+    )
+    .bind(&bidx)
+    .bind(&bidx)
+    .bind(&plain_phone)
+    .bind(excl)
+    .fetch_optional(pool)
+    .await?;
     if phone_exists.is_some() {
         return Err(ApiError::conflict("MSG-WEB-E04", "Duplicate phone"));
     }
@@ -384,7 +404,8 @@ pub fn normalize_passenger_key(raw: &str) -> Option<String> {
 }
 
 pub fn digits_only_phone(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let plain = crate::domain::crypto_vault::decrypt_phone(raw);
+    let digits: String = plain.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() >= 9 {
         Some(digits)
     } else {

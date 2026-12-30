@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../services/nori_api_client.dart';
@@ -496,6 +497,9 @@ class _ScrCus004ResetPwState extends State<ScrCus004ResetPw> {
                           key: const Key('inp_reset_otp'),
                           controller: _otpCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
                           maxLength: 6,
                           textAlign: TextAlign.center,
                           onChanged: (_) => setState(() {

@@ -939,7 +939,7 @@ pub async fn get_billing_catalog(
                 role: sr.get("role"),
                 dept_vi: sr.get("dept_vi"),
                 email: sr.get("email"),
-                phone: sr.get("phone"),
+                phone: crate::domain::crypto_vault::decrypt_phone(&sr.get::<String, _>("phone")),
             });
     }
 
@@ -1011,7 +1011,7 @@ pub async fn get_billing_catalog(
         drivers.push(BillingDriverOptionDto {
             driver_id: did,
             driver_name: dr.get("driver_name"),
-            phone: dr.get("phone"),
+            phone: crate::domain::crypto_vault::decrypt_phone(&dr.get::<String, _>("phone")),
             license_class: dr.get("license_class"),
             branch_code: dr.get("branch_code"),
             default_vehicle_id: def_vid,

@@ -1,112 +1,170 @@
 #!/usr/bin/env node
 
 /**
- * Generates clone-website command/skill files for all supported AI coding platforms.
- * Source of truth: .claude/skills/clone-website/SKILL.md
+ * Synchronizes all workspace skills across Antigravity (.agents/skills/) and
+ * all supported AI coding platforms (.claude, .codex, .github, .cursor, .windsurf,
+ * .gemini, .opencode, .augment, .continue, .amazonq).
+ *
+ * Sources of truth:
+ *   1. .agents/skills/<skill-name>/SKILL.md (+ optional references/*)
+ *   2. .claude/skills/clone-website/SKILL.md (legacy template skill)
  *
  * Usage: node scripts/sync-skills.mjs
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SOURCE = join(ROOT, '.claude', 'skills', 'clone-website', 'SKILL.md');
-
-// --- Parse source skill ---
-
-let raw;
-try {
-  raw = readFileSync(SOURCE, 'utf8').replace(/\r\n/g, '\n');
-} catch {
-  console.error(`Error: Source skill not found at .claude/skills/clone-website/SKILL.md`);
-  process.exit(1);
-}
-
-const match = raw.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
-if (!match) {
-  console.error('Error: Could not parse SKILL.md frontmatter');
-  process.exit(1);
-}
-
-const body = match[2];
-const shortDesc = 'Reverse-engineer and clone any website as a pixel-perfect replica';
-
-// --- Helpers ---
 
 function write(relPath, content) {
   const full = join(ROOT, relPath);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, content, 'utf8');
-  console.log(`  \u2713 ${relPath}`);
+  console.log(`  ✓ ${relPath}`);
 }
 
-const HEADER =
-  '<!-- AUTO-GENERATED from .claude/skills/clone-website/SKILL.md \u2014 do not edit directly.\n' +
-  '     Run `node scripts/sync-skills.mjs` to regenerate. -->\n\n';
+function parseFrontmatter(raw, fallbackName) {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const match = normalized.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  if (!match) {
+    throw new Error(`Invalid SKILL.md frontmatter for ${fallbackName}`);
+  }
+  const fm = match[1];
+  const body = match[2];
+  const nameMatch = fm.match(/^name:\s*(.+)$/m);
+  const name = nameMatch ? nameMatch[1].trim().replace(/^['"]|['"]$/g, '') : fallbackName;
 
-const noArgs = (text) => text.replace(/\$ARGUMENTS/g, 'the target URL provided by the user');
+  let desc = '';
+  const foldedMatch = fm.match(/^description:\s*>-\n((?:[ \t]+.+\n?)+)/m);
+  if (foldedMatch) {
+    desc = foldedMatch[1]
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join(' ');
+  } else {
+    const inlineDesc = fm.match(/^description:\s*(.+)$/m);
+    desc = inlineDesc ? inlineDesc[1].trim().replace(/^['"]|['"]$/g, '') : name;
+  }
+  const shortDesc = desc.length > 180 ? `${desc.slice(0, 177)}...` : desc;
+  return { normalized, name, desc, shortDesc, body };
+}
 
-// --- Generate ---
+function collectSkills() {
+  const discovered = new Map();
 
-console.log('Syncing clone-website skill to all platforms...');
-console.log(`  Source: .claude/skills/clone-website/SKILL.md\n`);
+  const roots = [
+    { dir: join(ROOT, '.agents', 'skills'), relPrefix: '.agents/skills' },
+    { dir: join(ROOT, '.claude', 'skills'), relPrefix: '.claude/skills' },
+  ];
 
-// 1. Codex CLI — same SKILL.md format, same $ARGUMENTS syntax
-write('.codex/skills/clone-website/SKILL.md', raw);
+  for (const { dir, relPrefix } of roots) {
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir).sort()) {
+      if (discovered.has(entry)) continue;
+      const skillDir = join(dir, entry);
+      const skillMd = join(skillDir, 'SKILL.md');
+      if (!statSync(skillDir).isDirectory() || !existsSync(skillMd)) continue;
+      discovered.set(entry, {
+        folderName: entry,
+        sourceDir: skillDir,
+        sourceRelMd: `${relPrefix}/${entry}/SKILL.md`,
+        raw: readFileSync(skillMd, 'utf8'),
+      });
+    }
+  }
+  return [...discovered.values()];
+}
 
-// 2. GitHub Copilot — same SKILL.md format
-write('.github/skills/clone-website/SKILL.md', raw);
+const skills = collectSkills();
+if (skills.length === 0) {
+  console.error('Error: No SKILL.md files found in .agents/skills or .claude/skills');
+  process.exit(1);
+}
 
-// 3. Cursor — plain markdown, no argument substitution support
-write('.cursor/commands/clone-website.md', HEADER + noArgs(body));
+console.log(`Syncing ${skills.length} workspace skill(s) across all AI agent platforms...\n`);
 
-// 4. Windsurf — markdown workflow
-write('.windsurf/workflows/clone-website.md', HEADER + noArgs(body));
+for (const item of skills) {
+  const { normalized, name, shortDesc, body } = parseFrontmatter(item.raw, item.folderName);
+  const refsSrc = join(item.sourceDir, 'references');
+  const hasRefs = existsSync(refsSrc) && statSync(refsSrc).isDirectory();
 
-// 5. Gemini CLI — TOML format, {{args}} for arguments
-const geminiBody = body.replace(/\$ARGUMENTS/g, '{{args}}');
-write(
-  '.gemini/commands/clone-website.toml',
-  `# AUTO-GENERATED from .claude/skills/clone-website/SKILL.md\n` +
-    `# Run \`node scripts/sync-skills.mjs\` to regenerate.\n\n` +
-    `description = "${shortDesc}"\n` +
-    `name = "clone-website"\n\n` +
-    `prompt = '''\n${geminiBody}\n'''\n`
-);
+  const header =
+    `<!-- AUTO-GENERATED from ${item.sourceRelMd} — do not edit directly.\n` +
+    `     Run \`node scripts/sync-skills.mjs\` to regenerate. -->\n\n`;
+  const noArgs = (text) => text.replace(/\$ARGUMENTS/g, 'the target input provided by the user');
+  const escapedTomlDesc = shortDesc.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
-// 6. OpenCode — markdown + YAML frontmatter, $ARGUMENTS works natively
-write(
-  '.opencode/commands/clone-website.md',
-  `---\ndescription: "${shortDesc}"\n---\n${HEADER}${body}`
-);
+  console.log(`▸ Skill: ${name} (${item.sourceRelMd})`);
 
-// 7. Augment Code — markdown + YAML frontmatter
-write(
-  '.augment/commands/clone-website.md',
-  `---\ndescription: "${shortDesc}"\nargument-hint: "<url>"\n---\n${HEADER}${body}`
-);
+  // 1. Native SKILL.md directories (.agents, .claude, .codex, .github) + references/
+  for (const targetRoot of ['.agents/skills', '.claude/skills', '.codex/skills', '.github/skills']) {
+    const targetRel = `${targetRoot}/${name}/SKILL.md`;
+    if (targetRel !== item.sourceRelMd) {
+      write(targetRel, normalized);
+    }
+    if (hasRefs) {
+      const targetRefs = join(ROOT, targetRoot, name, 'references');
+      if (targetRefs !== refsSrc) {
+        mkdirSync(targetRefs, { recursive: true });
+        cpSync(refsSrc, targetRefs, { recursive: true });
+      }
+    }
+  }
 
-// 8. Continue — prompt file with invokable: true
-write(
-  '.continue/commands/clone-website.md',
-  `---\nname: clone-website\ndescription: "${shortDesc}"\ninvokable: true\n---\n${HEADER}${body}`
-);
+  // 2. Cursor command
+  write(`.cursor/commands/${name}.md`, header + noArgs(body));
 
-// 9. Amazon Q — JSON agent definition
-write(
-  '.amazonq/cli-agents/clone-website.json',
-  JSON.stringify(
-    {
-      name: 'clone-website',
-      description: shortDesc,
-      prompt: noArgs(body),
-      fileContext: ['AGENTS.md', 'docs/research/**'],
-    },
-    null,
-    2
-  ) + '\n'
-);
+  // 3. Windsurf workflow
+  write(`.windsurf/workflows/${name}.md`, header + noArgs(body));
 
-console.log('\nDone! 9 platform command files generated from source skill.');
+  // 4. Gemini CLI TOML command
+  const geminiBody = body.replace(/\$ARGUMENTS/g, '{{args}}').replace(/'''/g, "''\\'");
+  write(
+    `.gemini/commands/${name}.toml`,
+    `# AUTO-GENERATED from ${item.sourceRelMd}\n` +
+      `# Run \`node scripts/sync-skills.mjs\` to regenerate.\n\n` +
+      `description = "${escapedTomlDesc}"\n` +
+      `name = "${name}"\n\n` +
+      `prompt = '''\n${geminiBody}\n'''\n`
+  );
+
+  // 5. OpenCode command
+  write(`.opencode/commands/${name}.md`, `---\ndescription: "${escapedTomlDesc}"\n---\n${header}${body}`);
+
+  // 6. Augment Code command
+  write(`.augment/commands/${name}.md`, `---\ndescription: "${escapedTomlDesc}"\n---\n${header}${body}`);
+
+  // 7. Continue command
+  write(
+    `.continue/commands/${name}.md`,
+    `---\nname: ${name}\ndescription: "${escapedTomlDesc}"\ninvokable: true\n---\n${header}${body}`
+  );
+
+  // 8. Amazon Q agent definition
+  write(
+    `.amazonq/cli-agents/${name}.json`,
+    JSON.stringify(
+      {
+        name,
+        description: shortDesc,
+        prompt: noArgs(body),
+        fileContext: ['AGENTS.md', `.agents/skills/${name}/**`],
+      },
+      null,
+      2
+    ) + '\n'
+  );
+}
+
+console.log(`\nDone! Synced ${skills.length} skill(s) across all platforms.`);

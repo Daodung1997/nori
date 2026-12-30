@@ -1,7 +1,7 @@
 ---
-description: "Reverse-engineer and clone any website as a pixel-perfect replica"
+description: "Reverse-engineer and clone one or more websites in one shot — extracts assets, CSS, and content section-by-section and proactively dispatches parallel builder agents in worktree..."
 ---
-<!-- AUTO-GENERATED from .claude/skills/clone-website/SKILL.md — do not edit directly.
+<!-- AUTO-GENERATED from .agents/skills/clone-website/SKILL.md — do not edit directly.
      Run `node scripts/sync-skills.mjs` to regenerate. -->
 
 

@@ -30,14 +30,12 @@
               ={{ limitKm }}×{{ standardWorkingDays }}d
             </button>
           </div>
-          <input
-            v-model.number="form.monthlyLimitKm"
-            type="number"
-            min="1"
+          <NoriNumberInput
+            v-model="form.monthlyLimitKm"
             class="input font-bold !bg-white"
             data-testid="inp_monthly_limit_km"
             @input="emit('monthlyKmEdited')"
-          >
+          />
         </div>
 
         <slot name="over-rate-field" />
@@ -47,28 +45,22 @@
           <label class="!h-[22px] !min-h-[22px] flex items-center truncate">
             {{ bi('Giá thuê cố định / tháng (₫)', '月極基本料金 (VND)', 'Base Monthly Fee (VND)') }}
           </label>
-          <input
-            v-model.number="form.baseMonthlyFee"
-            type="number"
-            min="0"
-            step="100000"
+          <NoriNumberInput
+            v-model="form.baseMonthlyFee"
             class="input font-bold !bg-white"
             data-testid="inp_base_monthly_fee"
-          >
+          />
         </div>
 
         <div class="field">
           <label class="!h-[22px] !min-h-[22px] flex items-center truncate">
             {{ bi('Đơn giá Overtime (₫/giờ)', '残業単価 (VND/時間)', 'Overtime Rate (VND/hr)') }}
           </label>
-          <input
-            v-model.number="form.overtimeHourlyRate"
-            type="number"
-            min="0"
-            step="1000"
+          <NoriNumberInput
+            v-model="form.overtimeHourlyRate"
             class="input font-bold !bg-white"
             data-testid="inp_overtime_hourly_rate"
-          >
+          />
         </div>
 
         <div class="field">
@@ -117,8 +109,8 @@
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <input v-model.number="form.cutoffStartDay" type="number" min="1" max="28" class="input !bg-white" data-testid="inp_cutoff_start_day">
-            <input v-model.number="form.cutoffEndDay" type="number" min="1" max="31" class="input !bg-white" data-testid="inp_cutoff_end_day">
+            <NoriNumberInput v-model="form.cutoffStartDay" :thousand-grouping="false" :max-integer-digits="2" class="input !bg-white" data-testid="inp_cutoff_start_day" />
+            <NoriNumberInput v-model="form.cutoffEndDay" :thousand-grouping="false" :max-integer-digits="2" class="input !bg-white" data-testid="inp_cutoff_end_day" />
           </div>
         </div>
 
@@ -137,21 +129,21 @@
           <label class="!h-[22px] !min-h-[22px] flex items-center truncate">
             {{ bi('Phụ phí Chủ nhật / Bù (₫)', '日曜運行単価 (VND/日)', 'Sunday / Sub Rate (VND)') }}
           </label>
-          <input v-model.number="form.sundayRate" type="number" min="0" step="10000" class="input !bg-white">
+          <NoriNumberInput v-model="form.sundayRate" class="input !bg-white" />
         </div>
 
         <div class="field">
           <label class="!h-[22px] !min-h-[22px] flex items-center truncate">
             {{ bi('Phụ phí Ngày Lễ QG (₫)', '祝日運行単価 (VND/日)', 'National Holiday Rate') }}
           </label>
-          <input v-model.number="form.nationalHolidayRate" type="number" min="0" step="10000" class="input !bg-white">
+          <NoriNumberInput v-model="form.nationalHolidayRate" class="input !bg-white" />
         </div>
 
         <div class="field">
           <label class="!h-[22px] !min-h-[22px] flex items-center truncate">
             {{ bi('Phụ phí Lưu đêm (₫/đêm)', '宿泊手当単価 (VND/泊)', 'Overnight Rate (VND)') }}
           </label>
-          <input v-model.number="form.overnightRate" type="number" min="0" step="10000" class="input !bg-white">
+          <NoriNumberInput v-model="form.overnightRate" class="input !bg-white" />
         </div>
       </div>
     </div>
@@ -190,16 +182,13 @@
               {{ bi(`Gợi ý: ${pairedVehicleSuggestedNorm}L`, `参考: ${pairedVehicleSuggestedNorm}L`, `Sug: ${pairedVehicleSuggestedNorm}L`) }}
             </button>
           </div>
-          <input
-            v-model.number="form.fuelNorm"
-            type="number"
-            min="1"
-            max="60"
-            step="0.5"
+          <NoriNumberInput
+            v-model="form.fuelNorm"
+            allow-decimal
             class="input font-bold !bg-white"
             data-testid="inp_contract_fuel_norm"
             @input="emit('fuelNormEdited')"
-          >
+          />
         </div>
 
         <div class="field">
@@ -243,15 +232,12 @@
             <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">
               {{ bi('Đơn giá trước VAT (₫/L)', '契約固定 税抜単価 (₫/L)', 'Fixed Price Ex-VAT') }}
             </label>
-            <input
-              v-model.number="form.fixedFuelPriceExVat"
-              type="number"
-              min="1"
-              step="1"
+            <NoriNumberInput
+              v-model="form.fixedFuelPriceExVat"
               class="input font-bold !bg-white"
               data-testid="inp_contract_fixed_fuel_price"
-              placeholder="VD: 20843"
-            >
+              placeholder="VD: 20,843"
+            />
           </div>
 
           <div class="field sm:col-span-2">
@@ -259,15 +245,12 @@
               {{ bi('Quy đổi nhanh từ Giá bán lẻ gồm VAT', '税込価格から税抜へ逆算', 'Quick Strip-VAT from Retail Price') }}
             </label>
             <div class="flex items-center gap-1.5">
-              <input
-                v-model.number="retailHelper"
-                type="number"
-                min="0"
-                step="10"
+              <NoriNumberInput
+                v-model="retailHelper"
                 class="input flex-1 !bg-white"
                 data-testid="inp_contract_retail_fuel_helper"
-                :placeholder="bi('Giá bán lẻ (VD: 22510)', '税込単価 (例: 22510)', 'Retail price (e.g. 22510)')"
-              >
+                :placeholder="bi('Giá bán lẻ (VD: 22,510)', '税込単価 (例: 22,510)', 'Retail price (e.g. 22,510)')"
+              />
               <button
                 type="button"
                 class="btn btn-sm !h-[38px] shrink-0"
@@ -406,6 +389,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useNori } from '~/composables/useNori'
 import type { ContractFuelPriceMode, ContractFuelRevisionDto } from '~/types/billingReports'
 

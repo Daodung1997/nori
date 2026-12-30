@@ -200,7 +200,7 @@ fn row_to_checkin_dto(r: &sqlx::postgres::PgRow) -> DriverCheckInDto {
         driver_id: r.get("driver_id"),
         account_id: r.get("account_id"),
         driver_name: r.get("driver_name"),
-        driver_phone: r.get("driver_phone"),
+        driver_phone: crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("driver_phone")),
         branch: r
             .try_get::<Option<String>, _>("branch_code")
             .ok()
@@ -268,7 +268,8 @@ async fn driver_check_in(
     let (checkin_date, checkin_time, checkin_datetime) = live_vietnam_now_parts(&state);
     let account_id: String = drv_row.get("account_id");
     let driver_name: String = drv_row.get("full_name");
-    let driver_phone: String = drv_row.get("phone");
+    let driver_phone_plain = crate::domain::crypto_vault::decrypt_phone(&drv_row.get::<String, _>("phone"));
+    let driver_phone_enc = crate::domain::crypto_vault::encrypt_phone(&driver_phone_plain)?;
     let branch_id: String = drv_row.get("branch_id");
     let branch_code: String = drv_row.get("branch_code");
 
@@ -371,7 +372,7 @@ async fn driver_check_in(
     .bind(&target_driver_id)
     .bind(&account_id)
     .bind(&driver_name)
-    .bind(&driver_phone)
+    .bind(&driver_phone_enc)
     .bind(&branch_id)
     .bind(&vehicle_id)
     .bind(&plate_no)
@@ -418,7 +419,7 @@ async fn driver_check_in(
         driver_id: target_driver_id,
         account_id,
         driver_name,
-        driver_phone,
+        driver_phone: driver_phone_plain,
         branch: branch_code,
         branch_id,
         vehicle_id,
@@ -808,7 +809,7 @@ async fn list_admin_check_ins(
             serde_json::json!({
                 "driver_id": did,
                 "driver_name": name,
-                "driver_phone": dr.get::<String, _>("phone"),
+                "driver_phone": crate::domain::crypto_vault::decrypt_phone(&dr.get::<String, _>("phone")),
                 "email": dr.get::<String, _>("email"),
                 "branch": dr.get::<String, _>("branch_code"),
                 "license_class": dr.get::<String, _>("license_class"),
@@ -1265,7 +1266,7 @@ async fn get_available_drivers_matrix(
             "driver_id": did,
             "name": dr.get::<String, _>("full_name"),
             "driver_name": dr.get::<String, _>("full_name"),
-            "phone": dr.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&dr.get::<String, _>("phone")),
             "email": dr.get::<String, _>("email"),
             "license_class": dr.get::<String, _>("license_class"),
             "langs": langs,
@@ -1783,7 +1784,7 @@ async fn get_available_vehicles_matrix(
         };
 
         let paired_name: String = vr.get("paired_driver_name");
-        let paired_phone: String = vr.get("paired_driver_phone");
+        let paired_phone = crate::domain::crypto_vault::decrypt_phone(&vr.get::<String, _>("paired_driver_phone"));
 
         matched_rows.push(serde_json::json!({
             "id": vid,
@@ -2180,7 +2181,8 @@ pub async fn run_morning_15m_movement_check(
             .get::<Option<String>, _>("live_driver_id")
             .or_else(|| r.get("driver_id"));
         let driver_name: String = r.get("live_driver_name");
-        let driver_phone: String = r.get("live_driver_phone");
+        let driver_phone_plain = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("live_driver_phone"));
+        let driver_phone = crate::domain::crypto_vault::encrypt_phone(&driver_phone_plain)?;
         let plate_no: String = r.get("live_plate_no");
         let branch_id: String = r.get("branch_id");
         let vehicle_id: String = r.get("vehicle_id");
@@ -2244,7 +2246,7 @@ pub async fn run_morning_15m_movement_check(
                             check_slot: slot_hhmm.to_string(),
                             booking_no: bk_no.clone(),
                             driver_name: driver_name.clone(),
-                            driver_phone: driver_phone.clone(),
+                            driver_phone: driver_phone_plain.clone(),
                             plate_no: plate_no.clone(),
                             pickup_time: pickup_time.clone(),
                             pickup_address: pickup_address.clone(),
@@ -2316,7 +2318,7 @@ pub async fn run_morning_15m_movement_check(
                     check_slot: slot_hhmm.to_string(),
                     booking_no: bk_no,
                     driver_name,
-                    driver_phone,
+                    driver_phone: driver_phone_plain,
                     plate_no,
                     pickup_time,
                     pickup_address,
@@ -2793,7 +2795,7 @@ async fn list_morning_alerts(
             "branch": r.get::<String, _>("branch_code"),
             "driver_id": r.get::<Option<String>, _>("driver_id"),
             "driver_name": r.get::<String, _>("driver_name"),
-            "driver_phone": r.get::<String, _>("driver_phone"),
+            "driver_phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("driver_phone")),
             "driver_checked_in": r.get::<i64, _>("driver_checked_in") != 0,
             "driver_checkin_time": r.get::<Option<String>, _>("driver_checkin_time"),
             "vehicle_id": r.get::<String, _>("vehicle_id"),
@@ -2845,7 +2847,7 @@ async fn list_morning_alerts(
                 "branch": r.get::<String, _>("branch_code"),
                 "driver_id": r.get::<Option<String>, _>("driver_id"),
                 "driver_name": r.get::<String, _>("driver_name"),
-                "driver_phone": r.get::<String, _>("driver_phone"),
+                "driver_phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("driver_phone")),
                 "vehicle_id": r.get::<String, _>("vehicle_id"),
                 "plate_no": r.get::<String, _>("plate_no"),
                 "passenger_name": r.get::<String, _>("passenger_name"),

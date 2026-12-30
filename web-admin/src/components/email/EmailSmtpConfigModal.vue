@@ -157,18 +157,17 @@
 
               <div class="field">
                 <label>{{ bi('Cổng SMTP (Port) *', 'SMTPポート *', 'SMTP Port *') }}</label>
-                <input
-                  v-model.number="smtpForm.smtp_port"
-                  type="number"
-                  min="1"
-                  max="65535"
+                <NoriNumberInput
+                  v-model="smtpForm.smtp_port"
+                  :thousand-grouping="false"
+                  :max-integer-digits="5"
                   class="input"
                   :class="{ invalid: smtpVal.err('smtp_port') }"
                   :disabled="!smtpForm.enabled"
                   placeholder="1029 / 2525 / 587 / 465"
                   @input="smtpVal.touch('smtp_port')"
                   @blur="smtpVal.touch('smtp_port')"
-                >
+                />
                 <div v-if="smtpVal.err('smtp_port')" class="field-error">{{ smtpVal.err('smtp_port') }}</div>
               </div>
 
@@ -288,6 +287,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Loader2, RotateCcw, Save, Settings, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'
 import { apiRequest } from '~/lib/noriApi'

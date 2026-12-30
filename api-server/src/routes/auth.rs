@@ -12,13 +12,18 @@ use uuid::Uuid;
 
 use crate::{
     auth_guard::{
-        extract_client_ip, generate_refresh_token_pair, hash_refresh_token,
-        issue_access_jwt_with_fp, issue_biometric_jwt, password_fingerprint, verify_active_jwt,
-        verify_jwt, AuthUser,
+        current_vietnam_day_iso, extract_client_ip, generate_refresh_token_pair,
+        hash_refresh_token, issue_access_jwt_with_fp, issue_biometric_jwt,
+        next_vietnam_midnight_utc, parse_utc_timestamp_flexible, password_fingerprint,
+        verify_active_jwt, verify_jwt, AuthUser,
     },
     domain::{
         compact_ids::{
             next_account_id_for_role, next_compact_entity_id, next_individual_customer_code,
+        },
+        crypto_vault::{
+            decrypt_phone, encrypt_phone, hash_otp_code, phone_blind_index,
+            phone_last4_blind_index, verify_otp_code,
         },
         email_templates::send_and_log_email,
         validation::{
@@ -69,6 +74,8 @@ pub struct LoginResponse {
     pub token: String,
     pub refresh_token: String,
     pub expires_in: i64,
+    pub login_day_vn: String,
+    pub daily_expires_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub biometric_token: Option<String>,
     pub account: AccountDto,
@@ -81,35 +88,29 @@ async fn create_refresh_token_record(
     account_id: &str,
     family_id: &str,
     expires_days: i64,
-) -> Result<(String, String), ApiError> {
+) -> Result<(String, String, String, String), ApiError> {
     let (raw_refresh, token_hash) = generate_refresh_token_pair();
     let rt_id = format!("RT-{}", Uuid::new_v4());
-    let expires_at = (Utc::now() + Duration::days(expires_days)).to_rfc3339();
+    let now = Utc::now();
+    let login_day_vn = current_vietnam_day_iso(now);
+    // Strict Daily Re-Login Boundary: refresh token family is valid for unlimited rotations
+    // within the current Vietnam calendar day (expiring at 00:00:00+07:00 next day).
+    let daily_ceiling = next_vietnam_midnight_utc(now);
+    let max_window = now + Duration::days(expires_days.max(1));
+    let expires_at = std::cmp::min(max_window, daily_ceiling).to_rfc3339();
     crate::db::query(
-        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at)
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at, login_day_vn)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&rt_id)
     .bind(account_id)
     .bind(&token_hash)
     .bind(family_id)
     .bind(&expires_at)
+    .bind(&login_day_vn)
     .execute(pool)
     .await?;
-    Ok((raw_refresh, rt_id))
-}
-
-fn constant_time_eq_otp(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    Ok((raw_refresh, rt_id, login_day_vn, expires_at))
 }
 
 #[derive(Deserialize)]
@@ -186,20 +187,23 @@ async fn web_login(
         &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
-    let (refresh_token, _) =
+    let (refresh_token, _, login_day_vn, daily_expires_at) =
         create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
             .await?;
+    let plain_phone = decrypt_phone(&row.get::<String, _>("phone"));
 
     Ok(api_ok(LoginResponse {
         token,
         refresh_token,
         expires_in: state.jwt_access_expires_minutes * 60,
+        login_day_vn,
+        daily_expires_at,
         biometric_token: None,
         account: AccountDto {
             id,
             role,
             login_id: row.get("login_id"),
-            phone: row.get("phone"),
+            phone: plain_phone,
             email: row.get("email"),
             full_name: row.get("full_name"),
             branch_id: row.get("branch_id"),
@@ -252,6 +256,11 @@ async fn customer_login(
     } else {
         ident.chars().filter(|c| c.is_ascii_digit()).collect::<String>()
     };
+    let login_phone_bidx = if ident.contains('@') {
+        String::new()
+    } else {
+        phone_blind_index(&norm_phone)
+    };
 
     let row = crate::db::query(
         "SELECT id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id,
@@ -259,8 +268,10 @@ async fn customer_login(
                 ui_lang, face_id_enabled, COALESCE(senior_ui_mode, 0) AS senior_ui_mode, status
          FROM accounts
          WHERE role IN ('R03', 'R04', 'R05')
-           AND (phone = ? OR LOWER(email) = LOWER(?))",
+           AND ((? != '' AND phone_bidx = ?) OR phone = ? OR LOWER(email) = LOWER(?))",
     )
+    .bind(&login_phone_bidx)
+    .bind(&login_phone_bidx)
     .bind(&norm_phone)
     .bind(ident)
     .fetch_optional(&state.db)
@@ -325,7 +336,7 @@ async fn customer_login(
         &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
-    let (refresh_token, _) =
+    let (refresh_token, _, login_day_vn, daily_expires_at) =
         create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
             .await?;
     let biometric_token = if face_enabled {
@@ -343,17 +354,20 @@ async fn customer_login(
     } else {
         None
     };
+    let plain_phone = decrypt_phone(&row.get::<String, _>("phone"));
 
     Ok(api_ok(LoginResponse {
         token,
         refresh_token,
         expires_in: state.jwt_access_expires_minutes * 60,
+        login_day_vn,
+        daily_expires_at,
         biometric_token,
         account: AccountDto {
             id,
             role,
             login_id: row.get("login_id"),
-            phone: row.get("phone"),
+            phone: plain_phone,
             email: row.get("email"),
             full_name: row.get("full_name"),
             branch_id: row.get("branch_id"),
@@ -397,6 +411,11 @@ async fn driver_login(
     } else {
         ident.chars().filter(|c| c.is_ascii_digit()).collect::<String>()
     };
+    let login_phone_bidx = if ident.contains('@') {
+        String::new()
+    } else {
+        phone_blind_index(&norm_phone)
+    };
 
     let row = crate::db::query(
         "SELECT a.id, a.role, a.login_id, a.phone, a.email, a.password_hash, a.full_name,
@@ -411,8 +430,10 @@ async fn driver_login(
          JOIN driver_profiles d ON d.account_id = a.id
          LEFT JOIN branches br ON br.id = COALESCE(d.branch_id, a.branch_id)
          WHERE a.role = 'R02'
-           AND (a.phone = ? OR LOWER(a.email) = LOWER(?))",
+           AND ((? != '' AND a.phone_bidx = ?) OR a.phone = ? OR LOWER(a.email) = LOWER(?))",
     )
+    .bind(&login_phone_bidx)
+    .bind(&login_phone_bidx)
     .bind(&norm_phone)
     .bind(ident)
     .fetch_optional(&state.db)
@@ -474,7 +495,7 @@ async fn driver_login(
         &pw_hash,
     )?;
     let family_id = format!("FAM-{}", Uuid::new_v4());
-    let (refresh_token, _) =
+    let (refresh_token, _, login_day_vn, daily_expires_at) =
         create_refresh_token_record(&state.db, &id, &family_id, state.jwt_refresh_expires_days)
             .await?;
     let biometric_token = if face_enabled {
@@ -494,7 +515,7 @@ async fn driver_login(
     };
 
     let full_name: String = row.get("full_name");
-    let phone: String = row.get("phone");
+    let phone = decrypt_phone(&row.get::<String, _>("phone"));
     let email: String = row.get("email");
     let branch_code: String = row.get("branch_code");
     let license_class: String = row.get("license_class");
@@ -534,6 +555,8 @@ async fn driver_login(
         token,
         refresh_token,
         expires_in: state.jwt_access_expires_minutes * 60,
+        login_day_vn,
+        daily_expires_at,
         biometric_token,
         account: AccountDto {
             id,
@@ -605,6 +628,9 @@ async fn customer_register(
         _ => "vi",
     };
     let pw_hash = hash_password(&req.password)?;
+    let enc_phone = encrypt_phone(&phone)?;
+    let p_bidx = phone_blind_index(&phone);
+    let p_l4_bidx = phone_last4_blind_index(&phone);
 
     if req.register_type.eq_ignore_ascii_case("CORPORATE") {
         let acc_id = next_account_id_for_role(&state.db, "R04").await?;
@@ -625,11 +651,13 @@ async fn customer_register(
 
         let dept = req.department.as_deref().unwrap_or("").trim();
         crate::db::query(
-            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
-             VALUES (?, 'R04', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')",
+            "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+             VALUES (?, 'R04', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')",
         )
         .bind(&acc_id)
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(&pw_hash)
         .bind(req.full_name.trim())
@@ -653,7 +681,7 @@ async fn customer_register(
         .bind(&acc_id)
         .bind(&comp_upper)
         .bind(req.full_name.trim())
-        .bind(&phone)
+        .bind(&enc_phone)
         .bind(&email)
         .bind(dept)
         .execute(&state.db)
@@ -803,24 +831,28 @@ async fn customer_register(
         let prof_id = next_compact_entity_id(&state.db, "customer_profiles", "CP-", 2).await?;
         let prof_code = next_individual_customer_code(&state.db).await?;
         crate::db::query(
-            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email)
-             VALUES (?, 'INDIVIDUAL', ?, ?, ?, ?, ?)",
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, phone_bidx, phone_last4_bidx, email)
+             VALUES (?, 'INDIVIDUAL', ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)",
         )
         .bind(&prof_id)
         .bind(&prof_code)
         .bind(req.full_name.trim())
         .bind(req.full_name.trim())
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .execute(&state.db)
         .await?;
 
         crate::db::query(
-            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, ui_lang, status)
-             VALUES (?, 'R05', ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+            "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, customer_profile_id, ui_lang, status)
+             VALUES (?, 'R05', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, 'ACTIVE')",
         )
         .bind(&acc_id)
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(&pw_hash)
         .bind(req.full_name.trim())
@@ -974,6 +1006,7 @@ async fn request_otp(
 
     let otp_num: u32 = rand::thread_rng().gen_range(100_000..1_000_000);
     let otp_code = format!("{:06}", otp_num);
+    let otp_code_hashed = hash_otp_code(&otp_code);
     let otp_id = format!("OTP-{}", Uuid::new_v4());
     let expires_at = (now + Duration::minutes(expire_mins)).to_rfc3339();
     let cooldown_until = (now + Duration::seconds(cooldown_secs)).to_rfc3339();
@@ -985,7 +1018,7 @@ async fn request_otp(
     .bind(&otp_id)
     .bind(&email)
     .bind(purpose)
-    .bind(&otp_code)
+    .bind(&otp_code_hashed)
     .bind(&expires_at)
     .bind(&cooldown_until)
     .execute(&state.db)
@@ -1113,7 +1146,7 @@ async fn reset_password_with_otp(
         }
     }
 
-    if !constant_time_eq_otp(req.otp_code.trim(), &expected_code) {
+    if !verify_otp_code(req.otp_code.trim(), &expected_code) {
         crate::db::query(
             "UPDATE otp_verifications
              SET attempt_count = attempt_count + 1,
@@ -1195,7 +1228,7 @@ async fn reset_password_with_otp(
                     &new_hash,
                 )?;
                 let fam = format!("FAM-{}", Uuid::new_v4());
-                let (fresh_rt, _) = create_refresh_token_record(
+                let (fresh_rt, _, login_day_vn, daily_expires_at) = create_refresh_token_record(
                     &state.db,
                     &acc_id,
                     &fam,
@@ -1208,7 +1241,9 @@ async fn reset_password_with_otp(
                         "email": email,
                         "token": fresh_tok,
                         "refresh_token": fresh_rt,
-                        "expires_in": state.jwt_access_expires_minutes * 60
+                        "expires_in": state.jwt_access_expires_minutes * 60,
+                        "login_day_vn": login_day_vn,
+                        "daily_expires_at": daily_expires_at
                     }),
                 ));
             }
@@ -1250,7 +1285,8 @@ async fn refresh_access_token(
     }
 
     let rt_row = crate::db::query(
-        "SELECT id, account_id, family_id, expires_at, revoked_at, replaced_by_id
+        "SELECT id, account_id, family_id, expires_at, revoked_at, replaced_by_id,
+                COALESCE(login_day_vn, '') AS login_day_vn, COALESCE(created_at, '') AS created_at
          FROM refresh_tokens
          WHERE token_hash = ?",
     )
@@ -1265,9 +1301,13 @@ async fn refresh_access_token(
     let expires_at_str: String = rt_row.get("expires_at");
     let revoked_at: Option<String> = rt_row.get("revoked_at");
     let replaced_by_id: Option<String> = rt_row.get("replaced_by_id");
+    let stored_login_day_vn: String = rt_row.get("login_day_vn");
+    let created_at_str: String = rt_row.get("created_at");
 
     let now = Utc::now();
     let now_str = now.to_rfc3339();
+    let today_vn = current_vietnam_day_iso(now);
+    let daily_ceiling = next_vietnam_midnight_utc(now);
 
     if revoked_at.is_some() || replaced_by_id.is_some() {
         crate::db::query(
@@ -1282,19 +1322,43 @@ async fn refresh_access_token(
         return Err(ApiError::unauthorized("MSG-AUTH-E99"));
     }
 
-    let is_expired = match chrono::DateTime::parse_from_rfc3339(&expires_at_str) {
-        Ok(exp_dt) => now >= exp_dt.with_timezone(&Utc),
-        Err(_) => true,
+    let parsed_exp_utc = chrono::DateTime::parse_from_rfc3339(&expires_at_str)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc));
+    let resolved_token_day = if !stored_login_day_vn.trim().is_empty() {
+        Some(stored_login_day_vn.trim().to_string())
+    } else {
+        parse_utc_timestamp_flexible(&created_at_str).map(current_vietnam_day_iso)
     };
-    if is_expired {
+    let is_cross_day = resolved_token_day
+        .as_deref()
+        .map(|day| day != today_vn)
+        .unwrap_or(false);
+
+    let Some(exp_utc) = parsed_exp_utc else {
         crate::db::query(
-            "UPDATE refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
         )
         .bind(&now_str)
-        .bind(&rt_id)
+        .bind(&family_id)
         .execute(&state.db)
         .await?;
         return Err(ApiError::unauthorized("MSG-AUTH-E99"));
+    };
+
+    if now >= exp_utc || is_cross_day {
+        crate::db::query(
+            "UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL",
+        )
+        .bind(&now_str)
+        .bind(&family_id)
+        .execute(&state.db)
+        .await?;
+        return Err(ApiError {
+            status: axum::http::StatusCode::UNAUTHORIZED,
+            code: "MSG-AUTH-E99",
+            detail: Some("DAILY_RELOGIN_REQUIRED".to_string()),
+        });
     }
 
     let acc_row = crate::db::query(
@@ -1335,7 +1399,8 @@ async fn refresh_access_token(
 
     let (new_raw_refresh, new_hash) = generate_refresh_token_pair();
     let new_rt_id = format!("RT-{}", Uuid::new_v4());
-    let new_expires_at = (now + Duration::days(state.jwt_refresh_expires_days)).to_rfc3339();
+    // Preserve the session family's daily midnight ceiling (never push past 00:00:00+07:00)
+    let inherited_expires_at = std::cmp::min(exp_utc, daily_ceiling).to_rfc3339();
 
     let claimed = crate::db::query(
         "UPDATE refresh_tokens
@@ -1361,14 +1426,15 @@ async fn refresh_access_token(
     }
 
     crate::db::query(
-        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at)
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO refresh_tokens (id, account_id, token_hash, family_id, expires_at, login_day_vn)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&new_rt_id)
     .bind(&account_id)
     .bind(&new_hash)
     .bind(&family_id)
-    .bind(&new_expires_at)
+    .bind(&inherited_expires_at)
+    .bind(&today_vn)
     .execute(&state.db)
     .await?;
 
@@ -1389,16 +1455,20 @@ async fn refresh_access_token(
         &pw_hash,
     )?;
 
+    let plain_phone = decrypt_phone(&row.get::<String, _>("phone"));
+
     Ok(api_ok(LoginResponse {
         token,
         refresh_token: new_raw_refresh,
         expires_in: state.jwt_access_expires_minutes * 60,
+        login_day_vn: today_vn,
+        daily_expires_at: inherited_expires_at,
         biometric_token: None,
         account: AccountDto {
             id: row.get("id"),
             role,
             login_id: row.get("login_id"),
-            phone: row.get("phone"),
+            phone: plain_phone,
             email: row.get("email"),
             full_name: row.get("full_name"),
             branch_id: row.get("branch_id"),
@@ -1516,11 +1586,13 @@ async fn get_me(
     .await?
     .ok_or_else(|| ApiError::unauthorized("MSG-AUTH-E99"))?;
 
+    let plain_phone = decrypt_phone(&row.get::<String, _>("phone"));
+
     Ok(api_ok(AccountDto {
         id: row.get("id"),
         role: row.get("role"),
         login_id: row.get("login_id"),
-        phone: row.get("phone"),
+        phone: plain_phone,
         email: row.get("email"),
         full_name: row.get("full_name"),
         branch_id: row.get("branch_id"),
@@ -1556,6 +1628,7 @@ async fn update_settings(
                 .bind(&claims.sub)
                 .fetch_optional(&state.db)
                 .await?
+                .map(|p: String| decrypt_phone(&p))
                 .unwrap_or_default();
             ensure_account_unique(&state.db, None, &cur_phone, &email, Some(&claims.sub)).await?;
             crate::db::query("UPDATE accounts SET email = ? WHERE id = ?")

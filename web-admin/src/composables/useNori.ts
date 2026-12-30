@@ -384,6 +384,8 @@ export function useNori() {
         token: string
         refresh_token?: string
         expires_in?: number
+        login_day_vn?: string
+        daily_expires_at?: string
         account: ApiAuthAccount
       }>('/auth/web/login', {
         method: 'POST',
@@ -393,7 +395,8 @@ export function useNori() {
         setAuthSession(
           envelope.data.token,
           envelope.data.account,
-          envelope.data.refresh_token ?? null
+          envelope.data.refresh_token ?? null,
+          envelope.data.login_day_vn ?? null
         )
         if (envelope.data.account.ui_lang) {
           langRef.value = envelope.data.account.ui_lang

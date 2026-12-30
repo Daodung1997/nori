@@ -90,6 +90,8 @@ bool launchPhoneDialer(String rawPhone) {
 
 final Map<String, String> _stubKvStore = <String, String>{};
 
+String? readRawStoredLocalKV(String key) => _stubKvStore[key];
+
 String? readLocalKV(String key) => _stubKvStore[key];
 
 void writeLocalKV(String key, String? value) {

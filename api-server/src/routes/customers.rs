@@ -155,16 +155,19 @@ async fn list_customers(
               OR LOWER(c.name) LIKE ?
               OR LOWER(c.contact_info) LIKE ?
               OR LOWER(c.phone) LIKE ?
+              OR c.phone_bidx = ?
+              OR c.phone_last4_bidx = ?
               OR LOWER(c.email) LIKE ?
               OR LOWER(c.address) LIKE ?
               OR EXISTS (
                   SELECT 1 FROM accounts a
                   WHERE a.customer_profile_id = c.id
-                    AND (LOWER(a.full_name) LIKE ? OR LOWER(a.phone) LIKE ?)
+                    AND (LOWER(a.full_name) LIKE ? OR LOWER(a.phone) LIKE ? OR a.phone_bidx = ? OR a.phone_last4_bidx = ?)
               )
           )
     ";
 
+    let (kw_phone_bidx, kw_phone_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(10).clamp(1, 200);
     let offset = (page - 1) * per_page;
@@ -181,10 +184,14 @@ async fn list_customers(
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
+            .bind(&kw_phone_bidx)
+            .bind(&kw_phone_l4)
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
             .bind(&kw_like)
+            .bind(&kw_phone_bidx)
+            .bind(&kw_phone_l4)
             .fetch_one(&state.db),
         crate::db::query(&format!(
             "SELECT c.*,
@@ -207,10 +214,14 @@ async fn list_customers(
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(per_page)
         .bind(offset)
         .fetch_all(&state.db),
@@ -255,12 +266,14 @@ async fn list_customers(
         let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
         let (has_expiring, has_expired) = ct_flags_by_cprof.get(&cid).copied().unwrap_or((false, false));
 
-        let raw_phone: String = r.get("phone");
+        let raw_phone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone"));
         let raw_email: String = r.get("email");
         let phone = if !raw_phone.is_empty() {
             raw_phone
         } else {
-            r.get::<Option<String>, _>("first_acc_phone").unwrap_or_default()
+            r.get::<Option<String>, _>("first_acc_phone")
+                .map(|p| crate::domain::crypto_vault::decrypt_phone(&p))
+                .unwrap_or_default()
         };
         let email = if !raw_email.is_empty() {
             raw_email
@@ -338,12 +351,14 @@ async fn get_customer_detail(
     let prof_id: String = row.get("id");
     let ptype: String = row.get("profile_type");
     let kind = if ptype == "INDIVIDUAL" { "individual" } else { "corp" }.to_string();
-    let raw_phone: String = row.get("phone");
+    let raw_phone = crate::domain::crypto_vault::decrypt_phone(&row.get::<String, _>("phone"));
     let raw_email: String = row.get("email");
     let phone = if !raw_phone.is_empty() {
         raw_phone
     } else {
-        row.get::<Option<String>, _>("first_acc_phone").unwrap_or_default()
+        row.get::<Option<String>, _>("first_acc_phone")
+            .map(|p| crate::domain::crypto_vault::decrypt_phone(&p))
+            .unwrap_or_default()
     };
     let email = if !raw_email.is_empty() {
         raw_email
@@ -486,7 +501,7 @@ async fn get_customer_detail(
             "role": r.get::<String, _>("role"),
             "name": r.get::<String, _>("full_name"),
             "full_name": r.get::<String, _>("full_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "email": r.get::<String, _>("email"),
             "dept_vi": r.get::<String, _>("dept_vi"),
             "dept_ja": r.get::<String, _>("dept_ja"),
@@ -512,7 +527,7 @@ async fn get_customer_detail(
         serde_json::json!({
             "id": ar.get::<String, _>("id"),
             "name": ar.get::<String, _>("full_name"),
-            "phone": ar.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&ar.get::<String, _>("phone")),
             "email": ar.get::<String, _>("email"),
             "dept_vi": ar.get::<String, _>("dept_vi"),
             "status": ar.get::<String, _>("status").to_lowercase(),
@@ -636,11 +651,15 @@ async fn resolve_or_generate_corp_manager_phone(
     }
     if let Some(cand) = contact_info.and_then(extract_phone_candidate_from_text) {
         if let Ok(norm) = normalize_phone(&cand) {
-            let exists: Option<String> =
-                crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
-                    .bind(&norm)
-                    .fetch_optional(pool)
-                    .await?;
+            let bidx = crate::domain::crypto_vault::phone_blind_index(&norm);
+            let exists: Option<String> = crate::db::query_scalar(
+                "SELECT id FROM accounts WHERE ((? != '' AND phone_bidx = ?) OR phone = ?) LIMIT 1",
+            )
+            .bind(&bidx)
+            .bind(&bidx)
+            .bind(&norm)
+            .fetch_optional(pool)
+            .await?;
             if exists.is_none() {
                 return Ok(norm);
             }
@@ -653,11 +672,15 @@ async fn resolve_or_generate_corp_manager_phone(
     for step in 0..10_000_i64 {
         let num = 98_100_000_i64 + ((base_count + step) % 899_999);
         let candidate = format!("0{}", num);
-        let exists: Option<String> =
-            crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
-                .bind(&candidate)
-                .fetch_optional(pool)
-                .await?;
+        let bidx = crate::domain::crypto_vault::phone_blind_index(&candidate);
+        let exists: Option<String> = crate::db::query_scalar(
+            "SELECT id FROM accounts WHERE ((? != '' AND phone_bidx = ?) OR phone = ?) LIMIT 1",
+        )
+        .bind(&bidx)
+        .bind(&bidx)
+        .bind(&candidate)
+        .fetch_optional(pool)
+        .await?;
         if exists.is_none() {
             return Ok(candidate);
         }
@@ -759,17 +782,22 @@ async fn create_customer(
         };
         validate_password_level1(&init_pw)?;
         ensure_account_unique(&state.db, None, &phone, &email, None).await?;
+        let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+        let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+        let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
 
         crate::db::query(
-            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, phone_bidx, phone_last4_bidx, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)",
         )
         .bind(&prof_id)
         .bind(ptype)
         .bind(&code)
         .bind(req.name.trim())
         .bind(req.contact_info.as_deref().unwrap_or(req.name.trim()))
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(req.address.as_deref().unwrap_or(""))
         .bind(req.general_note.as_deref().unwrap_or(""))
@@ -788,11 +816,13 @@ async fn create_customer(
         };
 
         crate::db::query(
-            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
-             VALUES (?, 'R05', ?, ?, ?, ?, ?, 'Khách hàng cá nhân', '個人顧客', 'Individual Customer', ?, 'ACTIVE')",
+            "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+             VALUES (?, 'R05', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, 'Khách hàng cá nhân', '個人顧客', 'Individual Customer', ?, 'ACTIVE')",
         )
         .bind(&acc_id)
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(&pw_hash)
         .bind(req.name.trim())
@@ -867,17 +897,22 @@ async fn create_customer(
             Some(c) => c.to_string(),
             None => format!("{} · {}", mgr_name, phone),
         };
+        let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+        let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+        let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
 
         crate::db::query(
-            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, phone_bidx, phone_last4_bidx, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)",
         )
         .bind(&prof_id)
         .bind(ptype)
         .bind(&code)
         .bind(req.name.trim())
         .bind(&stored_contact)
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(req.address.as_deref().unwrap_or(""))
         .bind(req.general_note.as_deref().unwrap_or(""))
@@ -896,11 +931,13 @@ async fn create_customer(
         };
 
         crate::db::query(
-            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
-             VALUES (?, 'R03', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+            "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+             VALUES (?, 'R03', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
         )
         .bind(&acc_id)
-        .bind(&phone)
+        .bind(&enc_phone)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(&email)
         .bind(&pw_hash)
         .bind(&mgr_name)
@@ -942,16 +979,22 @@ async fn create_customer(
         created_acc_name = Some(mgr_name);
         created_acc_phone = Some(phone);
     } else {
+        let raw_ph = req.phone.as_deref().unwrap_or("").trim();
+        let enc_ph = crate::domain::crypto_vault::encrypt_phone(raw_ph)?;
+        let p_bidx = crate::domain::crypto_vault::phone_blind_index(raw_ph);
+        let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(raw_ph);
         crate::db::query(
-            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO customer_profiles (id, profile_type, code, name, contact_info, phone, phone_bidx, phone_last4_bidx, email, address, general_note, driver_notes_vi, driver_notes_ja, driver_notes_en)
+             VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)",
         )
         .bind(&prof_id)
         .bind(ptype)
         .bind(&code)
         .bind(req.name.trim())
         .bind(req.contact_info.as_deref().unwrap_or(""))
-        .bind(req.phone.as_deref().unwrap_or(""))
+        .bind(&enc_ph)
+        .bind(&p_bidx)
+        .bind(&p_l4_bidx)
         .bind(req.email.as_deref().unwrap_or(""))
         .bind(req.address.as_deref().unwrap_or(""))
         .bind(req.general_note.as_deref().unwrap_or(""))
@@ -1018,7 +1061,7 @@ async fn update_customer(
     .ok_or_else(|| ApiError::not_found("Customer profile not found"))?;
 
     let ptype: String = existing.get("profile_type");
-    let cur_phone: String = existing.get("phone");
+    let cur_phone = crate::domain::crypto_vault::decrypt_phone(&existing.get::<String, _>("phone"));
     let cur_email: String = existing.get("email");
     let cur_dn_vi: String = existing.get("driver_notes_vi");
     let cur_dn_ja: String = existing.get("driver_notes_ja");
@@ -1028,6 +1071,9 @@ async fn update_customer(
         Some(p) => normalize_phone(p)?,
         None => cur_phone,
     };
+    let enc_eff_phone = crate::domain::crypto_vault::encrypt_phone(&eff_phone)?;
+    let eff_p_bidx = crate::domain::crypto_vault::phone_blind_index(&eff_phone);
+    let eff_p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&eff_phone);
     let eff_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(e) => normalize_email(e)?,
         None => cur_email,
@@ -1055,10 +1101,12 @@ async fn update_customer(
                 ensure_account_unique(&state.db, None, &eff_phone, &eff_email, Some(&acc_id))
                     .await?;
                 crate::db::query(
-                    "UPDATE accounts SET full_name = ?, phone = ?, email = ? WHERE id = ?",
+                    "UPDATE accounts SET full_name = ?, phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ? WHERE id = ?",
                 )
                 .bind(req.name.trim())
-                .bind(&eff_phone)
+                .bind(&enc_eff_phone)
+                .bind(&eff_p_bidx)
+                .bind(&eff_p_l4_bidx)
                 .bind(&eff_email)
                 .bind(&acc_id)
                 .execute(&state.db)
@@ -1069,14 +1117,16 @@ async fn update_customer(
 
     crate::db::query(
         "UPDATE customer_profiles
-         SET code = ?, name = ?, contact_info = ?, phone = ?, email = ?, address = ?,
+         SET code = ?, name = ?, contact_info = ?, phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ?, address = ?,
              general_note = ?, driver_notes_vi = ?, driver_notes_ja = ?, driver_notes_en = ?
          WHERE id = ?",
     )
     .bind(&code)
     .bind(req.name.trim())
     .bind(req.contact_info.as_deref().unwrap_or(""))
-    .bind(&eff_phone)
+    .bind(&enc_eff_phone)
+    .bind(&eff_p_bidx)
+    .bind(&eff_p_l4_bidx)
     .bind(&eff_email)
     .bind(req.address.as_deref().unwrap_or(""))
     .bind(req.general_note.as_deref().unwrap_or(""))
@@ -1121,6 +1171,7 @@ async fn list_customer_accounts(
     let st_filter = q.status.unwrap_or_default().trim().to_uppercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
+    let (kw_phone_bidx, kw_phone_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
 
     let where_sql = "
         FROM accounts a
@@ -1133,6 +1184,8 @@ async fn list_customer_accounts(
           AND (? = ''
                OR LOWER(a.full_name) LIKE ?
                OR LOWER(a.phone) LIKE ?
+               OR a.phone_bidx = ?
+               OR a.phone_last4_bidx = ?
                OR LOWER(a.email) LIKE ?
                OR LOWER(COALESCE(c.code, '')) LIKE ?
                OR LOWER(COALESCE(c.name, '')) LIKE ?
@@ -1151,6 +1204,8 @@ async fn list_customer_accounts(
         .bind(&kw)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
@@ -1182,6 +1237,8 @@ async fn list_customer_accounts(
     .bind(&kw)
     .bind(&kw_like)
     .bind(&kw_like)
+    .bind(&kw_phone_bidx)
+    .bind(&kw_phone_l4)
     .bind(&kw_like)
     .bind(&kw_like)
     .bind(&kw_like)
@@ -1235,7 +1292,7 @@ async fn list_customer_accounts(
             "role": role,
             "name": r.get::<String, _>("full_name"),
             "full_name": r.get::<String, _>("full_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "email": r.get::<String, _>("email"),
             "customer_profile_id": cprof_id,
             "customer_name": r.get::<Option<String>, _>("customer_name"),
@@ -1300,7 +1357,7 @@ async fn get_customer_account(
         "id": r.get::<String, _>("id"),
         "role": r.get::<String, _>("role"),
         "full_name": r.get::<String, _>("full_name"),
-        "phone": r.get::<String, _>("phone"),
+        "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
         "email": r.get::<String, _>("email"),
         "customer_profile_id": r.get::<Option<String>, _>("customer_profile_id"),
         "customer_code": r.get::<Option<String>, _>("customer_code").unwrap_or_default(),
@@ -1355,14 +1412,19 @@ async fn create_customer_account(
         _ => "vi",
     };
     let dept = req.dept_vi.as_deref().unwrap_or("");
+    let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+    let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+    let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
 
     crate::db::query(
-        "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
+        "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, customer_profile_id, dept_vi, dept_ja, dept_en, ui_lang, status)
+         VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')",
     )
     .bind(&id)
     .bind(role)
-    .bind(&phone)
+    .bind(&enc_phone)
+    .bind(&p_bidx)
+    .bind(&p_l4_bidx)
     .bind(&email)
     .bind(&pw_hash)
     .bind(req.full_name.trim())
@@ -1433,7 +1495,7 @@ async fn update_customer_account(
         .ok_or_else(|| ApiError::not_found("Customer account not found"))?;
     let next_phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(ph) => normalize_phone(ph)?,
-        None => cur.get::<String, _>("phone"),
+        None => crate::domain::crypto_vault::decrypt_phone(&cur.get::<String, _>("phone")),
     };
     let next_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(em) => normalize_email(em)?,
@@ -1454,8 +1516,13 @@ async fn update_customer_account(
             .execute(&state.db)
             .await?;
     }
-    crate::db::query("UPDATE accounts SET phone = ?, email = ? WHERE id = ?")
-        .bind(&next_phone)
+    let enc_next_phone = crate::domain::crypto_vault::encrypt_phone(&next_phone)?;
+    let next_p_bidx = crate::domain::crypto_vault::phone_blind_index(&next_phone);
+    let next_p_l4 = crate::domain::crypto_vault::phone_last4_blind_index(&next_phone);
+    crate::db::query("UPDATE accounts SET phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ? WHERE id = ?")
+        .bind(&enc_next_phone)
+        .bind(&next_p_bidx)
+        .bind(&next_p_l4)
         .bind(&next_email)
         .bind(&id)
         .execute(&state.db)
@@ -1609,6 +1676,7 @@ async fn list_admin_accounts(
     let st_filter = q.status.unwrap_or_default().trim().to_uppercase();
     let kw = q.q.unwrap_or_default().trim().to_lowercase();
     let kw_like = format!("%{}%", kw);
+    let (kw_phone_bidx, kw_phone_l4) = crate::domain::crypto_vault::phone_search_blind_tokens(&kw);
 
     let where_sql = "
         FROM accounts a
@@ -1619,6 +1687,8 @@ async fn list_admin_accounts(
                OR LOWER(COALESCE(a.login_id, '')) LIKE ?
                OR LOWER(a.full_name) LIKE ?
                OR LOWER(a.phone) LIKE ?
+               OR a.phone_bidx = ?
+               OR a.phone_last4_bidx = ?
                OR LOWER(a.email) LIKE ?
                OR LOWER(a.dept_vi) LIKE ?)
     ";
@@ -1630,6 +1700,8 @@ async fn list_admin_accounts(
         .bind(&kw_like)
         .bind(&kw_like)
         .bind(&kw_like)
+        .bind(&kw_phone_bidx)
+        .bind(&kw_phone_l4)
         .bind(&kw_like)
         .bind(&kw_like)
         .fetch_one(&state.db)
@@ -1654,6 +1726,8 @@ async fn list_admin_accounts(
     .bind(&kw_like)
     .bind(&kw_like)
     .bind(&kw_like)
+    .bind(&kw_phone_bidx)
+    .bind(&kw_phone_l4)
     .bind(&kw_like)
     .bind(&kw_like)
     .bind(per_page)
@@ -1672,7 +1746,7 @@ async fn list_admin_accounts(
                 "name": r.get::<String, _>("full_name"),
                 "full_name": r.get::<String, _>("full_name"),
                 "role": "R01",
-                "phone": r.get::<String, _>("phone"),
+                "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                 "email": r.get::<String, _>("email"),
                 "branch": r.get::<String, _>("branch_code"),
                 "branch_id": r.get::<Option<String>, _>("branch_id"),
@@ -1713,7 +1787,7 @@ async fn get_admin_account(
         "id": r.get::<String, _>("id"),
         "login_id": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
         "full_name": r.get::<String, _>("full_name"),
-        "phone": r.get::<String, _>("phone"),
+        "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
         "email": r.get::<String, _>("email"),
         "branch_id": r.get::<Option<String>, _>("branch_id"),
         "admin_title": r.get::<String, _>("admin_title"),
@@ -1759,14 +1833,19 @@ async fn create_admin_account(
     let pw_hash = hash_password(&init_pw)?;
     let branch_id = resolve_branch_id(&state.db, req.branch_id.as_deref()).await?;
     let dept = req.dept_vi.as_deref().unwrap_or("");
+    let enc_phone = crate::domain::crypto_vault::encrypt_phone(&phone)?;
+    let p_bidx = crate::domain::crypto_vault::phone_blind_index(&phone);
+    let p_l4_bidx = crate::domain::crypto_vault::phone_last4_blind_index(&phone);
 
     crate::db::query(
-        "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, status)
-         VALUES (?, 'R01', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vi', 'ACTIVE')",
+        "INSERT INTO accounts (id, role, login_id, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, branch_id, admin_title, dept_vi, dept_ja, dept_en, ui_lang, status)
+         VALUES (?, 'R01', ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, 'vi', 'ACTIVE')",
     )
     .bind(&id)
     .bind(&lid)
-    .bind(&phone)
+    .bind(&enc_phone)
+    .bind(&p_bidx)
+    .bind(&p_l4_bidx)
     .bind(&email)
     .bind(&pw_hash)
     .bind(req.full_name.trim())
@@ -1831,7 +1910,7 @@ async fn update_admin_account(
         .or_else(|| cur.get::<Option<String>, _>("login_id"));
     let next_phone = match req.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(ph) => normalize_phone(ph)?,
-        None => cur.get::<String, _>("phone"),
+        None => crate::domain::crypto_vault::decrypt_phone(&cur.get::<String, _>("phone")),
     };
     let next_email = match req.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(em) => normalize_email(em)?,
@@ -1888,8 +1967,13 @@ async fn update_admin_account(
             .execute(&state.db)
             .await?;
     }
-    crate::db::query("UPDATE accounts SET phone = ?, email = ? WHERE id = ? AND role = 'R01'")
-        .bind(&next_phone)
+    let enc_next_phone = crate::domain::crypto_vault::encrypt_phone(&next_phone)?;
+    let next_p_bidx = crate::domain::crypto_vault::phone_blind_index(&next_phone);
+    let next_p_l4 = crate::domain::crypto_vault::phone_last4_blind_index(&next_phone);
+    crate::db::query("UPDATE accounts SET phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ? WHERE id = ? AND role = 'R01'")
+        .bind(&enc_next_phone)
+        .bind(&next_p_bidx)
+        .bind(&next_p_l4)
         .bind(&next_email)
         .bind(&id)
         .execute(&state.db)
@@ -1959,7 +2043,7 @@ async fn list_corporate_approvals(
                 "account_id": r.get::<String, _>("account_id"),
                 "company_code": r.get::<String, _>("company_code"),
                 "full_name": r.get::<String, _>("full_name"),
-                "phone": r.get::<String, _>("phone"),
+                "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                 "email": r.get::<String, _>("email"),
                 "dept_vi": r.get::<String, _>("dept_vi"),
                 "status": r.get::<String, _>("status"),

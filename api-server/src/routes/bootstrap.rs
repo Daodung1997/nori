@@ -408,7 +408,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "license": r.get::<String, _>("license_class"),
             "langs": langs,
             "branch": bcode,
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "email": r.get::<String, _>("email"),
             "rating": format!("{:.1}", r.get::<f64, _>("rating")),
             "appLang": r.get::<String, _>("ui_lang"),
@@ -447,7 +447,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "role": role,
             "loginId": r.get::<Option<String>, _>("login_id").unwrap_or_default(),
             "name": r.get::<String, _>("full_name"),
-            "phone": r.get::<String, _>("phone"),
+            "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
             "email": r.get::<String, _>("email"),
             "branch": bcode,
             "companyCode": comp_code,
@@ -592,7 +592,10 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
             "cusProfileId": r.get::<Option<String>, _>("customer_profile_id"),
             "userId": r.get::<Option<String>, _>("requester_account_id"),
             "isWalkIn": r.get::<i64, _>("is_walk_in") != 0,
-            "guestPhone": r.try_get::<String, _>("resolved_passenger_phone").unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
+            "guestPhone": crate::domain::crypto_vault::decrypt_phone(
+                &r.try_get::<String, _>("resolved_passenger_phone")
+                    .unwrap_or_else(|_| r.get::<String, _>("guest_phone")),
+            ),
             "guestEmail": r.get::<String, _>("guest_email"),
             "guestLang": r.try_get::<String, _>("resolved_passenger_lang").unwrap_or_else(|_| r.get::<String, _>("guest_lang")),
             "passenger": r.get::<String, _>("passenger_name"),
@@ -675,7 +678,7 @@ async fn build_full_snapshot(state: &AppState) -> Result<Value, ApiError> {
                 "dept_vi": d,
                 "dept_ja": d,
                 "dept_en": d,
-                "phone": r.get::<String, _>("phone"),
+                "phone": crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("phone")),
                 "email": r.get::<String, _>("email"),
                 "createdAt": r.get::<String, _>("created_at"),
                 "status": r.get::<String, _>("status").to_lowercase(),
@@ -2615,9 +2618,12 @@ async fn post_validate_unique(
         if !ph.trim().is_empty() {
             match normalize_phone(ph) {
                 Ok(np) => {
+                    let bidx = crate::domain::crypto_vault::phone_blind_index(&np);
                     let hit: Option<String> = crate::db::query_scalar(
-                        "SELECT id FROM accounts WHERE phone = ? AND id != ? LIMIT 1",
+                        "SELECT id FROM accounts WHERE ((? != '' AND phone_bidx = ?) OR phone = ?) AND id != ? LIMIT 1",
                     )
+                    .bind(&bidx)
+                    .bind(&bidx)
                     .bind(&np)
                     .bind(&excl_acc)
                     .fetch_optional(&state.db)
@@ -2903,12 +2909,18 @@ async fn put_sync_collection(
                     .fetch_optional(&state.db)
                     .await?;
 
+                    let raw_dphone = d["phone"].as_str().unwrap_or("");
+                    let enc_dphone = crate::domain::crypto_vault::encrypt_phone(raw_dphone)?;
+                    let d_bidx = crate::domain::crypto_vault::phone_blind_index(raw_dphone);
+                    let d_l4 = crate::domain::crypto_vault::phone_last4_blind_index(raw_dphone);
                     let acc_id = if let Some(aid) = existing_acc {
                         crate::db::query(
-                            "UPDATE accounts SET full_name = ?, phone = ?, email = ?, branch_id = ?, ui_lang = ? WHERE id = ?",
+                            "UPDATE accounts SET full_name = ?, phone = ?, phone_bidx = NULLIF(?, ''), phone_last4_bidx = NULLIF(?, ''), email = ?, branch_id = ?, ui_lang = ? WHERE id = ?",
                         )
                         .bind(d["name"].as_str().unwrap_or(""))
-                        .bind(d["phone"].as_str().unwrap_or(""))
+                        .bind(&enc_dphone)
+                        .bind(&d_bidx)
+                        .bind(&d_l4)
                         .bind(d["email"].as_str().unwrap_or(""))
                         .bind(&br_id)
                         .bind(d["appLang"].as_str().unwrap_or("vi"))
@@ -2919,12 +2931,14 @@ async fn put_sync_collection(
                     } else {
                         let aid = format!("DRV-ACC-{}", did);
                         crate::db::query(
-                            "INSERT INTO accounts (id, role, phone, email, password_hash, full_name, branch_id, ui_lang, status)
-                             VALUES (?, 'R02', ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                            "INSERT INTO accounts (id, role, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, branch_id, ui_lang, status)
+                             VALUES (?, 'R02', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, 'ACTIVE')
                              ON CONFLICT DO NOTHING",
                         )
                         .bind(&aid)
-                        .bind(d["phone"].as_str().unwrap_or(""))
+                        .bind(&enc_dphone)
+                        .bind(&d_bidx)
+                        .bind(&d_l4)
                         .bind(d["email"].as_str().unwrap_or(""))
                         .bind(&default_pw)
                         .bind(d["name"].as_str().unwrap_or(""))
@@ -3134,19 +3148,27 @@ async fn put_sync_collection(
                             .unwrap_or_else(|| default_pw.clone())
                     };
                     let st = u["status"].as_str().unwrap_or("active").to_uppercase();
+                    let raw_uphone = u["phone"].as_str().unwrap_or("");
+                    let enc_uphone = crate::domain::crypto_vault::encrypt_phone(raw_uphone)?;
+                    let u_bidx = crate::domain::crypto_vault::phone_blind_index(raw_uphone);
+                    let u_l4 = crate::domain::crypto_vault::phone_last4_blind_index(raw_uphone);
 
                     crate::db::query(
-                        "INSERT INTO accounts (id, role, login_id, phone, email, password_hash, full_name, branch_id, customer_profile_id, dept_vi, dept_ja, dept_en, status)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        "INSERT INTO accounts (id, role, login_id, phone, phone_bidx, phone_last4_bidx, email, password_hash, full_name, branch_id, customer_profile_id, dept_vi, dept_ja, dept_en, status)
+                         VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
-                            role = excluded.role, login_id = excluded.login_id, phone = excluded.phone, email = excluded.email,
+                            role = excluded.role, login_id = excluded.login_id, phone = excluded.phone,
+                            phone_bidx = excluded.phone_bidx, phone_last4_bidx = excluded.phone_last4_bidx,
+                            email = excluded.email,
                             password_hash = excluded.password_hash, full_name = excluded.full_name, branch_id = excluded.branch_id,
                             customer_profile_id = excluded.customer_profile_id, dept_vi = excluded.dept_vi, status = excluded.status",
                     )
                     .bind(id)
                     .bind(role)
                     .bind(lid)
-                    .bind(u["phone"].as_str().unwrap_or(""))
+                    .bind(&enc_uphone)
+                    .bind(&u_bidx)
+                    .bind(&u_l4)
                     .bind(u["email"].as_str().unwrap_or(""))
                     .bind(&pw_hash)
                     .bind(u["name"].as_str().unwrap_or(""))
@@ -3529,11 +3551,16 @@ async fn put_sync_collection(
                     .await?;
                     let Some(cprof_id) = cprof_id else { continue };
                     let phone = mr["phone"].as_str().unwrap_or("");
-                    let acc_id: Option<String> =
-                        crate::db::query_scalar("SELECT id FROM accounts WHERE phone = ? LIMIT 1")
-                            .bind(phone)
-                            .fetch_optional(&state.db)
-                            .await?;
+                    let mr_bidx = crate::domain::crypto_vault::phone_blind_index(phone);
+                    let enc_mr_phone = crate::domain::crypto_vault::encrypt_phone(phone)?;
+                    let acc_id: Option<String> = crate::db::query_scalar(
+                        "SELECT id FROM accounts WHERE ((? != '' AND phone_bidx = ?) OR phone = ?) LIMIT 1",
+                    )
+                    .bind(&mr_bidx)
+                    .bind(&mr_bidx)
+                    .bind(phone)
+                    .fetch_optional(&state.db)
+                    .await?;
                     let st = mr["status"].as_str().unwrap_or("pending").to_uppercase();
                     crate::db::query(
                         "INSERT INTO corporate_member_requests (id, customer_profile_id, account_id, company_code, full_name, phone, email, dept_vi, status)
@@ -3545,7 +3572,7 @@ async fn put_sync_collection(
                     .bind(&acc_id)
                     .bind(ccode)
                     .bind(mr["name"].as_str().unwrap_or(""))
-                    .bind(phone)
+                    .bind(&enc_mr_phone)
                     .bind(mr["email"].as_str().unwrap_or(""))
                     .bind(mr["dept_vi"].as_str().unwrap_or(""))
                     .bind(&st)

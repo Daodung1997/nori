@@ -95,7 +95,8 @@
             data-testid="inp_reset_otp"
             placeholder="• • • • • •"
             autocomplete="one-time-code"
-            @input="touch('otp')"
+            @keydown="e => { if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && (e.key < '0' || e.key > '9')) e.preventDefault() }"
+            @input="otp = otp.replace(/\D+/g, '').slice(0, 6); touch('otp')"
             @blur="touch('otp')"
           >
           <div v-if="err('otp')" class="field-error">{{ err('otp') }}</div>

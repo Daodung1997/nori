@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../core/utils/nori_number_formatter.dart';
 import '../services/nori_transport.dart';
 import '../state/driver_store.dart';
 import 'daily_report_paper_scanner_banner.dart';
@@ -26,12 +27,21 @@ class _EditableLegItem {
         toCtrl = TextEditingController(text: to),
         startCtrl = TextEditingController(text: startTime),
         endCtrl = TextEditingController(text: endTime),
-        odoStartCtrl = TextEditingController(text: '$odoStart'),
-        odoEndCtrl = TextEditingController(text: '$odoEnd'),
-        parkingCtrl =
-            TextEditingController(text: parkingFee > 0 ? '$parkingFee' : ''),
-        acvCtrl = TextEditingController(text: acvFee > 0 ? '$acvFee' : ''),
-        vetcCtrl = TextEditingController(text: vetcFee > 0 ? '$vetcFee' : '');
+        odoStartCtrl = TextEditingController(
+          text: NoriNumberFormat.formatInt(odoStart),
+        ),
+        odoEndCtrl = TextEditingController(
+          text: NoriNumberFormat.formatInt(odoEnd),
+        ),
+        parkingCtrl = TextEditingController(
+          text: NoriNumberFormat.formatInt(parkingFee, emptyWhenZero: true),
+        ),
+        acvCtrl = TextEditingController(
+          text: NoriNumberFormat.formatInt(acvFee, emptyWhenZero: true),
+        ),
+        vetcCtrl = TextEditingController(
+          text: NoriNumberFormat.formatInt(vetcFee, emptyWhenZero: true),
+        );
 
   final TextEditingController fromCtrl;
   final TextEditingController toCtrl;
@@ -296,16 +306,28 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
     final normalized = normalizeVoiceForSingleField(spoken, kind);
     if (normalized.isEmpty) return;
+    final formattedVal = switch (kind) {
+      DailyReportVoiceFieldKind.odometerKm ||
+      DailyReportVoiceFieldKind.currencyVnd =>
+        NoriNumberFormat.formatRawText(normalized),
+      DailyReportVoiceFieldKind.litersDecimal =>
+        NoriNumberFormat.formatRawText(
+          normalized,
+          allowDecimal: true,
+          treatSingleCommaAsDecimal: true,
+        ),
+      _ => normalized,
+    };
     setState(() {
-      ctrl.text = normalized;
+      ctrl.text = formattedVal;
       _liveVoiceTranscript = spoken.trim();
       _voiceAppliedSummary = store.bi(
-        '✅ Đã điền bằng giọng nói vào [$fieldLabel]: $normalized',
-        '✅ [$fieldLabel] に音声入力しました: $normalized',
-        '✅ Voice filled [$fieldLabel]: $normalized',
+        '✅ Đã điền bằng giọng nói vào [$fieldLabel]: $formattedVal',
+        '✅ [$fieldLabel] に音声入力しました: $formattedVal',
+        '✅ Voice filled [$fieldLabel]: $formattedVal',
       );
     });
-    afterApplied?.call(normalized);
+    afterApplied?.call(formattedVal);
   }
 
   Future<void> _toggleSmartVoiceForLeg({int? targetLegIndex}) async {
@@ -434,37 +456,35 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
         appliedParts.add('Giờ đến: ${parsed.endTime}');
       }
       if (parsed.odoStartKm != null && parsed.odoStartKm! > 0) {
-        leg.odoStartCtrl.text = '${parsed.odoStartKm}';
-        appliedParts.add('KM đầu: ${parsed.odoStartKm}');
+        leg.odoStartCtrl.text = NoriNumberFormat.formatInt(parsed.odoStartKm);
+        appliedParts.add('KM đầu: ${leg.odoStartCtrl.text}');
       }
       if (parsed.odoEndKm != null && parsed.odoEndKm! > 0) {
-        leg.odoEndCtrl.text = '${parsed.odoEndKm}';
-        appliedParts.add('KM cuối: ${parsed.odoEndKm}');
+        leg.odoEndCtrl.text = NoriNumberFormat.formatInt(parsed.odoEndKm);
+        appliedParts.add('KM cuối: ${leg.odoEndCtrl.text}');
       }
       if (parsed.parkingFeeVnd != null && parsed.parkingFeeVnd! > 0) {
-        leg.parkingCtrl.text = '${parsed.parkingFeeVnd}';
-        appliedParts.add('Cầu phà/Đỗ xe: ${parsed.parkingFeeVnd} đ');
+        leg.parkingCtrl.text = NoriNumberFormat.formatInt(parsed.parkingFeeVnd);
+        appliedParts.add('Cầu phà/Đỗ xe: ${leg.parkingCtrl.text} đ');
       }
       if (parsed.acvFeeVnd != null && parsed.acvFeeVnd! > 0) {
-        leg.acvCtrl.text = '${parsed.acvFeeVnd}';
-        appliedParts.add('ACV: ${parsed.acvFeeVnd} đ');
+        leg.acvCtrl.text = NoriNumberFormat.formatInt(parsed.acvFeeVnd);
+        appliedParts.add('ACV: ${leg.acvCtrl.text} đ');
       }
       if (parsed.vetcFeeVnd != null && parsed.vetcFeeVnd! > 0) {
-        leg.vetcCtrl.text = '${parsed.vetcFeeVnd}';
-        appliedParts.add('VETC: ${parsed.vetcFeeVnd} đ');
+        leg.vetcCtrl.text = NoriNumberFormat.formatInt(parsed.vetcFeeVnd);
+        appliedParts.add('VETC: ${leg.vetcCtrl.text} đ');
       }
       if (parsed.fuelType != null) {
         _selectedFuelType = parsed.fuelType!;
       }
       if (parsed.fuelLiters != null && parsed.fuelLiters! > 0) {
         _fuelLitersCtrl.text =
-            parsed.fuelLiters == parsed.fuelLiters!.roundToDouble()
-                ? '${parsed.fuelLiters!.toInt()}'
-                : parsed.fuelLiters!.toStringAsFixed(1);
+            NoriNumberFormat.formatDouble(parsed.fuelLiters, maxDecimals: 1);
         appliedParts.add('Nhiên liệu: ${_fuelLitersCtrl.text} L');
       }
       if (parsed.refuelOdoKm != null && parsed.refuelOdoKm! > 0) {
-        _refuelOdoCtrl.text = '${parsed.refuelOdoKm}';
+        _refuelOdoCtrl.text = NoriNumberFormat.formatInt(parsed.refuelOdoKm);
       }
       if (parsed.refuelStation != null && parsed.refuelStation!.isNotEmpty) {
         _refuelStationCtrl.text = parsed.refuelStation!;
@@ -549,9 +569,12 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
         _selectedFuelType = fType;
       }
       final rOdo = (data['refuel_odo_km'] as num?)?.toInt() ?? 0;
-      if (rOdo > 0) _refuelOdoCtrl.text = '$rOdo';
+      if (rOdo > 0) _refuelOdoCtrl.text = NoriNumberFormat.formatInt(rOdo);
       final fLiters = (data['fuel_liters'] as num?)?.toDouble() ?? 0.0;
-      if (fLiters > 0) _fuelLitersCtrl.text = fLiters.toStringAsFixed(1);
+      if (fLiters > 0) {
+        _fuelLitersCtrl.text =
+            NoriNumberFormat.formatDouble(fLiters, maxDecimals: 1);
+      }
       final st = (data['refuel_station'] ?? '').toString().trim();
       if (st.isNotEmpty) _refuelStationCtrl.text = st;
 
@@ -722,13 +745,15 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
         if (dieL > 0 && gasL <= 0) {
           _selectedFuelType = 'DIESEL';
-          _fuelLitersCtrl.text = dieL.toStringAsFixed(1);
+          _fuelLitersCtrl.text =
+              NoriNumberFormat.formatDouble(dieL, maxDecimals: 1);
         } else if (gasL > 0) {
           _selectedFuelType = 'GASOLINE';
-          _fuelLitersCtrl.text = gasL.toStringAsFixed(1);
+          _fuelLitersCtrl.text =
+              NoriNumberFormat.formatDouble(gasL, maxDecimals: 1);
         }
 
-        if (rOdo > 0) _refuelOdoCtrl.text = '$rOdo';
+        if (rOdo > 0) _refuelOdoCtrl.text = NoriNumberFormat.formatInt(rOdo);
         if (data['refuel_station'] != null) {
           _refuelStationCtrl.text = (data['refuel_station'] ?? '').toString();
         }
@@ -776,14 +801,26 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
             );
           }
           if (_legs.isNotEmpty) {
-            if (sumP == 0 && pFee > 0) _legs.first.parkingCtrl.text = '$pFee';
-            if (sumA == 0 && aFee > 0) _legs.first.acvCtrl.text = '$aFee';
-            if (sumV == 0 && vFee > 0) _legs.first.vetcCtrl.text = '$vFee';
+            if (sumP == 0 && pFee > 0) {
+              _legs.first.parkingCtrl.text = NoriNumberFormat.formatInt(pFee);
+            }
+            if (sumA == 0 && aFee > 0) {
+              _legs.first.acvCtrl.text = NoriNumberFormat.formatInt(aFee);
+            }
+            if (sumV == 0 && vFee > 0) {
+              _legs.first.vetcCtrl.text = NoriNumberFormat.formatInt(vFee);
+            }
           }
         } else if (_legs.isNotEmpty) {
-          if (pFee > 0) _legs.first.parkingCtrl.text = '$pFee';
-          if (aFee > 0) _legs.first.acvCtrl.text = '$aFee';
-          if (vFee > 0) _legs.first.vetcCtrl.text = '$vFee';
+          if (pFee > 0) {
+            _legs.first.parkingCtrl.text = NoriNumberFormat.formatInt(pFee);
+          }
+          if (aFee > 0) {
+            _legs.first.acvCtrl.text = NoriNumberFormat.formatInt(aFee);
+          }
+          if (vFee > 0) {
+            _legs.first.vetcCtrl.text = NoriNumberFormat.formatInt(vFee);
+          }
         }
       });
     } finally {
@@ -807,7 +844,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
 
   void _addNextChainedLeg() {
     final prevEndOdo = _legs.isNotEmpty
-        ? (int.tryParse(_legs.last.odoEndCtrl.text.trim()) ?? 20000)
+        ? NoriNumberFormat.parseInt(_legs.last.odoEndCtrl.text, 20000)
         : 20000;
     final prevTo = _legs.isNotEmpty ? _legs.last.toCtrl.text.trim() : '';
     final prevEndTime =
@@ -827,15 +864,15 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   }
 
   int _legDeltaKm(_EditableLegItem leg) {
-    final os = int.tryParse(leg.odoStartCtrl.text.trim()) ?? 0;
-    final oe = int.tryParse(leg.odoEndCtrl.text.trim()) ?? 0;
+    final os = NoriNumberFormat.parseInt(leg.odoStartCtrl.text);
+    final oe = NoriNumberFormat.parseInt(leg.odoEndCtrl.text);
     return (os > 0 && oe >= os) ? (oe - os) : 0;
   }
 
   int get _computedDayOdoStart {
     var minOs = 0;
     for (final l in _legs) {
-      final os = int.tryParse(l.odoStartCtrl.text.trim()) ?? 0;
+      final os = NoriNumberFormat.parseInt(l.odoStartCtrl.text);
       if (os > 0 && (minOs == 0 || os < minOs)) minOs = os;
     }
     return minOs;
@@ -844,7 +881,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   int get _computedDayOdoEnd {
     var maxOe = 0;
     for (final l in _legs) {
-      final oe = int.tryParse(l.odoEndCtrl.text.trim()) ?? 0;
+      final oe = NoriNumberFormat.parseInt(l.odoEndCtrl.text);
       if (oe > maxOe) maxOe = oe;
     }
     return maxOe;
@@ -856,19 +893,19 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   int get _computedTotalParking => _legs.fold<int>(
         0,
         (sum, l) =>
-            sum + (int.tryParse(l.parkingCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+            sum + NoriNumberFormat.parseInt(l.parkingCtrl.text).clamp(0, 999999999),
       );
 
   int get _computedTotalAcv => _legs.fold<int>(
         0,
         (sum, l) =>
-            sum + (int.tryParse(l.acvCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+            sum + NoriNumberFormat.parseInt(l.acvCtrl.text).clamp(0, 999999999),
       );
 
   int get _computedTotalVetc => _legs.fold<int>(
         0,
         (sum, l) =>
-            sum + (int.tryParse(l.vetcCtrl.text.trim()) ?? 0).clamp(0, 999999999),
+            sum + NoriNumberFormat.parseInt(l.vetcCtrl.text).clamp(0, 999999999),
       );
 
   int get _passedChecklistCount =>
@@ -877,8 +914,8 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
   Future<void> _submitReport() async {
     if (_submitting) return;
     for (var i = 0; i < _legs.length; i++) {
-      final os = int.tryParse(_legs[i].odoStartCtrl.text.trim()) ?? 0;
-      final oe = int.tryParse(_legs[i].odoEndCtrl.text.trim()) ?? 0;
+      final os = NoriNumberFormat.parseInt(_legs[i].odoStartCtrl.text);
+      final oe = NoriNumberFormat.parseInt(_legs[i].odoEndCtrl.text);
       if (oe < os) {
         store.emitToast(
           store.bi(
@@ -895,8 +932,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
     setState(() => _submitting = true);
     try {
       final enteredLiters =
-          double.tryParse(_fuelLitersCtrl.text.trim().replaceAll(',', '.')) ??
-              0.0;
+          NoriNumberFormat.parseDouble(_fuelLitersCtrl.text);
       final isDiesel = _selectedFuelType == 'DIESEL';
       final payload = <String, dynamic>{
         'vehicle_id': widget.vehicleId,
@@ -914,7 +950,7 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
         'parking_bridge_fee_vnd': _computedTotalParking,
         'acv_airport_fee_vnd': _computedTotalAcv,
         'vetc_ex_vat_vnd': _computedTotalVetc,
-        'refuel_odo_km': int.tryParse(_refuelOdoCtrl.text.trim()) ?? 0,
+        'refuel_odo_km': NoriNumberFormat.parseInt(_refuelOdoCtrl.text),
         'refuel_station': _refuelStationCtrl.text.trim(),
         'fuel_gasoline_liters': isDiesel ? 0.0 : enteredLiters,
         'fuel_diesel_liters': isDiesel ? enteredLiters : 0.0,
@@ -932,14 +968,15 @@ class _DailyWorkingReportSheetState extends State<DailyWorkingReportSheet> {
               'start_time': _legs[i].startCtrl.text.trim(),
               'end_time': _legs[i].endCtrl.text.trim(),
               'odo_start_km':
-                  int.tryParse(_legs[i].odoStartCtrl.text.trim()) ?? 0,
-              'odo_end_km': int.tryParse(_legs[i].odoEndCtrl.text.trim()) ?? 0,
+                  NoriNumberFormat.parseInt(_legs[i].odoStartCtrl.text),
+              'odo_end_km':
+                  NoriNumberFormat.parseInt(_legs[i].odoEndCtrl.text),
               'parking_toll_fee_vnd':
-                  int.tryParse(_legs[i].parkingCtrl.text.trim()) ?? 0,
+                  NoriNumberFormat.parseInt(_legs[i].parkingCtrl.text),
               'acv_airport_fee_vnd':
-                  int.tryParse(_legs[i].acvCtrl.text.trim()) ?? 0,
+                  NoriNumberFormat.parseInt(_legs[i].acvCtrl.text),
               'vetc_ex_vat_vnd':
-                  int.tryParse(_legs[i].vetcCtrl.text.trim()) ?? 0,
+                  NoriNumberFormat.parseInt(_legs[i].vetcCtrl.text),
               'passenger_signature': _passengerSignCtrl.text.trim(),
             },
         ],

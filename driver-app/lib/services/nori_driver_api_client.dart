@@ -12,12 +12,14 @@ class DriverApiResult<T> {
     required this.statusCode,
     required this.ok,
     this.code,
+    this.detail,
     this.data,
   });
 
   final int statusCode;
   final bool ok;
   final String? code;
+  final String? detail;
   final T? data;
 }
 
@@ -42,11 +44,33 @@ class NoriDriverApiClient {
               defaultValue: '',
             ) {
     if (!isTestEnv) {
-      authToken = readLocalKV('nori_drv_auth_token');
-      refreshToken = readLocalKV('nori_drv_refresh_token');
+      final savedTok = readLocalKV('nori_drv_auth_token');
+      final savedRt = readLocalKV('nori_drv_refresh_token');
+      final savedActive = readLocalKV('nori_drv_active_session') == '1';
+      final savedLoginDay = readLocalKV('nori_drv_login_day');
+      final todayVn = currentVietnamDayIso();
+      final hasStoredSession = (savedTok != null && savedTok.isNotEmpty) ||
+          (savedRt != null && savedRt.isNotEmpty) ||
+          savedActive;
+
       biometricToken = readLocalKV('nori_drv_bio_enrolled') == '1'
           ? readLocalKV('nori_drv_bio_token')
           : null;
+
+      if (hasStoredSession &&
+          (savedLoginDay == null ||
+              savedLoginDay.isEmpty ||
+              savedLoginDay != todayVn)) {
+        // Daily Re-Login Security Policy: session from a previous calendar day must re-authenticate once today.
+        _expiredByDailyBoundary = true;
+        _authToken = savedTok;
+        _refreshToken = savedRt;
+        unawaited(logout());
+      } else {
+        _authToken = savedTok;
+        _refreshToken = savedRt;
+        _sessionLoginDayVn = savedLoginDay;
+      }
     }
   }
 
@@ -82,12 +106,72 @@ class NoriDriverApiClient {
 
   final String _configuredBaseUrl;
   String? _resolvedBaseUrl;
-  String? authToken;
-  String? refreshToken;
+  String? _authToken;
+  String? _refreshToken;
+  String? _sessionLoginDayVn;
+  bool _expiredByDailyBoundary = false;
   String? biometricToken;
   String? lastOtpPreview;
   bool isOnline = false;
   Future<bool>? _activeRefreshFuture;
+
+  String? get authToken => _authToken;
+  set authToken(String? value) {
+    _authToken = value;
+    if (value != null && value.isNotEmpty) {
+      _sessionLoginDayVn ??= currentVietnamDayIso();
+    }
+  }
+
+  String? get refreshToken => _refreshToken;
+  set refreshToken(String? value) {
+    _refreshToken = value;
+    if (value != null && value.isNotEmpty) {
+      _sessionLoginDayVn ??= currentVietnamDayIso();
+    }
+  }
+
+  String? get sessionLoginDayVn => _sessionLoginDayVn;
+
+  void debugSetSessionLoginDay(String? dayVn) {
+    _sessionLoginDayVn = dayVn;
+    if (!isTestEnv) {
+      writeLocalKV('nori_drv_login_day', dayVn);
+    }
+  }
+
+  bool consumeDailyBoundaryExpiryNotice() {
+    final v = _expiredByDailyBoundary;
+    _expiredByDailyBoundary = false;
+    return v;
+  }
+
+  static String currentVietnamDayIso([DateTime? nowUtc]) {
+    final vn = (nowUtc ?? DateTime.now().toUtc()).add(const Duration(hours: 7));
+    final y = vn.year.toString().padLeft(4, '0');
+    final m = vn.month.toString().padLeft(2, '0');
+    final d = vn.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  bool isDailySessionExpired({DateTime? nowUtc}) {
+    if (!hasSessionCredentials) return false;
+    final day = _sessionLoginDayVn;
+    if (day == null || day.isEmpty) return false;
+    return day != currentVietnamDayIso(nowUtc);
+  }
+
+  bool enforceDailyReLoginBoundary({DateTime? nowUtc, bool notify = true}) {
+    if (!isDailySessionExpired(nowUtc: nowUtc)) return false;
+    _expiredByDailyBoundary = true;
+    final prevTok = _authToken;
+    final prevRt = _refreshToken;
+    forceExpireSession(notify: notify);
+    if (useLiveTransport && !_disposed && (prevRt != null || prevTok != null)) {
+      unawaited(_dispatchBestEffortLogout(prevTok, prevRt, false));
+    }
+    return true;
+  }
 
   NoriWsSubscription? _ws;
   Timer? _reconnectTimer;
@@ -153,11 +237,13 @@ class NoriDriverApiClient {
   }
 
   void _clearSessionCredentialsAndCloseWs() {
-    authToken = null;
-    refreshToken = null;
+    _authToken = null;
+    _refreshToken = null;
+    _sessionLoginDayVn = null;
     if (useLiveTransport) {
       writeLocalKV('nori_drv_auth_token', null);
       writeLocalKV('nori_drv_refresh_token', null);
+      writeLocalKV('nori_drv_login_day', null);
       writeLocalKV('nori_drv_active_session', null);
       writeLocalKV('nori_drv_driver_id', null);
     }
@@ -227,11 +313,13 @@ class NoriDriverApiClient {
         if (decoded is Map<String, dynamic>) {
           final ok = decoded['ok'] == true;
           final code = decoded['code']?.toString();
+          final detail = decoded['detail']?.toString();
           final dataField = decoded['data'];
           return DriverApiResult<Map<String, dynamic>>(
             statusCode: resp.statusCode,
             ok: ok,
             code: code,
+            detail: detail,
             data: dataField is Map<String, dynamic>
                 ? dataField
                 : <String, dynamic>{'value': dataField},
@@ -247,6 +335,9 @@ class NoriDriverApiClient {
   }
 
   Future<bool> refreshAccessToken() {
+    if (enforceDailyReLoginBoundary(notify: true)) {
+      return Future<bool>.value(false);
+    }
     if (_activeRefreshFuture != null) return _activeRefreshFuture!;
     final rt = refreshToken;
     if (rt == null || rt.isEmpty || !useLiveTransport || _disposed) {
@@ -269,8 +360,13 @@ class NoriDriverApiClient {
               newRt != null &&
               newRt.isNotEmpty) {
             final hadWsOrTimer = _ws != null || _reconnectTimer != null;
-            authToken = newTok;
-            refreshToken = newRt;
+            _authToken = newTok;
+            _refreshToken = newRt;
+            final srvDay = res.data!['login_day_vn']?.toString().trim();
+            if (srvDay != null && srvDay.isNotEmpty) {
+              _sessionLoginDayVn = srvDay;
+              writeLocalKV('nori_drv_login_day', srvDay);
+            }
             writeLocalKV('nori_drv_auth_token', newTok);
             writeLocalKV('nori_drv_refresh_token', newRt);
             onTokenRefreshed?.call(newTok);
@@ -281,6 +377,9 @@ class NoriDriverApiClient {
           }
         }
         if (res.statusCode == 401 || res.statusCode == 403) {
+          if (res.detail == 'DAILY_RELOGIN_REQUIRED') {
+            _expiredByDailyBoundary = true;
+          }
           forceExpireSession(notify: true);
         }
         return false;
@@ -292,13 +391,11 @@ class NoriDriverApiClient {
     return fut;
   }
 
-  Future<void> logout({bool allDevices = false}) async {
-    final prevTok = authToken;
-    final prevRt = refreshToken;
-    _clearSessionCredentialsAndCloseWs();
-    if (!useLiveTransport || _disposed || (prevRt == null && prevTok == null)) {
-      return;
-    }
+  Future<void> _dispatchBestEffortLogout(
+    String? prevTok,
+    String? prevRt,
+    bool allDevices,
+  ) async {
     try {
       final base = activeBaseUrl;
       final headers = <String, String>{
@@ -324,6 +421,16 @@ class NoriDriverApiClient {
     }
   }
 
+  Future<void> logout({bool allDevices = false}) async {
+    final prevTok = _authToken;
+    final prevRt = _refreshToken;
+    _clearSessionCredentialsAndCloseWs();
+    if (!useLiveTransport || _disposed || (prevRt == null && prevTok == null)) {
+      return;
+    }
+    await _dispatchBestEffortLogout(prevTok, prevRt, allDevices);
+  }
+
   Future<DriverApiResult<Map<String, dynamic>>> requestJson(
     String path, {
     String method = 'GET',
@@ -332,6 +439,14 @@ class NoriDriverApiClient {
   }) async {
     final bypassAuth = _isAuthBypassRefreshPath(path);
     if (!bypassAuth && useLiveTransport && !_disposed) {
+      if (enforceDailyReLoginBoundary(notify: true)) {
+        return const DriverApiResult(
+          statusCode: 401,
+          ok: false,
+          code: 'MSG-AUTH-E99',
+          detail: 'DAILY_RELOGIN_REQUIRED',
+        );
+      }
       final needsRefresh = authToken == null ||
           authToken!.isEmpty ||
           isJwtExpired(authToken);
@@ -429,14 +544,23 @@ class NoriDriverApiClient {
       },
     );
     if (res.ok && res.data != null) {
+      final srvDay = res.data!['login_day_vn']?.toString().trim();
+      final effectiveDay = (srvDay != null && srvDay.isNotEmpty)
+          ? srvDay
+          : currentVietnamDayIso();
+      _sessionLoginDayVn = effectiveDay;
+      _expiredByDailyBoundary = false;
+      if (!isTestEnv) {
+        writeLocalKV('nori_drv_login_day', effectiveDay);
+      }
       final tok = res.data!['token']?.toString();
       if (tok != null && tok.isNotEmpty) {
-        authToken = tok;
+        _authToken = tok;
         if (!isTestEnv) writeLocalKV('nori_drv_auth_token', tok);
       }
       final rt = res.data!['refresh_token']?.toString();
       if (rt != null && rt.isNotEmpty) {
-        refreshToken = rt;
+        _refreshToken = rt;
         if (!isTestEnv) writeLocalKV('nori_drv_refresh_token', rt);
       }
       final acc = res.data!['account'];
@@ -525,11 +649,21 @@ class NoriDriverApiClient {
     if (res.ok && res.data != null) {
       final newTok = res.data!['token']?.toString();
       final newRt = res.data!['refresh_token']?.toString();
+      final srvDay = res.data!['login_day_vn']?.toString().trim();
       if (newTok != null && newTok.isNotEmpty) {
-        authToken = newTok;
+        _authToken = newTok;
+        if (!isTestEnv) writeLocalKV('nori_drv_auth_token', newTok);
       }
       if (newRt != null && newRt.isNotEmpty) {
-        refreshToken = newRt;
+        _refreshToken = newRt;
+        final effDay = (srvDay != null && srvDay.isNotEmpty)
+            ? srvDay
+            : currentVietnamDayIso();
+        _sessionLoginDayVn = effDay;
+        if (!isTestEnv) {
+          writeLocalKV('nori_drv_refresh_token', newRt);
+          writeLocalKV('nori_drv_login_day', effDay);
+        }
       }
     }
     return res;

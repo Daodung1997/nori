@@ -163,6 +163,7 @@ pub async fn ensure_default_smtp_settings(
     }
 
     let cfg = SmtpSettingsConfig::from_env();
+    let enc_smtp_pw = crate::domain::crypto_vault::encrypt_secret(&cfg.smtp_password)?;
     crate::db::query(
         "INSERT INTO smtp_settings (
             id, enabled, provider_preset, smtp_host, smtp_port, tls_mode,
@@ -188,7 +189,7 @@ pub async fn ensure_default_smtp_settings(
     .bind(cfg.smtp_port as i64)
     .bind(&cfg.tls_mode)
     .bind(&cfg.smtp_username)
-    .bind(&cfg.smtp_password)
+    .bind(&enc_smtp_pw)
     .bind(&cfg.from_name)
     .bind(&cfg.from_email)
     .bind(&cfg.mailpit_web_url)
@@ -200,6 +201,7 @@ pub async fn ensure_default_smtp_settings(
 
 pub async fn reset_smtp_settings_to_env(pool: &PgPool) -> Result<SmtpSettingsConfig, ApiError> {
     let cfg = SmtpSettingsConfig::from_env();
+    let enc_smtp_pw = crate::domain::crypto_vault::encrypt_secret(&cfg.smtp_password)?;
     crate::db::query(
         "INSERT INTO smtp_settings (
             id, enabled, provider_preset, smtp_host, smtp_port, tls_mode,
@@ -225,7 +227,7 @@ pub async fn reset_smtp_settings_to_env(pool: &PgPool) -> Result<SmtpSettingsCon
     .bind(cfg.smtp_port as i64)
     .bind(&cfg.tls_mode)
     .bind(&cfg.smtp_username)
-    .bind(&cfg.smtp_password)
+    .bind(&enc_smtp_pw)
     .bind(&cfg.from_name)
     .bind(&cfg.from_email)
     .bind(&cfg.mailpit_web_url)
@@ -254,7 +256,9 @@ pub async fn load_smtp_settings(pool: &PgPool) -> Result<SmtpSettingsConfig, Api
         smtp_port: port,
         tls_mode: normalize_tls_mode(&r.get::<String, _>("tls_mode")).to_string(),
         smtp_username: r.get("smtp_username"),
-        smtp_password: r.get("smtp_password"),
+        smtp_password: crate::domain::crypto_vault::decrypt_secret(
+            &r.get::<String, _>("smtp_password"),
+        ),
         from_name: r.get("from_name"),
         from_email: r.get("from_email"),
         mailpit_web_url: r.get("mailpit_web_url"),

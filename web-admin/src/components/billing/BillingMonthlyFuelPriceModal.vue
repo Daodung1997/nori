@@ -72,30 +72,24 @@
             <!-- Gasoline -->
             <div class="field">
               <label class="req">{{ bi('⛽ Đơn giá Xăng trước thuế (VND / Lít)', '⛽ 税抜ガソリン単価 (VND / L)', '⛽ Gasoline Ex-VAT (VND / L)') }}</label>
-              <input
-                v-model.number="form.gasolineExVat"
-                type="number"
-                min="1"
-                step="1"
+              <NoriNumberInput
+                v-model="form.gasolineExVat"
                 class="input font-bold !bg-white"
                 data-testid="inp_mfp_gasoline_ex_vat"
                 :disabled="saving"
-              >
+              />
             </div>
 
             <div class="field">
               <label>{{ bi('Giá bán lẻ Xăng gồm VAT (Tách VAT nhanh)', '税込ガソリン小売価格（逆算用）', 'Retail Gasoline Inc-VAT (Quick Strip)') }}</label>
               <div class="flex items-center gap-1.5">
-                <input
-                  v-model.number="form.retailGasoline"
-                  type="number"
-                  min="0"
-                  step="10"
+                <NoriNumberInput
+                  v-model="form.retailGasoline"
                   class="input flex-1 !bg-white"
                   data-testid="inp_mfp_retail_gasoline"
                   :disabled="saving"
-                  placeholder="VD: 22510"
-                >
+                  placeholder="VD: 22,510"
+                />
                 <button
                   type="button"
                   class="btn btn-sm !h-[38px] shrink-0"
@@ -120,30 +114,24 @@
             <!-- Diesel -->
             <div class="field">
               <label class="req">{{ bi('🛢️ Đơn giá Dầu DO trước thuế (VND / Lít)', '🛢️ 税抜軽油単価 (VND / L)', '🛢️ Diesel Ex-VAT (VND / L)') }}</label>
-              <input
-                v-model.number="form.dieselExVat"
-                type="number"
-                min="1"
-                step="1"
+              <NoriNumberInput
+                v-model="form.dieselExVat"
                 class="input font-bold !bg-white"
                 data-testid="inp_mfp_diesel_ex_vat"
                 :disabled="saving"
-              >
+              />
             </div>
 
             <div class="field">
               <label>{{ bi('Giá bán lẻ Dầu DO gồm VAT (Tách VAT nhanh)', '税込軽油小売価格（逆算用）', 'Retail Diesel Inc-VAT (Quick Strip)') }}</label>
               <div class="flex items-center gap-1.5">
-                <input
-                  v-model.number="form.retailDiesel"
-                  type="number"
-                  min="0"
-                  step="10"
+                <NoriNumberInput
+                  v-model="form.retailDiesel"
                   class="input flex-1 !bg-white"
                   data-testid="inp_mfp_retail_diesel"
                   :disabled="saving"
-                  placeholder="VD: 19278"
-                >
+                  placeholder="VD: 19,278"
+                />
                 <button
                   type="button"
                   class="btn btn-sm !h-[38px] shrink-0"
@@ -285,6 +273,7 @@
 import { reactive, ref, watch } from 'vue'
 import { Fuel, Loader2, Save, X } from 'lucide-vue-next'
 import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useNori } from '~/composables/useNori'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import type { MonthlyFuelPriceDto } from '~/types/billingReports'

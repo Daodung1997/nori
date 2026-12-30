@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nori_customer/core/i18n/nori_i18n.dart';
+import 'package:nori_customer/core/utils/nori_number_formatter.dart';
 import 'package:nori_customer/main.dart';
 import 'package:nori_customer/models/models.dart';
 import 'package:nori_customer/repositories/customer_repository.dart';
@@ -329,7 +330,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('lbl_cus_version_status')), findsOneWidget);
-    expect(find.textContaining('v1.0.11'), findsWidgets);
+    expect(find.textContaining('v1.0.12'), findsWidgets);
   });
 
   testWidgets('SCR_CUS_005 Home & Map render cleanly for non-BK-101/103 scenarios and dart:io tile headers carry compliant User-Agent', (tester) async {
@@ -1481,6 +1482,138 @@ void main() {
       // 3) Today vehicle total km sums ONLY recorded pickup->dropoff ODO deltas (24 + 22 = 46 km),
       //    ignoring the 10 km deadhead gap and ignoring Trip 3's unstarted 28 km estimate!
       expect(store.todayVehicleTotalKmForBooking(store.activeHomeBooking), 46);
+    },
+  );
+
+  test(
+    'Customer App encrypts sensitive local KV tokens/phones (nkv:v1) and enforces once-per-day re-login while preserving Face ID token',
+    () async {
+      // 1) Encrypted at-rest local KV for tokens, phone identifier, and login day
+      writeLocalKV('nori_cus_auth_token', 'jwt_cus_secret_123');
+      writeLocalKV('nori_cus_refresh_token', 'rt_cus_secret_456');
+      writeLocalKV('nori_cus_bio_ident', '0901234567');
+      writeLocalKV('nori_cus_login_day', '2026-12-30');
+
+      final rawJwt = readRawStoredLocalKV('nori_cus_auth_token') ?? '';
+      final rawRt = readRawStoredLocalKV('nori_cus_refresh_token') ?? '';
+      final rawPhone = readRawStoredLocalKV('nori_cus_bio_ident') ?? '';
+      final rawDay = readRawStoredLocalKV('nori_cus_login_day') ?? '';
+
+      expect(rawJwt.startsWith('nkv:v1:'), isTrue);
+      expect(rawRt.startsWith('nkv:v1:'), isTrue);
+      expect(rawPhone.startsWith('nkv:v1:'), isTrue);
+      expect(rawDay.startsWith('nkv:v1:'), isTrue);
+      expect(rawJwt.contains('jwt_cus_secret_123'), isFalse);
+      expect(rawPhone.contains('0901234567'), isFalse);
+
+      expect(readLocalKV('nori_cus_auth_token'), 'jwt_cus_secret_123');
+      expect(readLocalKV('nori_cus_refresh_token'), 'rt_cus_secret_456');
+      expect(readLocalKV('nori_cus_bio_ident'), '0901234567');
+      expect(readLocalKV('nori_cus_login_day'), '2026-12-30');
+
+      // 2) Intra-day requests stay authenticated, whereas cross-day rollover forces daily re-login
+      var protectedCalls = 0;
+      var logoutCalls = 0;
+      final api = NoriCustomerApiClient(
+        baseUrl: 'http://nori-daily-test.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/logout')) {
+            logoutCalls += 1;
+          } else {
+            protectedCalls += 1;
+          }
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      );
+      final store = CustomerStore(apiClient: api);
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      expect(store.currentScreen, CustomerScreenId.scrCus005);
+
+      api.commitDeviceBiometricEnrollment(
+        accountId: 'U-C01',
+        identifier: '0901234567',
+        displayName: 'Tanaka Kenji',
+        token: 'bio_faceid_tok_cus',
+      );
+      api.authToken = 'jwt_today_valid';
+      api.refreshToken = 'rt_today_valid';
+
+      // Same Vietnam calendar day -> API request succeeds without logout
+      final sameDayRes =
+          await api.requestJson('/mobile/screen-sync?screen=cus_home');
+      expect(sameDayRes.ok, isTrue);
+      expect(protectedCalls, 1);
+      expect(logoutCalls, 0);
+      expect(store.currentScreen, CustomerScreenId.scrCus005);
+
+      // Simulate crossing Vietnam midnight (previous login day was 2026-12-29)
+      api.debugSetSessionLoginDay('2026-12-29');
+      final nextDayRes =
+          await api.requestJson('/mobile/screen-sync?screen=cus_home');
+      expect(nextDayRes.statusCode, 401);
+      expect(protectedCalls, 1); // Protected endpoint blocked locally before sending stale request
+      expect(logoutCalls, 1); // Best-effort /auth/logout sent to revoke yesterday's refresh token
+      expect(api.authToken, isNull);
+      expect(api.refreshToken, isNull);
+      // Enrolled biometric token is preserved for 1-tap Face ID re-authentication today!
+      expect(api.biometricToken, 'bio_faceid_tok_cus');
+      expect(store.currentScreen, CustomerScreenId.scrCus001);
+      expect(store.latestToast?.message, isNotEmpty);
+
+      store.dispose();
+    },
+  );
+
+  test(
+    'Customer App NoriThousandsNumberFormatter blocks letters and formats xxx,xxx,xxx cleanly',
+    () {
+      const fmt = NoriThousandsNumberFormatter();
+      final res = fmt.formatEditUpdate(
+        TextEditingValue.empty,
+        const TextEditingValue(
+          text: '2abc500xyz000',
+          selection: TextSelection.collapsed(offset: 13),
+        ),
+      );
+      expect(res.text, '2,500,000');
+      expect(NoriNumberFormat.parseInt(res.text), 2500000);
+    },
+  );
+
+  testWidgets(
+    'SCR_CUS_001 renders exactly 2 fixed test account cards (R03 Manager & R04 Dedicated Contract) and signs in with Nori@2026',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('box_cus_demo_accounts')), findsOneWidget);
+      expect(find.byKey(const Key('btn_demo_cus_r03')), findsOneWidget);
+      expect(find.byKey(const Key('btn_demo_cus_r04')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_demo_cus_r03')));
+      await tester.pumpAndSettle();
+      final identTf = tester.widget<TextField>(find.byKey(const Key('inp_phone')));
+      final pwTf = tester.widget<TextField>(find.byKey(const Key('inp_app_pw')));
+      expect(identTf.controller?.text, '0908889999');
+      expect(pwTf.controller?.text, 'Nori@2026');
+
+      await tester.tap(find.byKey(const Key('btn_demo_cus_r04')));
+      await tester.pumpAndSettle();
+      expect(identTf.controller?.text, '0901234567');
+      expect(pwTf.controller?.text, 'Nori@2026');
+      expect(tester.takeException(), isNull);
     },
   );
 }

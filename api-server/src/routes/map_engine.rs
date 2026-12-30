@@ -374,13 +374,18 @@ fn current_vn_minutes_of_day() -> u32 {
 }
 
 async fn upsert_cfg(pool: &PgPool, key: &str, val: &str, desc: &str) -> Result<(), ApiError> {
+    let stored_val = if crate::domain::crypto_vault::is_secret_system_config_key(key) {
+        crate::domain::crypto_vault::encrypt_secret(val)?
+    } else {
+        val.to_string()
+    };
     crate::db::query(
         "INSERT INTO system_configs (config_key, config_value, description)
          VALUES (?, ?, ?)
          ON CONFLICT (config_key) DO UPDATE SET config_value = EXCLUDED.config_value, description = EXCLUDED.description",
     )
     .bind(key)
-    .bind(val)
+    .bind(&stored_val)
     .bind(desc)
     .execute(pool)
     .await?;
@@ -478,7 +483,8 @@ async fn load_raw_map_configs(pool: &PgPool, is_admin: bool) -> Result<RawMapCon
 
     let vietmap_key = map
         .get("map_engine_vietmap_api_key")
-        .cloned()
+        .map(|s| crate::domain::crypto_vault::decrypt_secret(s))
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("VIETMAP_API_KEY").ok())
         .unwrap_or_default()
         .trim()
@@ -486,7 +492,8 @@ async fn load_raw_map_configs(pool: &PgPool, is_admin: bool) -> Result<RawMapCon
     let google_key = map
         .get("map_engine_google_maps_api_key")
         .or_else(|| map.get("map_engine_google_routes_api_key"))
-        .cloned()
+        .map(|s| crate::domain::crypto_vault::decrypt_secret(s))
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("GOOGLE_MAPS_API_KEY").ok())
         .unwrap_or_default()
         .trim()

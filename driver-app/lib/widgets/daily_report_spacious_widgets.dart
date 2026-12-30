@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
+import '../core/utils/nori_number_formatter.dart';
 import '../state/driver_store.dart';
 import 'daily_report_voice_assistant.dart';
 
@@ -54,6 +55,9 @@ class NoriSpaciousReportField extends StatelessWidget {
         minLines: minLines,
         maxLines: maxLines,
         keyboardType: keyboard,
+        inputFormatters: (!readOnly && numeric)
+            ? [NoriThousandsNumberFormatter(allowDecimal: decimal)]
+            : null,
         onChanged: onChanged,
         style: const TextStyle(
           fontSize: 14.8,

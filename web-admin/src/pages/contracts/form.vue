@@ -328,15 +328,14 @@
             <template #daily-km-field>
               <div class="field">
                 <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Định mức Km / ngày', '1日基本距離上限 (km)', 'Daily Km Limit') }}</label>
-                <input
-                  v-model.number="form.limitKm"
-                  type="number"
+                <NoriNumberInput
+                  v-model="form.limitKm"
                   class="input font-bold !bg-white"
                   :class="{ invalid: Boolean(err('limitKm')) }"
                   data-testid="inp_limit_km"
                   @input="onDailyLimitInput(); touch('limitKm')"
                   @blur="touch('limitKm')"
-                >
+                />
                 <div v-if="err('limitKm')" class="field-error">{{ err('limitKm') }}</div>
               </div>
             </template>
@@ -344,15 +343,14 @@
             <template #over-rate-field>
               <div class="field">
                 <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Đơn giá vượt Km (₫/km)', '超過距離単価 (₫/km)', 'Excess Km Rate (VND/km)') }}</label>
-                <input
-                  v-model.number="form.overRate"
-                  type="number"
+                <NoriNumberInput
+                  v-model="form.overRate"
                   class="input font-bold !bg-white"
                   :class="{ invalid: Boolean(err('overRate')) }"
                   data-testid="inp_over_rate"
                   @input="touch('overRate')"
                   @blur="touch('overRate')"
-                >
+                />
                 <div v-if="err('overRate')" class="field-error">{{ err('overRate') }}</div>
               </div>
             </template>
@@ -363,28 +361,26 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div class="field">
                 <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Định mức Km / ngày', '1日基本距離上限 (km)', 'Daily Km Limit') }}</label>
-                <input
-                  v-model.number="form.limitKm"
-                  type="number"
+                <NoriNumberInput
+                  v-model="form.limitKm"
                   class="input font-bold"
                   :class="{ invalid: Boolean(err('limitKm')) }"
                   data-testid="inp_limit_km"
                   @input="onDailyLimitInput(); touch('limitKm')"
                   @blur="touch('limitKm')"
-                >
+                />
                 <div v-if="err('limitKm')" class="field-error">{{ err('limitKm') }}</div>
               </div>
               <div class="field">
                 <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Đơn giá vượt Km (₫/km)', '超過距離単価 (₫/km)', 'Excess Km Rate (VND/km)') }}</label>
-                <input
-                  v-model.number="form.overRate"
-                  type="number"
+                <NoriNumberInput
+                  v-model="form.overRate"
                   class="input font-bold"
                   :class="{ invalid: Boolean(err('overRate')) }"
                   data-testid="inp_over_rate"
                   @input="touch('overRate')"
                   @blur="touch('overRate')"
-                >
+                />
                 <div v-if="err('overRate')" class="field-error">{{ err('overRate') }}</div>
               </div>
             </div>
@@ -454,6 +450,7 @@ import ContractBillingAndFuelSection, {
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
+import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 import type { ContractFuelPriceMode, ContractFuelRevisionDto } from '~/types/billingReports'
 
