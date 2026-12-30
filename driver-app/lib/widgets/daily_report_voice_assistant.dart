@@ -96,14 +96,56 @@ const Map<String, int> _kViDigitWords = <String, int>{
   'chin': 9,
 };
 
+/// Collapses Vietnamese dot/comma thousand separators (`"45.200"` -> `"45200"`, `"1.250.000"` -> `"1250000"`)
+/// while preserving decimal fuel numbers like `"38,5"` or `"38.5"` (where fractional digits != 3).
+String collapseVietnameseDotThousands(String input) {
+  return input.replaceAllMapped(
+    RegExp(r'(\d{1,3})(?:[.,](\d{3}))+\b'),
+    (m) => m.group(0)!.replaceAll(RegExp(r'[.,]'), ''),
+  );
+}
+
 int? parseVietnameseSpokenInt(String rawInput) {
-  final raw = rawInput.trim().toLowerCase();
+  final raw = collapseVietnameseDotThousands(rawInput.trim().toLowerCase());
   if (raw.isEmpty) return null;
 
-  // 1. Check shorthand with k / nghìn / ngàn / tr / triệu attached to digits
-  final unitMatch = RegExp(
-    r'(\d+(?:[.,]\d+)?)\s*(triệu|trieu|tr\b|nghìn|nghin|ngàn|ngan|k\b)',
+  // 1. Check shorthand with vạn / chục / k / nghìn / ngàn / tr / triệu attached to digits
+  final vanMatch = RegExp(
+    r'(\d+(?:[.,]\d+)?)\s*(?:vạn|van)\s*(rưỡi|ruoi|\d+)?',
     caseSensitive: false,
+    unicode: true,
+  ).firstMatch(raw);
+  if (vanMatch != null) {
+    final base =
+        double.tryParse(vanMatch.group(1)!.replaceAll(',', '.')) ?? 0.0;
+    final tail = (vanMatch.group(2) ?? '').trim().toLowerCase();
+    var computed = (base * 10000).round();
+    if (tail == 'rưỡi' || tail == 'ruoi') {
+      computed += 5000;
+    } else if (tail.isNotEmpty) {
+      final tailInt = int.tryParse(tail) ?? 0;
+      computed += tailInt < 10 ? tailInt * 1000 : tailInt;
+    }
+    if (computed > 0) return computed;
+  }
+
+  final chucMatch = RegExp(
+    r'(\d+)\s*(?:chục|chuc)(?=$|[\s,.;:])',
+    caseSensitive: false,
+    unicode: true,
+  ).firstMatch(raw);
+  if (chucMatch != null &&
+      !raw.contains('nghìn') &&
+      !raw.contains('ngàn') &&
+      !raw.contains('triệu')) {
+    final base = int.tryParse(chucMatch.group(1)!) ?? 0;
+    if (base > 0) return base * 10000;
+  }
+
+  final unitMatch = RegExp(
+    r'(\d+(?:[.,]\d+)?)\s*(triệu|trieu|tr(?=$|[\s,.;:])|nghìn|nghin|ngàn|ngan|k(?=$|[\s,.;:]))',
+    caseSensitive: false,
+    unicode: true,
   ).firstMatch(raw);
   if (unitMatch != null) {
     final base =
@@ -120,7 +162,7 @@ int? parseVietnameseSpokenInt(String rawInput) {
     return int.tryParse(digitsOnly);
   }
 
-  // 3. Pure Vietnamese number words (e.g. "bốn mươi lăm nghìn hai trăm sáu mươi hai")
+  // 3. Pure Vietnamese number words (e.g. "bốn vạn rưỡi", "ba chục", "bốn mươi lăm nghìn hai trăm sáu mươi hai")
   final tokens = raw
       .replaceAll(RegExp(r'[,.;:!?()-]'), ' ')
       .split(RegExp(r'\s+'))
@@ -129,23 +171,36 @@ int? parseVietnameseSpokenInt(String rawInput) {
   var total = 0;
   var currentGroup = 0;
   var currentDigit = 0;
+  var lastMult = 1;
   var sawNumber = false;
+  final hadChucWithoutThousand = (tokens.contains('chục') || tokens.contains('chuc')) &&
+      !tokens.any((t) =>
+          t == 'nghìn' || t == 'nghin' || t == 'ngàn' || t == 'ngan');
 
   for (final tok in tokens) {
     if (_kViDigitWords.containsKey(tok)) {
       currentDigit = _kViDigitWords[tok]!;
       sawNumber = true;
-    } else if (tok == 'mười' || tok == 'muoi') {
+    } else if (tok == 'mười' ||
+        tok == 'muoi' ||
+        tok == 'mươi' ||
+        tok == 'chục' ||
+        tok == 'chuc') {
       currentGroup += (currentDigit == 0 ? 1 : currentDigit) * 10;
       currentDigit = 0;
-      sawNumber = true;
-    } else if (tok == 'mươi') {
-      currentGroup += (currentDigit == 0 ? 1 : currentDigit) * 10;
-      currentDigit = 0;
+      lastMult = 10;
       sawNumber = true;
     } else if (tok == 'trăm' || tok == 'tram') {
       currentGroup += (currentDigit == 0 ? 1 : currentDigit) * 100;
       currentDigit = 0;
+      lastMult = 100;
+      sawNumber = true;
+    } else if (tok == 'vạn' || tok == 'van') {
+      currentGroup += currentDigit;
+      total += (currentGroup == 0 ? 1 : currentGroup) * 10000;
+      currentGroup = 0;
+      currentDigit = 0;
+      lastMult = 10000;
       sawNumber = true;
     } else if (tok == 'nghìn' ||
         tok == 'nghin' ||
@@ -155,16 +210,18 @@ int? parseVietnameseSpokenInt(String rawInput) {
       total += (currentGroup == 0 ? 1 : currentGroup) * 1000;
       currentGroup = 0;
       currentDigit = 0;
+      lastMult = 1000;
       sawNumber = true;
     } else if (tok == 'triệu' || tok == 'trieu') {
       currentGroup += currentDigit;
       total += (currentGroup == 0 ? 1 : currentGroup) * 1000000;
       currentGroup = 0;
       currentDigit = 0;
+      lastMult = 1000000;
       sawNumber = true;
     } else if (tok == 'rưỡi' || tok == 'ruoi') {
-      if (total >= 1000 && currentGroup == 0 && currentDigit == 0) {
-        total += 500;
+      if (lastMult >= 1000 && currentGroup == 0 && currentDigit == 0) {
+        total += lastMult ~/ 2;
       } else {
         currentGroup += currentDigit * 1000 + 500;
         currentDigit = 0;
@@ -173,6 +230,10 @@ int? parseVietnameseSpokenInt(String rawInput) {
     }
   }
   total += currentGroup + currentDigit;
+  if (sawNumber && hadChucWithoutThousand && total > 0 && total < 100) {
+    // Colloquial Vietnamese fee shorthand: "ba chục" -> 30 (normalized to 30,000 VND for currency)
+    return total;
+  }
   return sawNumber ? total : null;
 }
 
@@ -282,13 +343,20 @@ String _cleanSpokenPlaceText(String raw) {
       .trim()
       .replaceFirst(
         RegExp(
-          r'^(?:đi\s+từ|xuất\s+phát\s+từ|đón\s+(?:khách\s+)?(?:ở|tại)|từ|đến|tới|về|trả\s+(?:khách\s+)?(?:ở|tại))\s+',
+          r'^(?:xuất\s+phát\s+từ|bắt\s+đầu\s+từ|chạy\s+từ|đi\s+từ|đón(?:\s+khách)?(?:\s+(?:ở|tại))?|từ|đến|tới|về|chạy|trả(?:\s+khách)?(?:\s+(?:ở|tại))?)\s+',
           caseSensitive: false,
+          unicode: true,
         ),
         '',
       )
       .trim();
-  out = out.replaceAll(RegExp(r'^[,.;:\-\s]+|[,.;:\-\s]+$'), '').trim();
+  out = out
+      .replaceFirst(
+        RegExp(r'\s+(?:lúc|từ)$', caseSensitive: false, unicode: true),
+        '',
+      )
+      .replaceAll(RegExp(r'^[,.;:\-\s]+|[,.;:\-\s]+$'), '')
+      .trim();
   if (out.isEmpty) return '';
   return out[0].toUpperCase() + out.substring(1);
 }
@@ -330,30 +398,24 @@ String normalizeVoiceForSingleField(
 /// Example:
 /// "Từ Myrcella Đào Tấn đến KCN Thăng Long, 7 giờ 30 đến 11 giờ 30, km đầu 45200 km cuối 45262, cầu phà 30 nghìn, sân bay 9 nghìn, vetc 32 nghìn, đổ 38,5 lít xăng tại Petrolimex"
 ParsedVoiceDailyReportCommand parseSpokenDailyReportCommand(String rawSpeech) {
-  final text = rawSpeech.trim();
-  if (text.isEmpty) return const ParsedVoiceDailyReportCommand();
+  final rawTrimmed = rawSpeech.trim();
+  if (rawTrimmed.isEmpty) return const ParsedVoiceDailyReportCommand();
+
+  // Collapse dot-thousand formatted numbers from Vietnamese STT ("45.200" -> "45200")
+  // while keeping decimal fuel quantities like "38,5 lít" intact!
+  final text = collapseVietnameseDotThousands(rawTrimmed);
 
   String? fromPlace;
   String? toPlace;
 
-  // 1. Route: "từ <A> đến/tới/đi/về <B>" before time/km/fee clauses
-  final routeMatch = RegExp(
-    r'(?:đi\s+từ|đón\s+(?:ở|tại)|từ)\s+([^,.;]+?)\s+(?:đến|tới|về|sang|qua)\s+([^,.;]+?)(?=(?:\s+(?:lúc|đi\s+lúc|giờ|từ\s+\d|\d{1,2}\s*(?:giờ|h|:)|km|công\s*tơ|odo|cầu|phí|đỗ|vé|sân\s*bay|vetc|đổ\s+\d))|[,.;]|$)',
-    caseSensitive: false,
-  ).firstMatch(text);
-  if (routeMatch != null) {
-    final f = _cleanSpokenPlaceText(routeMatch.group(1) ?? '');
-    final t = _cleanSpokenPlaceText(routeMatch.group(2) ?? '');
-    if (f.isNotEmpty) fromPlace = f;
-    if (t.isNotEmpty) toPlace = t;
-  }
-
-  // 2. Times (extract all spoken HH:mm occurrences in order)
+  // 1. Times (extract all spoken HH:mm occurrences in order, including "kém" and "rưỡi")
   final timeTokens = <String>[];
-  final timeMatches = RegExp(
-    r'\b([01]?\d|2[0-3])\s*(?::|h|giờ|gio)\s*(?:(rưỡi|ruoi)|([0-5]?\d))?(?:\s*(chiều|chieu|tối|toi|pm))?',
+  final timeSpanRegex = RegExp(
+    r'\b([01]?\d|2[0-3])\s*(?::|h|giờ|gio)\s*(?:kém\s*[0-5]?\d|rưỡi|ruoi|[0-5]?\d)?(?:\s*(?:chiều|chieu|tối|toi|pm))?',
     caseSensitive: false,
-  ).allMatches(text);
+    unicode: true,
+  );
+  final timeMatches = timeSpanRegex.allMatches(text).toList();
   for (final m in timeMatches) {
     final parsed = parseSpokenTimeHm(m.group(0)!);
     if (parsed != null) timeTokens.add(parsed);
@@ -361,32 +423,85 @@ ParsedVoiceDailyReportCommand parseSpokenDailyReportCommand(String rawSpeech) {
   final startTime = timeTokens.isNotEmpty ? timeTokens[0] : null;
   final endTime = timeTokens.length >= 2 ? timeTokens[1] : null;
 
-  // 3. Odometer Start / End & Refuel ODO
+  // 2. Route: isolate the route clause BEFORE the first time/km/odo/fee/fuel expression
+  // so street numbers like "96 Tô Ngọc Vân đến 23 Phan Chu Trinh 8 giờ đến 9 giờ" never confuse "23" with "8 giờ"!
+  var routeEndIdx = text.length;
+  if (timeMatches.isNotEmpty && timeMatches.first.start > 0) {
+    routeEndIdx = timeMatches.first.start;
+  }
+  final stopKwMatch = RegExp(
+    r'(?:^|(?<=[\s,.;:]))(?:km(?=$|[\s,.;:])|công\s*tơ|đồng\s*hồ|cây\s*số|odo(?=$|[\s,.;:])|cầu\s*phà|vé\s*cầu|phí\s*cầu|đỗ\s*xe|gửi\s*xe|bến\s*bãi|vé\s*sân\s*bay|phí\s*sân\s*bay|sân\s*bay\s+\d|acv(?=$|[\s,.;:])|vetc(?=$|[\s,.;:])|vé\s*cao\s*tốc|phí\s*cao\s*tốc|cao\s*tốc\s+\d|đổ\s+\d|bơm\s+\d)',
+    caseSensitive: false,
+    unicode: true,
+  ).firstMatch(text);
+  if (stopKwMatch != null &&
+      stopKwMatch.start > 0 &&
+      stopKwMatch.start < routeEndIdx) {
+    routeEndIdx = stopKwMatch.start;
+  }
+  final routeClause = text
+      .substring(0, routeEndIdx)
+      .split(RegExp(r'[,;]'))
+      .first
+      .trim();
+  if (routeClause.isNotEmpty) {
+    // Supports BOTH "Từ/Đón <A> đến/trả/về/lên/ra <B>" AND natural "<A> đi/đến/về/lên/ra/trả <B>" without "Từ"!
+    final routeMatch = RegExp(
+      r'^(?:(?:xuất\s+phát\s+từ|bắt\s+đầu\s+từ|chạy\s+từ|đi\s+từ|đón(?:\s+khách)?(?:\s+(?:ở|tại))?|từ|chạy)\s+)?(.+?)\s+(?:trả\s+khách\s+(?:ở|tại)|trả\s+khách|trả\s+(?:ở|tại)|trả|đi\s+đến|về\s+tới|đến|tới|về|lên|xuống|sang|qua|ra|đi)\s+(.+)$',
+      caseSensitive: false,
+      unicode: true,
+    ).firstMatch(routeClause);
+    if (routeMatch != null) {
+      final f = _cleanSpokenPlaceText(routeMatch.group(1) ?? '');
+      final t = _cleanSpokenPlaceText(routeMatch.group(2) ?? '');
+      if (f.isNotEmpty && t.isNotEmpty) {
+        fromPlace = f;
+        toPlace = t;
+      }
+    }
+  }
+
+  // 3. Odometer Start / End & Refuel ODO (supports digits, dot-thousands, and spoken words like "bốn vạn rưỡi")
   int? extractTaggedOdo(RegExp pat) {
     final m = pat.firstMatch(text);
     if (m == null) return null;
-    final rawNum = m.group(1)!.replaceAll(RegExp(r'[^0-9]'), '');
-    return int.tryParse(rawNum);
+    return parseVietnameseSpokenInt(m.group(1) ?? '');
   }
 
   var odoStart = extractTaggedOdo(
     RegExp(
-      r'(?:km\s*(?:đầu|bắt\s*đầu)|odo\s*(?:đầu|start)|công\s*tơ\s*mét\s*đầu|đầu)\s*[:=]?\s*(\d[\d.,\s]{2,7})',
+      r'(?:km\s*(?:đầu|bắt\s*đầu)|odo\s*(?:đầu|start)|công\s*tơ\s*(?:mét\s*)?đầu|đồng\s*hồ\s*đầu|cây\s*số\s*đầu)\s*[:=]?\s*([^,.;]+?)(?=[,.;]|\s+(?:km|odo|công\s*tơ|đồng\s*hồ|cây\s*số|đến|lên|cầu|vé|đỗ|gửi|bến|sân\s*bay|acv|vetc|cao\s*tốc|đổ|bơm)(?=$|[\s,.;:])|$)',
       caseSensitive: false,
+      unicode: true,
     ),
   );
   var odoEnd = extractTaggedOdo(
     RegExp(
-      r'(?:km\s*(?:cuối|kết\s*thúc)|odo\s*(?:cuối|end)|công\s*tơ\s*mét\s*cuối|cuối)\s*[:=]?\s*(\d[\d.,\s]{2,7})',
+      r'(?:km\s*(?:cuối|kết\s*thúc)|odo\s*(?:cuối|end)|công\s*tơ\s*(?:mét\s*)?cuối|đồng\s*hồ\s*cuối|cây\s*số\s*cuối)\s*[:=]?\s*([^,.;]+?)(?=[,.;]|\s+(?:km|cầu|vé|đỗ|gửi|bến|sân\s*bay|acv|vetc|cao\s*tốc|đổ|bơm)(?=$|[\s,.;:])|$)',
       caseSensitive: false,
+      unicode: true,
     ),
   );
   final refuelOdo = extractTaggedOdo(
     RegExp(
-      r'(?:km\s*(?:lúc\s*)?(?:đổ|mua)|lúc\s*km)\s*[:=]?\s*(\d[\d.,\s]{2,7})',
+      r'(?:km\s*(?:lúc\s*)?(?:đổ|mua)|lúc\s*km)\s*[:=]?\s*(\d{3,7})',
       caseSensitive: false,
+      unicode: true,
     ),
   );
+
+  // Range phrasing: "từ cây số / km / đồng hồ 19930 đến / lên 19943"
+  if (odoStart == null || odoEnd == null) {
+    final pairOdo = RegExp(
+      r'(?:km|odo|công\s*tơ(?:\s*mét)?|đồng\s*hồ|cây\s*số)\s*(?:từ\s*)?(\d{4,7})\s*(?:đến|tới|lên|->|-)\s*(\d{4,7})',
+      caseSensitive: false,
+      unicode: true,
+    ).firstMatch(text);
+    if (pairOdo != null) {
+      odoStart ??= int.tryParse(pairOdo.group(1)!);
+      odoEnd ??= int.tryParse(pairOdo.group(2)!);
+    }
+  }
 
   if (odoStart == null || odoEnd == null) {
     final generic4to6 = RegExp(r'\b(\d{4,6})\b')
@@ -400,33 +515,46 @@ ParsedVoiceDailyReportCommand parseSpokenDailyReportCommand(String rawSpeech) {
     }
   }
 
-  // 4. Fees (Parking/Bridge, ACV Airport, VETC)
+  // 4. Fees (Parking/Bridge, ACV Airport, VETC — supports "30 nghìn", "30k", "ba chục", "35")
+  // Search strictly after the route clause when a route was extracted so place names like
+  // "Sân bay Nội Bài" or "Cầu Chương Dương" never collide with fee keywords!
+  final feeScopeText =
+      (fromPlace != null || toPlace != null) ? text.substring(routeEndIdx) : text;
   int? extractFee(RegExp pat) {
-    final m = pat.firstMatch(text);
-    if (m == null) return null;
-    final valStr = normalizeVoiceForSingleField(
-      m.group(1) ?? '',
-      DailyReportVoiceFieldKind.currencyVnd,
-    );
-    return int.tryParse(valStr);
+    for (final m in pat.allMatches(feeScopeText)) {
+      final rawCap = (m.group(1) ?? '').trim();
+      final parsed = parseVietnameseSpokenInt(rawCap);
+      if (parsed != null && parsed > 0) {
+        return parsed < 1000 ? parsed * 1000 : parsed;
+      }
+    }
+    return null;
   }
 
+  const nextFeeOrFuelStop =
+      r'(?=[,.;]|\s+(?:đỗ\s*xe|gửi\s*xe|cầu\s*phà|cầu\s*đường|vé\s*cầu|bến\s*bãi|vé\s*sân\s*bay|phí\s*sân\s*bay|sân\s*bay|acv|vetc|cao\s*tốc|thu\s*phí|đổ|mua|bơm)(?=$|[\s,.;:])|$)';
   final parkingFee = extractFee(
     RegExp(
-      r'(?:đỗ\s*xe|gửi\s*xe|cầu\s*phà|cầu\s*đường|bến\s*bãi)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:nghìn|nghin|ngàn|ngan|k|đồng|đ)?)',
+      r'(?:đỗ\s*xe|gửi\s*xe|cầu\s*phà|cầu\s*đường|vé\s*cầu|bến\s*bãi)\s*[:=]?\s*([^,.;]+?)' +
+          nextFeeOrFuelStop,
       caseSensitive: false,
+      unicode: true,
     ),
   );
   final acvFee = extractFee(
     RegExp(
-      r'(?:vé\s*sân\s*bay|sân\s*bay|acv)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:nghìn|nghin|ngàn|ngan|k|đồng|đ)?)',
+      r'(?:vé\s*sân\s*bay|phí\s*sân\s*bay|sân\s*bay|acv)\s*[:=]?\s*([^,.;]+?)' +
+          nextFeeOrFuelStop,
       caseSensitive: false,
+      unicode: true,
     ),
   );
   final vetcFee = extractFee(
     RegExp(
-      r'(?:vetc|cao\s*tốc|thu\s*phí\s*tự\s*động)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:nghìn|nghin|ngàn|ngan|k|đồng|đ)?)',
+      r'(?:vetc|cao\s*tốc|thu\s*phí\s*tự\s*động)\s*[:=]?\s*([^,.;]+?)' +
+          nextFeeOrFuelStop,
       caseSensitive: false,
+      unicode: true,
     ),
   );
 
@@ -438,6 +566,7 @@ ParsedVoiceDailyReportCommand parseSpokenDailyReportCommand(String rawSpeech) {
   final fuelMatch = RegExp(
     r'(?:đổ|mua|bơm)\s+(\d+(?:[.,]\d+|\s*phẩy\s*\d+|\s*rưỡi)?)\s*(?:lít|lit|l)\s*(xăng|dầu(?:\s*do)?|diesel)?',
     caseSensitive: false,
+    unicode: true,
   ).firstMatch(text);
   if (fuelMatch != null) {
     fuelLiters = parseSpokenDecimalLiters(fuelMatch.group(1) ?? '');
@@ -451,6 +580,7 @@ ParsedVoiceDailyReportCommand parseSpokenDailyReportCommand(String rawSpeech) {
   final stationMatch = RegExp(
     r'(?:cây\s*xăng|trạm\s*xăng|(?:xăng|dầu)\s+(?:ở|tại))\s+([^,.;]+)',
     caseSensitive: false,
+    unicode: true,
   ).firstMatch(text);
   if (stationMatch != null) {
     final st = stationMatch.group(1)!.trim();

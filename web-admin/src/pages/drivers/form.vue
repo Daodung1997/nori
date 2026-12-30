@@ -76,10 +76,11 @@
               data-testid="preview_drv_avatar"
             >
               <img
-                v-if="drvForm.avatarUrl"
-                :src="drvForm.avatarUrl"
+                v-if="resolvedFormAvatarSrc && !avatarPreviewLoadError"
+                :src="resolvedFormAvatarSrc"
                 :alt="drvForm.name || 'Driver ID Photo'"
                 class="w-full h-full object-cover"
+                @error="avatarPreviewLoadError = true"
               >
               <template v-else>
                 <span class="text-[18px] font-extrabold text-blue-800 leading-none">
@@ -125,10 +126,10 @@
                   <Camera class="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {{ processingAvatar
-                      ? bi('Đang xử lý ảnh...', '画像処理中...', 'Processing...')
+                      ? bi('Đang tải lên S3...', 'S3へアップロード中...', 'Uploading to S3...')
                       : (drvForm.avatarUrl
-                        ? bi('Đổi ảnh thẻ', '写真を変更', 'Change Photo')
-                        : bi('Tải ảnh thẻ lên', '写真をアップロード', 'Upload ID Photo'))
+                        ? bi('Đổi ảnh thẻ (S3)', '写真を変更 (S3)', 'Change Photo (S3)')
+                        : bi('Tải ảnh thẻ lên S3', '写真をS3へアップロード', 'Upload ID Photo to S3'))
                     }}
                   </span>
                 </button>
@@ -143,6 +144,14 @@
                   <Trash2 class="w-3.5 h-3.5 shrink-0" />
                   <span>{{ bi('Xóa ảnh', '削除', 'Remove') }}</span>
                 </button>
+              </div>
+              <div
+                v-if="drvForm.avatarUrl && isS3BackedDriverAvatarUrl(drvForm.avatarUrl)"
+                class="text-[11px] text-emerald-700 font-semibold truncate pt-0.5"
+                data-testid="lbl_drv_avatar_s3_link"
+                :title="resolvedFormAvatarSrc"
+              >
+                ☁️ {{ bi('Đã lưu trên S3:', 'S3保存リンク:', 'Saved on S3:') }} {{ resolvedFormAvatarSrc }}
               </div>
             </div>
           </div>
@@ -362,7 +371,12 @@ import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/Nor
 import { useFormValidation } from '~/composables/useFormValidation'
 import { createBranchMasterLoader, createVehicleMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { useNori } from '~/composables/useNori'
-import { extractDriverInitials, processDriverIdPhotoFile } from '~/lib/driverAvatarHelper'
+import {
+  extractDriverInitials,
+  isS3BackedDriverAvatarUrl,
+  resolveDriverAvatarSrc,
+  uploadDriverIdPhotoToS3
+} from '~/lib/driverAvatarHelper'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import type { BranchRow, DriverRowDto } from '~/types/drivers'
 import type { LicenseClass, NoriLang } from '~/types/nori'
@@ -408,6 +422,7 @@ const drvLoading = ref(false)
 const savingDrv = ref(false)
 const showDrvPw = ref(false)
 const processingAvatar = ref(false)
+const avatarPreviewLoadError = ref(false)
 const avatarFileInputRef = ref<HTMLInputElement | null>(null)
 
 const drvForm = reactive({
@@ -462,12 +477,15 @@ function fillRandomDrvPassword(): void {
   touch('password')
 }
 
+const resolvedFormAvatarSrc = computed(() => resolveDriverAvatarSrc(drvForm.avatarUrl))
+
 function triggerAvatarFilePicker(): void {
   avatarFileInputRef.value?.click()
 }
 
 function clearDriverAvatar(): void {
   drvForm.avatarUrl = ''
+  avatarPreviewLoadError.value = false
   if (avatarFileInputRef.value) {
     avatarFileInputRef.value.value = ''
   }
@@ -479,15 +497,16 @@ async function onAvatarFileChange(e: Event): Promise<void> {
   if (!file) return
   processingAvatar.value = true
   try {
-    const dataUrl = await processDriverIdPhotoFile(file)
-    if (!dataUrl) {
-      toast(
-        bi('Không thể xử lý tệp ảnh đã chọn.', '選択した画像を処理できませんでした。', 'Could not process the selected image.'),
-        'Error'
-      )
-      return
-    }
-    drvForm.avatarUrl = dataUrl
+    markLocalSyncActivity()
+    const uploaded = await uploadDriverIdPhotoToS3(file, driverId.value)
+    avatarPreviewLoadError.value = false
+    drvForm.avatarUrl = uploaded.avatar_url
+    toast(
+      driverId.value
+        ? bi('Đã tải ảnh thẻ lên S3 & cập nhật hồ sơ tài xế.', '顔写真をS3にアップロードし保存しました。', 'Uploaded ID photo to S3 & updated driver profile.')
+        : bi('Đã tải ảnh thẻ lên S3 thành công.', '顔写真をS3にアップロードしました。', 'Uploaded ID photo to S3.'),
+      'Success'
+    )
   } catch (errObj) {
     const code = errObj instanceof Error ? errObj.message : ''
     if (code === 'INVALID_FORMAT') {
@@ -501,7 +520,7 @@ async function onAvatarFileChange(e: Event): Promise<void> {
         'Error'
       )
     } else {
-      toast('MSG-COM-E01', 'Error')
+      toast(code && code !== 'UPLOAD_FAILED' ? code : 'MSG-COM-E01', 'Error')
     }
   } finally {
     processingAvatar.value = false
@@ -570,6 +589,7 @@ async function initDriverForm(): Promise<void> {
       drvForm.defaultVeh = d.defaultVeh || ''
       drvForm.appLang = d.appLang || 'vi'
       drvForm.langs = [...(d.langs || ['VI'])]
+      avatarPreviewLoadError.value = false
       drvForm.avatarUrl = d.avatar_url || d.avatarUrl || ''
       if (d.defaultVeh) {
         const vehOpt = await vehicleMasterLoader.resolveSelected(d.defaultVeh)

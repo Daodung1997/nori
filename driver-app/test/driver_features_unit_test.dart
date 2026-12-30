@@ -1326,8 +1326,13 @@ void main() {
         find.byKey(const ValueKey('lbl_drv_report_readonly_banner')),
         findsOneWidget,
       );
+      // Redundant 4-box horizontal date strip is omitted; clean calendar picker button remains
       expect(
         find.byKey(const ValueKey('list_drv_history_report_dates')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_drv_history_pick_calendar')),
         findsOneWidget,
       );
       // Strictly display-only: ZERO editable TextField widgets inside the history viewer popup
@@ -1364,9 +1369,13 @@ void main() {
       await tester.pumpWidget(NoriDriverApp(store: store));
       await tester.pumpAndSettle();
 
-      // Header displays clean driver name; redundant top multi-trip strip & extra CTA buttons are absent
+      // Header displays clean driver name; redundant top multi-trip strip, trip status pill, & extra CTA buttons are absent
       expect(find.text('Nguyễn Văn Hùng'), findsOneWidget);
       expect(find.byKey(const ValueKey('bar_drv_identity')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('chip_drv_identity_vehicle_state')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey('strip_drv_today_multi_trips')),
         findsNothing,
@@ -1710,18 +1719,32 @@ void main() {
       // 1. Route map is completely omitted from Tab 2 (Chuyến & Km)
       expect(find.byType(DriverRouteMapWidget), findsNothing);
 
-      // 2. Daily Working Report priority card is rendered above the GPS total distance card
+      // 2. Daily Working Report priority card is rendered above the compact Km/Limit summary card,
+      // and redundant GPS banner / per-trip breakdown boxes are omitted
       final topReportCard =
           find.byKey(const ValueKey('crd_drv_top_daily_report_priority'));
-      final gpsDistLbl = find.byKey(const ValueKey('lbl_gps_distance'));
+      final kmCalcCard = find.byKey(const ValueKey('crd_km_calc'));
       expect(topReportCard, findsOneWidget);
-      expect(gpsDistLbl, findsOneWidget);
+      expect(kmCalcCard, findsOneWidget);
+      expect(find.byKey(const ValueKey('lbl_gps_distance')), findsNothing);
+      expect(find.byKey(const ValueKey('btn_sim_add_15km')), findsNothing);
+      expect(find.byKey(const ValueKey('lbl_multi_leg_summary')), findsNothing);
       expect(
         tester.getTopLeft(topReportCard).dy,
-        lessThan(tester.getTopLeft(gpsDistLbl).dy),
+        lessThan(tester.getTopLeft(kmCalcCard).dy),
       );
 
-      // 3. Simulate picking/capturing the paper Daily Working Report photo (IMG_20261228_110042.jpg)
+      // 2b. Redundant external photo buttons on Tab 2 are omitted (consolidated inside popup)
+      expect(
+        find.byKey(const ValueKey('btn_tab2_capture_paper_report')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_tab2_pick_paper_report')),
+        findsNothing,
+      );
+
+      // 3. Open Daily Working Report sheet -> open [📷🎤 Hỗ trợ] popup -> pick paper photo (IMG_20261228_110042.jpg)
       testMockPickedReportPhoto = (
         fileName: 'IMG_20261228_110042.jpg',
         contentType: 'image/jpeg',
@@ -1730,15 +1753,24 @@ void main() {
       );
 
       await tester.tap(
-        find.byKey(const ValueKey('btn_tab2_pick_paper_report')),
+        find.byKey(const ValueKey('btn_open_daily_working_report')),
       );
       await tester.pumpAndSettle();
-
-      // Sheet opens automatically and populates all 6 handwritten legs (19930 -> 19975 = 45 km)
       expect(
         find.byKey(const ValueKey('sheet_drv_daily_working_report')),
         findsOneWidget,
       );
+
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_open_input_assist_popup')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('btn_drv_pick_paper_photo')),
+      );
+      await tester.pumpAndSettle();
+
+      // Populates all 6 handwritten legs (19930 -> 19975 = 45 km)
       expect(
         find.byKey(const ValueKey('lbl_drv_ocr_scan_result')),
         findsOneWidget,
@@ -2205,6 +2237,152 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       store.dispose();
+    },
+  );
+
+  test(
+    'Upgraded Vietnamese Voice NLP handles dot-thousand ODOs (45.200), vạn/chục/kém slang, and natural routes without leading Từ',
+    () {
+      // 1) Google/iOS STT dot-thousands + "giờ kém" + "giờ rưỡi" + "ba chục"
+      final cmd1 = parseSpokenDailyReportCommand(
+        'Từ 96 Tô Ngọc Vân đến 23 Phan Chu Trinh 8 giờ kém 15 đến 9 giờ rưỡi km đầu 45.200 km cuối 45.262 vé cầu ba chục',
+      );
+      expect(cmd1.fromPlace, '96 Tô Ngọc Vân');
+      expect(cmd1.toPlace, '23 Phan Chu Trinh');
+      expect(cmd1.startTime, '07:45');
+      expect(cmd1.endTime, '09:30');
+      expect(cmd1.odoStartKm, 45200);
+      expect(cmd1.odoEndKm, 45262);
+      expect(cmd1.parkingFeeVnd, 30000);
+
+      // 2) Natural speech without "Từ" at start ("Đón khách ... trả ... từ cây số 19.930 đến 19.975")
+      final cmd2 = parseSpokenDailyReportCommand(
+        'Đón khách Đào Tấn trả sân bay Nội Bài 14h15 đến 5 giờ chiều từ cây số 19.930 đến 19.975 sân bay 15 nghìn vetc 65k',
+      );
+      expect(cmd2.fromPlace, 'Đào Tấn');
+      expect(cmd2.toPlace, 'Sân bay Nội Bài');
+      expect(cmd2.startTime, '14:15');
+      expect(cmd2.endTime, '17:00');
+      expect(cmd2.odoStartKm, 19930);
+      expect(cmd2.odoEndKm, 19975);
+      expect(cmd2.acvFeeVnd, 15000);
+      expect(cmd2.vetcFeeVnd, 65000);
+
+      // 3) Spoken "vạn rưỡi" ODO normalizer
+      expect(
+        normalizeVoiceForSingleField(
+          'bốn vạn rưỡi',
+          DailyReportVoiceFieldKind.odometerKm,
+        ),
+        '45000',
+      );
+    },
+  );
+
+  testWidgets(
+    'Driver App Startup Welcome Splash verifies stored session token before routing directly to Home (SCR_DRV_004) or Login (SCR_DRV_001)',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() {
+        tester.binding.setSurfaceSize(null);
+        writeLocalKV('nori_drv_active_session', null);
+        writeLocalKV('nori_drv_driver_id', null);
+        writeLocalKV('nori_drv_auth_token', null);
+      });
+
+      // 1) Valid intra-day token -> renders Splash first, then lands directly on SCR_DRV_004 without flashing Login
+      writeLocalKV('nori_drv_active_session', '1');
+      writeLocalKV('nori_drv_driver_id', 'D01');
+      writeLocalKV(
+        'nori_drv_login_day',
+        NoriDriverApiClient.currentVietnamDayIso(),
+      );
+      final validApi = NoriDriverApiClient(
+        baseUrl: 'http://nori-drv-splash-test.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/me')) {
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {
+                  'account': {
+                    'id': 'U-DRV-01',
+                    'role': 'R02',
+                    'driver_id': 'D01',
+                    'full_name': 'Nguyễn Văn Hùng',
+                    'ui_lang': 'vi',
+                  },
+                },
+              }),
+            );
+          }
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      )..authToken = 'jwt_valid_boot_drv';
+
+      final bootStore = DriverStore(
+        apiClient: validApi,
+        enableStartupSplashForTest: true,
+      );
+      await tester.pumpWidget(NoriDriverApp(store: bootStore));
+      expect(
+        find.byKey(const ValueKey('scr_drv_startup_splash')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('inp_drv_login')), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('scr_drv_startup_splash')),
+        findsNothing,
+      );
+      expect(bootStore.currentScreenId, 'SCR_DRV_004');
+      bootStore.dispose();
+
+      // 2) Expired / 401 token -> renders Splash first, then lands cleanly on SCR_DRV_001 Login
+      writeLocalKV('nori_drv_active_session', '1');
+      writeLocalKV('nori_drv_driver_id', 'D01');
+      final expiredApi = NoriDriverApiClient(
+        baseUrl: 'http://nori-drv-splash-test.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          return (
+            statusCode: 401,
+            body: jsonEncode({'ok': false, 'code': 'MSG-AUTH-E99'}),
+          );
+        },
+      )..authToken = 'jwt_expired_boot_drv';
+
+      final expStore = DriverStore(
+        apiClient: expiredApi,
+        enableStartupSplashForTest: true,
+      );
+      await tester.pumpWidget(NoriDriverApp(store: expStore));
+      expect(
+        find.byKey(const ValueKey('scr_drv_startup_splash')),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpAndSettle();
+      expect(expStore.currentScreenId, 'SCR_DRV_001');
+      expect(find.byKey(const ValueKey('inp_drv_login')), findsOneWidget);
+      expStore.dispose();
     },
   );
 }

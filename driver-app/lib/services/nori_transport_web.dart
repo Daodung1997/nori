@@ -913,9 +913,29 @@ String? testMockVoiceTranscript;
 final List<({String langCode, String prompt})> testVoiceRequests =
     <({String langCode, String prompt})>[];
 
+typedef PlatformVoiceCaptureRecord = ({
+  String status,
+  String transcript,
+  String audioBase64,
+  String audioMimeType,
+});
+
+@JS('navigator.mediaDevices')
+external JSObject? get _jsMediaDevices;
+
+@JS('Blob')
+extension type _JSBlob._(JSObject _) implements JSObject {
+  external factory _JSBlob(JSArray<JSAny?> parts, [JSObject? options]);
+  external int get size;
+  external String get type;
+}
+
 JSObject? _activeWebSpeechRec;
-Completer<String?>? _activeWebSpeechCompleter;
+JSObject? _activeWebMediaRecorder;
+JSObject? _activeWebMediaStream;
 Timer? _activeWebSpeechTimer;
+Timer? _activeWebSpeechSilenceTimer;
+void Function()? _activeWebVoiceStopTrigger;
 
 JSFunction? _resolveWebSpeechCtor() {
   try {
@@ -931,12 +951,53 @@ JSFunction? _resolveWebSpeechCtor() {
   return null;
 }
 
+JSFunction? _resolveWebMediaRecorderCtor() {
+  try {
+    final mr = globalContext['MediaRecorder'];
+    if (mr != null && mr.isA<JSFunction>()) {
+      return mr as JSFunction;
+    }
+  } catch (_) {}
+  return null;
+}
+
+bool get _canUseWebAudioRecorder =>
+    _jsMediaDevices != null && _resolveWebMediaRecorderCtor() != null;
+
 bool get isPlatformVoiceRecognitionSupported =>
-    testMockVoiceTranscript != null || _resolveWebSpeechCtor() != null;
+    testMockVoiceTranscript != null ||
+    _resolveWebSpeechCtor() != null ||
+    _canUseWebAudioRecorder;
+
+void _releaseActiveWebMediaStream() {
+  final stream = _activeWebMediaStream;
+  _activeWebMediaStream = null;
+  if (stream != null) {
+    try {
+      final tracksAny = stream.callMethod<JSAny?>('getTracks'.toJS);
+      if (tracksAny != null && tracksAny.isA<JSArray>()) {
+        final tracks = (tracksAny as JSArray).toDart;
+        for (final t in tracks) {
+          if (t != null && t.isA<JSObject>()) {
+            (t as JSObject).callMethod('stop'.toJS);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+}
 
 void stopPlatformVoiceRecognition() {
   _activeWebSpeechTimer?.cancel();
   _activeWebSpeechTimer = null;
+  _activeWebSpeechSilenceTimer?.cancel();
+  _activeWebSpeechSilenceTimer = null;
+  final stopFn = _activeWebVoiceStopTrigger;
+  _activeWebVoiceStopTrigger = null;
+  if (stopFn != null) {
+    stopFn();
+    return;
+  }
   final rec = _activeWebSpeechRec;
   _activeWebSpeechRec = null;
   if (rec != null) {
@@ -944,23 +1005,107 @@ void stopPlatformVoiceRecognition() {
       rec.callMethod('stop'.toJS);
     } catch (_) {}
   }
+  final mr = _activeWebMediaRecorder;
+  _activeWebMediaRecorder = null;
+  if (mr != null) {
+    try {
+      mr.callMethod('stop'.toJS);
+    } catch (_) {}
+  }
+  _releaseActiveWebMediaStream();
 }
 
-Future<String?> requestPlatformVoiceRecognition({
+String _pickSupportedRecorderMime(JSFunction mrCtor) {
+  for (final cand in [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]) {
+    try {
+      final ok = (mrCtor as JSObject)
+          .callMethod<JSAny?>('isTypeSupported'.toJS, cand.toJS);
+      if (ok != null && ok.isA<JSBoolean>() && (ok as JSBoolean).toDart) {
+        return cand;
+      }
+    } catch (_) {}
+  }
+  return '';
+}
+
+Future<({String base64, String mimeType})?> _blobChunksToBase64(
+  List<JSAny?> chunks,
+  String mimeHint,
+) {
+  if (chunks.isEmpty) return Future.value(null);
+  final c = Completer<({String base64, String mimeType})?>();
+  try {
+    final opts = mimeHint.isNotEmpty
+        ? (<String, Object?>{'type': mimeHint}.jsify() as JSObject)
+        : null;
+    final blob = opts != null
+        ? _JSBlob(chunks.toJS, opts)
+        : _JSBlob(chunks.toJS);
+    if (blob.size < 256) {
+      return Future.value(null);
+    }
+    final effMime = blob.type.isNotEmpty
+        ? blob.type.split(';').first.trim()
+        : (mimeHint.isNotEmpty ? mimeHint.split(';').first.trim() : 'audio/webm');
+    final reader = _JSFileReader();
+    reader.onload = ((JSObject _) {
+      final res = reader.result;
+      if (res != null && res.isA<JSString>()) {
+        final dataUrl = (res as JSString).toDart;
+        final idx = dataUrl.indexOf(',');
+        final b64 = idx >= 0 ? dataUrl.substring(idx + 1) : dataUrl;
+        if (!c.isCompleted) {
+          c.complete(b64.isNotEmpty ? (base64: b64, mimeType: effMime) : null);
+        }
+      } else if (!c.isCompleted) {
+        c.complete(null);
+      }
+    }).toJS;
+    reader.onerror = ((JSObject _) {
+      if (!c.isCompleted) c.complete(null);
+    }).toJS;
+    reader.readAsDataURL(blob as JSObject);
+  } catch (_) {
+    if (!c.isCompleted) c.complete(null);
+  }
+  return c.future;
+}
+
+Future<PlatformVoiceCaptureRecord> requestPlatformVoiceCapture({
   required String langCode,
   String prompt = '',
+  bool allowLongSentence = true,
   void Function(String partial)? onPartialTranscript,
 }) async {
   testVoiceRequests.add((langCode: langCode, prompt: prompt));
   if (testMockVoiceTranscript != null) {
     final spoken = testMockVoiceTranscript!;
+    if (spoken == '__DENIED__') {
+      return (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
+    if (spoken == '__UNSUPPORTED__') {
+      return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
     onPartialTranscript?.call(spoken);
-    return spoken;
+    return (
+      status: spoken.trim().isEmpty ? 'EMPTY' : 'OK',
+      transcript: spoken.trim(),
+      audioBase64: '',
+      audioMimeType: '',
+    );
   }
 
-  final ctor = _resolveWebSpeechCtor();
-  if (ctor == null) {
-    return '__UNSUPPORTED__';
+  final speechCtor = _resolveWebSpeechCtor();
+  final mrCtor = _resolveWebMediaRecorderCtor();
+  final mediaDevices = _jsMediaDevices;
+
+  if (speechCtor == null && (mrCtor == null || mediaDevices == null)) {
+    return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
   }
 
   stopPlatformVoiceRecognition();
@@ -969,105 +1114,271 @@ Future<String?> requestPlatformVoiceRecognition({
       ? 'ja-JP'
       : (langCode.trim().toLowerCase().startsWith('en') ? 'en-US' : 'vi-VN');
 
-  final completer = Completer<String?>();
-  _activeWebSpeechCompleter = completer;
+  final completer = Completer<PlatformVoiceCaptureRecord>();
   var latestTranscript = '';
+  var permissionDenied = false;
+  var stopping = false;
+  final audioChunks = <JSAny?>[];
+  var recorderMime = '';
+  Completer<void>? mrStoppedCompleter;
 
-  void finishOnce(String? value) {
+  Future<void> finalizeSession() async {
+    if (stopping) return;
+    stopping = true;
+    _activeWebVoiceStopTrigger = null;
     _activeWebSpeechTimer?.cancel();
     _activeWebSpeechTimer = null;
+    _activeWebSpeechSilenceTimer?.cancel();
+    _activeWebSpeechSilenceTimer = null;
+
+    final rec = _activeWebSpeechRec;
     _activeWebSpeechRec = null;
-    if (identical(_activeWebSpeechCompleter, completer)) {
-      _activeWebSpeechCompleter = null;
-    }
-    if (!completer.isCompleted) {
-      completer.complete(value);
-    }
-  }
-
-  try {
-    final rec = ctor.callAsConstructor<JSObject>();
-    _activeWebSpeechRec = rec;
-    rec['lang'] = normLang.toJS;
-    rec['interimResults'] = true.toJS;
-    rec['continuous'] = false.toJS;
-    rec['maxAlternatives'] = 1.toJS;
-
-    rec['onresult'] = ((JSObject ev) {
-      try {
-        final resultsAny = ev['results'];
-        if (resultsAny == null || !resultsAny.isA<JSObject>()) return;
-        final resultsObj = resultsAny as JSObject;
-        final lenAny = resultsObj['length'];
-        final len =
-            (lenAny != null && lenAny.isA<JSNumber>()) ? (lenAny as JSNumber).toDartInt : 0;
-        final buf = StringBuffer();
-        var sawFinal = false;
-        for (var i = 0; i < len; i++) {
-          final itemAny = resultsObj['$i'];
-          if (itemAny == null || !itemAny.isA<JSObject>()) continue;
-          final itemObj = itemAny as JSObject;
-          final isFinAny = itemObj['isFinal'];
-          if (isFinAny != null && isFinAny.isA<JSBoolean>() && (isFinAny as JSBoolean).toDart) {
-            sawFinal = true;
-          }
-          final alt0Any = itemObj['0'];
-          if (alt0Any != null && alt0Any.isA<JSObject>()) {
-            final trAny = (alt0Any as JSObject)['transcript'];
-            if (trAny != null && trAny.isA<JSString>()) {
-              final seg = (trAny as JSString).toDart.trim();
-              if (seg.isNotEmpty) {
-                if (buf.isNotEmpty) buf.write(' ');
-                buf.write(seg);
-              }
-            }
-          }
-        }
-        final combined = buf.toString().trim();
-        if (combined.isNotEmpty) {
-          latestTranscript = combined;
-          onPartialTranscript?.call(combined);
-        }
-        if (sawFinal && latestTranscript.isNotEmpty) {
-          try {
-            rec.callMethod('stop'.toJS);
-          } catch (_) {}
-          finishOnce(latestTranscript);
-        }
-      } catch (_) {}
-    }).toJS;
-
-    rec['onerror'] = ((JSObject ev) {
-      try {
-        final errAny = ev['error'];
-        final errCode = (errAny != null && errAny.isA<JSString>())
-            ? (errAny as JSString).toDart.toLowerCase()
-            : '';
-        if (errCode.contains('not-allowed') || errCode.contains('permission')) {
-          finishOnce('__DENIED__');
-          return;
-        }
-      } catch (_) {}
-      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
-    }).toJS;
-
-    rec['onend'] = ((JSObject _) {
-      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
-    }).toJS;
-
-    _activeWebSpeechTimer = Timer(const Duration(seconds: 12), () {
+    if (rec != null) {
       try {
         rec.callMethod('stop'.toJS);
       } catch (_) {}
-      finishOnce(latestTranscript.isNotEmpty ? latestTranscript : null);
-    });
+    }
 
-    rec.callMethod('start'.toJS);
-  } catch (_) {
-    finishOnce('__UNSUPPORTED__');
+    final mr = _activeWebMediaRecorder;
+    _activeWebMediaRecorder = null;
+    if (mr != null) {
+      try {
+        final stAny = mr['state'];
+        final stStr = (stAny != null && stAny.isA<JSString>())
+            ? (stAny as JSString).toDart
+            : '';
+        if (stStr == 'recording' || stStr == 'paused') {
+          mr.callMethod('stop'.toJS);
+          final stopComp = mrStoppedCompleter;
+          if (stopComp != null) {
+            await stopComp.future
+                .timeout(const Duration(milliseconds: 900), onTimeout: () {});
+          }
+        }
+      } catch (_) {}
+    }
+    _releaseActiveWebMediaStream();
+
+    if (completer.isCompleted) return;
+    if (permissionDenied && latestTranscript.isEmpty && audioChunks.isEmpty) {
+      completer.complete(
+        (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: ''),
+      );
+      return;
+    }
+
+    final encodedAudio = await _blobChunksToBase64(audioChunks, recorderMime);
+    final b64 = encodedAudio?.base64 ?? '';
+    final aMime = encodedAudio?.mimeType ?? '';
+    final cleanTxt = latestTranscript.trim();
+
+    if (cleanTxt.isEmpty && b64.isEmpty) {
+      completer.complete(
+        (status: 'EMPTY', transcript: '', audioBase64: '', audioMimeType: ''),
+      );
+      return;
+    }
+    completer.complete((
+      status: 'OK',
+      transcript: cleanTxt,
+      audioBase64: b64,
+      audioMimeType: aMime,
+    ));
   }
 
+  _activeWebVoiceStopTrigger = () {
+    unawaited(finalizeSession());
+  };
+
+  void resetSilenceDebounce() {
+    _activeWebSpeechSilenceTimer?.cancel();
+    final pauseMs = allowLongSentence ? 2800 : 1700;
+    _activeWebSpeechSilenceTimer = Timer(Duration(milliseconds: pauseMs), () {
+      unawaited(finalizeSession());
+    });
+  }
+
+  // 1. Start MediaRecorder direct audio capture when available (works on iOS Safari PWA + Chrome + Firefox!)
+  var startedAnyEngine = false;
+  if (mediaDevices != null && mrCtor != null) {
+    try {
+      final constraints = <String, Object?>{'audio': true}.jsify() as JSObject;
+      final streamProm = mediaDevices.callMethod<JSPromise<JSObject>>(
+        'getUserMedia'.toJS,
+        constraints,
+      );
+      final stream = await streamProm.toDart.timeout(const Duration(seconds: 8));
+      if (!stopping) {
+        _activeWebMediaStream = stream;
+        recorderMime = _pickSupportedRecorderMime(mrCtor);
+        final mr = recorderMime.isNotEmpty
+            ? mrCtor.callAsConstructor<JSObject>(
+                stream,
+                <String, Object?>{'mimeType': recorderMime}.jsify(),
+              )
+            : mrCtor.callAsConstructor<JSObject>(stream);
+        _activeWebMediaRecorder = mr;
+        mrStoppedCompleter = Completer<void>();
+        mr['ondataavailable'] = ((JSObject ev) {
+          try {
+            final dataAny = ev['data'];
+            if (dataAny != null && dataAny.isA<JSObject>()) {
+              final szAny = (dataAny as JSObject)['size'];
+              final sz = (szAny != null && szAny.isA<JSNumber>())
+                  ? (szAny as JSNumber).toDartInt
+                  : 0;
+              if (sz > 0) {
+                audioChunks.add(dataAny);
+              }
+            }
+          } catch (_) {}
+        }).toJS;
+        mr['onstop'] = ((JSObject _) {
+          final stopComp = mrStoppedCompleter;
+          if (stopComp != null && !stopComp.isCompleted) {
+            stopComp.complete();
+          }
+        }).toJS;
+        mr['onerror'] = ((JSObject _) {
+          final stopComp = mrStoppedCompleter;
+          if (stopComp != null && !stopComp.isCompleted) {
+            stopComp.complete();
+          }
+        }).toJS;
+        mr.callMethod('start'.toJS, 400.toJS);
+        startedAnyEngine = true;
+      } else {
+        _activeWebMediaStream = stream;
+        _releaseActiveWebMediaStream();
+      }
+    } catch (err) {
+      final errStr = err.toString().toLowerCase();
+      if (errStr.contains('notallowed') ||
+          errStr.contains('permission') ||
+          errStr.contains('denied')) {
+        permissionDenied = true;
+      }
+    }
+  }
+
+  // 2. Start continuous Web SpeechRecognition alongside MediaRecorder for live visual partial words!
+  if (!permissionDenied && speechCtor != null && !stopping) {
+    try {
+      final rec = speechCtor.callAsConstructor<JSObject>();
+      _activeWebSpeechRec = rec;
+      rec['lang'] = normLang.toJS;
+      rec['interimResults'] = true.toJS;
+      rec['continuous'] = allowLongSentence.toJS;
+      rec['maxAlternatives'] = 1.toJS;
+
+      rec['onresult'] = ((JSObject ev) {
+        try {
+          final resultsAny = ev['results'];
+          if (resultsAny == null || !resultsAny.isA<JSObject>()) return;
+          final resultsObj = resultsAny as JSObject;
+          final lenAny = resultsObj['length'];
+          final len = (lenAny != null && lenAny.isA<JSNumber>())
+              ? (lenAny as JSNumber).toDartInt
+              : 0;
+          final buf = StringBuffer();
+          var allFinal = len > 0;
+          for (var i = 0; i < len; i++) {
+            final itemAny = resultsObj['$i'];
+            if (itemAny == null || !itemAny.isA<JSObject>()) continue;
+            final itemObj = itemAny as JSObject;
+            final isFinAny = itemObj['isFinal'];
+            final isFin = isFinAny != null &&
+                isFinAny.isA<JSBoolean>() &&
+                (isFinAny as JSBoolean).toDart;
+            if (!isFin) allFinal = false;
+            final alt0Any = itemObj['0'];
+            if (alt0Any != null && alt0Any.isA<JSObject>()) {
+              final trAny = (alt0Any as JSObject)['transcript'];
+              if (trAny != null && trAny.isA<JSString>()) {
+                final seg = (trAny as JSString).toDart.trim();
+                if (seg.isNotEmpty) {
+                  if (buf.isNotEmpty) buf.write(' ');
+                  buf.write(seg);
+                }
+              }
+            }
+          }
+          final combined = buf.toString().trim();
+          if (combined.isNotEmpty) {
+            latestTranscript = combined;
+            onPartialTranscript?.call(combined);
+            if (!allowLongSentence && allFinal) {
+              unawaited(finalizeSession());
+            } else {
+              resetSilenceDebounce();
+            }
+          }
+        } catch (_) {}
+      }).toJS;
+
+      rec['onerror'] = ((JSObject ev) {
+        try {
+          final errAny = ev['error'];
+          final errCode = (errAny != null && errAny.isA<JSString>())
+              ? (errAny as JSString).toDart.toLowerCase()
+              : '';
+          if (errCode.contains('not-allowed') ||
+              errCode.contains('permission')) {
+            permissionDenied = true;
+            if (_activeWebMediaRecorder == null) {
+              unawaited(finalizeSession());
+            }
+            return;
+          }
+        } catch (_) {}
+        if (_activeWebMediaRecorder == null) {
+          unawaited(finalizeSession());
+        }
+      }).toJS;
+
+      rec['onend'] = ((JSObject _) {
+        // If MediaRecorder is still recording and user hasn't stopped yet, wait for silence timer or user tap
+        if (_activeWebMediaRecorder == null) {
+          unawaited(finalizeSession());
+        } else if (latestTranscript.isNotEmpty &&
+            _activeWebSpeechSilenceTimer == null) {
+          resetSilenceDebounce();
+        }
+      }).toJS;
+
+      rec.callMethod('start'.toJS);
+      startedAnyEngine = true;
+    } catch (_) {}
+  }
+
+  if (permissionDenied && !startedAnyEngine) {
+    return (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: '');
+  }
+  if (!startedAnyEngine) {
+    return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+  }
+
+  final maxSeconds = allowLongSentence ? 20 : 12;
+  _activeWebSpeechTimer = Timer(Duration(seconds: maxSeconds), () {
+    unawaited(finalizeSession());
+  });
+
   return completer.future;
+}
+
+Future<String?> requestPlatformVoiceRecognition({
+  required String langCode,
+  String prompt = '',
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  final cap = await requestPlatformVoiceCapture(
+    langCode: langCode,
+    prompt: prompt,
+    onPartialTranscript: onPartialTranscript,
+  );
+  if (cap.status == 'DENIED') return '__DENIED__';
+  if (cap.status == 'UNSUPPORTED') return '__UNSUPPORTED__';
+  return cap.transcript.isEmpty ? null : cap.transcript;
 }
 
 Future<({String fileName, String contentType, String dataBase64})?>
@@ -1108,8 +1419,8 @@ Future<({String fileName, String contentType, String dataBase64})?>
 
 Future<String?> _downscaleDataUrlOnCanvas(
   String rawDataUrl, {
-  int maxDimension = 1600,
-  double quality = 0.85,
+  int maxDimension = 2200,
+  double quality = 0.90,
 }) {
   final doc = _jsDocument;
   if (doc == null) return Future.value(null);

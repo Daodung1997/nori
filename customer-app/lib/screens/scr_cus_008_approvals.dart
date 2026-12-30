@@ -47,8 +47,8 @@ class ScrCus008Approvals extends StatelessWidget {
     final isIndR05 = store.currentUser.role == 'R05';
     final userComp = store.currentUser.companyCode.trim().toUpperCase();
 
-    // R03 Corporate Manager sees company-wide member & booking approval queues.
-    // R04/R05 Individual/Staff ONLY sees their own personal trip requests & personal Km link.
+    // R03 Corporate Manager sees strictly PENDING company member & booking approval queues
+    // so approved/rejected items disappear immediately after decision instead of lingering in the list.
     final corpBookingReqs =
         isManagerR03 ? store.managerCorporateBookingRequests : const <Booking>[];
     final ownBookingReqs =
@@ -56,14 +56,16 @@ class ScrCus008Approvals extends StatelessWidget {
     final memberReqs = isManagerR03
         ? store.memberRequests
             .where(
-              (m) => userComp.isEmpty || m.companyCode.toUpperCase() == userComp,
+              (m) =>
+                  m.status == 'pending' &&
+                  (userComp.isEmpty ||
+                      m.companyCode.toUpperCase() == userComp),
             )
             .toList()
         : const <MemberRequest>[];
 
-    final pendCorpTrips =
-        corpBookingReqs.where((b) => b.status == 'pending_corp').length;
-    final pendMem = memberReqs.where((m) => m.status == 'pending').length;
+    final pendCorpTrips = corpBookingReqs.length;
+    final pendMem = memberReqs.length;
 
     final curYm = store.today.length >= 7
         ? store.today.substring(0, 7)
@@ -308,72 +310,94 @@ class ScrCus008Approvals extends StatelessWidget {
                                   ),
                                   if (isPending) ...[
                                     const SizedBox(height: 10),
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: SizedBox(
-                                            height: 36,
-                                            child: ElevatedButton(
-                                              key: Key(
-                                                  'btn_approve_corp_trip_${b.id}'),
-                                              onPressed: () => store
-                                                  .updateSharedBookingStatus(
-                                                b.id,
-                                                'confirmed',
-                                              ),
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor:
-                                                    NoriTheme.primary,
-                                                foregroundColor: Colors.white,
-                                                elevation: 0,
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                              ),
-                                              child: Text(
-                                                '✔ ${bi(lang, 'Phê duyệt chuyến', '承認する', 'Approve Trip')}',
-                                                style: const TextStyle(
-                                                  fontSize: 12.2,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: SizedBox(
-                                            height: 36,
-                                            child: OutlinedButton(
-                                              key: Key(
-                                                  'btn_reject_corp_trip_${b.id}'),
-                                              onPressed: () => store
-                                                  .updateSharedBookingStatus(
-                                                b.id,
-                                                'rejected',
-                                              ),
-                                              style: OutlinedButton.styleFrom(
-                                                foregroundColor:
-                                                    NoriTheme.danger,
-                                                side: const BorderSide(
-                                                    color: NoriTheme.danger),
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                              ),
-                                              child: Text(
-                                                '✕ ${bi(lang, 'Từ chối', '却下', 'Reject')}',
-                                                style: const TextStyle(
-                                                  fontSize: 12.2,
-                                                  fontWeight: FontWeight.w700,
+                                    Builder(
+                                      builder: (_) {
+                                        final isBusy =
+                                            store.isApprovalSubmitting(b.id);
+                                        return Row(
+                                          children: [
+                                            Expanded(
+                                              child: SizedBox(
+                                                height: 36,
+                                                child: ElevatedButton(
+                                                  key: Key(
+                                                      'btn_approve_corp_trip_${b.id}'),
+                                                  onPressed: isBusy
+                                                      ? null
+                                                      : () => store
+                                                          .updateSharedBookingStatus(
+                                                            b.id,
+                                                            'confirmed',
+                                                          ),
+                                                  style:
+                                                      ElevatedButton.styleFrom(
+                                                    backgroundColor:
+                                                        NoriTheme.primary,
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    elevation: 0,
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    isBusy
+                                                        ? '⏳ ${bi(lang, 'Đang xử lý...', '処理中...', 'Processing...')}'
+                                                        : '✔ ${bi(lang, 'Phê duyệt chuyến', '承認する', 'Approve Trip')}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.2,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      ],
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: SizedBox(
+                                                height: 36,
+                                                child: OutlinedButton(
+                                                  key: Key(
+                                                      'btn_reject_corp_trip_${b.id}'),
+                                                  onPressed: isBusy
+                                                      ? null
+                                                      : () => store
+                                                          .updateSharedBookingStatus(
+                                                            b.id,
+                                                            'rejected',
+                                                          ),
+                                                  style:
+                                                      OutlinedButton.styleFrom(
+                                                    foregroundColor:
+                                                        NoriTheme.danger,
+                                                    side: const BorderSide(
+                                                        color:
+                                                            NoriTheme.danger),
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '✕ ${bi(lang, 'Từ chối', '却下', 'Reject')}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.2,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ],
                                 ],
@@ -492,68 +516,94 @@ class ScrCus008Approvals extends StatelessWidget {
                                   ),
                                   if (isPending) ...[
                                     const SizedBox(height: 10),
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: SizedBox(
-                                            height: 36,
-                                            child: ElevatedButton(
-                                              onPressed: () => store
-                                                  .updateMemberRequestStatus(
-                                                m.id,
-                                                'approved',
-                                              ),
-                                              style: ElevatedButton.styleFrom(
-                                                backgroundColor:
-                                                    NoriTheme.primary,
-                                                foregroundColor: Colors.white,
-                                                elevation: 0,
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                              ),
-                                              child: Text(
-                                                '✔ ${bi(lang, 'Phê duyệt', '承認する', 'Approve')}',
-                                                style: const TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: SizedBox(
-                                            height: 36,
-                                            child: OutlinedButton(
-                                              onPressed: () => store
-                                                  .updateMemberRequestStatus(
-                                                m.id,
-                                                'rejected',
-                                              ),
-                                              style: OutlinedButton.styleFrom(
-                                                foregroundColor:
-                                                    NoriTheme.danger,
-                                                side: const BorderSide(
-                                                    color: NoriTheme.danger),
-                                                shape: RoundedRectangleBorder(
-                                                  borderRadius:
-                                                      BorderRadius.circular(8),
-                                                ),
-                                              ),
-                                              child: Text(
-                                                '✕ ${bi(lang, 'Từ chối', '却下', 'Reject')}',
-                                                style: const TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w700,
+                                    Builder(
+                                      builder: (_) {
+                                        final isBusy =
+                                            store.isApprovalSubmitting(m.id);
+                                        return Row(
+                                          children: [
+                                            Expanded(
+                                              child: SizedBox(
+                                                height: 36,
+                                                child: ElevatedButton(
+                                                  key: Key(
+                                                      'btn_approve_member_${m.id}'),
+                                                  onPressed: isBusy
+                                                      ? null
+                                                      : () => store
+                                                          .updateMemberRequestStatus(
+                                                            m.id,
+                                                            'approved',
+                                                          ),
+                                                  style:
+                                                      ElevatedButton.styleFrom(
+                                                    backgroundColor:
+                                                        NoriTheme.primary,
+                                                    foregroundColor:
+                                                        Colors.white,
+                                                    elevation: 0,
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    isBusy
+                                                        ? '⏳ ${bi(lang, 'Đang xử lý...', '処理中...', 'Processing...')}'
+                                                        : '✔ ${bi(lang, 'Phê duyệt', '承認する', 'Approve')}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.5,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      ],
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: SizedBox(
+                                                height: 36,
+                                                child: OutlinedButton(
+                                                  key: Key(
+                                                      'btn_reject_member_${m.id}'),
+                                                  onPressed: isBusy
+                                                      ? null
+                                                      : () => store
+                                                          .updateMemberRequestStatus(
+                                                            m.id,
+                                                            'rejected',
+                                                          ),
+                                                  style:
+                                                      OutlinedButton.styleFrom(
+                                                    foregroundColor:
+                                                        NoriTheme.danger,
+                                                    side: const BorderSide(
+                                                        color:
+                                                            NoriTheme.danger),
+                                                    shape:
+                                                        RoundedRectangleBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              8),
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '✕ ${bi(lang, 'Từ chối', '却下', 'Reject')}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12.5,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ],
                                 ],

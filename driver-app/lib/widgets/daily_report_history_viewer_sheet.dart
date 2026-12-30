@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_driver_theme.dart';
-import '../core/utils/vn_holidays.dart';
 import '../state/driver_store.dart';
 import 'daily_report_history_cards.dart';
 import 'nori_vn_date_picker_dialog.dart';
@@ -457,12 +456,12 @@ class _DailyReportHistoryViewerSheetState
                     Expanded(
                       child: Text(
                         _store.bi(
-                          '📅 Chọn ngày báo cáo (${allDates.length} ngày):',
-                          '📅 日付を選択（${allDates.length}日分）:',
-                          '📅 Select report date (${allDates.length} days):',
+                          '📅 Ngày đang xem: $_selectedDateIso (${allDates.length} ngày có lịch sử)',
+                          '📅 表示日: $_selectedDateIso（履歴 ${allDates.length}日）',
+                          '📅 Viewing date: $_selectedDateIso (${allDates.length} days)',
                         ),
                         style: const TextStyle(
-                          fontSize: 11.4,
+                          fontSize: 11.6,
                           fontWeight: FontWeight.w800,
                           color: NoriColors.text,
                         ),
@@ -485,8 +484,8 @@ class _DailyReportHistoryViewerSheetState
                       borderRadius: BorderRadius.circular(7),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
+                          horizontal: 9,
+                          vertical: 4.5,
                         ),
                         decoration: BoxDecoration(
                           color: Colors.white,
@@ -498,14 +497,14 @@ class _DailyReportHistoryViewerSheetState
                           children: [
                             const Icon(
                               Icons.calendar_month_rounded,
-                              size: 14,
+                              size: 14.5,
                               color: NoriColors.tealDark,
                             ),
                             const SizedBox(width: 4),
                             Text(
                               _store.bi('Lịch tháng', 'カレンダー', 'Calendar'),
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 11.2,
                                 fontWeight: FontWeight.w800,
                                 color: NoriColors.tealDark,
                               ),
@@ -515,114 +514,6 @@ class _DailyReportHistoryViewerSheetState
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                SingleChildScrollView(
-                  key: const ValueKey('list_drv_history_report_dates'),
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final dt in allDates)
-                        Builder(
-                          builder: (_) {
-                            final isSelected = dt == _selectedDateIso;
-                            final holiday = VnHolidays.getHoliday(dt);
-                            final isHoliday = holiday != null;
-                            final isSun = VnHolidays.isSundayIso(dt);
-                            final sumRow = _store.dailyWorkingReportForDate(dt);
-                            final mRow = _store.driverMileageHistory
-                                .where((m) => m.date == dt)
-                                .firstOrNull;
-                            final chipKm = sumRow != null &&
-                                    ((sumRow['distance_km'] as num?) ?? 0) > 0
-                                ? (sumRow['distance_km'] as num).toInt()
-                                : (mRow?.gpsKm.round() ?? 0);
-                            final chipLegs =
-                                (sumRow?['leg_count'] as num?)?.toInt() ?? 0;
-                            final hasGas =
-                                ((sumRow?['fuel_gasoline_liters'] as num?) ??
-                                        0) >
-                                    0;
-                            final hasDiesel =
-                                ((sumRow?['fuel_diesel_liters'] as num?) ?? 0) >
-                                    0;
-                            final isToday = dt == NoriI18n.todayIso;
-
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 7),
-                              child: InkWell(
-                                key: ValueKey('chip_drv_history_date_$dt'),
-                                onTap: () => _selectDate(dt),
-                                borderRadius: BorderRadius.circular(9),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? (isHoliday
-                                            ? const Color(0xFFBE123C)
-                                            : NoriColors.tealDark)
-                                        : isHoliday
-                                            ? const Color(0xFFFFE4E6)
-                                            : isSun
-                                                ? const Color(0xFFFEF2F2)
-                                                : Colors.white,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? (isHoliday
-                                              ? const Color(0xFFBE123C)
-                                              : NoriColors.tealDark)
-                                          : isHoliday
-                                              ? const Color(0xFFFDA4AF)
-                                              : isSun
-                                                  ? const Color(0xFFFECACA)
-                                                  : NoriColors.inputBorder,
-                                      width: isSelected ? 1.5 : 1,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${isToday ? '🟢 ' : isHoliday ? '🇻🇳 ' : ''}$dt${isSun && !isHoliday ? ' (${VnHolidays.weekdayShortByIso(dt, _store.lang)})' : ''}${hasDiesel ? ' 🛢️' : hasGas ? ' ⛽' : ''}',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isSelected
-                                              ? Colors.white
-                                              : isHoliday
-                                                  ? const Color(0xFF9F1239)
-                                                  : isSun
-                                                      ? const Color(0xFFDC2626)
-                                                      : NoriColors.text,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 1.5),
-                                      Text(
-                                        '${isHoliday ? '${holiday.shortByLang(_store.lang)} · ' : ''}$chipKm km${chipLegs > 0 ? ' · $chipLegs chuyến' : ''}',
-                                        style: TextStyle(
-                                          fontSize: 10.6,
-                                          fontWeight: FontWeight.w700,
-                                          color: isSelected
-                                              ? const Color(0xFFE2E8F0)
-                                              : isHoliday
-                                                  ? const Color(0xFFBE123C)
-                                                  : NoriColors.tealDark,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                    ],
-                  ),
                 ),
               ],
             ),

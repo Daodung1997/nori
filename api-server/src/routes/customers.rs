@@ -2124,21 +2124,55 @@ async fn review_member_request(
     Json(body): Json<ReviewReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let manager_corp_id = auth.require_corp_manager()?.to_string();
+    let manager_comp_code: String = crate::db::query_scalar(
+        "SELECT COALESCE(code, '') FROM customer_profiles WHERE id = ? LIMIT 1",
+    )
+    .bind(&manager_corp_id)
+    .fetch_optional(&state.db)
+    .await?
+    .unwrap_or_default();
 
     let row = crate::db::query(
-        "SELECT m.*, a.ui_lang
+        "SELECT m.*, COALESCE(a.id, '') AS joined_acc_id, COALESCE(a.ui_lang, 'vi') AS ui_lang
          FROM corporate_member_requests m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.id = ? AND m.customer_profile_id = ?",
+         LEFT JOIN accounts a ON a.id = m.account_id
+         WHERE m.id = ?
+           AND (
+               m.customer_profile_id = ?
+               OR (? != '' AND UPPER(m.company_code) = UPPER(?))
+           )",
     )
     .bind(&req_id)
     .bind(&manager_corp_id)
+    .bind(&manager_comp_code)
+    .bind(&manager_comp_code)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::not_found("Member request not found"))?;
 
-    let acc_id: String = row.get("account_id");
+    let raw_acc_id: String = row.try_get::<String, _>("account_id").unwrap_or_default();
+    let joined_acc_id: String = row.get("joined_acc_id");
     let email: String = row.get("email");
+    let raw_phone: String = row.get("phone");
+    let dec_phone = crate::domain::crypto_vault::decrypt_phone(&raw_phone);
+    let phone_bidx = crate::domain::crypto_vault::phone_blind_index(&dec_phone);
+    let acc_id = if !joined_acc_id.is_empty() {
+        joined_acc_id
+    } else if !raw_acc_id.is_empty() {
+        raw_acc_id
+    } else {
+        crate::db::query_scalar::<_, String>(
+            "SELECT id FROM accounts
+             WHERE (? != '' AND phone_bidx = ?) OR LOWER(email) = LOWER(?)
+             LIMIT 1",
+        )
+        .bind(&phone_bidx)
+        .bind(&phone_bidx)
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or_default()
+    };
     let fname: String = row.get("full_name");
     let comp_code: String = row.get("company_code");
     let lang: String = row.get("ui_lang");
@@ -2149,23 +2183,35 @@ async fn review_member_request(
     if approve {
         crate::db::query(
             "UPDATE corporate_member_requests
-             SET status = 'APPROVED', reviewed_by_account_id = ?, reviewed_at = ?
+             SET status = 'APPROVED',
+                 customer_profile_id = COALESCE(NULLIF(customer_profile_id, ''), ?),
+                 reviewed_by_account_id = ?,
+                 reviewed_at = ?
              WHERE id = ?",
         )
+        .bind(&manager_corp_id)
         .bind(&auth.0.sub)
         .bind(&now_str)
         .bind(&req_id)
         .execute(&state.db)
         .await?;
 
-        crate::db::query("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?")
+        if !acc_id.is_empty() {
+            crate::db::query(
+                "UPDATE accounts
+                 SET status = 'ACTIVE',
+                     customer_profile_id = COALESCE(NULLIF(customer_profile_id, ''), ?)
+                 WHERE id = ?",
+            )
+            .bind(&manager_corp_id)
             .bind(&acc_id)
             .execute(&state.db)
             .await?;
-        let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
-            .bind(format!("CORP_REG:{}", acc_id))
-            .execute(&state.db)
-            .await;
+            let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
+                .bind(format!("CORP_REG:{}", acc_id))
+                .execute(&state.db)
+                .await;
+        }
 
         send_and_log_email(
             &state.db,
@@ -2206,14 +2252,16 @@ async fn review_member_request(
         .execute(&state.db)
         .await?;
 
-        crate::db::query("UPDATE accounts SET status = 'LOCKED' WHERE id = ?")
-            .bind(&acc_id)
-            .execute(&state.db)
-            .await?;
-        let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
-            .bind(format!("CORP_REG:{}", acc_id))
-            .execute(&state.db)
-            .await;
+        if !acc_id.is_empty() {
+            crate::db::query("UPDATE accounts SET status = 'LOCKED' WHERE id = ?")
+                .bind(&acc_id)
+                .execute(&state.db)
+                .await?;
+            let _ = crate::db::query("UPDATE web_notifications SET is_read = 1 WHERE ref_key = ?")
+                .bind(format!("CORP_REG:{}", acc_id))
+                .execute(&state.db)
+                .await;
+        }
 
         send_and_log_email(
             &state.db,
@@ -2251,6 +2299,7 @@ async fn review_booking_request(
     Json(body): Json<ReviewReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     let manager_corp_id = auth.require_corp_manager()?.to_string();
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
 
     let row = crate::db::query(
         "SELECT b.id, b.booking_no, b.passenger_name, b.guest_phone, b.guest_email, b.guest_lang,
@@ -2258,9 +2307,12 @@ async fn review_booking_request(
                 b.requester_account_id, b.contract_id, b.rental_type, b.vehicle_id, b.driver_id,
                 a.email AS req_email, a.ui_lang AS req_lang, cp.email AS profile_email
          FROM bookings b
+         LEFT JOIN contracts ct ON ct.id = b.contract_id
          LEFT JOIN accounts a ON a.id = b.requester_account_id
-         LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
-         WHERE b.id = ? AND b.customer_profile_id = ? AND b.status = 'PENDING_CORP'",
+         LEFT JOIN customer_profiles cp ON cp.id = COALESCE(NULLIF(b.customer_profile_id, ''), ct.customer_profile_id)
+         WHERE b.id = ?
+           AND COALESCE(NULLIF(b.customer_profile_id, ''), ct.customer_profile_id, '') = ?
+           AND b.status = 'PENDING_CORP'",
     )
     .bind(&booking_id)
     .bind(&manager_corp_id)
@@ -2323,10 +2375,16 @@ async fn review_booking_request(
         )
         .await?;
 
-        crate::db::query("UPDATE bookings SET status = 'DRAFT' WHERE id = ?")
-            .bind(&booking_id)
-            .execute(&state.db)
-            .await?;
+        crate::db::query(
+            "UPDATE bookings
+             SET status = 'DRAFT',
+                 customer_profile_id = COALESCE(NULLIF(customer_profile_id, ''), ?)
+             WHERE id = ?",
+        )
+        .bind(&manager_corp_id)
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await?;
 
         let ntf_id = format!("NTF-{}", Uuid::new_v4());
         let title_vi = format!("Đơn DN đã duyệt chờ xếp xe ({})", bno);
@@ -2409,11 +2467,27 @@ async fn review_booking_request(
             serde_json::json!({ "booking_id": booking_id, "booking_no": bno, "status": "DRAFT" }),
         ))
     } else {
-        crate::db::query("UPDATE bookings SET status = 'REJECTED', reject_reason = ? WHERE id = ?")
-            .bind(reason)
-            .bind(&booking_id)
-            .execute(&state.db)
-            .await?;
+        crate::db::query(
+            "UPDATE bookings
+             SET status = 'REJECTED',
+                 reject_reason = ?,
+                 customer_profile_id = COALESCE(NULLIF(customer_profile_id, ''), ?)
+             WHERE id = ?",
+        )
+        .bind(reason)
+        .bind(&manager_corp_id)
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await?;
+
+        let _ = crate::db::query(
+            "UPDATE customer_calendar_schedules
+             SET status = 'CANCELLED'
+             WHERE linked_booking_id = ?",
+        )
+        .bind(&booking_id)
+        .execute(&state.db)
+        .await;
 
         if let Some(ref target_acc) = req_acc_id {
             let reason_lbl = if reason.trim().is_empty() {

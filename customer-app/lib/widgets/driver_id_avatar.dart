@@ -76,23 +76,39 @@ class DriverIdAvatar extends StatelessWidget {
     return '${first[0]}${last[0]}'.toUpperCase();
   }
 
-  static String _resolveHttpUrl(String raw) {
+  static String resolveAvatarHttpUrl(String raw) {
     final s = raw.trim();
-    if (s.startsWith('http://') || s.startsWith('https://')) return s;
-    if (s.startsWith('/releases/')) {
-      const envBase = String.fromEnvironment(
-        'NORI_API_BASE',
-        defaultValue: 'https://nori-api-server.onrender.com/api/v1',
-      );
-      final base = envBase.isNotEmpty
-          ? envBase
-          : 'https://nori-api-server.onrender.com/api/v1';
-      final root =
-          base.endsWith('/api/v1') ? base.substring(0, base.length - 7) : base;
+    if (s.isEmpty || s.startsWith('data:image/')) return '';
+    const envBase = String.fromEnvironment(
+      'NORI_API_BASE',
+      defaultValue: 'https://nori-api-server.onrender.com/api/v1',
+    );
+    final base = (envBase.isNotEmpty
+            ? envBase
+            : 'https://nori-api-server.onrender.com/api/v1')
+        .replaceAll(RegExp(r'/+$'), '');
+    final root =
+        base.endsWith('/api/v1') ? base.substring(0, base.length - 7) : base;
+
+    for (final marker in const [
+      '/api/v1/drivers/avatars/',
+      '/drivers/avatars/',
+    ]) {
+      final idx = s.indexOf(marker);
+      if (idx >= 0) {
+        final filePart = s.substring(idx + marker.length);
+        return '$base/drivers/avatars/$filePart';
+      }
+    }
+
+    if (s.startsWith('/api/v1/') || s.startsWith('/releases/')) {
       return '$root$s';
     }
+    if (s.startsWith('http://') || s.startsWith('https://')) return s;
     return '';
   }
+
+  static String _resolveHttpUrl(String raw) => resolveAvatarHttpUrl(raw);
 
   Widget _buildFallbackBadge() {
     final initials = extractInitials(driverName);

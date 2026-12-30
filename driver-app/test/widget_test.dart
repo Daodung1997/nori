@@ -109,9 +109,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('drv_tab_SCR_DRV_005')));
       await tester.pumpAndSettle();
       expect(find.byType(NoriProtoBar), findsNothing);
+      expect(find.byKey(const ValueKey('lbl_gps_distance')), findsNothing);
+      expect(find.byKey(const ValueKey('lbl_multi_leg_summary')), findsNothing);
       expect(find.text('128.0 km'), findsWidgets);
 
-      await tester.tap(find.byKey(const ValueKey('btn_sim_add_15km')));
+      store.simulateAdd15Km();
       await tester.pumpAndSettle();
       expect(find.text('143.0 km'), findsWidgets);
 

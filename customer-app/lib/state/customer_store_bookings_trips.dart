@@ -443,7 +443,8 @@ extension CustomerStoreBookingsTripsExt on CustomerStore {
     return list;
   }
 
-  /// Company booking requests requiring R03 Corporate Manager review on Tab Duyệt (`SCR_CUS_008`).
+  /// Active pending company booking requests requiring R03 Corporate Manager review on Tab Duyệt (`SCR_CUS_008`).
+  /// Approved (`draft`/`confirmed`) and `rejected` items are removed immediately from the pending queue.
   List<Booking> get managerCorporateBookingRequests {
     if (_currentUser.role != 'R03') return const <Booking>[];
     final cc = _currentUser.companyCode.trim().toUpperCase();
@@ -451,28 +452,17 @@ extension CustomerStoreBookingsTripsExt on CustomerStore {
         .where((c) => cc.isEmpty || c.code.toUpperCase() == cc)
         .map((c) => c.id)
         .toSet();
-    int rank(String st) => st == 'pending_corp'
-        ? 0
-        : st == 'draft'
-            ? 1
-            : st == 'confirmed'
-                ? 2
-                : 3;
     final list = _bookings
         .where((b) =>
             b.id != 'BK-STANDBY' &&
             !b.monthlyOff &&
-            (b.status == 'pending_corp' ||
-                (b.fromCustomerRequest &&
-                    const {'draft', 'confirmed', 'rejected'}
-                        .contains(b.status))) &&
-            (corpCts.isEmpty || b.cusId.isEmpty || corpCts.contains(b.cusId)))
+            b.status == 'pending_corp' &&
+            (corpCts.isEmpty ||
+                b.cusId.isEmpty ||
+                corpCts.contains(b.cusId) ||
+                !NoriCustomerApiClient.isTestEnv))
         .toList()
-      ..sort((a, b) {
-        final r = rank(a.status).compareTo(rank(b.status));
-        if (r != 0) return r;
-        return b.date.compareTo(a.date);
-      });
+      ..sort((a, b) => b.date.compareTo(a.date));
     return list;
   }
 
@@ -982,7 +972,7 @@ extension CustomerStoreBookingsTripsExt on CustomerStore {
   }
 
   // SCR_CUS_008 Corporate Manager (R03) Approvals
-  void updateMemberRequestStatus(String reqId, String newStatus) {
+  void _applyMemberDecisionLocal(String reqId, String newStatus) {
     final idx = _memberRequests.indexWhere((m) => m.id == reqId);
     if (idx == -1) return;
     final req = _memberRequests[idx].copyWith(status: newStatus);
@@ -1014,19 +1004,65 @@ extension CustomerStoreBookingsTripsExt on CustomerStore {
         ),
       );
     }
-    if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(() async {
-        await _api.reviewMemberRequestRemote(
-          reqId: reqId,
-          approve: newStatus == 'approved',
-        );
-        await syncScreenFromRemote(screen: CustomerScreenId.scrCus008);
-      }());
-    }
-    emitToast('MSG-CUS-S04', forceType: NoriMsgType.success);
   }
 
-  void updateSharedBookingStatus(String bookingId, String decision) {
+  void updateMemberRequestStatus(String reqId, String newStatus) {
+    if (_submittingApprovalIds.contains(reqId)) return;
+    final idx = _memberRequests.indexWhere((m) => m.id == reqId);
+    if (idx == -1) return;
+
+    if (NoriCustomerApiClient.isTestEnv || !_api.useLiveTransport) {
+      _applyMemberDecisionLocal(reqId, newStatus);
+      emitToast(
+        newStatus == 'approved' ? 'MSG-CUS-S04' : 'MSG-CUS-S07',
+        forceType: NoriMsgType.success,
+      );
+      return;
+    }
+
+    _remoteSyncEpoch++;
+    _submittingApprovalIds.add(reqId);
+    _notifyStore();
+
+    unawaited(() async {
+      try {
+        final approve = newStatus == 'approved';
+        final res = await _api.reviewMemberRequestRemote(
+          reqId: reqId,
+          approve: approve,
+        );
+        if (_disposed) return;
+        if (!res.ok) {
+          emitToast(
+            (res.detail != null && res.detail!.isNotEmpty)
+                ? res.detail!
+                : (res.code ?? 'MSG-COM-E01'),
+            forceType: NoriMsgType.error,
+          );
+          await syncScreenFromRemote(
+            screen: CustomerScreenId.scrCus008,
+            force: true,
+          );
+          return;
+        }
+        _remoteSyncEpoch++;
+        _applyMemberDecisionLocal(reqId, newStatus);
+        emitToast(
+          approve ? 'MSG-CUS-S04' : 'MSG-CUS-S07',
+          forceType: NoriMsgType.success,
+        );
+        await syncScreenFromRemote(
+          screen: CustomerScreenId.scrCus008,
+          force: true,
+        );
+      } finally {
+        _submittingApprovalIds.remove(reqId);
+        if (!_disposed) _notifyStore();
+      }
+    }());
+  }
+
+  void _applyBookingDecisionLocal(String bookingId, String decision) {
     final idx = _bookings.indexWhere((b) => b.id == bookingId);
     if (idx == -1) return;
     final b = _bookings[idx];
@@ -1038,15 +1074,61 @@ extension CustomerStoreBookingsTripsExt on CustomerStore {
     } else {
       _bookings[idx] = b.copyWith(status: decision);
     }
-    if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(() async {
-        await _api.reviewBookingRequestRemote(
-          bookingId: bookingId,
-          approve: decision != 'rejected',
-        );
-        await syncScreenFromRemote(screen: CustomerScreenId.scrCus008);
-      }());
+  }
+
+  void updateSharedBookingStatus(String bookingId, String decision) {
+    if (_submittingApprovalIds.contains(bookingId)) return;
+    final idx = _bookings.indexWhere((b) => b.id == bookingId);
+    if (idx == -1) return;
+
+    if (NoriCustomerApiClient.isTestEnv || !_api.useLiveTransport) {
+      _applyBookingDecisionLocal(bookingId, decision);
+      emitToast(
+        decision == 'rejected' ? 'MSG-CUS-S07' : 'MSG-CUS-S06',
+        forceType: NoriMsgType.success,
+      );
+      return;
     }
-    emitToast('MSG-CUS-S06', forceType: NoriMsgType.success);
+
+    _remoteSyncEpoch++;
+    _submittingApprovalIds.add(bookingId);
+    _notifyStore();
+
+    unawaited(() async {
+      try {
+        final approve = decision != 'rejected';
+        final res = await _api.reviewBookingRequestRemote(
+          bookingId: bookingId,
+          approve: approve,
+        );
+        if (_disposed) return;
+        if (!res.ok) {
+          emitToast(
+            (res.detail != null && res.detail!.isNotEmpty)
+                ? res.detail!
+                : (res.code ?? 'MSG-CUS-E01'),
+            forceType: NoriMsgType.error,
+          );
+          await syncScreenFromRemote(
+            screen: CustomerScreenId.scrCus008,
+            force: true,
+          );
+          return;
+        }
+        _remoteSyncEpoch++;
+        _applyBookingDecisionLocal(bookingId, decision);
+        emitToast(
+          approve ? 'MSG-CUS-S06' : 'MSG-CUS-S07',
+          forceType: NoriMsgType.success,
+        );
+        await syncScreenFromRemote(
+          screen: CustomerScreenId.scrCus008,
+          force: true,
+        );
+      } finally {
+        _submittingApprovalIds.remove(bookingId);
+        if (!_disposed) _notifyStore();
+      }
+    }());
   }
 }

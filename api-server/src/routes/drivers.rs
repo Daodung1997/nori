@@ -1,10 +1,20 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, env};
 
 use axum::{
-    extract::{Path, Query, State},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    http::{
+        header::{
+            ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+            HOST, X_CONTENT_TYPE_OPTIONS,
+        },
+        HeaderMap, StatusCode,
+    },
+    response::Response,
     routing::{delete, get, post},
     Json, Router,
 };
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -13,6 +23,7 @@ use crate::{
     auth_guard::AuthUser,
     domain::{
         email_templates::send_and_log_email,
+        s3_storage::{try_convert_heic_to_jpeg_preview, ChatS3Config},
         validation::{
             ensure_account_unique, ensure_driver_license, hash_password, normalize_email,
             normalize_phone, parse_date, resolve_branch_id, validate_date_range,
@@ -26,6 +37,11 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/drivers", get(list_drivers).post(create_driver))
+        .route(
+            "/drivers/avatar-upload",
+            post(upload_driver_avatar).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/drivers/avatars/{file_name}", get(serve_driver_avatar))
         .route("/drivers/leaves", get(list_monthly_leaves))
         .route("/drivers/leaves/batch-delete", post(batch_remove_leaves_global))
         .route("/drivers/{id}", get(get_driver).put(update_driver))
@@ -690,8 +706,9 @@ pub struct UpsertDriverReq {
 /// Validates and sanitizes an optional Driver ID card portrait (`avatar_url`):
 /// - `None` -> `Ok(None)` (caller omitted field; preserve existing DB value on update)
 /// - `Some("")` -> `Ok(Some(""))` (caller explicitly cleared the ID photo)
-/// - `Some(data_or_https)` -> allows raster `data:image/(jpeg|jpg|png|webp);base64,...` or `http(s)://` / `/releases/...`
-///   up to 450 KB, blocking SVG (`image/svg+xml`) and `javascript:` URIs.
+/// - `Some(url_or_data)` -> allows S3-backed `/api/v1/drivers/avatars/...`, `/drivers/avatars/...`,
+///   `http(s)://...`, `/releases/...`, or raster `data:image/(jpeg|jpg|png|webp);base64,...` up to 450 KB,
+///   blocking SVG (`image/svg+xml`) and `javascript:` URIs.
 pub fn sanitize_driver_avatar_url(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(val) = raw else {
         return Ok(None);
@@ -715,8 +732,11 @@ pub fn sanitize_driver_avatar_url(raw: Option<&str>) -> Result<Option<String>, A
         && !lower.contains("javascript:");
     let is_safe_http_or_rel = (lower.starts_with("https://")
         || lower.starts_with("http://")
+        || lower.starts_with("/api/v1/drivers/avatars/")
+        || lower.starts_with("/drivers/avatars/")
         || lower.starts_with("/releases/"))
-        && !lower.contains("javascript:");
+        && !lower.contains("javascript:")
+        && !lower.contains("<svg");
     if !is_safe_raster_data && !is_safe_http_or_rel {
         return Err(ApiError::bad_request_detail(
             "MSG-COM-E01",
@@ -726,12 +746,432 @@ pub fn sanitize_driver_avatar_url(raw: Option<&str>) -> Result<Option<String>, A
     Ok(Some(trimmed.to_string()))
 }
 
+const MAX_DRIVER_AVATAR_UPLOAD_BYTES: usize = 12 * 1024 * 1024;
+
+#[derive(Deserialize, Default)]
+struct AvatarUploadQuery {
+    driver_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Base64AvatarUploadReq {
+    file_name: Option<String>,
+    content_type: Option<String>,
+    data_base64: String,
+    driver_id: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct DriverAvatarUploadRes {
+    pub avatar_url: String,
+    pub avatar_path: String,
+    pub file_name: String,
+    pub s3_uri: String,
+    pub s3_bucket: String,
+    pub s3_key: String,
+    pub storage_backend: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+}
+
+pub fn is_safe_driver_avatar_filename(file_name: &str) -> bool {
+    let trimmed = file_name.trim();
+    if !trimmed.starts_with("DRVAV-") || trimmed.len() > 96 {
+        return false;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+        return false;
+    }
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    let ext_low = ext.to_ascii_lowercase();
+    if !matches!(ext_low.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+        return false;
+    }
+    stem.len() > 6
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn extract_s3_avatar_key_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    for marker in ["/api/v1/drivers/avatars/", "/drivers/avatars/"] {
+        if let Some(idx) = trimmed.find(marker) {
+            let fname = trimmed[idx + marker.len()..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if is_safe_driver_avatar_filename(fname) {
+                return Some(format!("driver-avatars/{}", fname));
+            }
+        }
+    }
+    None
+}
+
+fn extract_request_public_origin(headers: &HeaderMap) -> Option<String> {
+    if let Ok(explicit) = env::var("PUBLIC_API_ORIGIN") {
+        let clean = explicit.trim().trim_end_matches('/');
+        if clean.starts_with("http://") || clean.starts_with("https://") {
+            return Some(clean.to_string());
+        }
+    }
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let forwarded_proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| matches!(*s, "http" | "https"));
+    let scheme = forwarded_proto.unwrap_or_else(|| {
+        if host.starts_with("localhost") || host.starts_with("127.0.0.1") {
+            "http"
+        } else {
+            "https"
+        }
+    });
+    Some(format!("{}://{}", scheme, host))
+}
+
+fn classify_and_validate_avatar_bytes(
+    raw_name: &str,
+    declared_mime: Option<&str>,
+    bytes: &[u8],
+) -> Result<(&'static str, &'static str, bool), ApiError> {
+    if bytes.is_empty() {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Tệp ảnh thẻ tải lên đang trống (0 byte).",
+        ));
+    }
+    if bytes.len() > MAX_DRIVER_AVATAR_UPLOAD_BYTES {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Tệp ảnh gốc vượt quá giới hạn 12 MB.",
+        ));
+    }
+
+    let head_ascii = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
+    let mime_low = declared_mime
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mime_low.contains("svg") || head_ascii.contains("<svg") || head_ascii.contains("<!doctype html") {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Không chấp nhận tệp SVG/HTML làm ảnh thẻ (chỉ hỗ trợ JPG, PNG, WEBP).",
+        ));
+    }
+
+    // 1. Magic-byte inspection
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Ok(("jpg", "image/jpeg", false));
+    }
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return Ok(("png", "image/png", false));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok(("webp", "image/webp", false));
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"heim" | b"heis"
+        ) {
+            return Ok(("jpg", "image/jpeg", true));
+        }
+    }
+
+    // 2. Declared raster MIME / extension fallback (blocks non-raster extensions)
+    let lower_name = raw_name.trim().to_ascii_lowercase();
+    if mime_low == "image/jpeg"
+        || mime_low == "image/jpg"
+        || lower_name.ends_with(".jpg")
+        || lower_name.ends_with(".jpeg")
+    {
+        return Ok(("jpg", "image/jpeg", false));
+    }
+    if mime_low == "image/png" || lower_name.ends_with(".png") {
+        return Ok(("png", "image/png", false));
+    }
+    if mime_low == "image/webp" || lower_name.ends_with(".webp") {
+        return Ok(("webp", "image/webp", false));
+    }
+
+    Err(ApiError::bad_request_detail(
+        "MSG-COM-E01",
+        "Định dạng ảnh thẻ không hợp lệ (chỉ hỗ trợ JPG, PNG hoặc WEBP).",
+    ))
+}
+
+async fn store_driver_avatar_bytes_on_s3(
+    raw_name: &str,
+    declared_mime: Option<&str>,
+    bytes: &[u8],
+    public_origin: Option<&str>,
+) -> Result<DriverAvatarUploadRes, ApiError> {
+    let (ext, content_type, is_heic) =
+        classify_and_validate_avatar_bytes(raw_name, declared_mime, bytes)?;
+    let final_bytes: Vec<u8> = if is_heic {
+        try_convert_heic_to_jpeg_preview(bytes)
+            .await
+            .ok_or_else(|| {
+                ApiError::bad_request_detail(
+                    "MSG-COM-E01",
+                    "Vui lòng chọn ảnh thẻ định dạng JPG, PNG hoặc WEBP.",
+                )
+            })?
+    } else {
+        bytes.to_vec()
+    };
+
+    let file_name = format!("DRVAV-{}.{}", Uuid::new_v4(), ext);
+    let s3_key = format!("driver-avatars/{}", file_name);
+    let s3_cfg = ChatS3Config::from_env();
+    let storage_backend = s3_cfg
+        .put_object(&s3_key, content_type, &final_bytes)
+        .await?;
+
+    let avatar_path = format!("/api/v1/drivers/avatars/{}", file_name);
+    let avatar_url = match public_origin.filter(|o| !o.trim().is_empty()) {
+        Some(origin) => format!("{}{}", origin.trim_end_matches('/'), avatar_path),
+        None => avatar_path.clone(),
+    };
+    let s3_uri = format!("s3://{}/{}", s3_cfg.bucket, s3_key);
+
+    Ok(DriverAvatarUploadRes {
+        avatar_url,
+        avatar_path,
+        file_name,
+        s3_uri,
+        s3_bucket: s3_cfg.bucket,
+        s3_key,
+        storage_backend: storage_backend.to_string(),
+        content_type: content_type.to_string(),
+        size_bytes: final_bytes.len() as i64,
+    })
+}
+
+async fn resolve_or_promote_driver_avatar_to_s3(
+    raw: Option<&str>,
+    public_origin: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let sanitized = sanitize_driver_avatar_url(raw)?;
+    let Some(val) = sanitized else {
+        return Ok(None);
+    };
+    if val.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    if val.to_ascii_lowercase().starts_with("data:image/") {
+        if let Some((meta, b64)) = val.split_once(',') {
+            let mime = meta
+                .strip_prefix("data:")
+                .and_then(|m| m.split(';').next())
+                .unwrap_or("image/jpeg");
+            let cleaned_b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(cleaned_b64)
+                .map_err(|_| {
+                    ApiError::bad_request_detail("MSG-COM-E01", "Dữ liệu ảnh Base64 không hợp lệ.")
+                })?;
+            let uploaded = store_driver_avatar_bytes_on_s3(
+                "driver-avatar.jpg",
+                Some(mime),
+                &decoded,
+                public_origin,
+            )
+            .await?;
+            return Ok(Some(uploaded.avatar_url));
+        }
+    }
+    Ok(Some(val))
+}
+
+async fn upload_driver_avatar(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AvatarUploadQuery>,
+    headers: HeaderMap,
+    req: axum::extract::Request,
+) -> Result<Json<SuccessEnvelope<DriverAvatarUploadRes>>, ApiError> {
+    auth.require_admin()?;
+    let public_origin = extract_request_public_origin(&headers);
+    let ct_header = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (raw_file_name, declared_mime, file_bytes, body_driver_id) =
+        if ct_header.starts_with("multipart/form-data") {
+            use axum::extract::FromRequest;
+            let mut mp = Multipart::from_request(req, &state)
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+            let mut fname = String::from("driver-avatar.jpg");
+            let mut fmime: Option<String> = None;
+            let mut fbytes: Vec<u8> = Vec::new();
+            let mut drv_id_opt: Option<String> = None;
+
+            while let Some(field) = mp
+                .next_field()
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?
+            {
+                match field.name().unwrap_or("") {
+                    "file" => {
+                        if let Some(n) = field.file_name() {
+                            fname = n.to_string();
+                        }
+                        fmime = field.content_type().map(|s| s.to_string());
+                        let b: Bytes = field
+                            .bytes()
+                            .await
+                            .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+                        fbytes = b.to_vec();
+                    }
+                    "driver_id" => {
+                        if let Ok(txt) = field.text().await {
+                            let t = txt.trim().to_string();
+                            if !t.is_empty() {
+                                drv_id_opt = Some(t);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (fname, fmime, fbytes, drv_id_opt)
+        } else {
+            use axum::extract::FromRequest;
+            let Json(body) = Json::<Base64AvatarUploadReq>::from_request(req, &state)
+                .await
+                .map_err(|e| ApiError::bad_request_detail("MSG-COM-E01", e.to_string()))?;
+            let raw_b64 = body
+                .data_base64
+                .split_once(',')
+                .map(|(_, b64)| b64)
+                .unwrap_or(body.data_base64.as_str())
+                .trim();
+            let cleaned: String = raw_b64.chars().filter(|c| !c.is_whitespace()).collect();
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(cleaned)
+                .map_err(|_| {
+                    ApiError::bad_request_detail("MSG-COM-E01", "Dữ liệu tệp Base64 không hợp lệ.")
+                })?;
+            (
+                body.file_name.unwrap_or_else(|| "driver-avatar.jpg".to_string()),
+                body.content_type,
+                decoded,
+                body.driver_id,
+            )
+        };
+
+    let uploaded = store_driver_avatar_bytes_on_s3(
+        &raw_file_name,
+        declared_mime.as_deref(),
+        &file_bytes,
+        public_origin.as_deref(),
+    )
+    .await?;
+
+    // If uploading directly for an existing driver profile, persist the S3 link immediately
+    // and clean up any superseded S3 avatar object so the change is never lost!
+    if let Some(target_drv_id) = body_driver_id
+        .or(q.driver_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let prev_avatar: Option<String> = crate::db::query_scalar(
+            "SELECT COALESCE(avatar_url, '') FROM driver_profiles WHERE id = ?",
+        )
+        .bind(&target_drv_id)
+        .fetch_optional(&state.db)
+        .await?;
+
+        if prev_avatar.is_some() {
+            crate::db::query("UPDATE driver_profiles SET avatar_url = ? WHERE id = ?")
+                .bind(&uploaded.avatar_url)
+                .bind(&target_drv_id)
+                .execute(&state.db)
+                .await?;
+
+            if let Some(old_key) = prev_avatar
+                .as_deref()
+                .and_then(extract_s3_avatar_key_from_url)
+                .filter(|k| k != &uploaded.s3_key)
+            {
+                let cfg = ChatS3Config::from_env();
+                let _ = cfg.delete_object(cfg.storage_backend_name(), &old_key).await;
+            }
+
+            let _ = state.ws_tx.send(WsEvent::StateSynced {
+                collection: "drivers".to_string(),
+            });
+        }
+    }
+
+    Ok(api_ok(uploaded))
+}
+
+async fn serve_driver_avatar(Path(file_name): Path<String>) -> Result<Response, ApiError> {
+    let clean_name = file_name.trim();
+    if !is_safe_driver_avatar_filename(clean_name) {
+        return Err(ApiError::not_found("Driver avatar not found"));
+    }
+    let s3_key = format!("driver-avatars/{}", clean_name);
+    let cfg = ChatS3Config::from_env();
+    let bytes = if cfg.is_remote_s3_configured() {
+        match cfg.get_object("S3", &s3_key).await {
+            Ok(b) => b,
+            Err(_) => cfg.get_object("S3_LOCAL_COMPAT", &s3_key).await?,
+        }
+    } else {
+        cfg.get_object("S3_LOCAL_COMPAT", &s3_key).await?
+    };
+
+    let content_type = if clean_name.to_ascii_lowercase().ends_with(".png") {
+        "image/png"
+    } else if clean_name.to_ascii_lowercase().ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox")
+        .header("Cross-Origin-Resource-Policy", "cross-origin")
+        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Body::from(bytes))
+        .map_err(ApiError::internal)
+}
+
 async fn create_driver(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Json(req): Json<UpsertDriverReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
+    let public_origin = extract_request_public_origin(&headers);
     if req.full_name.trim().is_empty() {
         return Err(ApiError::bad_request("MSG-COM-E01"));
     }
@@ -796,7 +1236,10 @@ async fn create_driver(
     .execute(&state.db)
     .await?;
 
-    let avatar_url = sanitize_driver_avatar_url(req.avatar_url.as_deref())?.unwrap_or_default();
+    let avatar_url =
+        resolve_or_promote_driver_avatar_to_s3(req.avatar_url.as_deref(), public_origin.as_deref())
+            .await?
+            .unwrap_or_default();
 
     crate::db::query(
         "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, avatar_url)
@@ -845,16 +1288,21 @@ async fn create_driver(
 async fn update_driver(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(driver_id): Path<String>,
     Json(req): Json<UpsertDriverReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let acc_id: String =
-        crate::db::query_scalar("SELECT account_id FROM driver_profiles WHERE id = ?")
-            .bind(&driver_id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or_else(|| ApiError::not_found("Driver not found"))?;
+    let public_origin = extract_request_public_origin(&headers);
+    let prev_row = crate::db::query(
+        "SELECT account_id, COALESCE(avatar_url, '') AS avatar_url FROM driver_profiles WHERE id = ?",
+    )
+    .bind(&driver_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Driver not found"))?;
+    let acc_id: String = prev_row.get("account_id");
+    let prev_avatar_url: String = prev_row.get("avatar_url");
 
     let phone = normalize_phone(&req.phone)?;
     let email = normalize_email(&req.email)?;
@@ -923,7 +1371,9 @@ async fn update_driver(
         }
     }
 
-    let sanitized_avatar_opt = sanitize_driver_avatar_url(req.avatar_url.as_deref())?;
+    let sanitized_avatar_opt =
+        resolve_or_promote_driver_avatar_to_s3(req.avatar_url.as_deref(), public_origin.as_deref())
+            .await?;
     let langs_csv = req.spoken_langs.join(",").to_uppercase();
     crate::db::query(
         "UPDATE driver_profiles
@@ -939,6 +1389,16 @@ async fn update_driver(
     .bind(&driver_id)
     .execute(&state.db)
     .await?;
+
+    if let Some(ref next_av) = sanitized_avatar_opt {
+        if let Some(old_key) = extract_s3_avatar_key_from_url(&prev_avatar_url) {
+            let next_key = extract_s3_avatar_key_from_url(next_av);
+            if next_key.as_deref() != Some(old_key.as_str()) {
+                let cfg = ChatS3Config::from_env();
+                let _ = cfg.delete_object(cfg.storage_backend_name(), &old_key).await;
+            }
+        }
+    }
 
     let _ = state.ws_tx.send(WsEvent::StateSynced {
         collection: "drivers".to_string(),
@@ -1263,7 +1723,7 @@ async fn batch_remove_leaves_global(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_driver_avatar_url;
+    use super::{is_safe_driver_avatar_filename, sanitize_driver_avatar_url};
 
     #[test]
     fn driver_avatar_url_allows_safe_raster_and_blocks_svg_or_oversized() {
@@ -1272,6 +1732,16 @@ mod tests {
             sanitize_driver_avatar_url(Some("   ")).unwrap(),
             Some(String::new())
         );
+        let s3_rel = "/api/v1/drivers/avatars/DRVAV-550e8400-e29b-41d4-a716-446655440000.jpg";
+        assert_eq!(
+            sanitize_driver_avatar_url(Some(s3_rel)).unwrap(),
+            Some(s3_rel.to_string())
+        );
+        assert!(is_safe_driver_avatar_filename(
+            "DRVAV-550e8400-e29b-41d4-a716-446655440000.jpg"
+        ));
+        assert!(!is_safe_driver_avatar_filename("../DRVAV-evil.jpg"));
+        assert!(!is_safe_driver_avatar_filename("DRVAV-evil.svg"));
         let sample_jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
         assert_eq!(
             sanitize_driver_avatar_url(Some(sample_jpeg)).unwrap(),

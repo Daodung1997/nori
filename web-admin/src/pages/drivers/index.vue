@@ -154,8 +154,8 @@
                     :data-testid="`thumb_driver_avatar_${d.id}`"
                   >
                     <img
-                      v-if="d.avatar_url || d.avatarUrl"
-                      :src="d.avatar_url || d.avatarUrl"
+                      v-if="resolveDriverAvatarSrc(d.avatar_url || d.avatarUrl)"
+                      :src="resolveDriverAvatarSrc(d.avatar_url || d.avatarUrl)"
                       :alt="d.name"
                       class="w-full h-full object-cover"
                     >
@@ -352,7 +352,7 @@ import {
   usePersistedListState
 } from '~/composables/usePersistedListState'
 import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
-import { extractDriverInitials } from '~/lib/driverAvatarHelper'
+import { extractDriverInitials, resolveDriverAvatarSrc } from '~/lib/driverAvatarHelper'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import type { BranchRow, DriverLeaveDto, DriverRowDto } from '~/types/drivers'
 

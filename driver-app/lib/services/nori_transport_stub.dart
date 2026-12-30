@@ -141,23 +141,57 @@ String? testMockVoiceTranscript;
 final List<({String langCode, String prompt})> testVoiceRequests =
     <({String langCode, String prompt})>[];
 
+typedef PlatformVoiceCaptureRecord = ({
+  String status,
+  String transcript,
+  String audioBase64,
+  String audioMimeType,
+});
+
 bool get isPlatformVoiceRecognitionSupported =>
     testMockVoiceTranscript != null;
 
 void stopPlatformVoiceRecognition() {}
+
+Future<PlatformVoiceCaptureRecord> requestPlatformVoiceCapture({
+  required String langCode,
+  String prompt = '',
+  bool allowLongSentence = true,
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  testVoiceRequests.add((langCode: langCode, prompt: prompt));
+  if (testMockVoiceTranscript != null) {
+    final spoken = testMockVoiceTranscript!;
+    if (spoken == '__DENIED__') {
+      return (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
+    if (spoken == '__UNSUPPORTED__') {
+      return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
+    onPartialTranscript?.call(spoken);
+    return (
+      status: spoken.trim().isEmpty ? 'EMPTY' : 'OK',
+      transcript: spoken.trim(),
+      audioBase64: '',
+      audioMimeType: '',
+    );
+  }
+  return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+}
 
 Future<String?> requestPlatformVoiceRecognition({
   required String langCode,
   String prompt = '',
   void Function(String partial)? onPartialTranscript,
 }) async {
-  testVoiceRequests.add((langCode: langCode, prompt: prompt));
-  if (testMockVoiceTranscript != null) {
-    final spoken = testMockVoiceTranscript!;
-    onPartialTranscript?.call(spoken);
-    return spoken;
-  }
-  return '__UNSUPPORTED__';
+  final cap = await requestPlatformVoiceCapture(
+    langCode: langCode,
+    prompt: prompt,
+    onPartialTranscript: onPartialTranscript,
+  );
+  if (cap.status == 'DENIED') return '__DENIED__';
+  if (cap.status == 'UNSUPPORTED') return '__UNSUPPORTED__';
+  return cap.transcript.isEmpty ? null : cap.transcript;
 }
 
 Future<({String fileName, String contentType, String dataBase64})?>

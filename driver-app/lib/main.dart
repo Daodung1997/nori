@@ -18,6 +18,7 @@ import 'widgets/nori_driver_biometric_overlay.dart';
 import 'widgets/nori_driver_emergency_overlay.dart';
 import 'widgets/nori_driver_mobile_web_overlays.dart';
 import 'widgets/nori_driver_notifications_overlay.dart';
+import 'widgets/nori_driver_startup_splash.dart';
 
 void main() {
   runApp(const NoriDriverApp());
@@ -34,8 +35,8 @@ class NoriDriverApp extends StatefulWidget {
 
 class _NoriDriverAppState extends State<NoriDriverApp>
     with WidgetsBindingObserver {
-  late final DriverStore _store;
-  late final bool _ownsStore;
+  late DriverStore _store;
+  late bool _ownsStore;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
@@ -51,6 +52,21 @@ class _NoriDriverAppState extends State<NoriDriverApp>
     _store = widget.store ?? DriverStore();
     _lastScreenId = _store.currentScreenId;
     _store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant NoriDriverApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.store != null && !identical(widget.store, _store)) {
+      _store.removeListener(_onStoreChanged);
+      if (_ownsStore) {
+        _store.dispose();
+      }
+      _ownsStore = false;
+      _store = widget.store!;
+      _lastScreenId = _store.currentScreenId;
+      _store.addListener(_onStoreChanged);
+    }
   }
 
   @override
@@ -223,41 +239,53 @@ class _NoriDriverAppState extends State<NoriDriverApp>
           },
           home: Builder(
             builder: (innerContext) {
+              final isBooting = _store.isCheckingInitialSession;
               final isAuthScreen = const {
                 'SCR_DRV_001',
                 'SCR_DRV_002',
                 'SCR_DRV_003',
               }.contains(_store.currentScreenId);
               return Scaffold(
-                backgroundColor:
-                    isAuthScreen ? NoriColors.protoBar : NoriColors.bg,
-                body: SafeArea(
-                  top: isAuthScreen,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: _buildActiveScreen()),
-                      Positioned.fill(
-                        child: NoriDriverEmergencyOverlay(store: _store),
-                      ),
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: NoriDriverLivePushBanner(store: _store),
-                      ),
-                      if (!isAuthScreen && _store.showPostLoginBiometricPrompt)
-                        Positioned.fill(
-                          child: NoriDriverBiometricOverlay(store: _store),
-                        ),
-                      Positioned.fill(
-                        child: NoriDriverMobileWebOverlayHost(
+                backgroundColor: isBooting
+                    ? const Color(0xFF042F2E)
+                    : (isAuthScreen ? NoriColors.protoBar : NoriColors.bg),
+                body: isBooting
+                    ? AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 280),
+                        child: NoriDriverStartupSplash(
+                          key: const ValueKey('drv_boot_splash'),
                           store: _store,
-                          navigatorKey: _navigatorKey,
+                        ),
+                      )
+                    : SafeArea(
+                        top: isAuthScreen,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(child: _buildActiveScreen()),
+                            Positioned.fill(
+                              child: NoriDriverEmergencyOverlay(store: _store),
+                            ),
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: NoriDriverLivePushBanner(store: _store),
+                            ),
+                            if (!isAuthScreen &&
+                                _store.showPostLoginBiometricPrompt)
+                              Positioned.fill(
+                                child:
+                                    NoriDriverBiometricOverlay(store: _store),
+                              ),
+                            Positioned.fill(
+                              child: NoriDriverMobileWebOverlayHost(
+                                store: _store,
+                                navigatorKey: _navigatorKey,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
               );
             },
           ),

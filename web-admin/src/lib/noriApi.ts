@@ -493,10 +493,11 @@ async function executeApiRequest<T>(
     body?: unknown
     timeoutMs?: number
     signal?: AbortSignal
+    skipRedirectOn401?: boolean
   },
   allowRefreshRetry: boolean
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
-  if (!isAuthBypassRefreshPath(path) && enforceDailyReLoginBoundary(true)) {
+  if (!isAuthBypassRefreshPath(path) && enforceDailyReLoginBoundary(!options.skipRedirectOn401)) {
     return {
       status: 401,
       envelope: {
@@ -529,7 +530,8 @@ async function executeApiRequest<T>(
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
-  if (options.body !== undefined) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+  if (options.body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json'
   }
 
@@ -537,7 +539,9 @@ async function executeApiRequest<T>(
     const resp = await fetch(`${base}${path}`, {
       method: options.method ?? 'GET',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: options.body !== undefined
+        ? (isFormData ? (options.body as FormData) : JSON.stringify(options.body))
+        : undefined,
       signal: controller.signal
     })
     clearTimeout(timer)
@@ -549,7 +553,9 @@ async function executeApiRequest<T>(
           return executeApiRequest<T>(path, options, false)
         }
       }
-      handleUnauthorizedRedirect(path)
+      if (!options.skipRedirectOn401) {
+        handleUnauthorizedRedirect(path)
+      }
     }
     const envelope = (await resp.json()) as ApiEnvelope<T>
     return { status: resp.status, envelope }
@@ -574,6 +580,7 @@ export async function apiRequest<T>(
     timeoutMs?: number
     silent?: boolean
     signal?: AbortSignal
+    skipRedirectOn401?: boolean
   } = {}
 ): Promise<{ status: number, envelope: ApiEnvelope<T> }> {
   const isMutation = Boolean(options.method && options.method !== 'GET')
@@ -636,6 +643,98 @@ async function executeDownloadText(
     clearTimeout(timer)
     return null
   }
+}
+
+export type AdminBootStage = 'checking' | 'verifying' | 'routing'
+
+/**
+ * Verifies the persisted Web Admin (`R01`) session against `/api/v1/auth/me`
+ * (automatically rotating intra-day refresh tokens and enforcing the Vietnam `UTC+7`
+ * daily boundary) while holding the branded Welcome Splash screen so the router
+ * lands directly on the exact destination without Login <-> Dashboard flicker.
+ */
+export async function verifyInitialAdminSessionRemote(options: {
+  minSplashMs?: number
+  onStage?: (stage: AdminBootStage) => void
+} = {}): Promise<{ authenticated: boolean, account: ApiAuthAccount | null }> {
+  const startedAt = Date.now()
+  const minFloorMs = options.minSplashMs ?? 560
+  const waitRemainingFloor = async (): Promise<void> => {
+    const rem = minFloorMs - (Date.now() - startedAt)
+    if (rem > 0) {
+      await new Promise(resolve => setTimeout(resolve, rem))
+    }
+  }
+
+  options.onStage?.('checking')
+  if (!isClientEnv()) {
+    return { authenticated: false, account: null }
+  }
+  restoreAuthSession()
+
+  let token = getAuthToken()
+  const rt = getRefreshToken()
+  if (!token && !rt) {
+    await waitRemainingFloor()
+    return { authenticated: false, account: null }
+  }
+
+  options.onStage?.('verifying')
+  if ((!token || isJwtExpired(token)) && rt) {
+    const refreshed = await tryRefreshAccessToken(12000)
+    if (!refreshed) {
+      setAuthSession(null, null, null)
+      await waitRemainingFloor()
+      return { authenticated: false, account: null }
+    }
+    token = getAuthToken()
+  }
+
+  if (!token) {
+    setAuthSession(null, null, null)
+    await waitRemainingFloor()
+    return { authenticated: false, account: null }
+  }
+
+  try {
+    const { status, envelope } = await executeApiRequest<{ account?: ApiAuthAccount } & Partial<ApiAuthAccount>>(
+      '/auth/me',
+      { method: 'GET', timeoutMs: 12000, skipRedirectOn401: true },
+      true
+    )
+    if (status === 200 && envelope.ok && envelope.data) {
+      const acc = (envelope.data.account ?? envelope.data) as ApiAuthAccount
+      if (acc && acc.id && acc.role === 'R01') {
+        setAuthSession(getAuthToken(), acc)
+        options.onStage?.('routing')
+        await waitRemainingFloor()
+        return { authenticated: true, account: acc }
+      }
+      setAuthSession(null, null, null)
+      await waitRemainingFloor()
+      return { authenticated: false, account: null }
+    }
+    if (status === 401 || status === 403) {
+      setAuthSession(null, null, null)
+      await waitRemainingFloor()
+      return { authenticated: false, account: null }
+    }
+    if (!isJwtExpired(token) && authAccountRef.value?.role === 'R01') {
+      options.onStage?.('routing')
+      await waitRemainingFloor()
+      return { authenticated: true, account: authAccountRef.value }
+    }
+  } catch {
+    if (token && !isJwtExpired(token) && authAccountRef.value?.role === 'R01') {
+      options.onStage?.('routing')
+      await waitRemainingFloor()
+      return { authenticated: true, account: authAccountRef.value }
+    }
+  }
+
+  setAuthSession(null, null, null)
+  await waitRemainingFloor()
+  return { authenticated: false, account: null }
 }
 
 export async function apiDownloadText(path: string, timeoutMs = 45000): Promise<string | null> {

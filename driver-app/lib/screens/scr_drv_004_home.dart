@@ -442,103 +442,45 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
             color: NoriColors.tealLight,
             border: Border(bottom: BorderSide(color: NoriColors.tealBorder)),
           ),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Row(
             children: [
-              Text(
-                '🪪 ${store.bi('Mã', 'ID', 'ID')} ${drv.id} · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${store.bi('Chi nhánh', '拠点', 'Branch')} ${drv.branch}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11.4,
-                  fontWeight: FontWeight.w800,
-                  color: NoriColors.tealDark,
+              Expanded(
+                child: Text(
+                  '🪪 ${store.bi('Mã', 'ID', 'ID')} ${drv.id} · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${store.bi('Chi nhánh', '拠点', 'Branch')} ${drv.branch}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.4,
+                    fontWeight: FontWeight.w800,
+                    color: NoriColors.tealDark,
+                  ),
                 ),
               ),
-              Wrap(
-                spacing: 5,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (hasTripToday)
-                    Container(
-                      key: const ValueKey('chip_drv_identity_vehicle_state'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: switch (cur.tripStep) {
-                          TripStep.waiting => const Color(0xFFF8FAFC),
-                          TripStep.pickup => const Color(0xFFF0F9FF),
-                          TripStep.onboard => const Color(0xFFF0FDFA),
-                          TripStep.done => const Color(0xFFECFDF5),
-                        },
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: switch (cur.tripStep) {
-                            TripStep.waiting => const Color(0xFFCBD5E1),
-                            TripStep.pickup => const Color(0xFFBAE6FD),
-                            TripStep.onboard => const Color(0xFF99F6E4),
-                            TripStep.done => const Color(0xFFA7F3D0),
-                          },
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: NoriColors.tealBorder),
+                ),
+                child: Text(
+                  veh != null
+                      ? '🚘 ${veh.plate} (${veh.seats}c)'
+                      : store.bi(
+                          '🚘 Chưa gán xe',
+                          '🚘 車両未割当',
+                          '🚘 Unassigned',
                         ),
-                      ),
-                      child: Text(
-                        switch (cur.tripStep) {
-                          TripStep.waiting =>
-                            store.bi('⏳ Chưa đón', '⏳ 未迎車', '⏳ Not Picked'),
-                          TripStep.pickup =>
-                            store.bi('🚗 Đang đi đón', '🚗 迎車中', '🚗 En Route'),
-                          TripStep.onboard => store.bi(
-                              '🧑‍💼 Khách trên xe',
-                              '🧑‍💼 乗車中',
-                              '🧑‍💼 On Board',
-                            ),
-                          TripStep.done =>
-                            store.bi('✅ Hoàn thành', '✅ 完了', '✅ Completed'),
-                        },
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: switch (cur.tripStep) {
-                            TripStep.waiting => const Color(0xFF475569),
-                            TripStep.pickup => const Color(0xFF0369A1),
-                            TripStep.onboard => const Color(0xFF0F766E),
-                            TripStep.done => const Color(0xFF047857),
-                          },
-                        ),
-                      ),
-                    ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: NoriColors.tealBorder),
-                    ),
-                    child: Text(
-                      veh != null
-                          ? '🚘 ${veh.plate} (${veh.seats}c)'
-                          : store.bi(
-                              '🚘 Chưa gán xe',
-                              '🚘 車両未割当',
-                              '🚘 Unassigned',
-                            ),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: NoriColors.tealDark,
-                      ),
-                    ),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: NoriColors.tealDark,
                   ),
-                ],
+                ),
               ),
             ],
           ),

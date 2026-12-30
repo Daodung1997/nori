@@ -207,14 +207,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 16 · ${BUILD_TIME}): Chuẩn hóa 4 bước trạng thái chuyến đi (Chưa đón > Đang đi đón > Khách trên xe > Hoàn thành), chọn giờ nhanh Select Option 30 phút (00:00 -> 23:30), hiển thị ảnh thẻ tài xế và tối ưu tách module hiệu năng cao."
+  "Bản phát hành v${APP_VERSION} (Build 18 · ${BUILD_TIME}): Màn hình Chào mừng & Kiểm tra phiên bảo mật khi mở App (không nháy màn Login), sửa triệt để phê duyệt/từ chối nhân sự & chuyến đi R03 và hiển thị ảnh thẻ tài xế từ S3."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 17 · ${BUILD_TIME}): Thanh chuyển tiến trình 3 bước gọn nhẹ (1. Đang đi đón · 2. Khách trên xe · 3. Hoàn thành + nút ↩ Về Chưa đón trên tiêu đề), chọn giờ nhanh 30 phút (00:00 -> 23:30) và tối ưu hiệu năng."
+  "Bản phát hành v${APP_VERSION} (Build 18 · ${BUILD_TIME}): Màn hình Chào mừng & Kiểm tra phiên bảo mật khi mở App, nâng cấp độ chính xác AI Đọc giọng nói & Quét ảnh phiếu giấy (Camera Full-HD + ODO cross-check) và tinh gọn giao diện Tab 1 & Tab 2."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

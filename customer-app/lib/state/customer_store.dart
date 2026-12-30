@@ -62,6 +62,7 @@ class CustomerStore extends ChangeNotifier {
   CustomerStore({
     CustomerRepository? repository,
     NoriCustomerApiClient? apiClient,
+    this.enableStartupSplashForTest = false,
   })  : _repository = repository ?? MockCustomerRepository(),
         _api = apiClient ?? NoriCustomerApiClient() {
     _bootstrapCustomerStore();
@@ -71,7 +72,23 @@ class CustomerStore extends ChangeNotifier {
 
   final NoriCustomerApiClient _api;
 
+  final bool enableStartupSplashForTest;
+
   bool _disposed = false;
+
+  bool _isCheckingInitialSession = false;
+
+  String _startupStage = 'checking';
+
+  int _remoteSyncEpoch = 0;
+
+  final Set<String> _submittingApprovalIds = <String>{};
+
+  bool get isCheckingInitialSession => _isCheckingInitialSession;
+
+  String get startupStage => _startupStage;
+
+  bool isApprovalSubmitting(String id) => _submittingApprovalIds.contains(id);
 
   AppLang _lang = AppLang.vi;
 
@@ -406,12 +423,16 @@ extension CustomerStoreCoreExt on CustomerStore {
     }
     _loadPersistedTtsSettings();
     _applySnapshot(_repository.loadInitialData());
-    if (!NoriCustomerApiClient.isTestEnv) {
-      unawaited(
-        NoriRouteMapEngine.syncMapModeFromBackend(
-          baseUrlOverride: _api.activeBaseUrl,
-        ),
-      );
+    if (!NoriCustomerApiClient.isTestEnv || enableStartupSplashForTest) {
+      _isCheckingInitialSession = true;
+      _startupStage = 'checking';
+      if (!NoriCustomerApiClient.isTestEnv) {
+        unawaited(
+          NoriRouteMapEngine.syncMapModeFromBackend(
+            baseUrlOverride: _api.activeBaseUrl,
+          ),
+        );
+      }
       unawaited(initRemoteSync());
     }
   }
@@ -662,60 +683,134 @@ extension CustomerStoreCoreExt on CustomerStore {
   }
 
   Future<void> initRemoteSync() async {
-    _today = CustomerStore.resolveLiveTodayIso();
-    final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
-    final savedAccId =
-        expiredDailyOnBoot ? null : readLocalKV('nori_cus_account_id');
-    if (savedAccId != null && savedAccId.isNotEmpty) {
-      final hit = _users.where((u) => u.id == savedAccId).toList();
-      if (hit.isNotEmpty) {
-        _currentUser = hit.first;
+    final minFloor = Duration(
+      milliseconds: NoriCustomerApiClient.isTestEnv ? 80 : 620,
+    );
+    final bootWatch = Stopwatch()..start();
+    var showDailyRolloverToast = false;
+
+    try {
+      _today = CustomerStore.resolveLiveTodayIso();
+      _startupStage = 'checking';
+      final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
+      if (expiredDailyOnBoot || _api.enforceDailyReLoginBoundary(notify: false)) {
+        _api.consumeDailyBoundaryExpiryNotice();
+        _currentScreen = CustomerScreenId.scrCus001;
+        showDailyRolloverToast = expiredDailyOnBoot;
+        return;
       }
-    }
-    final snap = await _api.fetchBootstrapSnapshot();
-    if (_disposed) return;
-    if (snap != null) {
-      _applySnapshot(snap, preserveSession: savedAccId != null && savedAccId.isNotEmpty);
+
+      final hasSavedActiveSession =
+          readLocalKV('nori_cus_active_session') == '1' &&
+              _api.hasSessionCredentials;
+      if (!hasSavedActiveSession) {
+        _currentScreen = CustomerScreenId.scrCus001;
+        return;
+      }
+
+      final savedAccId = readLocalKV('nori_cus_account_id');
       if (savedAccId != null && savedAccId.isNotEmpty) {
         final hit = _users.where((u) => u.id == savedAccId).toList();
         if (hit.isNotEmpty) {
           _currentUser = hit.first;
         }
       }
-      _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
-      _seedPrevBookingsBaseline();
-      if (!expiredDailyOnBoot &&
-          !_api.enforceDailyReLoginBoundary(notify: false) &&
-          readLocalKV('nori_cus_active_session') == '1' &&
-          _api.hasSessionCredentials &&
-          _currentScreen == CustomerScreenId.scrCus001) {
-        _currentScreen = CustomerScreenId.scrCus005;
-      } else if (expiredDailyOnBoot) {
+
+      _startupStage = 'verifying';
+      if (!_disposed) _notifyStore();
+
+      final meRes = await _api.fetchMeRemote();
+      if (_disposed) return;
+
+      if (!meRes.ok || meRes.data == null) {
+        if (meRes.statusCode == 401 || meRes.statusCode == 403) {
+          _api.forceExpireSession(notify: false);
+        }
         _currentScreen = CustomerScreenId.scrCus001;
-        emitToast(
-          tr(
-            '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
-            '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
-            '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
-          ),
-          forceType: NoriMsgType.warning,
-        );
+        return;
       }
-      _notifyStore();
-    } else if (expiredDailyOnBoot) {
-      _currentScreen = CustomerScreenId.scrCus001;
-      emitToast(
-        tr(
-          '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
-          '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
-          '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
-        ),
-        forceType: NoriMsgType.warning,
-      );
-    }
-    if (_api.hasSessionCredentials) {
-      _startLiveRealtimeSync();
-      unawaited(loadCalendarSchedules());
+
+      final accMap = meRes.data!['account'] is Map
+          ? Map<dynamic, dynamic>.from(meRes.data!['account'] as Map)
+          : Map<dynamic, dynamic>.from(meRes.data!);
+      _applyAuthenticatedAccountMap(accMap);
+      final meLang = accMap['ui_lang']?.toString().trim() ?? '';
+      if (meLang.isNotEmpty) {
+        _lang = AppLang.fromCode(meLang);
+      }
+
+      _startupStage = 'syncing';
+      if (!_disposed) _notifyStore();
+
+      // Fast initial home screen delta so startup settles rapidly without loading unrelated tables
+      final delta = await _api.fetchScreenSync(screen: 'cus_home');
+      if (_disposed) return;
+
+      if (delta != null) {
+        final parsedPart = CustomerDataSnapshot.fromBootstrapJson(delta);
+        if (delta.containsKey('vehicles')) {
+          _vehicles = List<Vehicle>.from(parsedPart.vehicles);
+        }
+        if (delta.containsKey('drivers')) {
+          _drivers = List<Driver>.from(parsedPart.drivers);
+        }
+        if (delta.containsKey('customerProfiles')) {
+          _companyProfiles =
+              List<CustomerCompanyProfile>.from(parsedPart.companyProfiles);
+        }
+        if (delta.containsKey('users') && parsedPart.users.isNotEmpty) {
+          _users = List<UserProfile>.from(parsedPart.users);
+        }
+        if (delta.containsKey('contracts')) {
+          _contracts = List<CustomerContract>.from(parsedPart.contracts);
+        }
+        if (delta.containsKey('bookings')) {
+          _bookings = List<Booking>.from(parsedPart.bookings);
+        }
+        _applyAuthenticatedAccountMap(accMap);
+        _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+        _seedPrevBookingsBaseline();
+      } else {
+        final snap = await _api.fetchBootstrapSnapshot();
+        if (_disposed) return;
+        if (snap != null) {
+          _applySnapshot(snap, preserveSession: true);
+          _applyAuthenticatedAccountMap(accMap);
+          _activeHomeBookingId = _pickBestBookingIdForCurrentUser();
+          _seedPrevBookingsBaseline();
+        }
+      }
+
+      if (_api.hasSessionCredentials) {
+        _currentScreen = CustomerScreenId.scrCus005;
+        if (!NoriCustomerApiClient.isTestEnv) {
+          _startLiveRealtimeSync();
+          unawaited(loadCalendarSchedules());
+          unawaited(refreshFromRemote(detectDiffs: false));
+        }
+      } else {
+        _currentScreen = CustomerScreenId.scrCus001;
+      }
+    } finally {
+      final elapsed = bootWatch.elapsed;
+      if (elapsed < minFloor && !_disposed) {
+        await Future<void>.delayed(minFloor - elapsed);
+      }
+      if (!_disposed) {
+        _isCheckingInitialSession = false;
+        if (showDailyRolloverToast) {
+          emitToast(
+            tr(
+              '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+              '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+              '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+            ),
+            forceType: NoriMsgType.warning,
+          );
+        } else {
+          _notifyStore();
+        }
+      }
     }
   }
 
@@ -746,11 +841,13 @@ extension CustomerStoreCoreExt on CustomerStore {
     CustomerScreenId? screen,
     String? collection,
     bool detectDiffs = true,
+    bool force = false,
   }) async {
     if (!_api.useLiveTransport || _disposed) return;
-    if (_syncInFlight || _screenDeltaInFlight) return;
+    if (!force && (_syncInFlight || _screenDeltaInFlight)) return;
     if (!_api.hasSessionCredentials) return;
 
+    final syncEpochAtStart = _remoteSyncEpoch;
     _screenDeltaInFlight = true;
     try {
       final targetScreen = screen ?? _currentScreen;
@@ -759,6 +856,10 @@ extension CustomerStoreCoreExt on CustomerStore {
         collection: collection,
       );
       if (_disposed) return;
+      // Discard stale pre-mutation polls so an approved/rejected item never flashes back to pending!
+      if (!force && syncEpochAtStart != _remoteSyncEpoch) {
+        return;
+      }
       if (delta == null) {
         return;
       }
@@ -939,10 +1040,13 @@ extension CustomerStoreCoreExt on CustomerStore {
 
   Future<void> refreshFromRemote({bool detectDiffs = true}) async {
     if (_syncInFlight || _disposed) return;
+    final syncEpochAtStart = _remoteSyncEpoch;
     _syncInFlight = true;
     try {
       final snap = await _api.fetchBootstrapSnapshot();
-      if (_disposed || snap == null) return;
+      if (_disposed || snap == null || syncEpochAtStart != _remoteSyncEpoch) {
+        return;
+      }
       final hadBaseline = _hasCompletedInitialRemoteSync && detectDiffs;
       final oldMap = Map<String, Booking>.from(_prevRemoteBookings);
 

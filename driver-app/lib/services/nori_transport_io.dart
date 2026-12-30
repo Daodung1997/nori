@@ -455,6 +455,13 @@ String? testMockVoiceTranscript;
 final List<({String langCode, String prompt})> testVoiceRequests =
     <({String langCode, String prompt})>[];
 
+typedef PlatformVoiceCaptureRecord = ({
+  String status,
+  String transcript,
+  String audioBase64,
+  String audioMimeType,
+});
+
 bool get isPlatformVoiceRecognitionSupported =>
     testMockVoiceTranscript != null ||
     (!isFlutterTestEnv && (Platform.isAndroid || Platform.isIOS));
@@ -469,19 +476,31 @@ void stopPlatformVoiceRecognition() {
   }
 }
 
-Future<String?> requestPlatformVoiceRecognition({
+Future<PlatformVoiceCaptureRecord> requestPlatformVoiceCapture({
   required String langCode,
   String prompt = '',
+  bool allowLongSentence = true,
   void Function(String partial)? onPartialTranscript,
 }) async {
   testVoiceRequests.add((langCode: langCode, prompt: prompt));
   if (testMockVoiceTranscript != null) {
     final spoken = testMockVoiceTranscript!;
+    if (spoken == '__DENIED__') {
+      return (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
+    if (spoken == '__UNSUPPORTED__') {
+      return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
     onPartialTranscript?.call(spoken);
-    return spoken;
+    return (
+      status: spoken.trim().isEmpty ? 'EMPTY' : 'OK',
+      transcript: spoken.trim(),
+      audioBase64: '',
+      audioMimeType: '',
+    );
   }
   if (isFlutterTestEnv || !(Platform.isAndroid || Platform.isIOS)) {
-    return '__UNSUPPORTED__';
+    return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
   }
   try {
     final normLang = langCode.trim().toLowerCase().startsWith('ja')
@@ -493,20 +512,45 @@ Future<String?> requestPlatformVoiceRecognition({
           <String, dynamic>{
             'lang': normLang,
             'prompt': prompt,
+            'allowLongSentence': allowLongSentence,
           },
         )
-        .timeout(const Duration(seconds: 18), onTimeout: () => null);
-    final trimmed = res?.trim();
-    if (trimmed != null &&
-        trimmed.isNotEmpty &&
-        trimmed != '__UNSUPPORTED__' &&
-        trimmed != '__DENIED__') {
-      onPartialTranscript?.call(trimmed);
+        .timeout(const Duration(seconds: 24), onTimeout: () => null);
+    final trimmed = res?.trim() ?? '';
+    if (trimmed == '__DENIED__') {
+      return (status: 'DENIED', transcript: '', audioBase64: '', audioMimeType: '');
     }
-    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    if (trimmed == '__UNSUPPORTED__') {
+      return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
+    }
+    if (trimmed.isNotEmpty) {
+      onPartialTranscript?.call(trimmed);
+      return (
+        status: 'OK',
+        transcript: trimmed,
+        audioBase64: '',
+        audioMimeType: '',
+      );
+    }
+    return (status: 'EMPTY', transcript: '', audioBase64: '', audioMimeType: '');
   } catch (_) {
-    return '__UNSUPPORTED__';
+    return (status: 'UNSUPPORTED', transcript: '', audioBase64: '', audioMimeType: '');
   }
+}
+
+Future<String?> requestPlatformVoiceRecognition({
+  required String langCode,
+  String prompt = '',
+  void Function(String partial)? onPartialTranscript,
+}) async {
+  final cap = await requestPlatformVoiceCapture(
+    langCode: langCode,
+    prompt: prompt,
+    onPartialTranscript: onPartialTranscript,
+  );
+  if (cap.status == 'DENIED') return '__DENIED__';
+  if (cap.status == 'UNSUPPORTED') return '__UNSUPPORTED__';
+  return cap.transcript.isEmpty ? null : cap.transcript;
 }
 
 Future<

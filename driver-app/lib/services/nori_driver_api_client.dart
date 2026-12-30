@@ -492,6 +492,16 @@ class NoriDriverApiClient {
     return res;
   }
 
+  Future<DriverApiResult<Map<String, dynamic>>> fetchMeRemote() async {
+    if (!hasSessionCredentials) {
+      return const DriverApiResult(statusCode: 401, ok: false);
+    }
+    return requestJson(
+      '/auth/me',
+      timeout: const Duration(seconds: 12),
+    );
+  }
+
   Future<DriverSeedSnapshot?> fetchBootstrapSnapshot() async {
     if (!hasSessionCredentials) return null;
     final res = await requestJson('/bootstrap');
@@ -948,20 +958,58 @@ class NoriDriverApiClient {
     required String dataBase64,
     String nativeOcrText = '',
     String vehicleId = '',
+    String reportDate = '',
     int fallbackOdoKm = 20000,
   }) async {
     if (!hasSessionCredentials || dataBase64.isEmpty) return null;
     final res = await requestJson(
       '/driver/daily-working-report/ocr-scan',
       method: 'POST',
-      timeout: const Duration(seconds: 32),
+      timeout: const Duration(seconds: 48),
       body: <String, dynamic>{
         'file_name': fileName,
         'content_type': contentType,
         'data_base64': dataBase64,
         'native_ocr_text': nativeOcrText,
         'vehicle_id': vehicleId,
+        if (reportDate.isNotEmpty) 'report_date': reportDate,
         'fallback_odo_km': fallbackOdoKm,
+      },
+    );
+    if (res.ok && res.data != null) {
+      return res.data;
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> parseDailyWorkingReportVoiceRemote({
+    String transcript = '',
+    String audioBase64 = '',
+    String audioMimeType = '',
+    String lang = 'vi',
+    String vehicleId = '',
+    String reportDate = '',
+    int fallbackOdoKm = 20000,
+    String targetField = 'full_leg',
+  }) async {
+    if (!hasSessionCredentials ||
+        (transcript.trim().isEmpty && audioBase64.trim().isEmpty)) {
+      return null;
+    }
+    final res = await requestJson(
+      '/driver/daily-working-report/voice-parse',
+      method: 'POST',
+      timeout: const Duration(seconds: 26),
+      body: <String, dynamic>{
+        if (transcript.trim().isNotEmpty) 'transcript': transcript.trim(),
+        if (audioBase64.trim().isNotEmpty) 'audio_base64': audioBase64.trim(),
+        if (audioMimeType.trim().isNotEmpty)
+          'audio_mime_type': audioMimeType.trim(),
+        'lang': lang,
+        if (vehicleId.isNotEmpty) 'vehicle_id': vehicleId,
+        if (reportDate.isNotEmpty) 'report_date': reportDate,
+        'fallback_odo_km': fallbackOdoKm,
+        'target_field': targetField,
       },
     );
     if (res.ok && res.data != null) {

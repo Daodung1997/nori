@@ -33,6 +33,7 @@ class DriverStore extends ChangeNotifier {
     DriverRepository? repository,
     NoriDriverApiClient? apiClient,
     this.forceLiveMode,
+    this.enableStartupSplashForTest = false,
   })  : _repository = repository ?? MockDriverRepository(),
         _api = apiClient ?? NoriDriverApiClient() {
     _bootstrapDriverStore();
@@ -44,7 +45,17 @@ class DriverStore extends ChangeNotifier {
 
   final bool? forceLiveMode;
 
+  final bool enableStartupSplashForTest;
+
   bool _disposed = false;
+
+  bool _isCheckingInitialSession = false;
+
+  String _startupStage = 'checking';
+
+  bool get isCheckingInitialSession => _isCheckingInitialSession;
+
+  String get startupStage => _startupStage;
 
   bool get isLiveMode => forceLiveMode ?? !NoriDriverApiClient.isTestEnv;
 
@@ -369,16 +380,25 @@ extension DriverStoreCoreExt on DriverStore {
         _api.clearDeviceBiometricEnrollment();
       }
       _applySnapshot(_repository.loadInitialSnapshot());
+      if (enableStartupSplashForTest) {
+        _isCheckingInitialSession = true;
+        _startupStage = 'checking';
+        unawaited(initRemoteSync());
+      }
     } else {
+      _isCheckingInitialSession = true;
+      _startupStage = 'checking';
       _loggedDriverId = readLocalKV('nori_drv_driver_id') ?? '';
       _selectedBookingId = '';
       _activeChatRoomId = '';
       _pendingResetEmail = '';
-      unawaited(
-        NoriRouteMapEngine.syncMapModeFromBackend(
-          baseUrlOverride: _api.activeBaseUrl,
-        ),
-      );
+      if (!NoriDriverApiClient.isTestEnv) {
+        unawaited(
+          NoriRouteMapEngine.syncMapModeFromBackend(
+            baseUrlOverride: _api.activeBaseUrl,
+          ),
+        );
+      }
       unawaited(initRemoteSync());
     }
   }
@@ -662,43 +682,106 @@ extension DriverStoreCoreExt on DriverStore {
   }
 
   Future<void> initRemoteSync() async {
-    final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
-    if (expiredDailyOnBoot) {
-      _loggedDriverId = '';
-      _currentScreenId = 'SCR_DRV_001';
-      emitToast(
-        bi(
-          '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
-          '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
-          '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
-        ),
-        forceType: NoriMsgType.warning,
-      );
-      return;
-    }
-    final savedDrvId = readLocalKV('nori_drv_driver_id');
-    if (savedDrvId != null && savedDrvId.isNotEmpty) {
-      _loggedDriverId = savedDrvId;
-    }
-    final hasActiveSession = !_api.enforceDailyReLoginBoundary(notify: false) &&
-        readLocalKV('nori_drv_active_session') == '1' &&
-        _loggedDriverId.isNotEmpty &&
-        _api.hasSessionCredentials;
-    if (!hasActiveSession) {
-      return;
-    }
+    final minFloor = Duration(
+      milliseconds: NoriDriverApiClient.isTestEnv ? 80 : 620,
+    );
+    final bootWatch = Stopwatch()..start();
+    var showDailyRolloverToast = false;
 
-    final epoch = ++_sessionEpoch;
-    await _hydrateAuthenticatedDriverSession(epoch: epoch);
-    if (_disposed || epoch != _sessionEpoch) return;
+    try {
+      _startupStage = 'checking';
+      final expiredDailyOnBoot = _api.consumeDailyBoundaryExpiryNotice();
+      if (expiredDailyOnBoot ||
+          _api.enforceDailyReLoginBoundary(notify: false)) {
+        _api.consumeDailyBoundaryExpiryNotice();
+        _loggedDriverId = '';
+        _currentScreenId = 'SCR_DRV_001';
+        showDailyRolloverToast = expiredDailyOnBoot;
+        return;
+      }
 
-    _syncDriverDefaultBookingAndChatRoom();
-    if (_currentScreenId == 'SCR_DRV_001' && _api.hasSessionCredentials) {
-      _currentScreenId = 'SCR_DRV_004';
-    }
-    _notifyStore();
-    if (_api.hasSessionCredentials) {
-      _startLiveRealtimeSync();
+      final savedDrvId = readLocalKV('nori_drv_driver_id');
+      if (savedDrvId != null && savedDrvId.isNotEmpty) {
+        _loggedDriverId = savedDrvId;
+      }
+
+      final hasActiveSession =
+          readLocalKV('nori_drv_active_session') == '1' &&
+              _api.hasSessionCredentials;
+      if (!hasActiveSession) {
+        _currentScreenId = 'SCR_DRV_001';
+        return;
+      }
+
+      _startupStage = 'verifying';
+      if (!_disposed) _notifyStore();
+
+      final meRes = await _api.fetchMeRemote();
+      if (_disposed) return;
+      if (!meRes.ok || meRes.data == null) {
+        if (meRes.statusCode == 401 || meRes.statusCode == 403) {
+          _api.forceExpireSession(notify: false);
+        }
+        if (isLiveMode) {
+          _resetInMemoryDriverSession();
+        }
+        _currentScreenId = 'SCR_DRV_001';
+        return;
+      }
+
+      final accMap = meRes.data!['account'] is Map
+          ? Map<String, dynamic>.from(meRes.data!['account'] as Map)
+          : Map<String, dynamic>.from(meRes.data!);
+      final meDrvId = accMap['driver_id']?.toString().trim() ?? '';
+      if (meDrvId.isNotEmpty) {
+        _loggedDriverId = meDrvId;
+      }
+      final meLang = accMap['ui_lang']?.toString().trim() ?? '';
+      if (meLang.isNotEmpty) {
+        _lang = AppLang.fromCode(meLang);
+      }
+
+      if (_loggedDriverId.isEmpty) {
+        _currentScreenId = 'SCR_DRV_001';
+        return;
+      }
+
+      _startupStage = 'syncing';
+      if (!_disposed) _notifyStore();
+
+      final epoch = ++_sessionEpoch;
+      await _hydrateAuthenticatedDriverSession(epoch: epoch);
+      if (_disposed || epoch != _sessionEpoch) return;
+
+      if (_api.hasSessionCredentials) {
+        _syncDriverDefaultBookingAndChatRoom();
+        _currentScreenId = 'SCR_DRV_004';
+        if (!NoriDriverApiClient.isTestEnv) {
+          _startLiveRealtimeSync();
+        }
+      } else {
+        _currentScreenId = 'SCR_DRV_001';
+      }
+    } finally {
+      final elapsed = bootWatch.elapsed;
+      if (elapsed < minFloor && !_disposed) {
+        await Future<void>.delayed(minFloor - elapsed);
+      }
+      if (!_disposed) {
+        _isCheckingInitialSession = false;
+        if (showDailyRolloverToast) {
+          emitToast(
+            bi(
+              '🔒 Phiên làm việc ngày mới: Vui lòng đăng nhập lại (1 lần/ngày) để bảo mật tài khoản.',
+              '🔒 日次セキュリティ確認：新しい日付になったため、1日1回の再ログインをお願いします。',
+              '🔒 Daily Security Check: Please sign in once for the new day to protect your account.',
+            ),
+            forceType: NoriMsgType.warning,
+          );
+        } else {
+          _notifyStore();
+        }
+      }
     }
   }
 

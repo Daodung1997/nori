@@ -1,6 +1,16 @@
 part of 'daily_working_report_sheet.dart';
 
 extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
+  String _voiceKindToApiTarget(DailyReportVoiceFieldKind kind) =>
+      switch (kind) {
+        DailyReportVoiceFieldKind.place => 'place',
+        DailyReportVoiceFieldKind.timeHm => 'time_hm',
+        DailyReportVoiceFieldKind.odometerKm => 'odometer_km',
+        DailyReportVoiceFieldKind.currencyVnd => 'currency_vnd',
+        DailyReportVoiceFieldKind.litersDecimal => 'liters_decimal',
+        DailyReportVoiceFieldKind.freeText => 'free_text',
+      };
+
   Future<void> _startVoiceForSingleField({
     required String slotId,
     required String fieldLabel,
@@ -12,11 +22,6 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
     if (_voiceListening) {
       stopPlatformVoiceRecognition();
       if (_activeVoiceSlot == slotId) {
-        _rebuildReportState(() {
-          _voiceListening = false;
-          _activeVoiceSlot = '';
-          _activeVoiceLabel = '';
-        });
         return;
       }
     }
@@ -28,9 +33,10 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
       _liveVoiceTranscript = '';
     });
 
-    final spoken = await requestPlatformVoiceRecognition(
+    final cap = await requestPlatformVoiceCapture(
       langCode: _voiceLangCode,
       prompt: fieldLabel,
+      allowLongSentence: false,
       onPartialTranscript: (partial) {
         if (mounted) {
           _rebuildReportState(() => _liveVoiceTranscript = partial);
@@ -44,7 +50,7 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
       _activeVoiceLabel = '';
     });
 
-    if (spoken == '__DENIED__') {
+    if (cap.status == 'DENIED') {
       store.emitToast(
         store.bi(
           '⚠️ Chưa cấp quyền Micro. Vui lòng bật quyền Micro cho trình duyệt / ứng dụng.',
@@ -55,13 +61,41 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
       );
       return;
     }
-    if (spoken == '__UNSUPPORTED__') {
+    if (cap.status == 'UNSUPPORTED') {
       await _openVoicePhraseDialogAndApply(targetLegIndex: 0);
       return;
     }
-    if (spoken == null || spoken.trim().isEmpty) return;
 
-    final normalized = normalizeVoiceForSingleField(spoken, kind);
+    var rawCandidate = cap.transcript.trim();
+    if (store.isLiveMode &&
+        store.apiClient.hasSessionCredentials &&
+        (cap.audioBase64.isNotEmpty || rawCandidate.isNotEmpty)) {
+      final veh = store.vehicleById(widget.vehicleId);
+      final aiRes = await store.apiClient.parseDailyWorkingReportVoiceRemote(
+        transcript: rawCandidate,
+        audioBase64: cap.audioBase64,
+        audioMimeType: cap.audioMimeType,
+        lang: _voiceLangCode,
+        vehicleId: widget.vehicleId,
+        reportDate: _effectiveDateIso,
+        fallbackOdoKm: veh?.odo ?? _computedDayOdoStart,
+        targetField: _voiceKindToApiTarget(kind),
+      );
+      if (!mounted) return;
+      if (aiRes != null) {
+        final singleVal = (aiRes['single_field_value'] ?? '').toString().trim();
+        final aiTr = (aiRes['transcript'] ?? '').toString().trim();
+        if (singleVal.isNotEmpty) {
+          rawCandidate = singleVal;
+        } else if (aiTr.isNotEmpty) {
+          rawCandidate = aiTr;
+        }
+      }
+    }
+
+    if (rawCandidate.isEmpty) return;
+
+    final normalized = normalizeVoiceForSingleField(rawCandidate, kind);
     if (normalized.isEmpty) return;
     final formattedVal = switch (kind) {
       DailyReportVoiceFieldKind.odometerKm ||
@@ -77,7 +111,8 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
     };
     _rebuildReportState(() {
       ctrl.text = formattedVal;
-      _liveVoiceTranscript = spoken.trim();
+      _liveVoiceTranscript =
+          cap.transcript.isNotEmpty ? cap.transcript : rawCandidate;
       _voiceAppliedSummary = store.bi(
         '✅ Đã điền bằng giọng nói vào [$fieldLabel]: $formattedVal',
         '✅ [$fieldLabel] に音声入力しました: $formattedVal',
@@ -89,19 +124,20 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
 
   Future<void> _toggleSmartVoiceForLeg({int? targetLegIndex}) async {
     if (_isReadOnly) return;
-    final slotKey = targetLegIndex != null ? 'full_leg_$targetLegIndex' : 'full_smart';
+    final slotKey =
+        targetLegIndex != null ? 'full_leg_$targetLegIndex' : 'full_smart';
     if (_voiceListening) {
+      // Finalizes the active continuous speech / MediaRecorder session and applies what was spoken!
       stopPlatformVoiceRecognition();
-      _rebuildReportState(() {
-        _voiceListening = false;
-        _activeVoiceSlot = '';
-        _activeVoiceLabel = '';
-      });
       return;
     }
 
     final label = targetLegIndex != null
-        ? store.bi('Chặng #${targetLegIndex + 1}', '区間 #${targetLegIndex + 1}', 'Leg #${targetLegIndex + 1}')
+        ? store.bi(
+            'Chặng #${targetLegIndex + 1}',
+            '区間 #${targetLegIndex + 1}',
+            'Leg #${targetLegIndex + 1}',
+          )
         : store.bi('Đọc cả chặng & chi phí', '区間・費用一括', 'Full Leg & Fees');
 
     _rebuildReportState(() {
@@ -111,9 +147,10 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
       _liveVoiceTranscript = '';
     });
 
-    final spoken = await requestPlatformVoiceRecognition(
+    final cap = await requestPlatformVoiceCapture(
       langCode: _voiceLangCode,
       prompt: label,
+      allowLongSentence: true,
       onPartialTranscript: (partial) {
         if (mounted) {
           _rebuildReportState(() => _liveVoiceTranscript = partial);
@@ -127,31 +164,140 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
       _activeVoiceLabel = '';
     });
 
-    if (spoken == '__DENIED__') {
+    if (cap.status == 'DENIED') {
       store.emitToast(
         store.bi(
           '⚠️ Chưa cấp quyền Micro. Vui lòng cho phép Micro hoặc bấm «Nhập câu đọc».',
-          '⚠️ マイク権限が拒否されました。マイクを許可するか「文で一括入力」をご利用ください。',
+          '⚠️ マイク権限が拒否されました。マイクを許可するか「文で入力」をご利用ください。',
           '⚠️ Microphone permission denied. Grant mic access or use Dictate Box.',
         ),
         forceType: NoriMsgType.error,
       );
       return;
     }
-    if (spoken == '__UNSUPPORTED__') {
+    if (cap.status == 'UNSUPPORTED') {
       await _openVoicePhraseDialogAndApply(targetLegIndex: targetLegIndex);
       return;
     }
-    if (spoken == null || spoken.trim().isEmpty) return;
+    if (cap.transcript.isEmpty && cap.audioBase64.isEmpty) {
+      store.emitToast(
+        store.bi(
+          'ℹ️ Chưa thu được tiếng nói rõ ràng. Bạn có thể bấm đọc lại hoặc dùng «Nhập câu đọc».',
+          'ℹ️ 音声が検出されませんでした。もう一度話すか「文で入力」をご利用ください。',
+          'ℹ️ No speech detected. Please speak again or use Dictate Box.',
+        ),
+        forceType: NoriMsgType.info,
+      );
+      return;
+    }
 
-    _applyParsedSpokenPhrase(spoken.trim(), targetLegIndex: targetLegIndex);
+    await _resolveAndApplyVoiceCapture(
+      transcript: cap.transcript,
+      audioBase64: cap.audioBase64,
+      audioMimeType: cap.audioMimeType,
+      targetLegIndex: targetLegIndex,
+    );
   }
 
   Future<void> _openVoicePhraseDialogAndApply({int? targetLegIndex}) async {
     if (_isReadOnly) return;
     final phrase = await showVoicePhraseInputDialog(context, store: store);
     if (!mounted || phrase == null || phrase.trim().isEmpty) return;
-    _applyParsedSpokenPhrase(phrase.trim(), targetLegIndex: targetLegIndex);
+    await _resolveAndApplyVoiceCapture(
+      transcript: phrase.trim(),
+      audioBase64: '',
+      audioMimeType: '',
+      targetLegIndex: targetLegIndex,
+    );
+  }
+
+  Future<void> _resolveAndApplyVoiceCapture({
+    required String transcript,
+    required String audioBase64,
+    required String audioMimeType,
+    int? targetLegIndex,
+  }) async {
+    var localParsed = parseSpokenDailyReportCommand(transcript);
+    var effectiveTranscript = transcript.trim();
+
+    // In Live Mode, call Backend Multimodal Gemini Audio/NLP whenever we have recorded audio
+    // OR when the spoken sentence is missing core route/ODO fields so colloquial phrasings hit ~95%+ accuracy!
+    final needsAiRefinement = audioBase64.isNotEmpty ||
+        localParsed.fromPlace == null ||
+        localParsed.toPlace == null ||
+        localParsed.odoStartKm == null ||
+        localParsed.odoEndKm == null;
+
+    if (store.isLiveMode &&
+        store.apiClient.hasSessionCredentials &&
+        needsAiRefinement) {
+      _rebuildReportState(() {
+        _voiceAppliedSummary = store.bi(
+          '🤖 Đang phân tích giọng nói bằng AI để tách chính xác chặng đường, giờ & công-tơ-mét...',
+          '🤖 AIで音声内容を解析し、区間・時刻・ODOを抽出しています...',
+          '🤖 Analyzing voice with AI to extract route, times & odometer...',
+        );
+      });
+      final veh = store.vehicleById(widget.vehicleId);
+      final aiData = await store.apiClient.parseDailyWorkingReportVoiceRemote(
+        transcript: effectiveTranscript,
+        audioBase64: audioBase64,
+        audioMimeType: audioMimeType,
+        lang: _voiceLangCode,
+        vehicleId: widget.vehicleId,
+        reportDate: _effectiveDateIso,
+        fallbackOdoKm: veh?.odo ?? _computedDayOdoStart,
+        targetField: 'full_leg',
+      );
+      if (!mounted) return;
+      if (aiData != null) {
+        final aiTr = (aiData['transcript'] ?? '').toString().trim();
+        if (aiTr.isNotEmpty) effectiveTranscript = aiTr;
+        String? nonEmptyStr(dynamic v) {
+          final s = (v ?? '').toString().trim();
+          return s.isEmpty ? null : s;
+        }
+
+        int? posInt(dynamic v) {
+          final n = (v as num?)?.toInt();
+          return (n != null && n > 0) ? n : null;
+        }
+
+        double? posDouble(dynamic v) {
+          final n = (v as num?)?.toDouble();
+          return (n != null && n > 0) ? n : null;
+        }
+
+        final merged = ParsedVoiceDailyReportCommand(
+          fromPlace: nonEmptyStr(aiData['from_place']) ?? localParsed.fromPlace,
+          toPlace: nonEmptyStr(aiData['to_place']) ?? localParsed.toPlace,
+          startTime: nonEmptyStr(aiData['start_time']) ?? localParsed.startTime,
+          endTime: nonEmptyStr(aiData['end_time']) ?? localParsed.endTime,
+          odoStartKm: posInt(aiData['odo_start_km']) ?? localParsed.odoStartKm,
+          odoEndKm: posInt(aiData['odo_end_km']) ?? localParsed.odoEndKm,
+          parkingFeeVnd: posInt(aiData['parking_toll_fee_vnd']) ??
+              localParsed.parkingFeeVnd,
+          acvFeeVnd:
+              posInt(aiData['acv_airport_fee_vnd']) ?? localParsed.acvFeeVnd,
+          vetcFeeVnd:
+              posInt(aiData['vetc_ex_vat_vnd']) ?? localParsed.vetcFeeVnd,
+          fuelType: nonEmptyStr(aiData['fuel_type']) ?? localParsed.fuelType,
+          fuelLiters: posDouble(aiData['fuel_liters']) ?? localParsed.fuelLiters,
+          refuelOdoKm:
+              posInt(aiData['refuel_odo_km']) ?? localParsed.refuelOdoKm,
+          refuelStation: nonEmptyStr(aiData['refuel_station']) ??
+              localParsed.refuelStation,
+          note: nonEmptyStr(aiData['note']) ?? localParsed.note,
+        );
+        localParsed = merged;
+      }
+    }
+
+    _applyParsedCommandToForm(
+      localParsed,
+      effectiveTranscript,
+      targetLegIndex: targetLegIndex,
+    );
   }
 
   int get _defaultVoiceTargetLegIndex {
@@ -164,9 +310,16 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
     return 0;
   }
 
-  void _applyParsedSpokenPhrase(String phrase, {int? targetLegIndex}) {
-    final parsed = parseSpokenDailyReportCommand(phrase);
+  void _applyParsedCommandToForm(
+    ParsedVoiceDailyReportCommand parsed,
+    String phrase, {
+    int? targetLegIndex,
+  }) {
     if (!parsed.hasAnyField) {
+      if (phrase.isEmpty) {
+        _rebuildReportState(() => _voiceAppliedSummary = '');
+        return;
+      }
       _rebuildReportState(() {
         _noteCtrl.text = _noteCtrl.text.trim().isEmpty
             ? phrase
@@ -282,21 +435,52 @@ extension _DailyWorkingReportAssistExt on _DailyWorkingReportSheetState {
     try {
       final veh = store.vehicleById(widget.vehicleId);
       final fallbackOdo = veh?.odo ?? _computedDayOdoStart;
+      final isLive = store.isLiveMode && store.apiClient.hasSessionCredentials;
       Map<String, dynamic>? ocrData;
-      if (store.isLiveMode && store.apiClient.hasSessionCredentials) {
+      if (isLive) {
         ocrData = await store.apiClient.scanDailyWorkingReportImageRemote(
           fileName: picked.fileName,
           contentType: picked.contentType,
           dataBase64: picked.dataBase64,
           nativeOcrText: picked.nativeOcrText,
           vehicleId: widget.vehicleId,
+          reportDate: _effectiveDateIso,
+          fallbackOdoKm: fallbackOdo > 0 ? fallbackOdo : 20000,
+        );
+        if (!mounted) return;
+        // CRITICAL: In Live Mode, NEVER overwrite the driver's real form with fake hardcoded demo legs on network timeout!
+        if (ocrData == null) {
+          _rebuildReportState(() {
+            _scanEngineLabel = '';
+            _scanWarnings = [
+              store.bi(
+                'Máy chủ AI OCR phản hồi quá hạn hoặc mất kết nối mạng. Dữ liệu trên form được giữ nguyên — vui lòng bấm quét lại ảnh rõ nét.',
+                'OCRサーバーの応答がタイムアウトしました。現在の入力内容は保持されています。もう一度お試しください。',
+                'OCR server timed out or lost connection. Your current form data was preserved — please retry with a clear photo.',
+              ),
+            ];
+            _scanSummaryText = store.bi(
+              '⚠️ Chưa thể kết nối AI đọc ảnh lúc này (đã giữ nguyên dữ liệu trên form).',
+              '⚠️ 画像認識サーバーに接続できませんでした（入力内容は保持されています）。',
+              '⚠️ Could not reach OCR server right now (existing form data preserved).',
+            );
+          });
+          store.emitToast(
+            store.bi(
+              '⚠️ Quá thời gian đọc ảnh từ máy chủ. Vui lòng thử chụp/chọn lại ảnh rõ nét!',
+              '⚠️ 画像読取がタイムアウトしました。もう一度お試しください。',
+              '⚠️ Photo OCR timed out. Please retry!',
+            ),
+            forceType: NoriMsgType.error,
+          );
+          return;
+        }
+      } else {
+        ocrData = parsePaperReportFallbackLocal(
+          photo: picked,
           fallbackOdoKm: fallbackOdo > 0 ? fallbackOdo : 20000,
         );
       }
-      ocrData ??= parsePaperReportFallbackLocal(
-        photo: picked,
-        fallbackOdoKm: fallbackOdo > 0 ? fallbackOdo : 20000,
-      );
       if (!mounted) return;
       _applyScannedOcrData(ocrData);
     } finally {

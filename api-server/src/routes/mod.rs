@@ -23,6 +23,7 @@ pub mod chat;
 pub mod contracts;
 pub mod customers;
 pub mod daily_report_ocr;
+pub mod daily_report_voice;
 pub mod dispatch;
 pub mod dispatch_series;
 pub mod drivers;
@@ -52,6 +53,7 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(map_engine::router())
         .merge(billing_reports::router())
         .merge(daily_report_ocr::router())
+        .merge(daily_report_voice::router())
         .merge(app_versions::router())
 }
 

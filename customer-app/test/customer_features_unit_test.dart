@@ -1632,6 +1632,18 @@ void main() {
         DriverIdAvatar.decodeDataUrlBytes('data:image/svg+xml;base64,PHN2Zz4='),
         isNull,
       );
+      expect(
+        DriverIdAvatar.resolveAvatarHttpUrl(
+          '/api/v1/drivers/avatars/DRVAV-550e8400.jpg',
+        ),
+        endsWith('/api/v1/drivers/avatars/DRVAV-550e8400.jpg'),
+      );
+      expect(
+        DriverIdAvatar.resolveAvatarHttpUrl(
+          'http://localhost:8088/api/v1/drivers/avatars/DRVAV-550e8400.jpg',
+        ),
+        endsWith('/api/v1/drivers/avatars/DRVAV-550e8400.jpg'),
+      );
 
       final baseSnap = MockCustomerRepository().loadInitialData();
       final driversWithPhoto = baseSnap.drivers.map((d) {
@@ -1687,6 +1699,121 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('img_cus_cal_driver_avatar')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'SCR_CUS_008 Phạm Thu Hà (R03) approvals remove approved/rejected trip & member items immediately and Startup Splash routes directly without Login->Home flash',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 920));
+      addTearDown(() {
+        tester.binding.setSurfaceSize(null);
+        writeLocalKV('nori_cus_active_session', null);
+        writeLocalKV('nori_cus_account_id', null);
+        writeLocalKV('nori_cus_auth_token', null);
+      });
+
+      // Part 1: R03 Manager Phạm Thu Hà (0908889999) approves trip BK-104 & member MR-01 and rejects MR-02
+      await tester.pumpWidget(const NoriCustomerApp());
+      await tester.pumpAndSettle();
+      final store =
+          CustomerStoreScope.of(tester.element(find.byType(Scaffold)));
+      expect(store.loginWithCredentials('0908889999', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      store.navigate(CustomerScreenId.scrCus008);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('crd_corp_trip_approval_BK-104')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('btn_approve_member_MR-01')), findsOneWidget);
+      expect(find.byKey(const Key('btn_reject_member_MR-02')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_approve_corp_trip_BK-104')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('crd_corp_trip_approval_BK-104')),
+        findsNothing,
+      );
+
+      final approveMemBtn = find.byKey(const Key('btn_approve_member_MR-01'));
+      await tester.ensureVisible(approveMemBtn);
+      await tester.tap(approveMemBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('btn_approve_member_MR-01')), findsNothing);
+      expect(find.textContaining('Đỗ Minh Khôi'), findsNothing);
+
+      final rejectMemBtn = find.byKey(const Key('btn_reject_member_MR-02'));
+      await tester.ensureVisible(rejectMemBtn);
+      await tester.tap(rejectMemBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('btn_reject_member_MR-02')), findsNothing);
+      expect(find.textContaining('Suzuki Rina'), findsNothing);
+
+      // Part 2: Startup Welcome Splash holds screen while checking token and goes directly to Home (SCR_CUS_005)
+      writeLocalKV('nori_cus_active_session', '1');
+      writeLocalKV('nori_cus_account_id', 'U-AP01');
+      writeLocalKV(
+        'nori_cus_login_day',
+        NoriCustomerApiClient.currentVietnamDayIso(),
+      );
+      final validApi = NoriCustomerApiClient(
+        baseUrl: 'http://nori-splash-test.local/api/v1',
+        httpTransportOverride: ({
+          required method,
+          required uri,
+          required headers,
+          body,
+          required timeout,
+        }) async {
+          if (uri.path.endsWith('/auth/me')) {
+            return (
+              statusCode: 200,
+              body: jsonEncode({
+                'ok': true,
+                'data': {
+                  'account': {
+                    'id': 'U-AP01',
+                    'role': 'R03',
+                    'full_name': 'Phạm Thu Hà',
+                    'phone': '0908889999',
+                    'email': 'ha.pham@sakura-vn.co.jp',
+                    'customer_profile_id': 'CP-01',
+                    'ui_lang': 'vi',
+                  },
+                },
+              }),
+            );
+          }
+          return (
+            statusCode: 200,
+            body: jsonEncode({'ok': true, 'data': {}}),
+          );
+        },
+      )..authToken = 'jwt_valid_boot_cus';
+
+      final bootStore = CustomerStore(
+        apiClient: validApi,
+        enableStartupSplashForTest: true,
+      );
+      await tester.pumpWidget(NoriCustomerApp(store: bootStore));
+      // Immediately on frame 0: Splash screen is visible, Login screen is NOT mounted!
+      expect(
+        find.byKey(const ValueKey('scr_cus_startup_splash')),
+        findsOneWidget,
+      );
+      expect(bootStore.isCheckingInitialSession, isTrue);
+
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpAndSettle();
+      // Transitions directly from Splash -> Home (SCR_CUS_005)
+      expect(
+        find.byKey(const ValueKey('scr_cus_startup_splash')),
+        findsNothing,
+      );
+      expect(bootStore.currentScreen, CustomerScreenId.scrCus005);
+      bootStore.dispose();
     },
   );
 }

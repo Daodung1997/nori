@@ -855,10 +855,26 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
 
   it('DriversPage and AppVersionsPage coordinate extracted form and leave modals cleanly', async () => {
     let createdDriverPayload: Record<string, unknown> | null = null
+    let avatarUploadBody: unknown = null
+    const mockS3AvatarLink = '/api/v1/drivers/avatars/DRVAV-550e8400-e29b-41d4-a716-446655440000.png'
     const sampleTinyPngDataUrl =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII='
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
+      if (url.includes('/drivers/avatar-upload') && init?.method === 'POST') {
+        avatarUploadBody = init.body
+        return jsonOk({
+          avatar_url: mockS3AvatarLink,
+          avatar_path: mockS3AvatarLink,
+          file_name: 'DRVAV-550e8400-e29b-41d4-a716-446655440000.png',
+          s3_uri: 's3://nori-chat-files/driver-avatars/DRVAV-550e8400-e29b-41d4-a716-446655440000.png',
+          s3_bucket: 'nori-chat-files',
+          s3_key: 'driver-avatars/DRVAV-550e8400-e29b-41d4-a716-446655440000.png',
+          storage_backend: 'S3',
+          content_type: 'image/png',
+          size_bytes: 2048
+        })
+      }
       if (url.includes('/drivers') && init?.method === 'POST') {
         createdDriverPayload = JSON.parse(String(init.body || '{}'))
         return jsonOk({ id: 'DRV-NEW', ...createdDriverPayload })
@@ -989,9 +1005,11 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await fileInput.trigger('change')
     await new Promise((r) => setTimeout(r, 30))
     await flushPromises()
+    expect(avatarUploadBody instanceof FormData).toBe(true)
     const previewImg = drvFormWrapper.find('[data-testid="preview_drv_avatar"] img')
     expect(previewImg.exists()).toBe(true)
-    expect(previewImg.attributes('src')?.startsWith('data:image/')).toBe(true)
+    expect(previewImg.attributes('src')).toContain('/drivers/avatars/DRVAV-550e8400-e29b-41d4-a716-446655440000.png')
+    expect(drvFormWrapper.find('[data-testid="lbl_drv_avatar_s3_link"]').exists()).toBe(true)
     expect(drvFormWrapper.find('[data-testid="btn_clear_drv_avatar"]').exists()).toBe(true)
 
     await drvFormWrapper.find('[data-testid="inp_drv_name"]').setValue('Trần Quốc Bảo')
@@ -1002,7 +1020,7 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
     await drvFormWrapper.find('[data-testid="btn_drv_save"]').trigger('click')
     await flushPromises()
     expect(createdDriverPayload).not.toBeNull()
-    expect(String(createdDriverPayload?.['avatar_url'] || '').startsWith('data:image/')).toBe(true)
+    expect(createdDriverPayload?.['avatar_url']).toBe(mockS3AvatarLink)
     drvFormWrapper.unmount()
 
     mockRouteState.path = '/drivers/leaves'

@@ -454,16 +454,16 @@ import Vision
       image.draw(in: CGRect(origin: .zero, size: targetSize))
       let scaled = UIGraphicsGetImageFromCurrentImageContext()
       UIGraphicsEndImageContext()
-      return (scaled ?? image).jpegData(compressionQuality: 0.85)
+      return (scaled ?? image).jpegData(compressionQuality: 0.90)
     }
     if image.imageOrientation == .up {
-      return image.jpegData(compressionQuality: 0.86)
+      return image.jpegData(compressionQuality: 0.90)
     }
     UIGraphicsBeginImageContextWithOptions(image.size, false, image.scale)
     image.draw(in: CGRect(origin: .zero, size: image.size))
     let normalized = UIGraphicsGetImageFromCurrentImageContext()
     UIGraphicsEndImageContext()
-    return (normalized ?? image).jpegData(compressionQuality: 0.86)
+    return (normalized ?? image).jpegData(compressionQuality: 0.90)
   }
 
   private func extractAppleVisionOcrText(from jpegData: Data) -> String {
@@ -632,7 +632,7 @@ import Vision
           defer { group.leave() }
           guard let self = self,
                 let img = obj as? UIImage,
-                let jpgData = self.normalizedJpegData(from: img, maxDimension: isReportMode ? 1600 : 0) else {
+                let jpgData = self.normalizedJpegData(from: img, maxDimension: isReportMode ? 2200 : 0) else {
             return
           }
           var payload: [String: String] = [
@@ -678,7 +678,7 @@ import Vision
     picker.dismiss(animated: true)
     let isReportMode = self.pendingReportOcrMode
     guard let img = (info[.editedImage] ?? info[.originalImage]) as? UIImage,
-          let jpgData = normalizedJpegData(from: img, maxDimension: isReportMode ? 1600 : 0) else {
+          let jpgData = normalizedJpegData(from: img, maxDimension: isReportMode ? 2200 : 0) else {
       finishPendingChatPick([])
       return
     }
@@ -963,7 +963,7 @@ import Vision
               self?.finishIosVoiceRecognition(overrideValue: nil)
             }
             self.voiceSilenceTimer = maxTimeout
-            DispatchQueue.main.asyncAfter(deadline: .now() + 9.0, execute: maxTimeout)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 18.0, execute: maxTimeout)
 
             self.speechRecTask = recognizer.recognitionTask(with: req) { [weak self] res, err in
               guard let self = self else { return }
@@ -981,7 +981,7 @@ import Vision
                   self?.finishIosVoiceRecognition(overrideValue: nil)
                 }
                 self.voiceSilenceTimer = pauseWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: pauseWork)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: pauseWork)
               }
               if err != nil {
                 self.finishIosVoiceRecognition(overrideValue: nil)

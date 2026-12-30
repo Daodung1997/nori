@@ -6,13 +6,25 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileNotFoundException
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.location.Location
@@ -48,9 +60,35 @@ class MainActivity : FlutterActivity() {
     private var pendingChatFileResult: MethodChannel.Result? = null
     private var pendingChatMultiMode: Boolean = false
     private var pendingReportImageResult: MethodChannel.Result? = null
+    private var pendingCameraCaptureFile: File? = null
     private var pendingVoiceInputResult: MethodChannel.Result? = null
 
-    private fun downscaleImageBytesToJpeg(rawBytes: ByteArray, maxDim: Int = 1600): ByteArray {
+    private fun applyExifRotationIfNeeded(rawBytes: ByteArray, bmp: Bitmap): Bitmap {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return bmp
+        return try {
+            val exif = ExifInterface(ByteArrayInputStream(rawBytes))
+            val deg = when (
+                exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            ) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (deg == 0f) return bmp
+            val matrix = Matrix().apply { postRotate(deg) }
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            if (rotated !== bmp) bmp.recycle()
+            rotated
+        } catch (_: Exception) {
+            bmp
+        }
+    }
+
+    private fun downscaleImageBytesToJpeg(rawBytes: ByteArray, maxDim: Int = 2200, quality: Int = 90): ByteArray {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
@@ -60,7 +98,8 @@ class MainActivity : FlutterActivity() {
                 sample *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return rawBytes
+            val rawBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return rawBytes
+            val bmp = applyExifRotationIfNeeded(rawBytes, rawBmp)
             val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
                 val (tw, th) = if (bmp.width >= bmp.height) {
                     maxDim to maxOf(1, (bmp.height * maxDim) / bmp.width)
@@ -72,7 +111,7 @@ class MainActivity : FlutterActivity() {
                 bmp
             }
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
             if (scaled !== bmp) scaled.recycle()
             bmp.recycle()
             out.toByteArray()
@@ -375,19 +414,44 @@ class MainActivity : FlutterActivity() {
             }
         } else if (requestCode == REQ_CODE_PICK_REPORT_IMAGE) {
             val cb = pendingReportImageResult
+            val camFile = pendingCameraCaptureFile
             pendingReportImageResult = null
-            if (cb == null) return
-            if (resultCode != RESULT_OK || data == null) {
+            pendingCameraCaptureFile = null
+            if (cb == null) {
+                try { camFile?.delete() } catch (_: Exception) {}
+                return
+            }
+            if (resultCode != RESULT_OK) {
+                try { camFile?.delete() } catch (_: Exception) {}
                 cb.success(null)
                 return
             }
             try {
-                val uri = data.data
+                // 1. High-resolution camera file written directly via EXTRA_OUTPUT ContentProvider URI!
+                if (camFile != null && camFile.exists() && camFile.length() > 1024L) {
+                    val rawBytes = camFile.readBytes()
+                    try { camFile.delete() } catch (_: Exception) {}
+                    val compressed = downscaleImageBytesToJpeg(rawBytes, 2200, 90)
+                    val b64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)
+                    cb.success(
+                        mapOf(
+                            "fileName" to camFile.name,
+                            "contentType" to "image/jpeg",
+                            "dataBase64" to b64,
+                            "nativeOcrText" to ""
+                        )
+                    )
+                    return
+                }
+                try { camFile?.delete() } catch (_: Exception) {}
+
+                // 2. Gallery / Document picker URI
+                val uri = data?.data
                 if (uri != null) {
                     val picked = readPickedUriMap(uri)
                     if (picked != null) {
                         val rawBytes = android.util.Base64.decode(picked["dataBase64"], android.util.Base64.DEFAULT)
-                        val compressed = downscaleImageBytesToJpeg(rawBytes, 1600)
+                        val compressed = downscaleImageBytesToJpeg(rawBytes, 2200, 90)
                         val b64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)
                         cb.success(
                             mapOf(
@@ -400,11 +464,13 @@ class MainActivity : FlutterActivity() {
                         return
                     }
                 }
+
+                // 3. Last-resort fallback if an OEM camera app returned inline bitmap only
                 @Suppress("DEPRECATION")
-                val thumbBmp = data.extras?.get("data") as? Bitmap
+                val thumbBmp = data?.extras?.get("data") as? Bitmap
                 if (thumbBmp != null) {
                     val out = ByteArrayOutputStream()
-                    thumbBmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    thumbBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
                     val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
                     cb.success(
                         mapOf(
@@ -418,6 +484,7 @@ class MainActivity : FlutterActivity() {
                 }
                 cb.success(null)
             } catch (_: Exception) {
+                try { camFile?.delete() } catch (_: Exception) {}
                 cb.success(null)
             }
         } else if (requestCode == REQ_CODE_VOICE_INPUT) {
@@ -774,18 +841,27 @@ class MainActivity : FlutterActivity() {
                 "pickReportImage" -> {
                     val preferCamera = call.argument<Boolean>("preferCamera") ?: false
                     pendingReportImageResult?.success(null)
+                    try { pendingCameraCaptureFile?.delete() } catch (_: Exception) {}
                     pendingReportImageResult = result
+                    pendingCameraCaptureFile = null
                     try {
                         if (preferCamera) {
-                            val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-                            val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                type = "image/*"
-                                addCategory(Intent.CATEGORY_OPENABLE)
+                            val dir = File(cacheDir, "report_captures").apply { mkdirs() }
+                            val capFile = File(dir, "report_cam_${System.currentTimeMillis()}.jpg")
+                            capFile.createNewFile()
+                            pendingCameraCaptureFile = capFile
+                            val camUri = Uri.parse(
+                                "content://${applicationContext.packageName}.cacheprovider/report_captures/${capFile.name}"
+                            )
+                            val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                                putExtra(MediaStore.EXTRA_OUTPUT, camUri)
+                                clipData = ClipData.newRawUri("", camUri)
+                                addFlags(
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
                             }
-                            val chooser = Intent.createChooser(pickIntent, "Chụp hoặc chọn ảnh phiếu báo cáo").apply {
-                                putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
-                            }
-                            startActivityForResult(chooser, REQ_CODE_PICK_REPORT_IMAGE)
+                            startActivityForResult(camIntent, REQ_CODE_PICK_REPORT_IMAGE)
                         } else {
                             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -794,6 +870,8 @@ class MainActivity : FlutterActivity() {
                             startActivityForResult(intent, REQ_CODE_PICK_REPORT_IMAGE)
                         }
                     } catch (_: Exception) {
+                        try { pendingCameraCaptureFile?.delete() } catch (_: Exception) {}
+                        pendingCameraCaptureFile = null
                         pendingReportImageResult = null
                         result.success(null)
                     }
@@ -801,6 +879,7 @@ class MainActivity : FlutterActivity() {
                 "startVoiceRecognition" -> {
                     val lang = (call.argument<String>("lang") ?: "vi").trim().lowercase()
                     val prompt = (call.argument<String>("prompt") ?: "").trim()
+                    val allowLong = call.argument<Boolean>("allowLongSentence") ?: true
                     val bcp47 = when {
                         lang.startsWith("ja") -> "ja-JP"
                         lang.startsWith("en") -> "en-US"
@@ -809,6 +888,7 @@ class MainActivity : FlutterActivity() {
                     pendingVoiceInputResult?.success(null)
                     pendingVoiceInputResult = result
                     try {
+                        val silenceMs = if (allowLong) 2800L else 1700L
                         val voiceIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(
                                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -817,6 +897,20 @@ class MainActivity : FlutterActivity() {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, bcp47)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, bcp47)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                            putExtra(
+                                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                                silenceMs
+                            )
+                            putExtra(
+                                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                                silenceMs - 300L
+                            )
+                            if (allowLong) {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                                    4500L
+                                )
+                            }
                             if (prompt.isNotEmpty()) {
                                 putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
                             }
@@ -836,4 +930,76 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+}
+
+/**
+ * Zero-dependency built-in ContentProvider that exposes `cacheDir/report_captures/`
+ * so Android Camera (`MediaStore.ACTION_IMAGE_CAPTURE` + `EXTRA_OUTPUT`) writes
+ * full-resolution photos instead of blurry 120x160 thumbnails.
+ */
+class NoriCacheImageProvider : ContentProvider() {
+    private fun resolveSafeFile(uri: Uri): File {
+        val ctx = context ?: throw FileNotFoundException("Missing provider context")
+        val fileName = uri.lastPathSegment?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            ?: throw FileNotFoundException("Missing capture filename")
+        val baseDir = File(ctx.cacheDir, "report_captures").apply { mkdirs() }
+        val target = File(baseDir, fileName)
+        if (!target.canonicalPath.startsWith(baseDir.canonicalPath)) {
+            throw SecurityException("Invalid capture path")
+        }
+        return target
+    }
+
+    override fun onCreate(): Boolean = true
+
+    override fun getType(uri: Uri): String = "image/jpeg"
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val file = resolveSafeFile(uri)
+        if (mode.contains("w") && !file.exists()) {
+            file.parentFile?.mkdirs()
+            file.createNewFile()
+        }
+        val pfdMode = when {
+            mode.contains("rw") -> ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+            mode.contains("w") -> ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE
+            else -> ParcelFileDescriptor.MODE_READ_ONLY
+        }
+        return ParcelFileDescriptor.open(file, pfdMode)
+    }
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ): Cursor {
+        val file = resolveSafeFile(uri)
+        val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cursor = MatrixCursor(cols, 1)
+        val row = cursor.newRow()
+        for (col in cols) {
+            when (col) {
+                OpenableColumns.DISPLAY_NAME -> row.add(file.name)
+                OpenableColumns.SIZE -> row.add(if (file.exists()) file.length() else 0L)
+                else -> row.add(null)
+            }
+        }
+        return cursor
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+        val file = resolveSafeFile(uri)
+        return if (file.exists() && file.delete()) 1 else 0
+    }
+
+    override fun update(
+        uri: Uri,
+        values: ContentValues?,
+        selection: String?,
+        selectionArgs: Array<out String>?
+    ): Int = 0
 }

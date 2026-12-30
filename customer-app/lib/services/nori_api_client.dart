@@ -491,6 +491,16 @@ class NoriCustomerApiClient {
     return res;
   }
 
+  Future<NoriApiResult<Map<String, dynamic>>> fetchMeRemote() async {
+    if (!hasSessionCredentials) {
+      return const NoriApiResult(statusCode: 401, ok: false);
+    }
+    return requestJson(
+      '/auth/me',
+      timeout: const Duration(seconds: 12),
+    );
+  }
+
   Future<CustomerDataSnapshot?> fetchBootstrapSnapshot() async {
     if (!hasSessionCredentials) return null;
     final res = await requestJson('/bootstrap');
@@ -889,14 +899,16 @@ class NoriCustomerApiClient {
     return res.ok;
   }
 
-  Future<bool> reviewMemberRequestRemote({
+  Future<NoriApiResult<Map<String, dynamic>>> reviewMemberRequestRemote({
     required String reqId,
     required bool approve,
     String? reason,
   }) async {
-    if (!hasSessionCredentials) return false;
+    if (!hasSessionCredentials) {
+      return const NoriApiResult(statusCode: 401, ok: false);
+    }
     markLocalMutation();
-    final res = await requestJson(
+    return requestJson(
       '/corporate/member-requests/${Uri.encodeComponent(reqId)}/review',
       method: 'POST',
       body: {
@@ -904,17 +916,18 @@ class NoriCustomerApiClient {
         'reason': ?reason,
       },
     );
-    return res.ok;
   }
 
-  Future<bool> reviewBookingRequestRemote({
+  Future<NoriApiResult<Map<String, dynamic>>> reviewBookingRequestRemote({
     required String bookingId,
     required bool approve,
     String? reason,
   }) async {
-    if (!hasSessionCredentials) return false;
+    if (!hasSessionCredentials) {
+      return const NoriApiResult(statusCode: 401, ok: false);
+    }
     markLocalMutation();
-    final res = await requestJson(
+    return requestJson(
       '/corporate/booking-requests/${Uri.encodeComponent(bookingId)}/review',
       method: 'POST',
       body: {
@@ -922,7 +935,6 @@ class NoriCustomerApiClient {
         'reason': ?reason,
       },
     );
-    return res.ok;
   }
 
   Future<void> markAppNotificationReadRemote(String notifId) async {

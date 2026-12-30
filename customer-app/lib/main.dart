@@ -18,6 +18,7 @@ import 'screens/scr_cus_010_settings.dart';
 import 'state/customer_store.dart';
 import 'widgets/nori_biometric_permission_overlay.dart';
 import 'widgets/nori_customer_bottom_nav.dart';
+import 'widgets/nori_customer_startup_splash.dart';
 import 'widgets/nori_emergency_dispatch_overlay.dart';
 import 'widgets/nori_mobile_web_overlays.dart';
 import 'widgets/nori_notifications_overlay.dart';
@@ -38,9 +39,11 @@ class NoriCustomerApp extends StatefulWidget {
   const NoriCustomerApp({
     super.key,
     this.repository,
+    this.store,
   });
 
   final CustomerRepository? repository;
+  final CustomerStore? store;
 
   @override
   State<NoriCustomerApp> createState() => _NoriCustomerAppState();
@@ -48,7 +51,8 @@ class NoriCustomerApp extends StatefulWidget {
 
 class _NoriCustomerAppState extends State<NoriCustomerApp>
     with WidgetsBindingObserver {
-  late final CustomerStore _store;
+  late CustomerStore _store;
+  late bool _ownsStore;
   final GlobalKey<ScaffoldMessengerState> _messengerKey =
       GlobalKey<ScaffoldMessengerState>();
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
@@ -59,8 +63,23 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _store = CustomerStore(repository: widget.repository);
+    _ownsStore = widget.store == null;
+    _store = widget.store ?? CustomerStore(repository: widget.repository);
     _store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant NoriCustomerApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.store != null && !identical(widget.store, _store)) {
+      _store.removeListener(_onStoreChanged);
+      if (_ownsStore) {
+        _store.dispose();
+      }
+      _ownsStore = false;
+      _store = widget.store!;
+      _store.addListener(_onStoreChanged);
+    }
   }
 
   @override
@@ -140,7 +159,9 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _store.removeListener(_onStoreChanged);
-    _store.dispose();
+    if (_ownsStore) {
+      _store.dispose();
+    }
     super.dispose();
   }
 
@@ -253,38 +274,50 @@ class _NoriCustomerShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = CustomerStoreScope.of(context);
+    final isBooting = store.isCheckingInitialSession;
     final screen = store.currentScreen;
-    final showBottomNav = !screen.isAuth;
+    final showBottomNav = !isBooting && !screen.isAuth;
 
     return Scaffold(
-      backgroundColor: screen.isAuth ? NoriTheme.protoBarBg : NoriTheme.bg,
-      body: SafeArea(
-        top: screen.isAuth,
-        bottom: !showBottomNav,
-        child: Stack(
-          children: [
-            Positioned.fill(child: _buildActiveScreen(screen)),
-            const Positioned.fill(
-              child: NoriEmergencyDispatchOverlay(),
-            ),
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: NoriLivePushBanner(),
-            ),
-            if (!screen.isAuth && store.showPostLoginBiometricPrompt)
-              const Positioned.fill(
-                child: NoriBiometricPermissionOverlay(),
+      backgroundColor: isBooting
+          ? const Color(0xFF09183C)
+          : (screen.isAuth ? NoriTheme.protoBarBg : NoriTheme.bg),
+      body: isBooting
+          ? AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              child: NoriCustomerStartupSplash(
+                key: const ValueKey('cus_boot_splash'),
+                lang: store.lang,
+                stage: store.startupStage,
               ),
-            Positioned.fill(
-              child: NoriCustomerMobileWebOverlayHost(
-                navigatorKey: navigatorKey,
+            )
+          : SafeArea(
+              top: screen.isAuth,
+              bottom: !showBottomNav,
+              child: Stack(
+                children: [
+                  Positioned.fill(child: _buildActiveScreen(screen)),
+                  const Positioned.fill(
+                    child: NoriEmergencyDispatchOverlay(),
+                  ),
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: NoriLivePushBanner(),
+                  ),
+                  if (!screen.isAuth && store.showPostLoginBiometricPrompt)
+                    const Positioned.fill(
+                      child: NoriBiometricPermissionOverlay(),
+                    ),
+                  Positioned.fill(
+                    child: NoriCustomerMobileWebOverlayHost(
+                      navigatorKey: navigatorKey,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
       bottomNavigationBar: showBottomNav
           ? NoriCustomerBottomNav(activeScreen: screen)
           : null,

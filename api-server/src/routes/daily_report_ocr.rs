@@ -60,6 +60,7 @@ pub struct OcrScanDailyReportReq {
     pub data_base64: String,
     pub native_ocr_text: Option<String>,
     pub vehicle_id: Option<String>,
+    pub report_date: Option<String>,
     pub fallback_odo_km: Option<i64>,
 }
 
@@ -102,11 +103,215 @@ pub struct OcrScanDailyReportRes {
     pub raw_text_preview: String,
 }
 
-struct ResolvedOcrRuntimeConfig {
-    provider_mode: String,
-    gemini_key: Option<(String, &'static str)>,
-    openai_key: Option<(String, &'static str)>,
-    ocrspace_key: Option<String>,
+pub(crate) struct ResolvedOcrRuntimeConfig {
+    pub provider_mode: String,
+    pub gemini_key: Option<(String, &'static str)>,
+    pub openai_key: Option<(String, &'static str)>,
+    pub ocrspace_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DriverOcrContextHint {
+    pub report_date: String,
+    pub driver_name: String,
+    pub plate_no: String,
+    pub model_name: String,
+    pub vehicle_fuel_type: String,
+    pub baseline_odo_km: i64,
+    pub company_hints: Vec<String>,
+    pub place_hints: Vec<String>,
+    pub trip_hints: Vec<String>,
+}
+
+impl DriverOcrContextHint {
+    pub fn format_prompt_context_block(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.plate_no.is_empty() {
+            lines.push(format!(
+                "- Assigned Vehicle: {} ({}, fuel={})",
+                self.plate_no,
+                if self.model_name.is_empty() { "Car" } else { &self.model_name },
+                if self.vehicle_fuel_type.is_empty() { "GASOLINE" } else { &self.vehicle_fuel_type }
+            ));
+        }
+        if !self.driver_name.is_empty() {
+            lines.push(format!("- Driver Account Name: {}", self.driver_name));
+        }
+        if self.baseline_odo_km > 0 {
+            lines.push(format!(
+                "- Realistic Vehicle Odometer Magnitude: around {} km (use ONLY to disambiguate unclear leading digits like 1 vs 7 or 4 vs 9; always read the exact digits written/spoken)",
+                self.baseline_odo_km
+            ));
+        }
+        if !self.company_hints.is_empty() {
+            lines.push(format!(
+                "- Known Customer Companies for this driver today ({}): {}",
+                self.report_date,
+                self.company_hints.join(", ")
+            ));
+        }
+        if !self.place_hints.is_empty() {
+            lines.push(format!(
+                "- Known Route Stops / Landmarks for disambiguating abbreviations or homophones: {}",
+                self.place_hints.join(" | ")
+            ));
+        }
+        if !self.trip_hints.is_empty() {
+            lines.push(format!(
+                "- Today's Dispatched Trips Reference: {}",
+                self.trip_hints.join("; ")
+            ));
+        }
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nREFERENCE CONTEXT FROM FLEET DATABASE (use to resolve ambiguous handwriting or speech homophones, while strictly respecting what is actually written/spoken):\n{}\n",
+                lines.join("\n")
+            )
+        }
+    }
+}
+
+pub(crate) async fn load_driver_daily_ocr_context(
+    state: &AppState,
+    auth: &AuthUser,
+    vehicle_id_opt: Option<&str>,
+    report_date_opt: Option<&str>,
+    fallback_odo_opt: Option<i64>,
+) -> DriverOcrContextHint {
+    use sqlx::Row;
+    let today = state.active_today_iso().await;
+    let target_date = report_date_opt
+        .map(str::trim)
+        .filter(|s| s.len() == 10)
+        .unwrap_or(&today)
+        .to_string();
+
+    let mut ctx = DriverOcrContextHint {
+        report_date: target_date.clone(),
+        baseline_odo_km: fallback_odo_opt.unwrap_or(0).max(0),
+        ..Default::default()
+    };
+
+    let mut resolved_vid = vehicle_id_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let driver_id_opt = auth.0.driver_id.clone();
+
+    if let Ok(Some(acc_row)) = sqlx::query(
+        "SELECT a.full_name, dp.today_vehicle_id, dp.default_vehicle_id
+         FROM accounts a
+         LEFT JOIN driver_profiles dp ON dp.account_id = a.id
+         WHERE a.id = $1",
+    )
+    .bind(&auth.0.sub)
+    .fetch_optional(&state.db)
+    .await
+    {
+        ctx.driver_name = acc_row.try_get::<String, _>("full_name").unwrap_or_default();
+        if resolved_vid.is_none() {
+            resolved_vid = acc_row
+                .try_get::<Option<String>, _>("today_vehicle_id")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    acc_row
+                        .try_get::<Option<String>, _>("default_vehicle_id")
+                        .ok()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                });
+        }
+    }
+
+    if let Some(ref vid) = resolved_vid {
+        if let Ok(Some(vrow)) = sqlx::query(
+            "SELECT v.plate_no, v.model_name, COALESCE(v.fuel_type, 'GASOLINE') AS fuel_type,
+                    COALESCE(v.current_odo_km, 0) AS current_odo_km,
+                    COALESCE(
+                        (SELECT MAX(r.odo_end_km) FROM driver_daily_working_reports r WHERE r.vehicle_id = v.id),
+                        0
+                    ) AS last_report_odo
+             FROM vehicles v
+             WHERE v.id = $1",
+        )
+        .bind(vid)
+        .fetch_optional(&state.db)
+        .await
+        {
+            ctx.plate_no = vrow.try_get::<String, _>("plate_no").unwrap_or_default();
+            ctx.model_name = vrow.try_get::<String, _>("model_name").unwrap_or_default();
+            ctx.vehicle_fuel_type = vrow.try_get::<String, _>("fuel_type").unwrap_or_default();
+            let v_odo = vrow.try_get::<i64, _>("current_odo_km").unwrap_or(0);
+            let r_odo = vrow.try_get::<i64, _>("last_report_odo").unwrap_or(0);
+            let best_odo = v_odo.max(r_odo);
+            if best_odo > 0 {
+                ctx.baseline_odo_km = best_odo;
+            }
+        }
+    }
+
+    if driver_id_opt.is_some() || resolved_vid.is_some() {
+        if let Ok(brows) = sqlx::query(
+            "SELECT b.start_time, b.end_time, b.passenger_name, COALESCE(b.route_vi, '') AS route_vi,
+                    COALESCE(b.odo_start_km, 0) AS odo_start_km, COALESCE(b.odo_end_km, 0) AS odo_end_km,
+                    COALESCE(cp.name, '') AS customer_name, COALESCE(cp.code, '') AS customer_code
+             FROM bookings b
+             LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+             WHERE b.status NOT IN ('CANCELLED', 'REJECTED', 'DRAFT')
+               AND NOT (b.end_date < $1 OR b.start_date > $1)
+               AND (($2::text IS NOT NULL AND b.driver_id = $2) OR ($3::text IS NOT NULL AND b.vehicle_id = $3))
+             ORDER BY b.start_time ASC
+             LIMIT 10",
+        )
+        .bind(&target_date)
+        .bind(driver_id_opt.as_deref())
+        .bind(resolved_vid.as_deref())
+        .fetch_all(&state.db)
+        .await
+        {
+            for r in brows {
+                let cname: String = r.try_get("customer_name").unwrap_or_default();
+                let ccode: String = r.try_get("customer_code").unwrap_or_default();
+                let pax: String = r.try_get("passenger_name").unwrap_or_default();
+                let st: String = r.try_get("start_time").unwrap_or_default();
+                let et: String = r.try_get("end_time").unwrap_or_default();
+                let route: String = r.try_get("route_vi").unwrap_or_default();
+                let os: i64 = r.try_get("odo_start_km").unwrap_or(0);
+                let oe: i64 = r.try_get("odo_end_km").unwrap_or(0);
+                if os > ctx.baseline_odo_km {
+                    ctx.baseline_odo_km = os;
+                }
+                for comp in [cname.trim(), ccode.trim()] {
+                    if !comp.is_empty() && !ctx.company_hints.iter().any(|x| x.eq_ignore_ascii_case(comp)) {
+                        ctx.company_hints.push(comp.to_string());
+                    }
+                }
+                for seg in route.split(['→', ';']).flat_map(|s| s.split("->")) {
+                    let clean = seg.split('(').next().unwrap_or(seg).trim();
+                    if clean.len() >= 3
+                        && !ctx.place_hints.iter().any(|x| x.eq_ignore_ascii_case(clean))
+                        && ctx.place_hints.len() < 14
+                    {
+                        ctx.place_hints.push(clean.to_string());
+                    }
+                }
+                if !route.trim().is_empty() {
+                    let odo_part = if os > 0 && oe > 0 {
+                        format!(" [ODO {os}->{oe}]")
+                    } else {
+                        String::new()
+                    };
+                    ctx.trip_hints.push(format!("{st}-{et} {pax}: {route}{odo_part}"));
+                }
+            }
+        }
+    }
+
+    ctx
 }
 
 fn mask_secret_key(raw: &str) -> String {
@@ -129,7 +334,7 @@ fn mask_secret_key(raw: &str) -> String {
     format!("{}****{}", prefix, suffix)
 }
 
-async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
+pub(crate) async fn load_ocr_runtime_config(state: &AppState) -> ResolvedOcrRuntimeConfig {
     let rows = crate::db::query(
         "SELECT config_key, config_value
          FROM system_configs
@@ -314,18 +519,18 @@ async fn update_ocr_settings(
     })
 }
 
-fn ocr_http_client() -> &'static reqwest::Client {
+pub(crate) fn ocr_http_client() -> &'static reqwest::Client {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(24))
+            .timeout(Duration::from_secs(36))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
-fn strip_data_url_prefix(raw: &str) -> (&str, Option<&str>) {
+pub(crate) fn strip_data_url_prefix(raw: &str) -> (&str, Option<&str>) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("data:") {
         if let Some((meta, b64)) = rest.split_once(";base64,") {
@@ -335,15 +540,34 @@ fn strip_data_url_prefix(raw: &str) -> (&str, Option<&str>) {
     (trimmed, None)
 }
 
-fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
+pub fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return "image/jpeg";
     }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         return "image/png";
     }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return "image/webp";
+    }
+    // ISO Base Media File Format (iPhone HEIC / HEIF / AVIF) magic bytes: [size:4]["ftyp"][brand:4]
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        ) {
+            return "image/heic";
+        }
+        if brand == b"heif" {
+            return "image/heif";
+        }
+        if brand == b"avif" || brand == b"avis" {
+            return "image/avif";
+        }
     }
     if let Some(h) = hint {
         let low = h.to_lowercase();
@@ -353,19 +577,32 @@ fn detect_image_mime(bytes: &[u8], hint: Option<&str>) -> &'static str {
         if low.contains("webp") {
             return "image/webp";
         }
-        if low.contains("heic") || low.contains("heif") {
+        if low.contains("heic") {
             return "image/heic";
+        }
+        if low.contains("heif") {
+            return "image/heif";
+        }
+        if low.contains("avif") {
+            return "image/avif";
+        }
+        if low.contains("gif") {
+            return "image/gif";
         }
     }
     "image/jpeg"
 }
 
-fn vision_system_prompt() -> &'static str {
-    r#"You are an expert Vietnamese/English automotive fleet document OCR extractor for LOGITEM / NORI's paper "DAILY WORKING REPORT / BÁO CÁO CÔNG VIỆC HÀNG NGÀY".
-IMPORTANT: The paper form is an A4 landscape table that drivers frequently photograph ROTATED 90° clockwise or counter-clockwise. Mentally rotate the image upright before reading!
-
+fn build_vision_system_prompt(context_block: &str) -> String {
+    format!(
+        r#"You are an expert Vietnamese/English automotive fleet document OCR extractor for LOGITEM / NORI's paper "DAILY WORKING REPORT / BÁO CÁO CÔNG VIỆC HÀNG NGÀY".
+IMPORTANT:
+1. The paper form is an A4 landscape table that drivers frequently photograph ROTATED 90° clockwise, 90° counter-clockwise, or slightly tilted. Mentally rotate the image upright before reading!
+2. If the uploaded photo is NOT a Daily Working Report (for example, it is a "REQUEST OF PAYMENT / GIẤY YÊU CẦU THANH TOÁN" invoice without daily route rows), return `"is_wrong_document_type": true` and `"legs": []`.
+{context_block}
 Extract all handwritten and checked information into STRICT JSON matching this exact schema (no markdown fences):
-{
+{{
+  "is_wrong_document_type": false,
   "detected_date": "YYYY-MM-DD or null (convert DD/MM/YYYY e.g. 25/11/2025 -> 2025-11-25)",
   "company_name": "string (Company's name / Tên công ty, e.g. Yomiuri)",
   "plate_hint": "string (Registered number / Biển đăng ký, e.g. 29E-440.32 or 440-32)",
@@ -379,27 +616,31 @@ Extract all handwritten and checked information into STRICT JSON matching this e
   "note": "string",
   "unchecked_items": ["list any of these keys ONLY if explicitly crossed/unchecked X instead of checked: engine_oil, brakes, brake_fluid, lights_system, ac_system, battery, power_steering_oil, engine_coolant, transport_contract, rental_contract, vehicle_papers, tires_and_tools, clean_and_neat, seatbelts, wipers, washer_fluid"],
   "legs": [
-    {
+    {{
       "from_place": "string (column Route From(Từ), keep exact handwritten text e.g. 96 TNV, KCN Thăng Long...)",
       "to_place": "string (column Route To(Đến), e.g. 23 PCT, Nội Bài...)",
       "start_time": "HH:MM (24h format e.g. 08:00, 09:30, 16:30)",
       "end_time": "HH:MM (24h format e.g. 09:00, 20:00)",
       "odo_start_km": 19930,
       "odo_end_km": 19943,
+      "row_distance_km": 13,
       "parking_toll_fee_vnd": 0,
       "acv_airport_fee_vnd": 0,
       "vetc_ex_vat_vnd": 0
-    }
+    }}
   ]
-}
+}}
 Rules:
 1. Only output non-empty handwritten trip rows in `legs` (ignore blank rows with empty ':' time placeholders).
-2. If parking/bridge toll fee is written in shorthand thousands (e.g. "25" or "30"), multiply by 1000 -> 25000, 30000 VND.
-3. Ensure `odo_start_km` and `odo_end_km` are integers."#
+2. Cross-check each row's `odo_start_km`, `odo_end_km`, and `row_distance_km` (column "Total Km / Cự ly") AND consecutive rows (`odo_end_km` of row N usually equals `odo_start_km` of row N+1) so ambiguous handwritten digits (1 vs 7, 3 vs 8, 0 vs 6, 4 vs 9) are read with 100% mathematical consistency!
+3. If parking/bridge toll fee is written in shorthand thousands (e.g. "25" or "30"), multiply by 1000 -> 25000, 30000 VND."#
+    )
 }
 
 #[derive(Debug, Deserialize)]
 struct VisionLlmJson {
+    #[serde(default)]
+    is_wrong_document_type: bool,
     detected_date: Option<String>,
     #[serde(default)]
     company_name: String,
@@ -442,6 +683,8 @@ struct VisionLlmLeg {
     #[serde(default)]
     odo_end_km: i64,
     #[serde(default)]
+    row_distance_km: i64,
+    #[serde(default)]
     parking_toll_fee_vnd: i64,
     #[serde(default)]
     acv_airport_fee_vnd: i64,
@@ -449,7 +692,7 @@ struct VisionLlmLeg {
     vetc_ex_vat_vnd: i64,
 }
 
-fn extract_json_object_slice(raw: &str) -> &str {
+pub(crate) fn extract_json_object_slice(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let (Some(s), Some(e)) = (trimmed.find('{'), trimmed.rfind('}')) {
         if e > s {
@@ -483,7 +726,7 @@ pub fn normalize_hhmm_token(raw: &str, default_val: &str) -> String {
     default_val.to_string()
 }
 
-fn normalize_fee_vnd(raw: i64) -> i64 {
+pub(crate) fn normalize_fee_vnd(raw: i64) -> i64 {
     if raw <= 0 {
         0
     } else if raw < 1000 {
@@ -491,6 +734,80 @@ fn normalize_fee_vnd(raw: i64) -> i64 {
     } else {
         raw
     }
+}
+
+/// Mathematical cross-check across `(odo_start_km, odo_end_km, row_distance_km)` and consecutive leg chain
+/// continuity (`leg[i].odo_end_km == leg[i+1].odo_start_km`) to repair 1-digit handwriting OCR slips and flag anomalies.
+pub fn reconcile_and_validate_ocr_legs(
+    legs: &mut [OcrExtractedLegDto],
+    row_distances: &[i64],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if legs.is_empty() {
+        return warnings;
+    }
+
+    // Pass 1: Use explicit `row_distance_km` ("Cự ly") + neighbor continuity to repair single-leg digit misreads
+    for i in 0..legs.len() {
+        let dist = row_distances.get(i).copied().unwrap_or(0);
+        let os = legs[i].odo_start_km;
+        let oe = legs[i].odo_end_km;
+        if dist > 0 && dist <= 1200 && os > 0 && oe > 0 && (oe - os) != dist {
+            let prev_end = if i > 0 { Some(legs[i - 1].odo_end_km) } else { None };
+            let next_start = legs.get(i + 1).map(|l| l.odo_start_km).filter(|v| *v > 0);
+
+            if prev_end == Some(os) && (next_start.is_none() || next_start == Some(os + dist)) {
+                let fixed_end = os + dist;
+                warnings.push(format!(
+                    "Đã tự hiệu chỉnh KM cuối Chặng #{}: {} → {} theo cột Cự ly ({} km) & chuỗi ODO liền kề.",
+                    i + 1,
+                    oe,
+                    fixed_end,
+                    dist
+                ));
+                legs[i].odo_end_km = fixed_end;
+            } else if next_start == Some(oe) && (prev_end.is_none() || prev_end == Some(oe - dist)) && oe > dist {
+                let fixed_start = oe - dist;
+                warnings.push(format!(
+                    "Đã tự hiệu chỉnh KM đầu Chặng #{}: {} → {} theo cột Cự ly ({} km) & chuỗi ODO liền kề.",
+                    i + 1,
+                    os,
+                    fixed_start,
+                    dist
+                ));
+                legs[i].odo_start_km = fixed_start;
+            }
+        }
+    }
+
+    // Pass 2: Check chain continuity & suspicious single-leg jumps
+    for i in 0..legs.len() {
+        let os = legs[i].odo_start_km;
+        let oe = legs[i].odo_end_km;
+        if oe > os && (oe - os) > 900 {
+            warnings.push(format!(
+                "Chặng #{}: Cự ly {} km ({} → {}) lớn bất thường — vui lòng kiểm tra lại chữ số hàng trăm/nghìn.",
+                i + 1,
+                oe - os,
+                os,
+                oe
+            ));
+        }
+        if i > 0 {
+            let prev_oe = legs[i - 1].odo_end_km;
+            if prev_oe > 0 && os > 0 && os != prev_oe {
+                warnings.push(format!(
+                    "Chặng #{}: KM đầu ({}) lệch với KM cuối Chặng #{} ({}) — vui lòng đối chiếu lại trên phiếu.",
+                    i + 1,
+                    os,
+                    i,
+                    prev_oe
+                ));
+            }
+        }
+    }
+
+    warnings
 }
 
 fn finalize_vision_response(
@@ -507,7 +824,8 @@ fn finalize_vision_response(
     }
 
     let mut legs = Vec::new();
-    for (idx, l) in parsed.legs.into_iter().enumerate() {
+    let mut row_distances = Vec::new();
+    for l in parsed.legs {
         if l.from_place.trim().is_empty()
             && l.to_place.trim().is_empty()
             && l.odo_start_km <= 0
@@ -516,9 +834,16 @@ fn finalize_vision_response(
             continue;
         }
         let os = l.odo_start_km.max(0);
-        let oe = if l.odo_end_km >= os { l.odo_end_km } else { os };
+        let oe = if l.odo_end_km >= os {
+            l.odo_end_km
+        } else if l.row_distance_km > 0 && os > 0 {
+            os + l.row_distance_km
+        } else {
+            os
+        };
+        row_distances.push(l.row_distance_km.max(0));
         legs.push(OcrExtractedLegDto {
-            leg_seq: (idx + 1) as i64,
+            leg_seq: (legs.len() + 1) as i64,
             from_place: l.from_place.trim().to_string(),
             to_place: l.to_place.trim().to_string(),
             start_time: normalize_hhmm_token(&l.start_time, "08:00"),
@@ -530,6 +855,8 @@ fn finalize_vision_response(
             vetc_ex_vat_vnd: normalize_fee_vnd(l.vetc_ex_vat_vnd),
         });
     }
+
+    let mut warnings_vi = reconcile_and_validate_ocr_legs(&mut legs, &row_distances);
 
     let odo_start_km = legs
         .iter()
@@ -555,12 +882,18 @@ fn finalize_vision_response(
         "GASOLINE"
     };
 
-    let mut warnings_vi = Vec::new();
     if legs.is_empty() {
-        warnings_vi.push(
-            "Không tìm thấy dòng chặng đi rõ ràng trên ảnh. Vui lòng chụp thẳng mặt bảng hoặc nhập bổ sung."
-                .to_string(),
-        );
+        if parsed.is_wrong_document_type {
+            warnings_vi.push(
+                "Ảnh tải lên không phải mẫu «Báo cáo công việc hàng ngày» (có thể là Giấy yêu cầu thanh toán hoặc chứng từ khác). Vui lòng chọn đúng ảnh phiếu báo cáo ngày."
+                    .to_string(),
+            );
+        } else {
+            warnings_vi.push(
+                "Không tìm thấy dòng chặng đi rõ ràng trên ảnh. Vui lòng chụp thẳng mặt bảng đủ ánh sáng hoặc nhập bổ sung."
+                    .to_string(),
+            );
+        }
     }
 
     let summary_preview = format!(
@@ -574,7 +907,7 @@ fn finalize_vision_response(
     OcrScanDailyReportRes {
         engine_used: engine_used.to_string(),
         engine_label_vi: engine_label_vi.to_string(),
-        confidence: "HIGH".to_string(),
+        confidence: if legs.is_empty() { "LOW" } else { "HIGH" }.to_string(),
         warnings_vi,
         detected_date: parsed.detected_date.filter(|s| !s.trim().is_empty()),
         company_name: parsed.company_name.trim().to_string(),
@@ -600,9 +933,13 @@ async fn try_gemini_vision_ocr(
     api_key: &str,
     mime_type: &str,
     b64_clean: &str,
-) -> Result<OcrScanDailyReportRes, String> {
+    context_block: &str,
+) -> Result<(OcrScanDailyReportRes, bool), String> {
     let client = ocr_http_client();
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash"] {
+    let prompt_text = build_vision_system_prompt(context_block);
+    let models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+
+    for (m_idx, model) in models.iter().enumerate() {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
             model, api_key
@@ -610,7 +947,7 @@ async fn try_gemini_vision_ocr(
         let body = serde_json::json!({
             "contents": [{
                 "parts": [
-                    { "text": vision_system_prompt() },
+                    { "text": prompt_text },
                     {
                         "inline_data": {
                             "mime_type": mime_type,
@@ -620,7 +957,7 @@ async fn try_gemini_vision_ocr(
                 ]
             }],
             "generationConfig": {
-                "temperature": 0.1,
+                "temperature": 0.05,
                 "responseMimeType": "application/json"
             }
         });
@@ -636,6 +973,9 @@ async fn try_gemini_vision_ocr(
             let status = resp.status();
             let err_txt = resp.text().await.unwrap_or_default();
             tracing::warn!("Gemini Vision ({}) HTTP {}: {}", model, status, err_txt);
+            if (status.as_u16() == 429 || status.as_u16() == 503) && m_idx + 1 < models.len() {
+                tokio::time::sleep(Duration::from_millis(850)).await;
+            }
             continue;
         }
         let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -647,10 +987,14 @@ async fn try_gemini_vision_ocr(
         };
         let slice = extract_json_object_slice(raw_json);
         if let Ok(parsed) = serde_json::from_str::<VisionLlmJson>(slice) {
-            return Ok(finalize_vision_response(
-                parsed,
-                "GEMINI_VISION",
-                "AI Vision (Google Gemini — Đọc chữ viết tay & bảng xoay chiều)",
+            let is_wrong_doc = parsed.is_wrong_document_type;
+            return Ok((
+                finalize_vision_response(
+                    parsed,
+                    "GEMINI_VISION",
+                    "AI Vision (Google Gemini — Đọc chữ viết tay, đối chiếu ngữ cảnh & chuỗi ODO)",
+                ),
+                is_wrong_doc,
             ));
         }
     }
@@ -661,28 +1005,29 @@ async fn try_openai_vision_ocr(
     api_key: &str,
     mime_type: &str,
     b64_clean: &str,
-) -> Result<OcrScanDailyReportRes, String> {
+    context_block: &str,
+) -> Result<(OcrScanDailyReportRes, bool), String> {
     let client = ocr_http_client();
     let data_url = format!("data:{};base64,{}", mime_type, b64_clean);
     let body = serde_json::json!({
         "model": "gpt-4o-mini",
-        "temperature": 0.1,
+        "temperature": 0.05,
         "response_format": { "type": "json_object" },
         "messages": [
             {
                 "role": "system",
-                "content": vision_system_prompt()
+                "content": build_vision_system_prompt(context_block)
             },
             {
                 "role": "user",
                 "content": [
                     { "type": "text", "text": "Hãy đọc toàn bộ phiếu Báo cáo công việc hàng ngày trong ảnh này sang JSON." },
                     {
-                        "type": "image_url",
                         "image_url": {
                             "url": data_url,
                             "detail": "high"
-                        }
+                        },
+                        "type": "image_url"
                     }
                 ]
             }
@@ -709,10 +1054,14 @@ async fn try_openai_vision_ocr(
         .ok_or_else(|| "Missing OpenAI content".to_string())?;
     let slice = extract_json_object_slice(raw_json);
     let parsed: VisionLlmJson = serde_json::from_str(slice).map_err(|e| e.to_string())?;
-    Ok(finalize_vision_response(
-        parsed,
-        "OPENAI_VISION",
-        "AI Vision (OpenAI GPT-4o Vision — Đọc chữ viết tay & bảng xoay chiều)",
+    let is_wrong_doc = parsed.is_wrong_document_type;
+    Ok((
+        finalize_vision_response(
+            parsed,
+            "OPENAI_VISION",
+            "AI Vision (OpenAI GPT-4o Vision — Đọc chữ viết tay & đối chiếu chuỗi ODO)",
+        ),
+        is_wrong_doc,
     ))
 }
 
@@ -1237,12 +1586,23 @@ async fn ocr_scan_daily_working_report(
     let fname_low = req.file_name.as_deref().unwrap_or("").to_lowercase();
 
     let cfg = load_ocr_runtime_config(&state).await;
+    let driver_ctx = load_driver_daily_ocr_context(
+        &state,
+        &auth,
+        req.vehicle_id.as_deref(),
+        req.report_date.as_deref(),
+        req.fallback_odo_km,
+    )
+    .await;
+    let context_block = driver_ctx.format_prompt_context_block();
 
-    // Tier 1A: Google Gemini Vision AI (handles cursive handwriting + 90-degree rotated paper sheets)
+    // Tier 1A: Google Gemini Vision AI (handles cursive handwriting + 90-degree rotated paper sheets + DB context)
     if matches!(cfg.provider_mode.as_str(), "AUTO" | "GEMINI") {
         if let Some((ref gk, _)) = cfg.gemini_key {
-            if let Ok(res) = try_gemini_vision_ocr(gk, mime_type, b64_clean).await {
-                if !res.legs.is_empty() {
+            if let Ok((res, is_wrong_doc)) =
+                try_gemini_vision_ocr(gk, mime_type, b64_clean, &context_block).await
+            {
+                if !res.legs.is_empty() || is_wrong_doc {
                     return Ok(api_ok(res));
                 }
             }
@@ -1252,8 +1612,10 @@ async fn ocr_scan_daily_working_report(
     // Tier 1B: OpenAI Vision AI
     if matches!(cfg.provider_mode.as_str(), "AUTO" | "OPENAI") {
         if let Some((ref ok, _)) = cfg.openai_key {
-            if let Ok(res) = try_openai_vision_ocr(ok, mime_type, b64_clean).await {
-                if !res.legs.is_empty() {
+            if let Ok((res, is_wrong_doc)) =
+                try_openai_vision_ocr(ok, mime_type, b64_clean, &context_block).await
+            {
+                if !res.legs.is_empty() || is_wrong_doc {
                     return Ok(api_ok(res));
                 }
             }
@@ -1349,5 +1711,56 @@ Sân bay Nội Bài	Lotte Đào Tấn	16:00	17:45	45254	45286
         assert_eq!(normalize_hhmm_token("930", "08:00"), "09:30");
         assert_eq!(normalize_fee_vnd(25), 25000);
         assert_eq!(normalize_fee_vnd(35000), 35000);
+    }
+
+    #[test]
+    fn detects_iphone_heic_magic_bytes_and_reconciles_odo_chain() {
+        let heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00";
+        assert_eq!(detect_image_mime(heic_bytes, Some("image/jpeg")), "image/heic");
+        let mif1_bytes = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00";
+        assert_eq!(detect_image_mime(mif1_bytes, None), "image/heic");
+
+        // Single-digit handwriting misread on leg 2 end (`19948` instead of `19946` when row_distance_km=3 and leg 3 starts at `19946`)
+        let mut legs = vec![
+            OcrExtractedLegDto {
+                leg_seq: 1,
+                from_place: "96 TNV".into(),
+                to_place: "23 PCT".into(),
+                start_time: "08:00".into(),
+                end_time: "09:00".into(),
+                odo_start_km: 19930,
+                odo_end_km: 19943,
+                parking_toll_fee_vnd: 0,
+                acv_airport_fee_vnd: 0,
+                vetc_ex_vat_vnd: 0,
+            },
+            OcrExtractedLegDto {
+                leg_seq: 2,
+                from_place: "23 PCT".into(),
+                to_place: "10 TNH".into(),
+                start_time: "09:30".into(),
+                end_time: "10:00".into(),
+                odo_start_km: 19943,
+                odo_end_km: 19948,
+                parking_toll_fee_vnd: 0,
+                acv_airport_fee_vnd: 0,
+                vetc_ex_vat_vnd: 0,
+            },
+            OcrExtractedLegDto {
+                leg_seq: 3,
+                from_place: "10 TNH".into(),
+                to_place: "23 PCT".into(),
+                start_time: "10:30".into(),
+                end_time: "11:00".into(),
+                odo_start_km: 19946,
+                odo_end_km: 19949,
+                parking_toll_fee_vnd: 0,
+                acv_airport_fee_vnd: 0,
+                vetc_ex_vat_vnd: 0,
+            },
+        ];
+        let warnings = reconcile_and_validate_ocr_legs(&mut legs, &[13, 3, 3]);
+        assert_eq!(legs[1].odo_end_km, 19946);
+        assert_eq!(warnings.len(), 1);
     }
 }
