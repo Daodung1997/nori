@@ -8,22 +8,9 @@ use crate::{
     state::{AppState, WsEvent},
 };
 
-pub const CLEAN_OPERATIONAL_SEED_KEY: &str = "operational_seed_mode";
-pub const CLEAN_OPERATIONAL_SEED_VAL: &str = "CLEAN_V2";
-
-/// Checks whether the database has been switched to the clean operational seed flow (`CLEAN_V2`).
-pub async fn is_clean_operational_seed_active(pool: &PgPool) -> bool {
-    crate::db::query_scalar::<_, String>(
-        "SELECT config_value FROM system_configs WHERE config_key = ?",
-    )
-    .bind(CLEAN_OPERATIONAL_SEED_KEY)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .map(|v| v.trim() == CLEAN_OPERATIONAL_SEED_VAL)
-    .unwrap_or(false)
-}
+pub use crate::state::{
+    is_clean_operational_seed_active, CLEAN_OPERATIONAL_SEED_KEY, CLEAN_OPERATIONAL_SEED_VAL,
+};
 
 fn prev_weekday_on_or_before(mut d: NaiveDate) -> NaiveDate {
     while matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {

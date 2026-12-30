@@ -12,26 +12,18 @@ use crate::{
     state::AppState,
 };
 
-pub mod app_versions;
-pub mod auth;
-pub mod billing_reports;
-pub mod billing_reports_views;
+pub use nori_routes_dispatch::{
+    billing_reports, billing_reports_views, calendar, contracts, dispatch, dispatch_series,
+    map_engine, operations,
+};
+pub use nori_routes_fleet::{
+    app_versions, auth, branches, chat, drivers, mileage, notifications, vehicles,
+};
+
 pub mod bootstrap;
-pub mod branches;
-pub mod calendar;
-pub mod chat;
-pub mod contracts;
 pub mod customers;
 pub mod daily_report_ocr;
 pub mod daily_report_voice;
-pub mod dispatch;
-pub mod dispatch_series;
-pub mod drivers;
-pub mod map_engine;
-pub mod mileage;
-pub mod notifications;
-pub mod operations;
-pub mod vehicles;
 
 pub fn api_v1_router() -> Router<AppState> {
     Router::new()

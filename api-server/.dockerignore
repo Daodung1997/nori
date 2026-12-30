@@ -1,0 +1,7 @@
+target/
+.env
+nori.db
+nori.db-*
+data/
+releases/android/*.apk
+releases/ios/*.ipa

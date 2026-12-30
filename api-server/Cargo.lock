@@ -1248,6 +1248,9 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "lettre",
+ "nori-core",
+ "nori-routes-dispatch",
+ "nori-routes-fleet",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1260,6 +1263,87 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "nori-core"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "lettre",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nori-routes-dispatch"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "lettre",
+ "nori-core",
+ "nori-routes-fleet",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "nori-routes-fleet"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hmac",
+ "jsonwebtoken",
+ "lettre",
+ "nori-core",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

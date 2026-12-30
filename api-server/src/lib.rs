@@ -25,16 +25,34 @@ use crate::{
     state::{AppState, AuthRateLimiter, WsEvent},
 };
 
-pub mod auth_guard;
-pub mod db;
-pub mod domain;
-pub mod error;
-pub mod messages;
+pub use nori_core::{auth_guard, db, domain, error, messages, seed, seed_extended, state};
 pub mod routes;
-pub mod seed;
-pub mod seed_extended;
 pub mod seed_operational;
-pub mod state;
+
+struct NoriDayRolloverHook;
+
+impl state::DayRolloverHook for NoriDayRolloverHook {
+    fn on_new_live_day<'a>(
+        &'a self,
+        app_state: &'a AppState,
+        today: &'a str,
+        is_clean_seed: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = routes::contracts::ensure_fixed_contracts_rolling_2m(app_state, today).await;
+            if is_clean_seed {
+                let _ =
+                    seed_operational::ensure_clean_demo_accounts_today(&app_state.db, today).await;
+            }
+            let _ = routes::calendar::heal_unlinked_calendar_schedules(
+                &app_state.db,
+                today,
+                !app_state.is_test_schema,
+            )
+            .await;
+        })
+    }
+}
 
 fn build_cors_layer() -> CorsLayer {
     let methods = [
@@ -374,6 +392,7 @@ pub async fn init_state_with_schema(
         ws_tx,
         translator,
         rate_limiter: AuthRateLimiter::default(),
+        day_rollover_hook: Some(Arc::new(NoriDayRolloverHook)),
     };
 
     if isolated_schema.is_none() {

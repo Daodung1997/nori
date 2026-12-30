@@ -1,10 +1,13 @@
-[package]
-name = "nori-api-server"
-version = "0.2.0"
-edition = "2021"
-description = "NORI (ノリ) v0.2 Trilingual Vehicle Rental & Dispatch Backend API Server"
+[workspace]
+members = [
+    ".",
+    "crates/nori-core",
+    "crates/nori-routes-fleet",
+    "crates/nori-routes-dispatch",
+]
+resolver = "2"
 
-[dependencies]
+[workspace.dependencies]
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
@@ -29,6 +32,40 @@ futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 
+[package]
+name = "nori-api-server"
+version = "0.2.0"
+edition = "2021"
+description = "NORI (ノリ) v0.2 Trilingual Vehicle Rental & Dispatch Backend API Server"
+
+[dependencies]
+nori-core = { path = "crates/nori-core" }
+nori-routes-fleet = { path = "crates/nori-routes-fleet" }
+nori-routes-dispatch = { path = "crates/nori-routes-dispatch" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+argon2 = { workspace = true }
+aes-gcm = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+jsonwebtoken = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+dotenvy = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+lettre = { workspace = true }
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
@@ -39,6 +76,18 @@ codegen-units = 8
 lto = false
 debug = false
 strip = true
+
+[profile.release.package.nori-core]
+opt-level = 0
+codegen-units = 8
+
+[profile.release.package.nori-routes-fleet]
+opt-level = 0
+codegen-units = 8
+
+[profile.release.package.nori-routes-dispatch]
+opt-level = 0
+codegen-units = 8
 
 [profile.release.package."*"]
 opt-level = 2

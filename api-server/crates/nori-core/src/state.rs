@@ -1,5 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -9,6 +11,32 @@ use sqlx::PgPool;
 use tokio::sync::broadcast;
 
 use crate::domain::translation::TranslationAdapter;
+
+pub const CLEAN_OPERATIONAL_SEED_KEY: &str = "operational_seed_mode";
+pub const CLEAN_OPERATIONAL_SEED_VAL: &str = "CLEAN_V2";
+
+/// Checks whether the database has been switched to the clean operational seed flow (`CLEAN_V2`).
+pub async fn is_clean_operational_seed_active(pool: &PgPool) -> bool {
+    crate::db::query_scalar::<_, String>(
+        "SELECT config_value FROM system_configs WHERE config_key = ?",
+    )
+    .bind(CLEAN_OPERATIONAL_SEED_KEY)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|v| v.trim() == CLEAN_OPERATIONAL_SEED_VAL)
+    .unwrap_or(false)
+}
+
+pub trait DayRolloverHook: Send + Sync {
+    fn on_new_live_day<'a>(
+        &'a self,
+        state: &'a AppState,
+        today: &'a str,
+        is_clean_seed: bool,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload")]
@@ -133,6 +161,7 @@ pub struct AppState {
     pub ws_tx: broadcast::Sender<WsEvent>,
     pub translator: Arc<dyn TranslationAdapter>,
     pub rate_limiter: AuthRateLimiter,
+    pub day_rollover_hook: Option<Arc<dyn DayRolloverHook>>,
 }
 
 /// Returns the current calendar date in Vietnam timezone (`UTC+7`, `Asia/Ho_Chi_Minh`) as `YYYY-MM-DD`.
@@ -169,8 +198,8 @@ impl AppState {
                 .map(|g| *g != today)
                 .unwrap_or(false);
             if needs_seed {
-                let is_clean = !self.is_test_schema
-                    && crate::seed_operational::is_clean_operational_seed_active(&self.db).await;
+                let is_clean =
+                    !self.is_test_schema && is_clean_operational_seed_active(&self.db).await;
                 let seed_ok = if is_clean {
                     true
                 } else {
@@ -183,20 +212,9 @@ impl AppState {
                         *g = today.clone();
                     }
                     self.invalidate_fixed_months_cache();
-                    let _ = crate::routes::contracts::ensure_fixed_contracts_rolling_2m(self, &today)
-                        .await;
-                    if is_clean {
-                        let _ = crate::seed_operational::ensure_clean_demo_accounts_today(
-                            &self.db, &today,
-                        )
-                        .await;
+                    if let Some(ref hook) = self.day_rollover_hook {
+                        hook.on_new_live_day(self, &today, is_clean).await;
                     }
-                    let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(
-                        &self.db,
-                        &today,
-                        !self.is_test_schema,
-                    )
-                    .await;
                 }
             }
         }

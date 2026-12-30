@@ -4,16 +4,17 @@
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 
-# Keep peak LLVM/rustc memory strictly <= 1.4 GB within Render Free-tier Docker build RAM cap
+# Keep peak LLVM/rustc memory strictly <= 900 MB within Render Free-tier Docker build RAM cap
 ENV CARGO_BUILD_JOBS=1
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
 COPY migrations ./migrations
 COPY migrations_postgres ./migrations_postgres
 COPY src ./src
 
-RUN cargo build --release
+RUN cargo build --release --bin nori-api-server
 
 # ============================================
 # Stage 2: Minimal Debian Bookworm Slim Runtime

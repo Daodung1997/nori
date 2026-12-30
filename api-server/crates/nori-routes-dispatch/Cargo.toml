@@ -1,0 +1,28 @@
+[package]
+name = "nori-routes-dispatch"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+nori-core = { path = "../nori-core" }
+nori-routes-fleet = { path = "../nori-routes-fleet" }
+axum = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+argon2 = { workspace = true }
+aes-gcm = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+jsonwebtoken = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+lettre = { workspace = true }
