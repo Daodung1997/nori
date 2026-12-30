@@ -123,6 +123,7 @@ external int? get _jsMaxTouchPoints;
 external _JSHistory? get _jsHistory;
 
 extension type _JSHistory._(JSObject _) implements JSObject {
+  external JSAny? get state;
   external void pushState(JSAny? data, String unused, [String? url]);
 }
 
@@ -178,7 +179,11 @@ void registerWebMobileExperienceHooks({
 
 void pushWebInAppHistoryGuard() {
   try {
-    _jsHistory?.pushState('nori_in_app'.toJS, '');
+    final existingState = _jsHistory?.state;
+    final safeState = (existingState != null && existingState.isA<JSObject>())
+        ? existingState
+        : <String, Object?>{'serialCount': 0, 'state': null}.jsify();
+    _jsHistory?.pushState(safeState, '');
     _webGuardDepth += 1;
   } catch (_) {}
 }
@@ -203,7 +208,11 @@ void registerWebBackInterceptor(bool Function()? onBack) {
     } catch (_) {}
   }
   if (onBack != null && _webGuardDepth == 0) {
-    pushWebInAppHistoryGuard();
+    Future<void>.delayed(const Duration(milliseconds: 60), () {
+      if (_webBackInterceptor != null && _webGuardDepth == 0) {
+        pushWebInAppHistoryGuard();
+      }
+    });
   }
 }
 
