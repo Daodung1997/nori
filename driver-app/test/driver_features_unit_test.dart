@@ -2138,12 +2138,12 @@ void main() {
       await tester.pumpWidget(NoriDriverApp(store: store));
       await tester.pumpAndSettle();
 
-      // 1. All 4 steps render cleanly in order: Chưa đón -> Đang đi đón -> Khách trên xe -> Hoàn thành
+      // 1. Clean 3-button bottom bar renders (1. Đang đi đón -> 2. Khách trên xe -> 3. Hoàn thành), with NO 4th Chưa đón button
       expect(
         find.byKey(const ValueKey('box_drv_vehicle_live_status')),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey('btn_step_waiting')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_step_waiting')), findsNothing);
       expect(find.byKey(const ValueKey('btn_step_pickup')), findsOneWidget);
       expect(find.byKey(const ValueKey('btn_step_onboard')), findsOneWidget);
       expect(find.byKey(const ValueKey('btn_step_done')), findsOneWidget);
@@ -2156,7 +2156,7 @@ void main() {
         findsNothing,
       );
 
-      // 2. Tap '▶ Đang đi đón' -> switches to PICKUP ('Trạng thái chuyến: Đang đi đón')
+      // 2. Tap '1. Đang đi đón' -> switches to PICKUP ('Trạng thái chuyến: Đang đi đón') & reveals top '↩ Về Chưa đón' button
       final step1Btn = find.byKey(const ValueKey('btn_step_pickup'));
       await tester.ensureVisible(step1Btn);
       await tester.tap(step1Btn);
@@ -2172,10 +2172,10 @@ void main() {
         findsOneWidget,
       );
 
-      // 3. Before passenger boards (`odoStartKm == 0`), tapping '↩ Chưa đón' (`btn_step_waiting`) reverts to Chưa đón
-      final step0Btn = find.byKey(const ValueKey('btn_step_waiting'));
-      await tester.ensureVisible(step0Btn);
-      await tester.tap(step0Btn);
+      // 3. Before passenger boards (`odoStartKm == 0`), tapping top '↩ Về Chưa đón' (`btn_drv_pause_to_waiting`) reverts to Chưa đón
+      final revertBtn = find.byKey(const ValueKey('btn_drv_pause_to_waiting'));
+      await tester.ensureVisible(revertBtn);
+      await tester.tap(revertBtn);
       await tester.pumpAndSettle();
 
       expect(store.activeBooking.tripStep, TripStep.waiting);

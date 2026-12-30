@@ -105,7 +105,6 @@
     <NoriDispatchTableScroll
       v-if="viewScale === 'day'"
       key="avail-veh-day"
-      :allow-compact="true"
       :always-show-bar="true"
       :focus-label="bi('Khung giờ ★', '時間帯★', 'Slot ★')"
     >
@@ -228,7 +227,6 @@
     <NoriDispatchTableScroll
       v-else
       key="avail-veh-month"
-      :allow-compact="true"
       :always-show-bar="true"
       :focus-label="bi('Ngày chọn ★', '選択日★', 'Target Date ★')"
     >

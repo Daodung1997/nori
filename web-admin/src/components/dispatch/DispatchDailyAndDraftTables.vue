@@ -425,13 +425,13 @@ function tripStepDisplay(step?: string): string {
 function tripStepChipClass(step?: string): string {
   switch ((step || '').toUpperCase()) {
     case 'PICKUP':
-      return 'bg-violet-50 text-violet-800 border-violet-200'
+      return 'bg-sky-50 text-sky-800 border-sky-200'
     case 'ONBOARD':
-      return 'bg-blue-50 text-blue-800 border-blue-200'
+      return 'bg-teal-50 text-teal-800 border-teal-200'
     case 'DONE':
       return 'bg-emerald-50 text-emerald-800 border-emerald-200'
     default:
-      return 'bg-slate-50 text-slate-600 border-slate-200'
+      return 'bg-slate-100 text-slate-600 border-slate-200'
   }
 }
 </script>

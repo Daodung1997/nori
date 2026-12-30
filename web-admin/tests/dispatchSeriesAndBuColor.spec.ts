@@ -27,7 +27,7 @@ describe('Pale-Yellow BU Substitute Highlighting & Google Calendar Series Batch 
     expect(css).toMatch(/\.nr-mat-trip-chip\.is-sub\s*\{[\s\S]*?background:\s*#FEF9C3[\s\S]*?border-color:\s*#FDE047/)
     expect(css).toMatch(/\.tbl tr\.row-sub-bu td\s*\{\s*background:\s*#FEFCE8/)
     expect(css).toMatch(/table\.tbl\.tbl-matrix\[data-equal-day-cols="true"\][\s\S]*?table-layout:\s*fixed/)
-    expect(css).toMatch(/width:\s*126px\s*!important/)
+    expect(css).toMatch(/width:\s*168px\s*!important/)
     expect(css).toMatch(/td\.nr-mat-day-cell[\s\S]*?vertical-align:\s*top\s*!important/)
     expect(css).toMatch(/\.nr-mat-trip-chip\s*\{[\s\S]*?width:\s*100%/)
   })
@@ -57,6 +57,13 @@ describe('Pale-Yellow BU Substitute Highlighting & Google Calendar Series Batch 
                 id: 'BK-101',
                 bookingNo: 'CT-270104-01',
                 passenger: 'Tanaka Kenji',
+                accountId: 'U-SAKURA-01',
+                accountName: 'Tanaka Kenji',
+                accountRole: 'R04',
+                accountDept: 'Phòng Kỹ thuật',
+                accountPhone: '0903111222',
+                customerCode: 'SAKURA-VN',
+                customerName: 'Công ty Sakura Việt Nam',
                 type: 'fixed',
                 start: '08:00',
                 end: '17:00',
@@ -124,6 +131,18 @@ describe('Pale-Yellow BU Substitute Highlighting & Google Calendar Series Batch 
     expect(subChips.length).toBe(1)
     expect(subChips[0]!.text()).toContain('🔄 Đổi Xe+TX')
     expect(subChips[0]!.attributes('title')).toContain('29LD-321.10 · Nguyễn Văn Hùng')
+
+    // Verify expected time slot and full customer account details render inside 30-day matrix trip chips
+    const timeTags = wrapper.findAll('[data-testid="tag_mat_trip_time"]')
+    expect(timeTags.length).toBe(2)
+    expect(timeTags[0]!.text()).toContain('08:00 – 17:00')
+
+    const accTags = wrapper.findAll('[data-testid="tag_mat_trip_account"]')
+    expect(accTags.length).toBe(2)
+    expect(accTags[0]!.text()).toContain('Tanaka Kenji')
+    expect(accTags[0]!.text()).toContain('SAKURA-VN')
+    expect(accTags[0]!.text()).toContain('Phòng Kỹ thuật')
+    expect(accTags[0]!.text()).toContain('0903111222')
   })
 
   it('renders pale-yellow .row-sub-bu row tint, badge_dispatch_sub_bu, and 🔄 Lái thay / 🔄 Xe BU tags on DispatchDailyAndDraftTables', () => {

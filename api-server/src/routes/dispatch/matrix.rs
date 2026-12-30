@@ -66,10 +66,88 @@ fn build_matrix_trip_cell_json(bk: &sqlx::postgres::PgRow) -> serde_json::Value 
     } else {
         raw_status.to_lowercase()
     };
+    let is_walk_in = bk
+        .try_get::<i64, _>("is_walk_in")
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    let account_id = bk
+        .try_get::<Option<String>, _>("req_account_id")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let account_name = bk
+        .try_get::<Option<String>, _>("req_account_name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let account_role = bk
+        .try_get::<Option<String>, _>("req_account_role")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let account_dept = bk
+        .try_get::<Option<String>, _>("req_account_dept")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let account_email = bk
+        .try_get::<Option<String>, _>("req_account_email")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let raw_acc_phone = bk
+        .try_get::<Option<String>, _>("req_account_phone")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let raw_guest_phone = bk
+        .try_get::<Option<String>, _>("guest_phone")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let account_phone = if !raw_acc_phone.trim().is_empty() {
+        crate::domain::crypto_vault::decrypt_phone(&raw_acc_phone)
+    } else if !raw_guest_phone.trim().is_empty() {
+        crate::domain::crypto_vault::decrypt_phone(&raw_guest_phone)
+    } else {
+        String::new()
+    };
+    let customer_code = bk
+        .try_get::<Option<String>, _>("customer_code")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let customer_name = bk
+        .try_get::<Option<String>, _>("customer_name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let raw_customer_type = bk
+        .try_get::<Option<String>, _>("customer_profile_type")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let customer_type = if raw_customer_type.eq_ignore_ascii_case("CORP") {
+        "corp"
+    } else if !raw_customer_type.trim().is_empty() {
+        "individual"
+    } else {
+        ""
+    };
     serde_json::json!({
         "id": bk.get::<String, _>("id"),
         "bookingNo": bk.get::<String, _>("booking_no"),
         "passenger": bk.get::<String, _>("passenger_name"),
+        "isWalkIn": is_walk_in,
+        "accountId": account_id,
+        "accountName": account_name,
+        "accountRole": account_role,
+        "accountDept": account_dept,
+        "accountEmail": account_email,
+        "accountPhone": account_phone,
+        "customerCode": customer_code,
+        "customerName": customer_name,
+        "customerType": customer_type,
         "type": map_ui_rental_type(&rtype),
         "status": eff_status,
         "isSubstituteBu": eff_is_bu,
@@ -303,6 +381,16 @@ pub(super) async fn get_dispatch_matrix(
         } else {
             sqlx::query(
                 "SELECT b.id, b.booking_no, b.customer_profile_id, b.contract_id, b.passenger_name,
+                        b.is_walk_in, COALESCE(b.guest_phone, '') AS guest_phone,
+                        COALESCE(ra.id, ra_fb.id, '') AS req_account_id,
+                        COALESCE(ra.full_name, ra_fb.full_name, '') AS req_account_name,
+                        COALESCE(ra.role, ra_fb.role, '') AS req_account_role,
+                        COALESCE(ra.dept_vi, ra_fb.dept_vi, '') AS req_account_dept,
+                        COALESCE(ra.email, ra_fb.email, '') AS req_account_email,
+                        COALESCE(ra.phone, ra_fb.phone, '') AS req_account_phone,
+                        COALESCE(cp.code, '') AS customer_code,
+                        COALESCE(cp.name, '') AS customer_name,
+                        COALESCE(cp.profile_type, '') AS customer_profile_type,
                         b.rental_type, b.status, COALESCE(b.trip_step, 'WAITING') AS trip_step,
                         b.is_substitute_bu, b.color_state, b.mail_sent,
                         b.start_date, b.end_date, b.start_time, b.end_time, b.vehicle_id, b.driver_id,
@@ -313,6 +401,24 @@ pub(super) async fn get_dispatch_matrix(
                         cv.plate_no AS fixed_vehicle_plate,
                         cda.full_name AS fixed_driver_name
                  FROM bookings b
+                 LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+                 LEFT JOIN accounts ra ON ra.id = b.requester_account_id
+                 LEFT JOIN accounts ra_fb ON ra.id IS NULL AND b.is_walk_in = 0 AND ra_fb.id = COALESCE(
+                     (SELECT caa.account_id FROM contract_assigned_accounts caa WHERE b.contract_id IS NOT NULL AND caa.contract_id = b.contract_id LIMIT 1),
+                     (SELECT a_fb.id FROM accounts a_fb
+                      WHERE b.customer_profile_id IS NOT NULL
+                        AND a_fb.customer_profile_id = b.customer_profile_id
+                        AND a_fb.role IN ('R03', 'R04', 'R05')
+                        AND UPPER(a_fb.status) != 'LOCKED'
+                      ORDER BY
+                        CASE
+                          WHEN LOWER(TRIM(a_fb.full_name)) = LOWER(TRIM(b.passenger_name)) THEN 0
+                          WHEN a_fb.role = 'R03' THEN 1
+                          ELSE 2
+                        END ASC,
+                        a_fb.id ASC
+                      LIMIT 1)
+                 )
                  LEFT JOIN vehicles v ON v.id = b.vehicle_id
                  LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
                  LEFT JOIN accounts da ON da.id = dp.account_id
@@ -799,6 +905,16 @@ pub(super) async fn get_dispatch_matrix(
                 sqlx::query(
                     "SELECT b.id, b.booking_no, b.customer_profile_id, b.requester_account_id,
                             b.contract_id, b.passenger_name, b.rental_type, b.status,
+                            b.is_walk_in, COALESCE(b.guest_phone, '') AS guest_phone,
+                            COALESCE(ra.id, ra_fb.id, '') AS req_account_id,
+                            COALESCE(ra.full_name, ra_fb.full_name, '') AS req_account_name,
+                            COALESCE(ra.role, ra_fb.role, '') AS req_account_role,
+                            COALESCE(ra.dept_vi, ra_fb.dept_vi, '') AS req_account_dept,
+                            COALESCE(ra.email, ra_fb.email, '') AS req_account_email,
+                            COALESCE(ra.phone, ra_fb.phone, '') AS req_account_phone,
+                            COALESCE(cp.code, '') AS customer_code,
+                            COALESCE(cp.name, '') AS customer_name,
+                            COALESCE(cp.profile_type, '') AS customer_profile_type,
                             COALESCE(b.trip_step, 'WAITING') AS trip_step,
                             b.is_substitute_bu, b.color_state, b.mail_sent, b.start_date, b.end_date,
                             b.start_time, b.end_time, b.vehicle_id, b.driver_id,
@@ -809,6 +925,24 @@ pub(super) async fn get_dispatch_matrix(
                             cv.plate_no AS fixed_vehicle_plate,
                             cda.full_name AS fixed_driver_name
                      FROM bookings b
+                     LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+                     LEFT JOIN accounts ra ON ra.id = b.requester_account_id
+                     LEFT JOIN accounts ra_fb ON ra.id IS NULL AND b.is_walk_in = 0 AND ra_fb.id = COALESCE(
+                         (SELECT caa.account_id FROM contract_assigned_accounts caa WHERE b.contract_id IS NOT NULL AND caa.contract_id = b.contract_id LIMIT 1),
+                         (SELECT a_fb.id FROM accounts a_fb
+                          WHERE b.customer_profile_id IS NOT NULL
+                            AND a_fb.customer_profile_id = b.customer_profile_id
+                            AND a_fb.role IN ('R03', 'R04', 'R05')
+                            AND UPPER(a_fb.status) != 'LOCKED'
+                          ORDER BY
+                            CASE
+                              WHEN LOWER(TRIM(a_fb.full_name)) = LOWER(TRIM(b.passenger_name)) THEN 0
+                              WHEN a_fb.role = 'R03' THEN 1
+                              ELSE 2
+                            END ASC,
+                            a_fb.id ASC
+                          LIMIT 1)
+                     )
                      LEFT JOIN vehicles v ON v.id = b.vehicle_id
                      LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
                      LEFT JOIN accounts da ON da.id = dp.account_id
@@ -1228,6 +1362,16 @@ pub(super) async fn get_dispatch_matrix(
                 .fetch_all(&state.db),
                 sqlx::query(
                     "SELECT b.id, b.booking_no, b.driver_id, b.passenger_name, b.rental_type, b.status,
+                            b.is_walk_in, COALESCE(b.guest_phone, '') AS guest_phone,
+                            COALESCE(ra.id, ra_fb.id, '') AS req_account_id,
+                            COALESCE(ra.full_name, ra_fb.full_name, '') AS req_account_name,
+                            COALESCE(ra.role, ra_fb.role, '') AS req_account_role,
+                            COALESCE(ra.dept_vi, ra_fb.dept_vi, '') AS req_account_dept,
+                            COALESCE(ra.email, ra_fb.email, '') AS req_account_email,
+                            COALESCE(ra.phone, ra_fb.phone, '') AS req_account_phone,
+                            COALESCE(cp.code, '') AS customer_code,
+                            COALESCE(cp.name, '') AS customer_name,
+                            COALESCE(cp.profile_type, '') AS customer_profile_type,
                             COALESCE(b.trip_step, 'WAITING') AS trip_step,
                             b.is_substitute_bu, b.color_state, b.mail_sent, b.start_date, b.end_date,
                             b.start_time, b.end_time, b.vehicle_id,
@@ -1238,6 +1382,24 @@ pub(super) async fn get_dispatch_matrix(
                             cv.plate_no AS fixed_vehicle_plate,
                             cda.full_name AS fixed_driver_name
                      FROM bookings b
+                     LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+                     LEFT JOIN accounts ra ON ra.id = b.requester_account_id
+                     LEFT JOIN accounts ra_fb ON ra.id IS NULL AND b.is_walk_in = 0 AND ra_fb.id = COALESCE(
+                         (SELECT caa.account_id FROM contract_assigned_accounts caa WHERE b.contract_id IS NOT NULL AND caa.contract_id = b.contract_id LIMIT 1),
+                         (SELECT a_fb.id FROM accounts a_fb
+                          WHERE b.customer_profile_id IS NOT NULL
+                            AND a_fb.customer_profile_id = b.customer_profile_id
+                            AND a_fb.role IN ('R03', 'R04', 'R05')
+                            AND UPPER(a_fb.status) != 'LOCKED'
+                          ORDER BY
+                            CASE
+                              WHEN LOWER(TRIM(a_fb.full_name)) = LOWER(TRIM(b.passenger_name)) THEN 0
+                              WHEN a_fb.role = 'R03' THEN 1
+                              ELSE 2
+                            END ASC,
+                            a_fb.id ASC
+                          LIMIT 1)
+                     )
                      LEFT JOIN vehicles v ON v.id = b.vehicle_id
                      LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
                      LEFT JOIN accounts da ON da.id = dp.account_id
@@ -1535,6 +1697,16 @@ pub(super) async fn get_dispatch_matrix(
                 .fetch_all(&state.db),
                 sqlx::query(
                     "SELECT b.id, b.booking_no, b.vehicle_id, b.driver_id, b.passenger_name, b.rental_type, b.status,
+                            b.is_walk_in, COALESCE(b.guest_phone, '') AS guest_phone,
+                            COALESCE(ra.id, ra_fb.id, '') AS req_account_id,
+                            COALESCE(ra.full_name, ra_fb.full_name, '') AS req_account_name,
+                            COALESCE(ra.role, ra_fb.role, '') AS req_account_role,
+                            COALESCE(ra.dept_vi, ra_fb.dept_vi, '') AS req_account_dept,
+                            COALESCE(ra.email, ra_fb.email, '') AS req_account_email,
+                            COALESCE(ra.phone, ra_fb.phone, '') AS req_account_phone,
+                            COALESCE(cp.code, '') AS customer_code,
+                            COALESCE(cp.name, '') AS customer_name,
+                            COALESCE(cp.profile_type, '') AS customer_profile_type,
                             COALESCE(b.trip_step, 'WAITING') AS trip_step,
                             b.is_substitute_bu, b.color_state, b.mail_sent, b.start_date, b.end_date,
                             b.start_time, b.end_time,
@@ -1545,6 +1717,24 @@ pub(super) async fn get_dispatch_matrix(
                             cv.plate_no AS fixed_vehicle_plate,
                             cda.full_name AS fixed_driver_name
                      FROM bookings b
+                     LEFT JOIN customer_profiles cp ON cp.id = b.customer_profile_id
+                     LEFT JOIN accounts ra ON ra.id = b.requester_account_id
+                     LEFT JOIN accounts ra_fb ON ra.id IS NULL AND b.is_walk_in = 0 AND ra_fb.id = COALESCE(
+                         (SELECT caa.account_id FROM contract_assigned_accounts caa WHERE b.contract_id IS NOT NULL AND caa.contract_id = b.contract_id LIMIT 1),
+                         (SELECT a_fb.id FROM accounts a_fb
+                          WHERE b.customer_profile_id IS NOT NULL
+                            AND a_fb.customer_profile_id = b.customer_profile_id
+                            AND a_fb.role IN ('R03', 'R04', 'R05')
+                            AND UPPER(a_fb.status) != 'LOCKED'
+                          ORDER BY
+                            CASE
+                              WHEN LOWER(TRIM(a_fb.full_name)) = LOWER(TRIM(b.passenger_name)) THEN 0
+                              WHEN a_fb.role = 'R03' THEN 1
+                              ELSE 2
+                            END ASC,
+                            a_fb.id ASC
+                          LIMIT 1)
+                     )
                      LEFT JOIN vehicles v ON v.id = b.vehicle_id
                      LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
                      LEFT JOIN accounts da ON da.id = dp.account_id

@@ -843,9 +843,9 @@ table.tbl.tbl-matrix[data-equal-day-cols="true"] tbody td:first-child {
 }
 table.tbl.tbl-matrix[data-equal-day-cols="true"] thead th:not(:first-child),
 table.tbl.tbl-matrix[data-equal-day-cols="true"] tbody td:not(:first-child):not([colspan]) {
-  width: 126px !important;
-  min-width: 126px !important;
-  max-width: 126px !important;
+  width: 168px !important;
+  min-width: 168px !important;
+  max-width: 168px !important;
   box-sizing: border-box;
 }
 table.tbl.tbl-matrix[data-equal-hour-cols="true"] thead th:first-child,
@@ -2487,29 +2487,6 @@ html.nr-senior-ui .nr-pg-btn {
 .nr-dispatch-scroll-viewport table.tbl.tbl-matrix tbody tr:hover td:first-child {
   background: #EFF6FF !important;
   box-shadow: inset 3px 0 0 #2563EB, inset -2px 0 0 #93C5FD, 4px 0 10px -2px rgba(29, 78, 216, 0.14);
-}
-
-/* Compact Column Density Mode for 30-Day & 24-Hour Matrices */
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix thead th:not(:first-child) {
-  min-width: 64px !important;
-  padding: 7px 4px !important;
-  font-size: 11px !important;
-}
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix tbody td:not(:first-child) {
-  padding: 4px !important;
-  font-size: 10.5px !important;
-}
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix[data-equal-day-cols="true"] thead th:not(:first-child),
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix[data-equal-day-cols="true"] tbody td:not(:first-child):not([colspan]) {
-  width: 98px !important;
-  min-width: 98px !important;
-  max-width: 98px !important;
-}
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix[data-equal-hour-cols="true"] thead th:not(:first-child),
-.nr-dispatch-scroll-root.is-compact-cols table.tbl.tbl-matrix[data-equal-hour-cols="true"] tbody td:not(:first-child):not([colspan]) {
-  width: 66px !important;
-  min-width: 66px !important;
-  max-width: 66px !important;
 }
 
 /* Crisp Table Multi-Select Checkboxes & Selected Row Highlight */

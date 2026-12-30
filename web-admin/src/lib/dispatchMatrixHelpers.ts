@@ -215,19 +215,116 @@ export function formatMatrixSubShortLabel(bk: MatrixTripCell, bi: BiTextFn): str
   }
 }
 
-export function buildMatrixTripTooltip(bk: MatrixTripCell, bi: BiTextFn): string {
-  const base = bi('Click để sửa chuyến này', 'クリックして予約を編集', 'Click to edit booking')
-  if (!isMatrixSubTrip(bk)) return base
-  const fixedPair = [bk.fixedVehiclePlate, bk.fixedDriverName].filter(Boolean).join(' · ')
-  const curPair = [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ')
-  if (fixedPair) {
-    return bi(
-      `🔄 Đã đổi so với HĐ cố định (${fixedPair}${curPair ? ` → ${curPair}` : ''}) · ${base}`,
-      `🔄 月極固定（${fixedPair}${curPair ? ` → ${curPair}` : ''}）から変更中 · ${base}`,
-      `🔄 Changed from Fixed Contract (${fixedPair}${curPair ? ` → ${curPair}` : ''}) · ${base}`
-    )
+export interface MatrixTripCustomerSummary {
+  accountLabel: string
+  roleBadge: string
+  distinctPassenger: string
+  companyDeptLine: string
+  contactLine: string
+}
+
+export function formatMatrixTripExpectedTime(bk: MatrixTripCell): string {
+  const s = (bk.start || '').trim()
+  const e = (bk.end || '').trim()
+  if (s && e) return `${s} – ${e}`
+  return s || e || ''
+}
+
+export function formatMatrixTripRoleShortBadge(role: string | undefined, bi: BiTextFn): string {
+  const r = (role || '').trim().toUpperCase()
+  if (r === 'R03') return bi('QL', '管理', 'Mgr')
+  if (r === 'R04') return bi('NV', '社員', 'Staff')
+  if (r === 'R05') return bi('CN', '個人', 'Indiv')
+  return r
+}
+
+export function resolveMatrixTripCustomerSummary(
+  bk: MatrixTripCell,
+  bi: BiTextFn
+): MatrixTripCustomerSummary {
+  const accName = (bk.accountName || '').trim()
+  const paxName = (bk.passenger || '').trim()
+  const accId = (bk.accountId || '').trim()
+  const accLabel = accName || paxName || accId || bi('Chưa rõ KH', '顧客未設定', 'Unknown')
+  const roleShort = formatMatrixTripRoleShortBadge(bk.accountRole, bi)
+  const roleBadge = roleShort
+    || (bk.isWalkIn && !accName ? bi('Khách lẻ', 'ビジター', 'Walk-in') : '')
+
+  const distinctPassenger =
+    accName && paxName && accName.toLowerCase() !== paxName.toLowerCase()
+      ? paxName
+      : ''
+
+  const cCode = (bk.customerCode || '').trim()
+  const cName = (bk.customerName || '').trim()
+  const dept = (bk.accountDept || '').trim()
+  let companyLabel = cCode || cName
+  if (
+    cCode
+    && cName
+    && cName.toLowerCase() !== cCode.toLowerCase()
+    && cName.toLowerCase() !== accLabel.toLowerCase()
+  ) {
+    companyLabel = `${cCode} · ${cName}`
+  } else if (cName && cName.toLowerCase() === accLabel.toLowerCase() && !cCode) {
+    companyLabel = ''
   }
-  return `🔄 ${bi('Xe/Tài xế thay thế (BU)', '代替配車 (BU)', 'Substitute (BU)')} · ${base}`
+  const companyDeptLine = [companyLabel, dept].filter(Boolean).join(' · ')
+
+  const phone = (bk.accountPhone || '').trim()
+  const email = (bk.accountEmail || '').trim()
+  const contactLine = phone
+    ? `📞 ${phone}`
+    : email
+      ? `✉️ ${email}`
+      : (accId && accName ? `ID: ${accId}` : '')
+
+  return {
+    accountLabel: accLabel,
+    roleBadge,
+    distinctPassenger,
+    companyDeptLine,
+    contactLine
+  }
+}
+
+export function buildMatrixTripTooltip(bk: MatrixTripCell, bi: BiTextFn): string {
+  const lines: string[] = []
+  const timeStr = formatMatrixTripExpectedTime(bk)
+  lines.push(`${bk.bookingNo || bk.id}${timeStr ? ` · 🕒 ${timeStr}` : ''}`)
+  if (bk.customerCode || bk.customerName) {
+    lines.push(`🏢 ${[bk.customerCode, bk.customerName].filter(Boolean).join(' — ')}`)
+  }
+  if (bk.accountName || bk.accountId) {
+    const roleTxt = bk.accountRole ? ` (${bk.accountRole})` : ''
+    const deptTxt = bk.accountDept ? ` · ${bk.accountDept}` : ''
+    lines.push(`🔑 ${bi('TK khách hàng', '顧客アカウント', 'Customer Account')}: ${bk.accountName || bk.accountId}${roleTxt}${deptTxt}`)
+  }
+  if (bk.passenger) {
+    lines.push(`👤 ${bi('Hành khách', '乗客', 'Passenger')}: ${bk.passenger}`)
+  }
+  if (bk.accountPhone || bk.accountEmail) {
+    lines.push([bk.accountPhone ? `📞 ${bk.accountPhone}` : '', bk.accountEmail ? `✉️ ${bk.accountEmail}` : ''].filter(Boolean).join(' · '))
+  }
+  if (bk.vehiclePlate || bk.driverName) {
+    lines.push(`🚘 ${[bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ')}`)
+  }
+  const base = bi('Click để sửa chuyến này', 'クリックして予約を編集', 'Click to edit booking')
+  if (isMatrixSubTrip(bk)) {
+    const fixedPair = [bk.fixedVehiclePlate, bk.fixedDriverName].filter(Boolean).join(' · ')
+    const curPair = [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ')
+    if (fixedPair) {
+      lines.push(bi(
+        `🔄 Đã đổi so với HĐ cố định (${fixedPair}${curPair ? ` → ${curPair}` : ''})`,
+        `🔄 月極固定（${fixedPair}${curPair ? ` → ${curPair}` : ''}）から変更中`,
+        `🔄 Changed from Fixed Contract (${fixedPair}${curPair ? ` → ${curPair}` : ''})`
+      ))
+    } else {
+      lines.push(`🔄 ${bi('Xe/Tài xế thay thế (BU)', '代替配車 (BU)', 'Substitute (BU)')}`)
+    }
+  }
+  lines.push(base)
+  return lines.join('\n')
 }
 
 export function resolveMatrixTripChipClass(bk: MatrixTripCell): string {

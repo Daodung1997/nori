@@ -189,37 +189,37 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
             '⏳ Trip Status: Not Picked Up',
           ),
           store.bi(
-            'Giờ đón dự kiến ${booking.start} · Khi xe bắt đầu xuất phát đi đón khách mới bấm «▶ Đang đi đón» bên dưới.',
-            '予定時刻 ${booking.start} · 迎車へ出発する時点で下の「▶ 迎車中」を押してください。',
-            'Scheduled pickup ${booking.start} · Tap "▶ En Route" below only when departing to pick up.',
+            'Giờ đón dự kiến ${booking.start} · Khi xe bắt đầu xuất phát đi đón khách mới bấm «1. Đang đi đón» bên dưới.',
+            '予定時刻 ${booking.start} · 迎車へ出発する時点で下の「1. 迎車中」を押してください。',
+            'Scheduled pickup ${booking.start} · Tap "1. En Route" below only when departing to pick up.',
           ),
         ),
       TripStep.pickup => (
-          const Color(0xFFFFFBEB),
-          const Color(0xFFB45309),
+          const Color(0xFFF0F9FF),
+          const Color(0xFF0369A1),
           store.bi(
             '🚗 Trạng thái chuyến: Đang đi đón',
             '🚗 運行ステータス: 迎車中',
             '🚗 Trip Status: En Route to Pickup',
           ),
           store.bi(
-            'Đang di chuyển tới ${booking.pickupStopGuess} (đón ${booking.start}) · Khi khách lên xe bấm «▶ Khách trên xe» để nhập ODO đầu.',
-            '${booking.pickupStopGuess} へ移動中（予定 ${booking.start}）· 乗車時に「▶ 乗車中」で開始ODOを入力してください。',
-            'Heading to ${booking.pickupStopGuess} (${booking.start}) · Tap "▶ On Board" when passenger boards.',
+            'Đang di chuyển tới ${booking.pickupStopGuess} (đón ${booking.start}) · Khi khách lên xe bấm «2. Khách trên xe» để nhập ODO đầu.',
+            '${booking.pickupStopGuess} へ移動中（予定 ${booking.start}）· 乗車時に「2. 乗車中」で開始ODOを入力してください。',
+            'Heading to ${booking.pickupStopGuess} (${booking.start}) · Tap "2. On Board" when passenger boards.',
           ),
         ),
       TripStep.onboard => (
-          const Color(0xFFEFF6FF),
-          NoriColors.primary,
+          const Color(0xFFF0FDFA),
+          NoriColors.tealDark,
           store.bi(
             '🧑‍💼 Trạng thái chuyến: Khách trên xe',
             '🧑‍💼 運行ステータス: 乗車中',
             '🧑‍💼 Trip Status: Passenger On Board',
           ),
           store.bi(
-            'Đã đón lúc ${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start}${booking.odoStartKm > 0 ? ' · ODO đầu ${booking.odoStartKm} km' : ''} · Khi trả khách bấm «▶ Hoàn thành».',
-            '${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start} 乗車済${booking.odoStartKm > 0 ? ' · 開始ODO ${booking.odoStartKm} km' : ''} · 降車時に「▶ 完了」を押してください。',
-            'Picked up at ${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start}${booking.odoStartKm > 0 ? ' · Start ODO ${booking.odoStartKm} km' : ''} · Tap "▶ Complete" at drop-off.',
+            'Đã đón lúc ${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start}${booking.odoStartKm > 0 ? ' · ODO đầu ${booking.odoStartKm} km' : ''} · Khi trả khách bấm «3. Hoàn thành».',
+            '${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start} 乗車済${booking.odoStartKm > 0 ? ' · 開始ODO ${booking.odoStartKm} km' : ''} · 降車時に「3. 運行完了」を押してください。',
+            'Picked up at ${booking.actualPickupTime.isNotEmpty ? Booking.shortHhMm(booking.actualPickupTime) : booking.start}${booking.odoStartKm > 0 ? ' · Start ODO ${booking.odoStartKm} km' : ''} · Tap "3. Completed" at drop-off.',
           ),
         ),
       TripStep.done => (
@@ -243,7 +243,7 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(11, 8.5, 11, 8),
+      padding: const EdgeInsets.fromLTRB(11, 8, 11, 7.5),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(11)),
@@ -260,8 +260,8 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.2,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 12.0,
+                    fontWeight: FontWeight.w800,
                     color: accentColor,
                   ),
                 ),
@@ -281,8 +281,8 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(7),
                       border: Border.all(
-                        color: const Color(0xFF94A3B8),
-                        width: 1.1,
+                        color: const Color(0xFFCBD5E1),
+                        width: 1.0,
                       ),
                     ),
                     child: Text(
@@ -292,9 +292,9 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
                         '↩ Back to Pending',
                       ),
                       style: const TextStyle(
-                        fontSize: 10.8,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF334155),
+                        fontSize: 10.7,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF475569),
                       ),
                     ),
                   ),
@@ -302,13 +302,13 @@ class _VehicleLiveStatusBanner extends StatelessWidget {
               ],
             ],
           ),
-          const SizedBox(height: 3.5),
+          const SizedBox(height: 3),
           Text(
             detailText,
             style: const TextStyle(
-              fontSize: 11.2,
+              fontSize: 11.1,
               height: 1.35,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               color: NoriColors.textSecondary,
             ),
           ),
@@ -323,16 +323,12 @@ class _TripProgressStepButton extends StatelessWidget {
     required this.step,
     required this.currentStep,
     required this.label,
-    this.nextActionLabel,
-    this.canTapWhenPassed = false,
     required this.onTap,
   });
 
   final TripStep step;
   final TripStep currentStep;
   final String label;
-  final String? nextActionLabel;
-  final bool canTapWhenPassed;
   final VoidCallback onTap;
 
   @override
@@ -340,66 +336,42 @@ class _TripProgressStepButton extends StatelessWidget {
     final isCurrent = step.order == currentStep.order;
     final isPassed = step.order < currentStep.order;
     final isNext = step.order == currentStep.order + 1;
-    final isInteractive = isNext || (isPassed && canTapWhenPassed);
-
-    final activeFill = switch (step) {
-      TripStep.pickup => const Color(0xFFD97706),
-      TripStep.onboard => NoriColors.primary,
-      TripStep.done => NoriColors.teal,
-      TripStep.waiting => const Color(0xFF475569),
-    };
-
-    final bgColor = isCurrent
-        ? activeFill
-        : (isPassed
-            ? const Color(0xFFF0FDF4)
-            : (isNext ? Colors.white : const Color(0xFFF8FAFC)));
-
-    final borderColor = isCurrent
-        ? activeFill
-        : (isNext
-            ? NoriColors.primary
-            : (isPassed ? const Color(0xFFA7F3D0) : NoriColors.border));
 
     final fgColor = isCurrent
-        ? Colors.white
+        ? NoriColors.tealDark
         : (isNext
             ? NoriColors.primary
             : (isPassed ? NoriColors.successDark : NoriColors.textSub));
 
-    final opacity =
-        (isCurrent || isInteractive) ? 1.0 : (isPassed ? 0.88 : 0.46);
-    final displayText = isCurrent
-        ? (step == TripStep.done ? '✓ $label' : '● $label')
-        : (isPassed
-            ? (canTapWhenPassed ? '↩ $label' : '✓ $label')
-            : (isNext ? (nextActionLabel ?? '▶ $label') : label));
+    final opacity = (isCurrent || isNext) ? 1.0 : (isPassed ? 0.75 : 0.42);
 
     return Expanded(
       child: InkWell(
         key: ValueKey('btn_step_${step.code}'),
-        onTap: isInteractive ? onTap : null,
-        borderRadius: BorderRadius.circular(8),
+        onTap: isNext ? onTap : null,
         child: Opacity(
           opacity: opacity,
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 7.5, horizontal: 3),
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
             decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: borderColor,
-                width: (isCurrent || isInteractive) ? 1.4 : 1.0,
+              color: isNext ? const Color(0xFFF0F9FF) : Colors.white,
+              border: Border(
+                bottom: BorderSide(
+                  color: isCurrent
+                      ? NoriColors.teal
+                      : (isNext ? NoriColors.primary : Colors.transparent),
+                  width: 2.5,
+                ),
               ),
             ),
             alignment: Alignment.center,
             child: Text(
-              displayText,
+              isPassed ? '✓ $label' : label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10.7,
-                fontWeight: (isCurrent || isInteractive)
+                fontSize: 11.5,
+                fontWeight: (isCurrent || isNext)
                     ? FontWeight.w800
                     : FontWeight.w600,
                 color: fgColor,

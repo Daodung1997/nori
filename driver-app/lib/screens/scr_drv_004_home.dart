@@ -472,18 +472,18 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                       ),
                       decoration: BoxDecoration(
                         color: switch (cur.tripStep) {
-                          TripStep.waiting => const Color(0xFFF1F5F9),
-                          TripStep.pickup => const Color(0xFFFFFBEB),
-                          TripStep.onboard => const Color(0xFFEFF6FF),
+                          TripStep.waiting => const Color(0xFFF8FAFC),
+                          TripStep.pickup => const Color(0xFFF0F9FF),
+                          TripStep.onboard => const Color(0xFFF0FDFA),
                           TripStep.done => const Color(0xFFECFDF5),
                         },
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: switch (cur.tripStep) {
                             TripStep.waiting => const Color(0xFFCBD5E1),
-                            TripStep.pickup => const Color(0xFFF59E0B),
-                            TripStep.onboard => const Color(0xFF60A5FA),
-                            TripStep.done => const Color(0xFF34D399),
+                            TripStep.pickup => const Color(0xFFBAE6FD),
+                            TripStep.onboard => const Color(0xFF99F6E4),
+                            TripStep.done => const Color(0xFFA7F3D0),
                           },
                         ),
                       ),
@@ -506,9 +506,9 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                           fontWeight: FontWeight.w800,
                           color: switch (cur.tripStep) {
                             TripStep.waiting => const Color(0xFF475569),
-                            TripStep.pickup => const Color(0xFFB45309),
-                            TripStep.onboard => NoriColors.primary,
-                            TripStep.done => NoriColors.tealDark,
+                            TripStep.pickup => const Color(0xFF0369A1),
+                            TripStep.onboard => const Color(0xFF0F766E),
+                            TripStep.done => const Color(0xFF047857),
                           },
                         ),
                       ),
@@ -943,7 +943,7 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     ),
                     const SizedBox(height: 8),
 
-                    // 2. Unified 4-Step Sequential Trip Progress Card (Chưa đón > Đang đi đón > Khách trên xe > Hoàn thành)
+                    // 2. 3-Step Sequential Trip Progress Confirmation Bar (1. Đang đi đón > 2. Khách trên xe > 3. Hoàn thành)
                     NoriCard(
                       padding: EdgeInsets.zero,
                       child: Column(
@@ -955,57 +955,33 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                             booking: cur,
                           ),
                           const Divider(color: NoriColors.border, height: 1),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(5, 6, 5, 6),
+                          ClipRRect(
+                            borderRadius: const BorderRadius.vertical(
+                              bottom: Radius.circular(11),
+                            ),
                             child: Row(
                               key: const ValueKey('stp_drv_trip_status'),
                               children: [
                                 _TripProgressStepButton(
-                                  step: TripStep.waiting,
-                                  currentStep: cur.tripStep,
-                                  label: store.bi(
-                                    'Chưa đón',
-                                    '未迎車',
-                                    'Pending',
-                                  ),
-                                  canTapWhenPassed:
-                                      cur.tripStep == TripStep.pickup &&
-                                          cur.odoStartKm <= 0,
-                                  onTap: () =>
-                                      store.pausePickupToStandby(cur.id),
-                                ),
-                                const SizedBox(width: 4),
-                                _TripProgressStepButton(
                                   step: TripStep.pickup,
                                   currentStep: cur.tripStep,
                                   label: store.bi(
-                                    'Đang đi đón',
-                                    '迎車中',
-                                    'En Route',
-                                  ),
-                                  nextActionLabel: store.bi(
-                                    '▶ Đang đi đón',
-                                    '▶ 迎車中',
-                                    '▶ En Route',
+                                    '1. Đang đi đón',
+                                    '1. 迎車中',
+                                    '1. En Route',
                                   ),
                                   onTap: () => store.advanceTripStep(
                                     cur.id,
                                     TripStep.pickup,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
                                 _TripProgressStepButton(
                                   step: TripStep.onboard,
                                   currentStep: cur.tripStep,
                                   label: store.bi(
-                                    'Khách trên xe',
-                                    '乗車中',
-                                    'On Board',
-                                  ),
-                                  nextActionLabel: store.bi(
-                                    '▶ Khách trên xe',
-                                    '▶ 乗車中',
-                                    '▶ On Board',
+                                    '2. Khách trên xe',
+                                    '2. 乗車中',
+                                    '2. On Board',
                                   ),
                                   onTap: () => TripStepOdoPromptSheet.show(
                                     context,
@@ -1014,19 +990,13 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                                     targetStep: TripStep.onboard,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
                                 _TripProgressStepButton(
                                   step: TripStep.done,
                                   currentStep: cur.tripStep,
                                   label: store.bi(
-                                    'Hoàn thành',
-                                    '完了',
-                                    'Completed',
-                                  ),
-                                  nextActionLabel: store.bi(
-                                    '▶ Hoàn thành',
-                                    '▶ 完了',
-                                    '▶ Complete',
+                                    '3. Hoàn thành',
+                                    '3. 運行完了',
+                                    '3. Completed',
                                   ),
                                   onTap: () => TripStepOdoPromptSheet.show(
                                     context,

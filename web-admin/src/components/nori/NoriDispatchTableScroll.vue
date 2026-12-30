@@ -3,7 +3,6 @@
     class="nr-dispatch-scroll-root"
     :class="{
       'is-locked-height': lockViewportHeight,
-      'is-compact-cols': compactCols,
       'is-pan-mode': panMode,
       'is-panning': isPanning
     }"
@@ -112,20 +111,6 @@
           <span class="hidden xl:inline">{{ bi('Kéo bảng', 'ドラッグ移動', 'Grab Pan') }}</span>
         </button>
 
-        <!-- Compact Column Width Toggle for Wide Matrices -->
-        <button
-          v-if="allowCompact"
-          type="button"
-          data-testid="btn_hscroll_compact"
-          class="nr-hscroll-btn !px-2"
-          :class="compactCols ? '!bg-indigo-100 !border-indigo-300 !text-indigo-900' : ''"
-          :title="bi('Thu gọn bề rộng cột để xem được nhiều ngày/giờ hơn trên 1 màn hình', '列幅をコンパクトにして一覧性を高める', 'Compact columns to fit more days/hours on screen')"
-          @click="toggleCompactCols"
-        >
-          <Minimize2 class="w-3.5 h-3.5 shrink-0" />
-          <span class="hidden xl:inline">{{ bi('Cột gọn', '狭幅', 'Compact') }}</span>
-        </button>
-
         <!-- Lock Viewport Height Toggle (keeps sticky header + bottom scrollbar always visible!) -->
         <button
           type="button"
@@ -175,21 +160,16 @@ import {
   Crosshair,
   Hand,
   Maximize2,
-  Minimize2,
   Rows3
 } from 'lucide-vue-next'
 import { useNori } from '~/composables/useNori'
 
 const props = withDefaults(defineProps<{
-  allowCompact?: boolean
   alwaysShowBar?: boolean
-  defaultCompact?: boolean
   defaultLockHeight?: boolean
   focusLabel?: string
 }>(), {
-  allowCompact: false,
   alwaysShowBar: false,
-  defaultCompact: false,
   defaultLockHeight: true,
   focusLabel: ''
 })
@@ -199,7 +179,6 @@ const { bi } = useNori()
 const viewportRef = ref<HTMLElement | null>(null)
 
 const lockViewportHeight = ref(props.defaultLockHeight)
-const compactCols = ref(props.defaultCompact)
 const panMode = ref(false)
 const isPanning = ref(false)
 
@@ -309,11 +288,6 @@ function scrollToFocusedColumn(smooth = true): void {
     left: desiredLeft,
     behavior: smooth ? 'smooth' : 'auto'
   })
-}
-
-function toggleCompactCols(): void {
-  compactCols.value = !compactCols.value
-  void nextTick(() => measureMetrics())
 }
 
 function onViewportWheel(e: WheelEvent): void {

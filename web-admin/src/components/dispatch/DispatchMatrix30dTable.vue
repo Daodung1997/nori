@@ -80,7 +80,6 @@
 
     <NoriDispatchTableScroll
       :key="`mat-${scope}`"
-      :allow-compact="true"
       :always-show-bar="true"
       :focus-label="bi('Ngày chọn ★', '選択日★', 'Target Date ★')"
     >
@@ -93,7 +92,7 @@
             <th
               v-for="day in matrixDays"
               :key="day.iso"
-              class="w-[126px] min-w-[126px] max-w-[126px] !text-center leading-tight"
+              class="w-[168px] min-w-[168px] max-w-[168px] !text-center leading-tight"
               :class="matrixHeaderClass(day.iso)"
               :title="buildDayColumnTooltip(day.iso, lang)"
               :data-holiday="dayMeta(day.iso).isHoliday ? 'true' : undefined"
@@ -420,47 +419,95 @@
                         {{ bi('+ chuyến kế', '+ 次便', '+ next trip') }}
                       </div>
                       <div
-                        class="nr-mat-trip-chip group cursor-pointer flex items-start justify-between gap-1"
+                        class="nr-mat-trip-chip group cursor-pointer flex flex-col gap-0.5"
                         :class="resolveMatrixTripChipClass(bk)"
                         :title="matrixTripTooltip(bk)"
                         @mousedown.stop
                         @click.stop="emit('edit', bk.id)"
                       >
-                        <div class="min-w-0 flex-1">
-                          <b class="block leading-tight">
-                            <span class="whitespace-nowrap">{{ bk.bookingNo || bk.id }}</span>
-                            {{ ' ' }}{{ (bk.passenger || '').split(' ')[0] }}
-                            <span v-if="bk.mailSent && (bk.type !== 'fixed' || isMatrixSubTrip(bk))">✉️</span>
+                        <!-- 1. Booking No + BU/Mail Badges + Delete Button -->
+                        <div class="flex items-start justify-between gap-1">
+                          <div class="min-w-0 flex-1 flex items-center gap-1 flex-wrap leading-tight">
+                            <b class="text-[10.5px] font-extrabold whitespace-nowrap">{{ bk.bookingNo || bk.id }}</b>
+                            <span v-if="bk.mailSent && (bk.type !== 'fixed' || isMatrixSubTrip(bk))" class="text-[10px]">✉️</span>
                             <span
                               v-if="isMatrixSubTrip(bk)"
-                              class="inline-block ml-0.5 px-1 py-0 rounded bg-[#FEF08A] border border-[#EAB308]/70 text-[#713F12] text-[9px] font-extrabold"
+                              class="inline-block px-1 py-0 rounded bg-[#FEF08A] border border-[#EAB308]/70 text-[#713F12] text-[8.8px] font-extrabold leading-tight"
                             >
                               {{ matrixSubShortLabel(bk) }}
                             </span>
-                          </b>
-                          <div class="text-[10px] opacity-85 leading-snug mt-0.5">
-                            <template v-if="rowKindOf(row) === 'mat_veh'">
-                              {{ bk.driverName || '' }}
-                            </template>
-                            <template v-else-if="rowKindOf(row) === 'mat_drv'">
-                              {{ bk.vehiclePlate || '' }}
-                            </template>
-                            <template v-else>
-                              {{ [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ') || (bk.start && bk.end ? `${bk.start}–${bk.end}` : '') }}
-                            </template>
+                          </div>
+                          <button
+                            v-if="isDeletableDispatchedTrip(bk)"
+                            type="button"
+                            class="w-4 h-4 rounded inline-flex items-center justify-center border-0 bg-transparent p-0 text-slate-400 hover:text-rose-600 hover:bg-rose-100/90 transition-colors cursor-pointer shrink-0"
+                            :data-testid="`btn_del_matrix_trip_${bk.id}_${cell.date}`"
+                            :title="bi('Xóa ô lịch điều phối này', 'この配車セルを削除', 'Delete this dispatched schedule cell')"
+                            @mousedown.stop
+                            @click.stop="emit('deleteTrip', { booking: bk, cellDate: cell.date })"
+                          >
+                            <Trash2 class="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <!-- 2. Expected Time Slot -->
+                        <div
+                          v-if="tripExpectedTime(bk)"
+                          data-testid="tag_mat_trip_time"
+                          class="self-start inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-white/80 border border-slate-900/10 text-[9.8px] font-extrabold tabular-nums leading-tight"
+                        >
+                          🕒 {{ tripExpectedTime(bk) }}
+                        </div>
+
+                        <!-- 3. Full Customer Account & Passenger Info -->
+                        <div
+                          data-testid="tag_mat_trip_account"
+                          class="pt-0.5 border-t border-slate-900/10 text-[10px] leading-snug space-y-0.5"
+                        >
+                          <div class="flex items-center gap-1 flex-wrap font-bold">
+                            <span class="break-words">👤 {{ tripCustomerSummary(bk).accountLabel }}</span>
+                            <span
+                              v-if="tripCustomerSummary(bk).roleBadge"
+                              class="px-1 py-0 rounded bg-white/75 border border-slate-900/15 text-[8.8px] font-extrabold leading-tight"
+                            >
+                              {{ tripCustomerSummary(bk).roleBadge }}
+                            </span>
+                          </div>
+                          <div
+                            v-if="tripCustomerSummary(bk).distinctPassenger"
+                            class="text-[9.5px] font-semibold opacity-95"
+                          >
+                            🧑‍💼 {{ bi('Khách:', '乗客:', 'Pax:') }} {{ tripCustomerSummary(bk).distinctPassenger }}
+                          </div>
+                          <div
+                            v-if="tripCustomerSummary(bk).companyDeptLine"
+                            class="text-[9.5px] font-semibold opacity-90 truncate"
+                          >
+                            🏢 {{ tripCustomerSummary(bk).companyDeptLine }}
+                          </div>
+                          <div
+                            v-if="tripCustomerSummary(bk).contactLine"
+                            class="text-[9.2px] opacity-85 truncate"
+                          >
+                            {{ tripCustomerSummary(bk).contactLine }}
                           </div>
                         </div>
-                        <button
-                          v-if="isDeletableDispatchedTrip(bk)"
-                          type="button"
-                          class="w-4 h-4 rounded inline-flex items-center justify-center border-0 bg-transparent p-0 text-slate-400 hover:text-rose-600 hover:bg-rose-100/90 transition-colors cursor-pointer shrink-0 mt-0.5"
-                          :data-testid="`btn_del_matrix_trip_${bk.id}_${cell.date}`"
-                          :title="bi('Xóa ô lịch điều phối này', 'この配車セルを削除', 'Delete this dispatched schedule cell')"
-                          @mousedown.stop
-                          @click.stop="emit('deleteTrip', { booking: bk, cellDate: cell.date })"
+
+                        <!-- 4. Assigned Vehicle & Driver -->
+                        <div
+                          v-if="bk.vehiclePlate || bk.driverName"
+                          class="text-[9.5px] font-semibold opacity-90 leading-tight truncate pt-0.5 border-t border-dashed border-slate-900/10"
                         >
-                          <Trash2 class="w-3 h-3" />
-                        </button>
+                          <template v-if="rowKindOf(row) === 'mat_veh'">
+                            🧑‍✈️ {{ bk.driverName }}
+                          </template>
+                          <template v-else-if="rowKindOf(row) === 'mat_drv'">
+                            🚘 {{ bk.vehiclePlate }}
+                          </template>
+                          <template v-else>
+                            🚘 {{ [bk.vehiclePlate, bk.driverName].filter(Boolean).join(' · ') }}
+                          </template>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -525,6 +572,7 @@ import {
   formatMatrixAccountRoleLabel,
   formatMatrixRowDisplayLabel,
   formatMatrixSubShortLabel,
+  formatMatrixTripExpectedTime,
   groupDayTripCount,
   groupRowsOnPage,
   isDeletableDispatchedTrip,
@@ -537,8 +585,10 @@ import {
   resolveMatrixScopeHeaderTitle,
   resolveMatrixStickyColumnHeader,
   resolveMatrixTripChipClass,
+  resolveMatrixTripCustomerSummary,
   rowKindOfMatrixRow,
-  rowUidOfMatrixRow
+  rowUidOfMatrixRow,
+  type MatrixTripCustomerSummary
 } from '~/lib/dispatchMatrixHelpers'
 import {
   buildDayColumnTooltip,
@@ -586,6 +636,8 @@ const accountRoleLabel = (role?: string): string => formatMatrixAccountRoleLabel
 const isDaySelectable = (row: MatrixRowDto, idx: number): boolean => isMatrixDaySelectable(row, props.scope, idx)
 const matrixSubShortLabel = (bk: MatrixTripCell): string => formatMatrixSubShortLabel(bk, bi)
 const matrixTripTooltip = (bk: MatrixTripCell): string => buildMatrixTripTooltip(bk, bi)
+const tripExpectedTime = (bk: MatrixTripCell): string => formatMatrixTripExpectedTime(bk)
+const tripCustomerSummary = (bk: MatrixTripCell): MatrixTripCustomerSummary => resolveMatrixTripCustomerSummary(bk, bi)
 const matrixCellClass = (row: MatrixRowDto, cell: MatrixCell): string =>
   resolveMatrixCellClass({
     row,

@@ -189,9 +189,8 @@ describe('Branded ConfirmBox, Multi-Select Batch Delete & Dispatch Dual Scroll V
     dlg.unmount()
   })
 
-  it('NoriDispatchTableScroll locks viewport height by default and translates Shift+Wheel into horizontal scroll', async () => {
+  it('NoriDispatchTableScroll locks viewport height by default, omits removed Cột gọn button, and translates Shift+Wheel into horizontal scroll', async () => {
     const wrapper = mount(NoriDispatchTableScroll, {
-      props: { allowCompact: true },
       slots: {
         default: '<table class="tbl tbl-matrix"><thead><tr><th>Veh</th><th data-scroll-focus="true">22/12</th></tr></thead><tbody><tr><td>30K</td><td>OK</td></tr></tbody></table>'
       }
@@ -209,11 +208,9 @@ describe('Branded ConfirmBox, Multi-Select Batch Delete & Dispatch Dual Scroll V
     await flushPromises()
 
     expect(wrapper.find('[data-testid="bar_dispatch_hscroll"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="btn_hscroll_compact"]').exists()).toBe(false)
 
-    // Toggle compact columns & hand-pan mode & height lock
-    await wrapper.find('[data-testid="btn_hscroll_compact"]').trigger('click')
-    expect(root.classes()).toContain('is-compact-cols')
-
+    // Toggle hand-pan mode & height lock
     await wrapper.find('[data-testid="btn_hscroll_pan_mode"]').trigger('click')
     expect(root.classes()).toContain('is-pan-mode')
 

@@ -96,6 +96,16 @@ export interface MatrixTripCell {
   id: string
   bookingNo: string
   passenger: string
+  isWalkIn?: boolean
+  accountId?: string
+  accountName?: string
+  accountRole?: 'R03' | 'R04' | 'R05' | string
+  accountDept?: string
+  accountEmail?: string
+  accountPhone?: string
+  customerCode?: string
+  customerName?: string
+  customerType?: 'corp' | 'individual' | string
   type: string
   status: string
   isSubstituteBu?: boolean
