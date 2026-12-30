@@ -1096,7 +1096,7 @@ pub async fn reset_operational_keep_masters_and_seed(
          ('BK-OP-TD-C01-3', 'CT-2612-0203', 'BR-01', 'C01', 'CP-01', 'U-C01',
           'FIXED', 0, 'Tanaka Kenji', '0901234567', 'tanaka@sakura-vn.co.jp', 'ja',
           ?, ?, '14:00', '15:30', 5, 'D01', 'V01',
-          'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0, '',
+          'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0, '',
           'Sân bay Nội Bài T2 → Lotte Center Đào Tấn',
           'ノイバイ国際空港T2 → ロッテセンター・ダオタン',
           'Noi Bai Airport T2 → Lotte Center Dao Tan',
@@ -1165,7 +1165,7 @@ pub async fn reset_operational_keep_masters_and_seed(
          ('BK-OP-TD-C02-3', 'BK-2612-0217', 'BR-01', 'C02', 'CP-01', 'U-AP01',
           'SHARED', 0, 'Phạm Thu Hà', '0908889999', 'ha.pham@sakura-vn.co.jp', 'vi',
           ?, ?, '14:00', '16:30', 7, 'D02', 'V02',
-          'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0, '',
+          'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0, '',
           'VP Sakura Kim Mã → Khu CNC Hòa Lạc',
           'キムマー → ホアラックハイテクパーク',
           'Kim Ma → Hoa Lac Hi-Tech Park',
@@ -1558,7 +1558,7 @@ pub async fn ensure_clean_demo_accounts_today(
                   'https://maps.google.com/?q=Noi+Bai+International+Airport+T2', 1, 22.0,
                   '10:00', '11:20', 'Cổng A KCN Thăng Long', 'Sảnh đi Nhà ga T2 Nội Bài', ?, ?, 0, 15000),
                  (?, ?, 'BR-01', 'C01', 'CP-01', 'U-C01', 'FIXED', 0, 'Tanaka Kenji', ?, 'tanaka@sakura-vn.co.jp', 'ja',
-                  ?, ?, '14:00', '15:30', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0, '',
+                  ?, ?, '14:00', '15:30', 5, 'D01', 'V01', 'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0, '',
                   'Sân bay Nội Bài T2 → Lotte Center Đào Tấn',
                   'ノイバイ国際空港T2 → ロッテセンター・ダオタン',
                   'Noi Bai Airport T2 → Lotte Center Dao Tan',
@@ -1654,7 +1654,7 @@ pub async fn ensure_clean_demo_accounts_today(
               'Kim Ma → Cau Giay Partner → Kim Ma',
               1, 22.0, '11:00', '12:25', ?, ?),
              (?, ?, 'BR-01', 'C02', 'CP-01', 'U-AP01', 'SHARED', 0, 'Phạm Thu Hà', ?, 'ha.pham@sakura-vn.co.jp', 'vi',
-              ?, ?, '14:00', '16:30', 7, 'D02', 'V02', 'GREEN', 'CONFIRMED', 'PICKUP', 'INVOICE', 0,
+              ?, ?, '14:00', '16:30', 7, 'D02', 'V02', 'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0,
               'VP Sakura Kim Mã → Khu CNC Hòa Lạc',
               'キムマー → ホアラックハイテクパーク',
               'Kim Ma → Hoa Lac Hi-Tech Park',
@@ -1708,6 +1708,24 @@ pub async fn ensure_clean_demo_accounts_today(
         .execute(pool)
         .await;
     }
+
+    // Normalize any unstarted seeded 14:00 afternoon demo trip that was previously pre-seeded as 'PICKUP'
+    // back to 'WAITING' ("Nghỉ chờ") so drivers only enter 'PICKUP' after explicitly tapping "1. Bắt đầu đi đón".
+    let _ = crate::db::query(
+        "UPDATE bookings
+         SET trip_step = 'WAITING'
+         WHERE start_date = ?
+           AND (id IN ('BK-OP-TD-C01-3', 'BK-OP-TD-C02-3')
+                OR id LIKE 'BK-DM-%-C1-3'
+                OR id LIKE 'BK-DM-%-C2-3'
+                OR id LIKE 'BK-LIVE-%-D01-T3')
+           AND trip_step = 'PICKUP'
+           AND COALESCE(odo_start_km, 0) = 0
+           AND COALESCE(actual_pickup_time, '') = ''",
+    )
+    .bind(today_iso)
+    .execute(pool)
+    .await;
 
     // 5. Clean any dangling calendar entries pointing to deleted bookings, then 1:1 heal & consolidate chat
     let _ = crate::db::query(

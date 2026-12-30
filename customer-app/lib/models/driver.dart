@@ -55,6 +55,7 @@ class Driver {
     this.expVi = '',
     this.expJa = '',
     this.expEn = '',
+    this.avatarUrl = '',
   });
 
   final String id;
@@ -72,6 +73,7 @@ class Driver {
   final String expVi;
   final String expJa;
   final String expEn;
+  final String avatarUrl;
 
   String expFor(AppLang lang) => bi(lang, expVi, expJa, expEn);
 
@@ -106,6 +108,7 @@ class Driver {
       expVi: (json['exp_vi'] ?? '').toString(),
       expJa: (json['exp_ja'] ?? '').toString(),
       expEn: (json['exp_en'] ?? '').toString(),
+      avatarUrl: (json['avatarUrl'] ?? json['avatar_url'] ?? '').toString(),
     );
   }
 
@@ -125,5 +128,6 @@ class Driver {
         'exp_vi': expVi,
         'exp_ja': expJa,
         'exp_en': expEn,
+        'avatarUrl': avatarUrl,
       };
 }

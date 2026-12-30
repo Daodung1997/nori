@@ -62,7 +62,7 @@
             data-testid="inp_search_cu"
             :placeholder="bi('Nhập tên, SĐT 090..., email...', '氏名・電話番号・メールを入力...', 'Search name, phone 090..., email...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -193,12 +193,18 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import type { UserRole } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { confirmNori } from '~/composables/useNoriConfirm'
 import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
@@ -245,10 +251,40 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+usePersistedListState(
+  'customer-accounts',
+  {
+    q: persistedStringField(searchKw, ''),
+    type: persistedStringField(filterType, '', { allowed: ['', 'corp', 'individual'] }),
+    company: persistedStringField(filterCompany, '', {
+      aliasQueryKeys: ['code'],
+      normalize: v => v.trim().toUpperCase()
+    }),
+    role: persistedStringField(filterRole, ''),
+    status: persistedStringField(filterStatus, '', {
+      allowed: ['', 'active', 'pending', 'locked'],
+      normalize: v => v.trim().toLowerCase()
+    }),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/customer-accounts' }
+)
 
-async function loadCustomerAccounts(): Promise<void> {
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadCustomerAccounts(signal)
+})
+
+async function loadCustomerAccounts(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       profile_type: filterType.value,
       company_code: filterCompany.value,
@@ -262,7 +298,7 @@ async function loadCustomerAccounts(): Promise<void> {
       items: CustomerAccRowDto[]
       corp_companies: CorpCompanyMini[]
       total: number
-    }>(`/accounts/customers${qs}`)
+    }>(`/accounts/customers${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       rows.value = envelope.data.items
       corpCompanies.value = envelope.data.corp_companies || []
@@ -275,38 +311,16 @@ async function loadCustomerAccounts(): Promise<void> {
 
 function onTypeFilterChange(): void {
   if (filterType.value === 'individual') filterCompany.value = ''
-  page.value = 1
-  void loadCustomerAccounts()
+  triggerFilterReload()
 }
 
 function onFilterChange(): void {
-  page.value = 1
-  void loadCustomerAccounts()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadCustomerAccounts()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadCustomerAccounts()
-})
 
 onMounted(() => {
   if (route.query.saved === '1') {
     toast('MSG-WEB-S08', 'Success')
-  }
-  const initCode = String(route.query.code || '').trim().toUpperCase()
-  if (initCode) {
-    filterCompany.value = initCode
-  }
-  const initStatus = String(route.query.status || '').trim().toLowerCase()
-  if (['active', 'pending', 'locked'].includes(initStatus)) {
-    filterStatus.value = initStatus
   }
   void loadCustomerAccounts()
 })

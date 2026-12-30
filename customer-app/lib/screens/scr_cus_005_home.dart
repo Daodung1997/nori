@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../services/nori_api_client.dart';
 import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
+import '../widgets/driver_id_avatar.dart';
 import '../widgets/live_gps_map_widget.dart';
 import '../widgets/monthly_off_dialog.dart';
 import '../widgets/nori_app_header.dart';
@@ -67,13 +68,23 @@ class ScrCus005Home extends StatelessWidget {
     switch (statusCode.toUpperCase()) {
       case 'COMPLETED':
         return (
-          label: bi(lang, '✅ Đã hoàn thành', '✅ 運行完了', '✅ Completed'),
+          label: bi(lang, '✅ Hoàn thành', '✅ 運行完了', '✅ Completed'),
           tone: NoriBadgeTone.ok,
         );
       case 'IN_PROGRESS':
         return (
-          label: bi(lang, '🚘 Đang phục vụ', '🚘 運行中', '🚘 In Progress'),
+          label: bi(lang, '🧑‍💼 Khách trên xe', '🧑‍💼 乗車中', '🧑‍💼 On Board'),
           tone: NoriBadgeTone.info,
+        );
+      case 'PICKING_UP':
+        return (
+          label: bi(
+            lang,
+            '🚗 Đang đi đón',
+            '🚗 迎車中',
+            '🚗 En Route',
+          ),
+          tone: NoriBadgeTone.warn,
         );
       case 'NEED_SUB':
         return (
@@ -98,7 +109,12 @@ class ScrCus005Home extends StatelessWidget {
       case 'DISPATCHED':
       default:
         return (
-          label: bi(lang, '✅ Đã điều phối', '✅ 配車確定', '✅ Dispatched'),
+          label: bi(
+            lang,
+            '⏳ Chưa đón · Đã xếp xe',
+            '⏳ 未迎車 · 配車確定',
+            '⏳ Not Picked Up',
+          ),
           tone: NoriBadgeTone.ok,
         );
     }
@@ -1082,16 +1098,36 @@ class _TodayDriverCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: const BoxDecoration(
-              color: Color(0xFFDBEAFE),
-              shape: BoxShape.circle,
+          if (driver != null)
+            DriverIdAvatar(
+              key: const Key('img_cus_today_driver_avatar'),
+              avatarUrl: driver!.avatarUrl,
+              driverName: driver!.name,
+              width: 54,
+              height: 72,
+              borderRadius: 9,
+              onTap: () => showDriverIdCardDialog(
+                context: context,
+                lang: lang,
+                driverName: driver!.name,
+                driver: driver,
+                vehicleLabel: vehicle != null
+                    ? '${vehicle!.plate} · ${vehicle!.model} (${vehicle!.colorFor(lang)})'
+                    : '',
+                onCallDriver: onCallDriver,
+              ),
+            )
+          else
+            Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                color: Color(0xFFDBEAFE),
+                shape: BoxShape.circle,
+              ),
+              child: const Text('🚘', style: TextStyle(fontSize: 20)),
             ),
-            child: const Text('🚘', style: TextStyle(fontSize: 20)),
-          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

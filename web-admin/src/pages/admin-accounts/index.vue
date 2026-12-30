@@ -30,7 +30,7 @@
             data-testid="inp_search_user"
             :placeholder="bi('Nhập DISP-001, SALES-01, ADMIN-01...', 'DISP-001・氏名・メールを入力...', 'Enter DISP-001, SALES-01, ADMIN-01...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -99,9 +99,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
@@ -128,10 +134,31 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+usePersistedListState(
+  'admin-accounts',
+  {
+    q: persistedStringField(searchKw, ''),
+    status: persistedStringField(filterStatus, '', { allowed: ['', 'active', 'locked'] }),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/admin-accounts' }
+)
 
-async function loadAdmins(): Promise<void> {
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadAdmins(signal)
+})
+
+async function loadAdmins(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       status: filterStatus.value,
       q: searchKw.value.trim(),
@@ -141,7 +168,7 @@ async function loadAdmins(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       items: AdminAccRowDto[]
       total: number
-    }>(`/accounts/admins${qs}`)
+    }>(`/accounts/admins${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       users.value = envelope.data.items
       totalCount.value = envelope.data.total
@@ -152,21 +179,8 @@ async function loadAdmins(): Promise<void> {
 }
 
 function onFilterChange(): void {
-  page.value = 1
-  void loadAdmins()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadAdmins()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadAdmins()
-})
 
 onMounted(() => {
   if (route.query.saved === '1') {

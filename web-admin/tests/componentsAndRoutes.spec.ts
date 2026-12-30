@@ -144,16 +144,16 @@ describe('Web Admin UI Components & Legacy Route Redirect Middleware', () => {
     const pagesDir = resolve(__dirname, '../src/pages')
     const actionPages: Array<[string, number]> = [
       ['dispatch.vue', 3],
-      ['vehicles.vue', 1],
-      ['drivers.vue', 2],
+      ['vehicles/index.vue', 1],
+      ['drivers/index.vue', 2],
       ['customers/index.vue', 1],
       ['customers/detail.vue', 2],
       ['contracts/index.vue', 1],
       ['customer-accounts/index.vue', 1],
-      ['branches.vue', 1],
+      ['branches/index.vue', 1],
       ['admin-accounts/index.vue', 1],
       ['mileage.vue', 1],
-      ['app-versions.vue', 1],
+      ['app-versions/index.vue', 1],
       ['email-settings.vue', 1]
     ]
 

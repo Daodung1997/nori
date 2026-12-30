@@ -3,8 +3,13 @@ import { resolve } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
+import VehicleFormPage from '../src/pages/vehicles/form.vue'
 import ContractBillingAndFuelSection from '../src/components/contracts/ContractBillingAndFuelSection.vue'
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/vehicles/form', query: {}, fullPath: '/vehicles/form' }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
+}))
 import BillingMonthlyFuelPriceModal from '../src/components/billing/BillingMonthlyFuelPriceModal.vue'
 import BillingPaymentRequestTab from '../src/components/billing/BillingPaymentRequestTab.vue'
 import BillingDailyWorkingReportTab from '../src/components/billing/BillingDailyWorkingReportTab.vue'
@@ -470,7 +475,7 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
     expect(dailyText).toContain('Mr. Ohno (Tel: 0909 867 725)')
   })
 
-  it('keeps only Physical Fuel Type and Suggested Technical Norm on VehicleFormModal (Tier 1) without fuel unit price', async () => {
+  it('keeps only Physical Fuel Type and Suggested Technical Norm on VehicleFormPage (/vehicles/form, Tier 1) without fuel unit price', async () => {
     const savedBodies: Array<Record<string, unknown>> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -489,21 +494,20 @@ describe('BillingReportsPage (/billing-reports) Read-Only 1:1 Templates, Master 
       })
     }))
 
-    const modal = mount(VehicleFormModal, {
-      props: { defaultBranchCode: 'HN' }
+    const formPage = mount(VehicleFormPage, {
+      global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } }
     })
-    await (modal.vm as unknown as { openForVehicle: (id: string | null) => Promise<void> }).openForVehicle(null)
     await flushPromises()
 
     // Verify fuel price inputs were cleanly removed from Master Vehicle UI
-    expect(modal.find('[data-testid="inp_veh_fuel_price_ex_vat"]').exists()).toBe(false)
-    expect(modal.find('[data-testid="inp_veh_retail_fuel_helper"]').exists()).toBe(false)
+    expect(formPage.find('[data-testid="inp_veh_fuel_price_ex_vat"]').exists()).toBe(false)
+    expect(formPage.find('[data-testid="inp_veh_retail_fuel_helper"]').exists()).toBe(false)
 
-    await modal.find('[data-testid="inp_veh_plate"]').setValue('29E-440.32')
-    await modal.find('[data-testid="inp_veh_model"]').setValue('MITSUBISHI XPANDER')
-    await modal.find('[data-testid="inp_veh_fuel_norm"]').setValue('13')
+    await formPage.find('[data-testid="inp_veh_plate"]').setValue('29E-440.32')
+    await formPage.find('[data-testid="inp_veh_model"]').setValue('MITSUBISHI XPANDER')
+    await formPage.find('[data-testid="inp_veh_fuel_norm"]').setValue('13')
 
-    await modal.find('[data-testid="btn_veh_save"]').trigger('click')
+    await formPage.find('[data-testid="btn_veh_save"]').trigger('click')
     await flushPromises()
 
     expect(savedBodies.length).toBe(1)

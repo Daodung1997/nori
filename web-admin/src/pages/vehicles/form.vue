@@ -1,25 +1,64 @@
 <template>
-  <div v-if="modalOpen" class="nr-modal-backdrop" data-testid="dlg_vehicle_form" @click.self="!savingVeh && closeModal()">
-    <div class="nr-modal nr-modal-lg">
-      <div class="nr-modal-head">
-        <div class="nr-modal-title">
-          <span class="nr-modal-icon">
-            <Car class="w-5 h-5" />
+  <main class="nr-page max-w-[1680px] !py-3.5 !pb-8" data-testid="dlg_vehicle_form">
+    <!-- Sticky Top Workspace Bar (Synced with /contracts/form & /customers/form) -->
+    <div class="sticky top-[54px] z-30 mb-3.5 rounded-xl border border-[var(--nr-border)] bg-white/95 backdrop-blur px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+        <h1 class="text-[18px] font-extrabold text-slate-900 leading-tight" data-testid="lbl_veh_form_title">
+          {{ curVehId
+            ? bi(`✏️ Chỉnh sửa Phương tiện: ${form.plate || curVehId}`, `✏️ 車両情報・整備編集: ${form.plate || curVehId}`, `✏️ Edit Vehicle: ${form.plate || curVehId}`)
+            : bi('＋ Thêm Phương tiện mới', '＋ 新規車両の登録', '+ Register New Vehicle')
+          }}
+        </h1>
+        <div class="hidden md:flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <span class="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-bold text-blue-800">
+            🗺️ {{ form.branch || 'HN' }}
           </span>
-          <div class="min-w-0">
-            <div>{{ curVehId ? bi('Chỉnh sửa Phương tiện & Bảo dưỡng', '車両情報・整備設定の編集', 'Edit Vehicle & Maintenance') : bi('Thêm Phương tiện mới', '新規車両の登録', 'Register New Vehicle') }}</div>
-            <div class="nr-modal-sub">{{ bi('Cấu hình thông số xe, hạng bằng lái tối thiểu và lịch khóa kỹ thuật', 'ナンバー・定員・必要免許・整備期間を設定', 'Configure plate, seating, license requirement, and maintenance schedule') }}</div>
-          </div>
+          <span class="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 font-bold text-teal-800">
+            🚘 {{ form.seats }} {{ bi('chỗ', '席', 'seats') }} · ≥{{ form.minLicense }}
+          </span>
+          <span class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-bold text-amber-800">
+            {{ form.fuelType === 'DIESEL' ? '🛢️ Dầu DO' : '⛽ Xăng' }} · {{ form.fuelNorm }} L/100km
+          </span>
         </div>
-        <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingVeh" @click="closeModal">
-          <X class="w-4 h-4" />
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0 ml-auto">
+        <NuxtLink class="btn !h-9 !px-3.5" data-testid="lnk_back_vehicles" :to="backUrl">
+          <ArrowLeft class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
+        </NuxtLink>
+        <button
+          type="button"
+          class="btn btn-primary !h-9 !px-5 font-bold shadow-xs"
+          data-testid="btn_veh_save_top"
+          :disabled="vehLoading || savingVeh"
+          @click="saveVeh"
+        >
+          <Loader2 v-if="savingVeh" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingVeh ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thông tin Xe', '車両を保存', 'Save Vehicle') }}</span>
         </button>
       </div>
-      <div class="nr-modal-body">
-        <NoriFormLoading :loading="vehModalLoading" :submitting="savingVeh" :rows="4">
-          <div class="form-grid">
+    </div>
+
+    <NoriFormLoading :loading="vehLoading" :submitting="savingVeh" :rows="5">
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start [&_.input]:!h-[38px] [&_textarea.input]:!h-auto">
+        <!-- LEFT PANEL: Core Vehicle Identity, Seating, Inspection & Maintenance Schedule -->
+        <section class="card nr-form-card p-4 space-y-3.5 xl:col-span-7">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--nr-border)] pb-2">
+            <div class="font-extrabold text-[14.5px] text-[#1E3A8A]">
+              🚘 {{ bi(
+                '1. Thông tin Định danh, Thông số Kỹ thuật & Bảo dưỡng',
+                '1. 車両基本情報・定員・車検・整備期間',
+                '1. Vehicle Identity, Specifications & Maintenance Schedule'
+              ) }}
+            </div>
+            <span v-if="curVehId" class="badge info text-[11px]">ID: {{ curVehId }}</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
             <div class="field">
-              <label class="req">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
               <input
                 v-model="form.plate"
                 class="input"
@@ -33,23 +72,33 @@
               >
               <div v-if="err('plate')" class="field-error">{{ err('plate') }}</div>
             </div>
+
             <div class="field">
-              <label class="req">{{ bi('Dòng xe & Năm SX', '車種・年式', 'Vehicle Model & Year') }}</label>
-                <input
-                  v-model="form.model"
-                  class="input"
-                  :class="{ invalid: Boolean(err('model')) }"
-                  data-testid="inp_veh_model"
-                  :disabled="savingVeh"
-                  placeholder="VD: Toyota Innova Cross (2026)"
-                  maxlength="100"
-                  @input="onModelInput(); touch('model')"
-                  @blur="touch('model')"
-                >
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Dòng xe & Năm SX', '車種・年式', 'Vehicle Model & Year') }}</label>
+              <input
+                v-model="form.model"
+                class="input"
+                :class="{ invalid: Boolean(err('model')) }"
+                data-testid="inp_veh_model"
+                :disabled="savingVeh"
+                placeholder="VD: Toyota Innova Cross (2026)"
+                maxlength="100"
+                @input="onModelInput(); touch('model')"
+                @blur="touch('model')"
+              >
               <div v-if="err('model')" class="field-error">{{ err('model') }}</div>
             </div>
+
             <div class="field">
-              <label>{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
+              <div class="field-head !h-[22px] !min-h-[22px] !flex-nowrap">
+                <label class="truncate">{{ bi('Chi nhánh / Đội xe', '拠点・チーム', 'Branch / Fleet Team') }}</label>
+                <NuxtLink
+                  :to="branchCreateHref"
+                  class="text-[11.5px] font-bold leading-none whitespace-nowrap shrink-0"
+                >
+                  {{ bi('＋ Thêm Chi nhánh', '＋ 新規拠点', '+ New Branch') }}
+                </NuxtLink>
+              </div>
               <NoriMasterSelect
                 v-model="form.branch"
                 :fetch-page="activeBranchLoader.fetchPage"
@@ -61,12 +110,21 @@
                 test-id="sel_veh_form_branch"
               />
             </div>
+
             <div class="field">
-              <label>{{ bi('Màu xe', '車体色', 'Color') }}</label>
-              <input v-model="form.color" class="input" data-testid="inp_veh_color" :disabled="savingVeh" placeholder="VD: Trắng" maxlength="30">
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Màu xe', '車体色', 'Color') }}</label>
+              <input
+                v-model="form.color"
+                class="input"
+                data-testid="inp_veh_color"
+                :disabled="savingVeh"
+                placeholder="VD: Trắng"
+                maxlength="30"
+              >
             </div>
+
             <div class="field">
-              <label>{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Số chỗ ngồi', '乗車定員', 'Seating Capacity') }}</label>
               <NoriNumberInput
                 v-model="form.seats"
                 :thousand-grouping="false"
@@ -80,8 +138,9 @@
               />
               <div v-if="err('seats')" class="field-error">{{ err('seats') }}</div>
             </div>
+
             <div class="field">
-              <label>{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Bằng lái tối thiểu yêu cầu', '必要最低免許区分', 'Minimum License Class') }}</label>
               <select v-model="form.minLicense" class="input" data-testid="sel_veh_min_license" :disabled="savingVeh">
                 <option value="B2">{{ bi('Hạng B2', '免許 B2', 'Class B2') }}</option>
                 <option value="C">{{ bi('Hạng C', '免許 C', 'Class C') }}</option>
@@ -90,8 +149,9 @@
                 <option value="E">{{ bi('Hạng E', '免許 E', 'Class E') }}</option>
               </select>
             </div>
+
             <div class="field">
-              <label>{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Chỉ số ODO hiện tại (km)', '現在ODOメーター (km)', 'Current ODO (km)') }}</label>
               <NoriNumberInput
                 v-model="form.odo"
                 class="input"
@@ -103,13 +163,14 @@
               />
               <div v-if="err('odo')" class="field-error">{{ err('odo') }}</div>
             </div>
+
             <div class="field">
-              <div class="field-head">
-                <label>{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
+              <div class="field-head !h-[22px] !min-h-[22px] !flex-nowrap">
+                <label class="truncate">{{ bi('Thời hạn đăng kiểm (Đến ngày)', '車検満了日', 'Inspection Expiry Date') }}</label>
                 <div class="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    class="nr-field-tag shrink-0 border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(6)"
                   >
@@ -117,7 +178,7 @@
                   </button>
                   <button
                     type="button"
-                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    class="nr-field-tag shrink-0 border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(12)"
                   >
@@ -125,7 +186,7 @@
                   </button>
                   <button
                     type="button"
-                    class="nr-field-tag border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                    class="nr-field-tag shrink-0 border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
                     :disabled="savingVeh"
                     @click="applyInspectionPresetMonths(24)"
                   >
@@ -139,8 +200,9 @@
                 :disabled="savingVeh"
               />
             </div>
-            <div class="field">
-              <label>{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
+
+            <div class="field" :class="form.maintType ? 'sm:col-span-2' : ''">
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Trạng thái Bảo dưỡng / Đăng kiểm', '整備・車検状態', 'Maintenance / Inspection Status') }}</label>
               <select v-model="form.maintType" class="input" data-testid="sel_veh_maint_type" :disabled="savingVeh">
                 <option value="">{{ bi('Sẵn sàng hoạt động', '稼働可能', 'Available') }}</option>
                 <option value="Repair">{{ bi('Đang sửa chữa', '修理中', 'Under Repair') }}</option>
@@ -148,9 +210,10 @@
                 <option value="Repaint">{{ bi('Đồng sơn / Bảo dưỡng', '塗装・定期整備', 'Bodywork & Maintenance') }}</option>
               </select>
             </div>
+
             <template v-if="form.maintType">
               <div class="field">
-                <label class="req">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
+                <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Bảo dưỡng Từ ngày', '整備・車検 開始日', 'Maintenance From') }}</label>
                 <NoriDatePicker
                   v-model="form.maintFrom"
                   :invalid="Boolean(err('maintFrom'))"
@@ -161,8 +224,9 @@
                 />
                 <div v-if="err('maintFrom')" class="field-error">{{ err('maintFrom') }}</div>
               </div>
+
               <div class="field">
-                <label class="req">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
+                <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Bảo dưỡng Đến ngày', '整備・車検 終了日', 'Maintenance To') }}</label>
                 <NoriDatePicker
                   v-model="form.maintTo"
                   :invalid="Boolean(err('maintTo'))"
@@ -175,31 +239,33 @@
               </div>
             </template>
           </div>
+        </section>
 
-          <!-- Tier 1: Physical Vehicle Fuel Type & Technical Suggested Default Norm (L/100km) -->
-          <div class="mt-4 rounded-xl border border-amber-200/90 bg-amber-50/45 p-3.5 space-y-2.5" data-testid="sec_veh_fuel_norm">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-extrabold text-[13.5px] text-amber-950">
+        <!-- RIGHT PANEL: Tier-1 Fuel Norm + Option-2 GPS Blackbox & Chassis Routing -->
+        <div class="xl:col-span-5 flex flex-col gap-4">
+          <section class="card nr-form-card p-4 space-y-3 border-amber-200/90 bg-amber-50/40" data-testid="sec_veh_fuel_norm">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 pb-2">
+              <div class="font-extrabold text-[14px] text-amber-950">
                 ⛽ {{ bi(
-                  'Loại Nhiên liệu Vật lý & Định mức Tiêu hao Kỹ thuật Gợi ý',
-                  '使用燃料種別・技術参考燃費基準（契約作成時の初期提案値）',
-                  'Physical Fuel Type & Suggested Technical Consumption Norm'
+                  '2. Loại Nhiên liệu Vật lý & Định mức Kỹ thuật Gợi ý',
+                  '2. 使用燃料種別・技術参考燃費基準',
+                  '2. Physical Fuel Type & Suggested Technical Norm'
                 ) }}
               </div>
               <span class="badge warn text-[11px]">
                 {{ form.fuelType === 'DIESEL'
-                  ? bi(`🛢️ Dầu DO · Gợi ý ${form.fuelNorm} L/100km`, `🛢️ 軽油 · 参考 ${form.fuelNorm} L/100km`, `🛢️ Diesel · Suggested ${form.fuelNorm} L/100km`)
-                  : bi(`⛽ Xăng · Gợi ý ${form.fuelNorm} L/100km`, `⛽ ガソリン · 参考 ${form.fuelNorm} L/100km`, `⛽ Gasoline · Suggested ${form.fuelNorm} L/100km`)
+                  ? bi(`🛢️ Dầu DO · Gợi ý ${form.fuelNorm} L/100km`, `🛢️ 軽油 · 参考 ${form.fuelNorm} L/100km`, `🛢️ Diesel · ${form.fuelNorm} L/100km`)
+                  : bi(`⛽ Xăng · Gợi ý ${form.fuelNorm} L/100km`, `⛽ ガソリン · 参考 ${form.fuelNorm} L/100km`, `⛽ Gasoline · ${form.fuelNorm} L/100km`)
                 }}
               </span>
             </div>
 
-            <div class="form-grid">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
               <div class="field">
-                <label class="req">{{ bi('Loại nhiên liệu vật lý của xe', '車両の使用燃料種別', 'Vehicle Physical Fuel Type') }}</label>
+                <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Loại nhiên liệu vật lý của xe', '車両の使用燃料種別', 'Vehicle Physical Fuel Type') }}</label>
                 <select
                   v-model="form.fuelType"
-                  class="input"
+                  class="input !bg-white"
                   data-testid="sel_veh_fuel_type"
                   :disabled="savingVeh"
                 >
@@ -209,11 +275,11 @@
               </div>
 
               <div class="field">
-                <label class="req">{{ bi('Định mức tiêu hao kỹ thuật gợi ý (L / 100km)', '技術参考燃費 (L / 100km)', 'Suggested Technical Norm (L / 100km)') }}</label>
+                <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Định mức kỹ thuật gợi ý (L / 100km)', '技術参考燃費 (L / 100km)', 'Suggested Technical Norm (L / 100km)') }}</label>
                 <NoriNumberInput
                   v-model="form.fuelNorm"
                   allow-decimal
-                  class="input font-bold"
+                  class="input !bg-white font-bold"
                   :class="{ invalid: Boolean(err('fuelNorm')) }"
                   data-testid="inp_veh_fuel_norm"
                   :disabled="savingVeh"
@@ -232,16 +298,15 @@
                 'Vehicle Master stores only the physical fuel type and suggested technical norm. Committed billing Norm is locked per Contract, and fuel unit prices are managed per month in the Monthly Fuel Price Table.'
               ) }}
             </div>
-          </div>
+          </section>
 
-          <!-- Option 2 GPS Blackbox Linkage & Car Chassis Routing Profile Section -->
-          <div class="mt-4 rounded-xl border border-blue-200/90 bg-slate-50/90 p-3.5 space-y-3" data-testid="sec_veh_option2_gps">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-extrabold text-[13.5px] text-[#1E3A8A]">
+          <section class="card nr-form-card p-4 space-y-3 border-blue-200/90 bg-slate-50/85" data-testid="sec_veh_option2_gps">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 pb-2">
+              <div class="font-extrabold text-[14px] text-[#1E3A8A]">
                 📡 {{ bi(
-                  'Liên kết Định vị GPS & Cấu hình Dẫn đường Ô tô (Hỗ trợ Option 2)',
-                  'GPS端末連携・車体ルートプロファイル設定（Option 2対応）',
-                  'GPS Tracker Linkage & Car Chassis Routing Profile (Option 2 Ready)'
+                  '3. Định vị GPS Hộp đen & Cấu hình Dẫn đường Ô tô',
+                  '3. GPS端末連携・車体ルートプロファイル設定',
+                  '3. GPS Tracker Linkage & Car Chassis Routing Profile'
                 ) }}
               </div>
               <span class="badge info text-[11px]">
@@ -252,12 +317,12 @@
               </span>
             </div>
 
-            <div class="form-grid">
-              <div class="field">
-                <label>{{ bi('Nguồn / Hãng thiết bị GPS trên xe', '車両GPS取得元・車載器メーカー', 'Vehicle GPS Source / Tracker Vendor') }}</label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
+              <div class="field sm:col-span-2">
+                <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Nguồn / Hãng thiết bị GPS trên xe', '車両GPS取得元・車載器メーカー', 'Vehicle GPS Source / Tracker Vendor') }}</label>
                 <select
                   v-model="form.gpsProvider"
-                  class="input"
+                  class="input !bg-white"
                   data-testid="sel_veh_gps_provider"
                   :disabled="savingVeh"
                   @change="onGpsProviderChange"
@@ -270,11 +335,11 @@
                 </select>
               </div>
 
-              <div class="field">
-                <label>{{ bi('Nhóm thân xe dẫn đường & Độ cao gầm', '車体区分・最低地上高（冠水/通行規制判定）', 'Routing Chassis & Flood Clearance Profile') }}</label>
+              <div class="field sm:col-span-2">
+                <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Nhóm thân xe dẫn đường & Độ cao gầm', '車体区分・最低地上高（冠水/通行規制判定）', 'Routing Chassis & Flood Clearance Profile') }}</label>
                 <select
                   v-model="form.routingProfile"
-                  class="input"
+                  class="input !bg-white"
                   data-testid="sel_veh_routing_profile"
                   :disabled="savingVeh"
                   @change="routingProfileManuallyEdited = true"
@@ -288,10 +353,10 @@
 
               <template v-if="form.gpsProvider !== 'APP_ONLY'">
                 <div class="field">
-                  <label class="req">{{ bi('Mã thiết bị Hộp đen / Số IMEI GPS', '車載GPS端末ID / IMEI番号', 'OBD Tracker Device ID / IMEI') }}</label>
+                  <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Mã thiết bị Hộp đen / Số IMEI GPS', '車載GPS端末ID / IMEI番号', 'OBD Tracker Device ID / IMEI') }}</label>
                   <input
                     v-model="form.gpsDeviceId"
-                    class="input font-mono"
+                    class="input !bg-white font-mono"
                     :class="{ invalid: Boolean(err('gpsDeviceId')) }"
                     data-testid="inp_veh_gps_device_id"
                     :disabled="savingVeh"
@@ -304,10 +369,10 @@
                 </div>
 
                 <div class="field">
-                  <label>{{ bi('Số SIM 4G / Hạn cước Hộp đen (Tùy chọn)', '車載4G SIM番号・通信期限メモ（任意）', 'Tracker 4G SIM / Subscription Note (Optional)') }}</label>
+                  <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Số SIM 4G / Hạn cước Hộp đen', '車載4G SIM番号・通信期限メモ', 'Tracker 4G SIM / Subscription Note') }}</label>
                   <input
                     v-model="form.gpsSimNote"
-                    class="input"
+                    class="input !bg-white"
                     data-testid="inp_veh_gps_sim_note"
                     :disabled="savingVeh"
                     :placeholder="bi('VD: 0981234567 · Hạn cước 12/2027', '例: 0981234567 · 期限 2027/12', 'e.g. 0981234567 · Valid thru 12/2027')"
@@ -317,11 +382,11 @@
               </template>
             </div>
 
-            <label class="inline-flex items-center gap-2 text-[12.5px] font-semibold text-slate-700 cursor-pointer select-none pt-0.5">
+            <label class="inline-flex items-start gap-2 text-[12.5px] font-semibold text-slate-700 cursor-pointer select-none pt-0.5">
               <input
                 v-model="form.allowTollHighway"
                 type="checkbox"
-                class="w-4 h-4 accent-blue-600"
+                class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
                 data-testid="chk_veh_allow_toll"
                 :disabled="savingVeh"
               >
@@ -331,27 +396,35 @@
                 'Allow toll highways / ETC tag installed (VETC / ePass) — uncheck to pass avoidTolls to Google Routes & Vietmap.'
               ) }}</span>
             </label>
-          </div>
-        </NoriFormLoading>
+          </section>
+        </div>
       </div>
-      <div class="nr-modal-foot">
-        <button type="button" class="btn nr-btn-cancel" data-testid="btn_veh_cancel" :disabled="savingVeh" @click="closeModal">
+
+      <div class="nr-form-actions mt-4">
+        <NuxtLink class="btn nr-btn-cancel" data-testid="btn_veh_cancel" :to="backUrl">
           <X class="w-4 h-4 shrink-0" />
           <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
-        </button>
-        <button type="button" class="btn btn-primary nr-btn-submit" data-testid="btn_veh_save" :disabled="vehModalLoading || savingVeh" @click="saveVeh">
+        </NuxtLink>
+        <button
+          type="button"
+          class="btn btn-primary nr-btn-submit"
+          data-testid="btn_veh_save"
+          :disabled="vehLoading || savingVeh"
+          @click="saveVeh"
+        >
           <Loader2 v-if="savingVeh" class="w-4 h-4 animate-spin shrink-0" />
           <Save v-else class="w-4 h-4 shrink-0" />
           <span>{{ savingVeh ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu thông tin Xe', '車両を保存', 'Save Vehicle') }}</span>
         </button>
       </div>
-    </div>
-  </div>
+    </NoriFormLoading>
+  </main>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { Car, Loader2, Save, X } from 'lucide-vue-next'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
@@ -364,24 +437,33 @@ import type { LicenseClass, MaintType } from '~/types/nori'
 import type {
   GpsProviderCode,
   MaintPeriodDto,
+  VehicleBranchRow,
   VehicleRoutingProfile,
   VehicleRowDto
 } from '~/types/vehicles'
 
-const props = defineProps<{
-  defaultBranchCode: string
-}>()
-
-const emit = defineEmits<{
-  saved: []
-}>()
-
+const route = useRoute()
+const router = useRouter()
 const { TODAY, addDaysIso, bi, tri, msgText, toast } = useNori()
 const activeBranchLoader = createBranchMasterLoader({ activeOnly: true, valueField: 'code' })
 
-const modalOpen = ref(false)
-const curVehId = ref<string | null>(null)
-const vehModalLoading = ref(false)
+const curVehId = computed(() => {
+  const raw = String(route.query?.id || '').trim()
+  return raw || null
+})
+
+const backUrl = computed(() => {
+  const rawFrom = String(route.query?.from || '').trim()
+  if (rawFrom.startsWith('/') && !rawFrom.startsWith('//')) return rawFrom
+  return '/vehicles'
+})
+
+const branchCreateHref = computed(() => {
+  const returnTo = route.fullPath || '/vehicles/form'
+  return `/branches/form?from=${encodeURIComponent(returnTo)}`
+})
+
+const vehLoading = ref(false)
 const savingVeh = ref(false)
 const editingMaintPeriods = ref<MaintPeriodDto[]>([])
 const routingProfileManuallyEdited = ref(false)
@@ -528,83 +610,85 @@ function onGpsDeviceIdInput(): void {
   )
 }
 
-function closeModal(): void {
-  if (savingVeh.value) return
-  modalOpen.value = false
-}
-
-async function openForVehicle(id: string | null, cached: VehicleRowDto | null = null): Promise<void> {
+async function initVehicleForm(): Promise<void> {
   resetValidation()
-  curVehId.value = id
-  const activeBr = props.defaultBranchCode || 'HN'
-  modalOpen.value = true
-  if (id) {
-    let v = cached
-    vehModalLoading.value = true
+  vehLoading.value = true
+  try {
+    let defaultBr = 'HN'
     try {
-      const { status, envelope } = await apiRequest<VehicleRowDto>(`/vehicles/${encodeURIComponent(id)}`)
-      if (status === 200 && envelope.ok && envelope.data) {
-        v = envelope.data
+      const brRes = await apiRequest<{ items?: VehicleBranchRow[] }>('/branches?per_page=100')
+      if (brRes.status === 200 && brRes.envelope.ok && Array.isArray(brRes.envelope.data?.items)) {
+        defaultBr = brRes.envelope.data.items.find(b => b.status !== 'inactive')?.code || 'HN'
       }
     } catch {
-      // fallback to cached row
-    } finally {
-      vehModalLoading.value = false
+      // keep HN default
     }
-    if (!v) {
-      modalOpen.value = false
-      return
+
+    const id = curVehId.value
+    if (id) {
+      const { status, envelope } = await apiRequest<VehicleRowDto>(`/vehicles/${encodeURIComponent(id)}`)
+      if (status !== 200 || !envelope.ok || !envelope.data) {
+        toast('MSG-COM-E01', 'Error')
+        await router.push(backUrl.value)
+        return
+      }
+      const v = envelope.data
+      const curM = v.active_maint || v.next_maint || null
+      editingMaintPeriods.value = curM ? [curM] : []
+      form.plate = v.plate
+      form.model = v.model
+      form.branch = v.branch || defaultBr
+      form.color = tri(v, 'color')
+      form.seats = v.seats
+      form.minLicense = v.minLicense
+      form.odo = v.odo
+      form.inspectionExpiry = v.inspection_expiry_date || addDaysIso(TODAY, 365)
+      form.gpsProvider = (v.gps_provider as GpsProviderCode) || 'APP_ONLY'
+      form.gpsDeviceId = v.gps_device_id || ''
+      form.gpsSimNote = v.gps_sim_note || ''
+      form.routingProfile = (v.routing_profile as VehicleRoutingProfile) || suggestRoutingProfile(v.seats, v.model)
+      form.allowTollHighway = v.allow_toll_highway !== false
+      form.fuelType = String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'DIESEL' : 'GASOLINE'
+      form.fuelNorm = Number(v.fuel_norm_l_per_100km) > 0 ? Number(v.fuel_norm_l_per_100km) : suggestFuelNormBySeats(v.seats)
+      routingProfileManuallyEdited.value = true
+      fuelNormManuallyEdited.value = true
+      form.maintType = curM ? curM.type : ''
+      form.maintFrom = curM ? curM.from : TODAY
+      form.maintTo = curM ? curM.to : addDaysIso(TODAY, 2)
+    } else {
+      editingMaintPeriods.value = []
+      routingProfileManuallyEdited.value = false
+      fuelNormManuallyEdited.value = false
+      form.plate = ''
+      form.model = ''
+      form.branch = defaultBr
+      form.color = 'Trắng'
+      form.seats = 7
+      form.minLicense = 'B2'
+      form.odo = 0
+      form.inspectionExpiry = addDaysIso(TODAY, 365)
+      form.gpsProvider = 'APP_ONLY'
+      form.gpsDeviceId = ''
+      form.gpsSimNote = ''
+      form.routingProfile = 'CAR_SUV_MPV'
+      form.allowTollHighway = true
+      form.fuelType = 'GASOLINE'
+      form.fuelNorm = 13
+      form.maintType = ''
+      form.maintFrom = TODAY
+      form.maintTo = TODAY
     }
-    const curM = v.active_maint || v.next_maint || null
-    editingMaintPeriods.value = curM ? [curM] : []
-    form.plate = v.plate
-    form.model = v.model
-    form.branch = v.branch || activeBr
-    form.color = tri(v, 'color')
-    form.seats = v.seats
-    form.minLicense = v.minLicense
-    form.odo = v.odo
-    form.inspectionExpiry = v.inspection_expiry_date || addDaysIso(TODAY, 365)
-    form.gpsProvider = (v.gps_provider as GpsProviderCode) || 'APP_ONLY'
-    form.gpsDeviceId = v.gps_device_id || ''
-    form.gpsSimNote = v.gps_sim_note || ''
-    form.routingProfile = (v.routing_profile as VehicleRoutingProfile) || suggestRoutingProfile(v.seats, v.model)
-    form.allowTollHighway = v.allow_toll_highway !== false
-    form.fuelType = String(v.fuel_type || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'DIESEL' : 'GASOLINE'
-    form.fuelNorm = Number(v.fuel_norm_l_per_100km) > 0 ? Number(v.fuel_norm_l_per_100km) : suggestFuelNormBySeats(v.seats)
-    routingProfileManuallyEdited.value = true
-    fuelNormManuallyEdited.value = true
-    form.maintType = curM ? curM.type : ''
-    form.maintFrom = curM ? curM.from : TODAY
-    form.maintTo = curM ? curM.to : addDaysIso(TODAY, 2)
-  } else {
-    vehModalLoading.value = false
-    editingMaintPeriods.value = []
-    routingProfileManuallyEdited.value = false
-    fuelNormManuallyEdited.value = false
-    form.plate = ''
-    form.model = ''
-    form.branch = activeBr
-    form.color = 'Trắng'
-    form.seats = 7
-    form.minLicense = 'B2'
-    form.odo = 0
-    form.inspectionExpiry = addDaysIso(TODAY, 365)
-    form.gpsProvider = 'APP_ONLY'
-    form.gpsDeviceId = ''
-    form.gpsSimNote = ''
-    form.routingProfile = 'CAR_SUV_MPV'
-    form.allowTollHighway = true
-    form.fuelType = 'GASOLINE'
-    form.fuelNorm = 13
-    form.maintType = ''
-    form.maintFrom = TODAY
-    form.maintTo = TODAY
+  } finally {
+    vehLoading.value = false
   }
 }
 
+onMounted(() => {
+  void initVehicleForm()
+})
+
 async function saveVeh(): Promise<void> {
-  if (savingVeh.value || vehModalLoading.value) return
+  if (savingVeh.value || vehLoading.value) return
   if (!validateAll()) return
   const plate = form.plate.trim()
   const model = form.model.trim()
@@ -665,17 +749,12 @@ async function saveVeh(): Promise<void> {
         }
       }).catch(() => {})
     }
-    modalOpen.value = false
-    emit('saved')
     toast('MSG-WEB-S09', 'Success')
+    await router.push(backUrl.value)
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
     savingVeh.value = false
   }
 }
-
-defineExpose({
-  openForVehicle
-})
 </script>

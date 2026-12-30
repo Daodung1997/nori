@@ -41,6 +41,8 @@ export interface DriverRowDto {
   default_vehicle_plate?: string | null
   today_vehicle_id?: string | null
   today_vehicle_plate?: string | null
+  avatar_url?: string
+  avatarUrl?: string
   active_leave?: DriverLeaveDto | null
   upcoming_leaves: DriverLeaveDto[]
   leaves: DriverLeaveDto[]

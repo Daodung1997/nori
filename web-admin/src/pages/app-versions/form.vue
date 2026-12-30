@@ -1,33 +1,64 @@
 <template>
-  <div
-    v-if="open"
-    class="nr-modal-backdrop"
-    data-testid="dlg_app_version_form"
-    @click.self="!(savingVersion || uploading) && emit('close')"
-  >
-    <div class="nr-modal nr-modal-lg">
-      <div class="nr-modal-head">
-        <div class="nr-modal-title">
-          <span class="nr-modal-icon">
-            <Smartphone class="w-5 h-5" />
+  <main class="nr-page max-w-[1460px] !py-3.5 !pb-8" data-testid="dlg_app_version_form">
+    <!-- Sticky Top Workspace Bar (Synced with /contracts/form & /customers/form) -->
+    <div class="sticky top-[54px] z-30 mb-3.5 rounded-xl border border-[var(--nr-border)] bg-white/95 backdrop-blur px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5 min-w-0">
+        <h1 class="text-[18px] font-extrabold text-slate-900 leading-tight" data-testid="lbl_app_version_form_title">
+          {{ curVerId
+            ? bi(`✏️ Cập nhật Phiên bản App: v${form.version_name} (#${form.build_number})`, `✏️ アプリバージョン編集: v${form.version_name}`, `✏️ Edit App Release: v${form.version_name}`)
+            : bi('＋ Phát hành Phiên bản App mới (.APK / .IPA)', '＋ 新規アプリバージョン登録 (.APK / .IPA)', '+ Publish New Mobile App Version (.APK / .IPA)')
+          }}
+        </h1>
+        <div class="hidden md:flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <span class="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-bold text-blue-800">
+            {{ form.app_code === 'DRIVER' ? '🚘 NORI Partner' : '📱 NORI Booking' }}
           </span>
-          <div class="min-w-0">
-            <div>
-              {{ editingRow ? bi('Cập nhật Phiên bản App', 'アプリバージョン編集', 'Edit App Release') : bi('Phát hành Phiên bản App mới (.APK / .IPA)', '新規アプリバージョン登録 (.APK / .IPA)', 'Publish New Mobile App Version (.APK / .IPA)') }}
-            </div>
-            <div class="nr-modal-sub">{{ bi('Quản lý gói phân phối trực tiếp PostgreSQL Chunk Storage & Apple OTA Manifest', 'PostgreSQLバイナリ配信・iOS OTAマニフェスト管理', 'Manage persistent binary packages & iOS OTA Manifest') }}</div>
-          </div>
+          <span class="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 font-bold text-teal-800">
+            {{ form.platform === 'IOS' ? '🍎 iOS · IPA' : '🤖 Android · APK' }}
+          </span>
+          <span v-if="form.force_update" class="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 font-bold text-rose-800">
+            🔴 Force Update
+          </span>
         </div>
-        <button type="button" class="nr-modal-close" aria-label="Close" :disabled="savingVersion || uploading" @click="emit('close')">
-          <X class="w-4 h-4" />
-        </button>
       </div>
 
-      <div class="nr-modal-body">
-        <NoriFormLoading :submitting="savingVersion || uploading" :rows="5">
-          <div class="form-grid">
+      <div class="flex items-center gap-2 shrink-0 ml-auto">
+        <NuxtLink class="btn !h-9 !px-3.5" data-testid="lnk_back_app_versions" :to="backUrl">
+          <ArrowLeft class="w-4 h-4 shrink-0" />
+          <span>{{ bi('Quay lại', '戻る', 'Back') }}</span>
+        </NuxtLink>
+        <button
+          type="button"
+          class="btn btn-primary !h-9 !px-5 font-bold shadow-xs"
+          data-testid="btn_save_app_version_top"
+          :disabled="loadingVer || uploading || savingVersion"
+          @click="saveVersion"
+        >
+          <Loader2 v-if="savingVersion || uploading" class="w-4 h-4 animate-spin shrink-0" />
+          <Save v-else class="w-4 h-4 shrink-0" />
+          <span>{{ savingVersion ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Phiên bản', 'バージョンを保存', 'Save Release') }}</span>
+        </button>
+      </div>
+    </div>
+
+    <NoriFormLoading :loading="loadingVer" :submitting="savingVersion || uploading" :rows="5">
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start [&_.input]:!h-[38px] [&_textarea.input]:!h-auto">
+        <!-- LEFT PANEL: Version Metadata, SemVer & Update Policy -->
+        <section class="card nr-form-card p-4 space-y-3.5 xl:col-span-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--nr-border)] pb-2">
+            <div class="font-extrabold text-[14.5px] text-[#1E3A8A]">
+              📱 {{ bi(
+                '1. Ứng dụng, Nền tảng, Phiên bản & Chính sách Cập nhật',
+                '1. 対象アプリ・OS・バージョン番号・更新ポリシー',
+                '1. Target App, Platform, SemVer & Update Policy'
+              ) }}
+            </div>
+            <span v-if="curVerId" class="badge info text-[11px]">ID: {{ curVerId }}</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
             <div class="field">
-              <label class="req">{{ bi('Ứng dụng', '対象アプリ', 'Application') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Ứng dụng', '対象アプリ', 'Application') }}</label>
               <select v-model="form.app_code" class="input" data-testid="sel_form_app_code" @change="onAppOrOsChange">
                 <option value="CUSTOMER">NORI Booking ({{ bi('App Khách hàng', '顧客アプリ', 'Customer App') }})</option>
                 <option value="DRIVER">NORI Partner ({{ bi('App Tài xế', '運転手アプリ', 'Driver App') }})</option>
@@ -35,7 +66,7 @@
             </div>
 
             <div class="field">
-              <label class="req">{{ bi('Hệ điều hành & Định dạng', 'OS・パッケージ形式', 'OS & Package Format') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Hệ điều hành & Định dạng', 'OS・パッケージ形式', 'OS & Package Format') }}</label>
               <select v-model="form.platform" class="input" data-testid="sel_form_platform" @change="onAppOrOsChange">
                 <option value="ANDROID">🤖 Android (.apk / .aab)</option>
                 <option value="IOS">🍎 iOS (.ipa + OTA Manifest)</option>
@@ -43,13 +74,13 @@
             </div>
 
             <div class="field">
-              <label class="req">{{ bi('Số phiên bản (SemVer)', 'バージョン番号 (X.Y.Z)', 'Version Name (X.Y.Z)') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Số phiên bản (SemVer)', 'バージョン番号 (X.Y.Z)', 'Version Name (X.Y.Z)') }}</label>
               <input
                 v-model="form.version_name"
                 class="input"
                 :class="{ invalid: Boolean(err('version_name')) }"
                 data-testid="inp_form_version_name"
-                placeholder="1.0.1"
+                placeholder="1.0.12"
                 maxlength="20"
                 @input="touch('version_name')"
                 @blur="touch('version_name')"
@@ -58,7 +89,7 @@
             </div>
 
             <div class="field">
-              <label class="req">{{ bi('Mã Build (Build Number)', 'ビルド番号', 'Build Number') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Mã Build (Build Number)', 'ビルド番号', 'Build Number') }}</label>
               <NoriNumberInput
                 v-model="form.build_number"
                 :thousand-grouping="false"
@@ -73,7 +104,7 @@
             </div>
 
             <div class="field">
-              <label class="req">{{ bi('Phiên bản tối thiểu hỗ trợ', '最低サポート版数', 'Min Supported Version') }}</label>
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Phiên bản tối thiểu hỗ trợ', '最低サポート版数', 'Min Supported Version') }}</label>
               <input
                 v-model="form.min_supported_version"
                 class="input"
@@ -88,7 +119,7 @@
             </div>
 
             <div class="field">
-              <label>{{ bi('Trạng thái phát hành', '公開ステータス', 'Release Status') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Trạng thái phát hành', '公開ステータス', 'Release Status') }}</label>
               <select v-model="form.status" class="input" data-testid="sel_form_status">
                 <option value="ACTIVE">🟢 {{ bi('Phát hành ngay (Active)', '公開中 (Active)', 'Active') }}</option>
                 <option value="DRAFT">📝 {{ bi('Lưu nháp (Draft)', '下書き (Draft)', 'Draft') }}</option>
@@ -96,8 +127,8 @@
               </select>
             </div>
 
-            <div class="field">
-              <label class="req">Bundle ID / Application ID</label>
+            <div class="field sm:col-span-2">
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">Bundle ID / Application ID</label>
               <input
                 v-model="form.bundle_id"
                 class="input"
@@ -111,16 +142,30 @@
               <div v-if="err('bundle_id')" class="field-error">{{ err('bundle_id') }}</div>
             </div>
 
-            <div class="field flex justify-end flex-col">
+            <div class="field sm:col-span-2">
               <label class="flex items-center gap-2 cursor-pointer text-[13px] font-bold text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 rounded-lg">
                 <input v-model="form.force_update" type="checkbox" data-testid="chk_form_force_update" class="w-4 h-4 accent-[#DC2626]">
-                <span>{{ bi('🔴 Bắt buộc người dùng cập nhật (Force)', '🔴 ユーザーに強制アップデートさせる', '🔴 Require Mandatory Force Update') }}</span>
+                <span>{{ bi('🔴 Bắt buộc người dùng cập nhật (Force Update)', '🔴 ユーザーに強制アップデートさせる', '🔴 Require Mandatory Force Update') }}</span>
               </label>
             </div>
+          </div>
+        </section>
 
-            <!-- Binary Package Upload (.apk / .ipa) -->
-            <div class="field full">
-              <label>{{ bi('Tải lên gói cài đặt (.apk cho Android / .ipa cho iOS)', '配布バイナリアップロード（Android: .apk / iOS: .ipa）', 'Upload Installable Package (.apk for Android / .ipa for iOS)') }}</label>
+        <!-- RIGHT PANEL: Binary Package Upload, URLs & Trilingual Release Notes -->
+        <section class="card nr-form-card p-4 space-y-3.5 xl:col-span-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--nr-border)] pb-2">
+            <div class="font-extrabold text-[14.5px] text-[#1E3A8A]">
+              📦 {{ bi(
+                '2. Gói cài đặt (.APK / .IPA), Liên kết & Nội dung Cập nhật',
+                '2. 配布バイナリ・配信URL・多言語リリースノート',
+                '2. Release Binary (.APK / .IPA), URLs & Trilingual Notes'
+              ) }}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3.5 gap-y-3">
+            <div class="field sm:col-span-2">
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Tải lên gói cài đặt (.apk cho Android / .ipa cho iOS)', '配布バイナリアップロード（Android: .apk / iOS: .ipa）', 'Upload Installable Package (.apk for Android / .ipa for iOS)') }}</label>
               <div class="p-3 bg-[#F8FAFC] border border-dashed border-[#94A3B8] rounded-lg flex flex-col gap-2">
                 <div class="flex items-center gap-2.5 flex-wrap">
                   <input
@@ -144,28 +189,30 @@
               </div>
             </div>
 
-            <div class="field full">
-              <label>{{ bi('Đường dẫn tải trực tiếp hoặc Store URL', 'ダウンロードURL / ストアURL', 'Direct Download URL or App Store / Play Store URL') }}</label>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  v-model="form.download_url"
-                  class="input"
-                  data-testid="inp_form_download_url"
-                  placeholder="/releases/android/nori-booking-customer-v1.0.0.apk"
-                  maxlength="300"
-                >
-                <input
-                  v-model="form.store_url"
-                  class="input"
-                  data-testid="inp_form_store_url"
-                  placeholder="https://play.google.com/store/apps/..."
-                  maxlength="300"
-                >
-              </div>
+            <div class="field">
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Đường dẫn tải trực tiếp', '直接ダウンロードURL', 'Direct Download URL') }}</label>
+              <input
+                v-model="form.download_url"
+                class="input"
+                data-testid="inp_form_download_url"
+                placeholder="/releases/android/nori-booking-customer-v1.0.12.apk"
+                maxlength="300"
+              >
             </div>
 
-            <div class="field full">
-              <label class="req">{{ bi('Nội dung cập nhật / Ghi chú phát hành (VI)', 'リリースノート（ベトナム語）', 'Release Notes (Vietnamese)') }}</label>
+            <div class="field">
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Store URL / DeployGate Link', 'ストア / DeployGate URL', 'App Store / Play Store / DeployGate URL') }}</label>
+              <input
+                v-model="form.store_url"
+                class="input"
+                data-testid="inp_form_store_url"
+                placeholder="https://play.google.com/store/apps/..."
+                maxlength="300"
+              >
+            </div>
+
+            <div class="field sm:col-span-2">
+              <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Nội dung cập nhật / Ghi chú phát hành (VI)', 'リリースノート（ベトナム語）', 'Release Notes (Vietnamese)') }}</label>
               <textarea
                 v-model="form.release_notes_vi"
                 rows="2"
@@ -181,7 +228,7 @@
             </div>
 
             <div class="field">
-              <label>{{ bi('Ghi chú phát hành (JA)', 'リリースノート（日本語）', 'Release Notes (Japanese)') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Ghi chú phát hành (JA)', 'リリースノート（日本語）', 'Release Notes (Japanese)') }}</label>
               <textarea
                 v-model="form.release_notes_ja"
                 rows="2"
@@ -192,7 +239,7 @@
             </div>
 
             <div class="field">
-              <label>{{ bi('Ghi chú phát hành (EN)', 'リリースノート（英語）', 'Release Notes (English)') }}</label>
+              <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Ghi chú phát hành (EN)', 'リリースノート（英語）', 'Release Notes (English)') }}</label>
               <textarea
                 v-model="form.release_notes_en"
                 rows="2"
@@ -202,19 +249,19 @@
               />
             </div>
           </div>
-        </NoriFormLoading>
+        </section>
       </div>
 
-      <div class="nr-modal-foot">
-        <button type="button" class="btn nr-btn-cancel" :disabled="savingVersion || uploading" @click="emit('close')">
+      <div class="nr-form-actions mt-4">
+        <NuxtLink class="btn nr-btn-cancel" data-testid="btn_cancel_app_version" :to="backUrl">
           <X class="w-4 h-4 shrink-0" />
           <span>{{ bi('Hủy bỏ', 'キャンセル', 'Cancel') }}</span>
-        </button>
+        </NuxtLink>
         <button
           type="button"
           class="btn btn-primary nr-btn-submit"
           data-testid="btn_save_app_version"
-          :disabled="uploading || savingVersion"
+          :disabled="loadingVer || uploading || savingVersion"
           @click="saveVersion"
         >
           <Loader2 v-if="savingVersion || uploading" class="w-4 h-4 animate-spin shrink-0" />
@@ -222,13 +269,14 @@
           <span>{{ savingVersion ? bi('Đang lưu...', '保存中...', 'Saving...') : bi('Lưu Phiên bản', 'バージョンを保存', 'Save Release') }}</span>
         </button>
       </div>
-    </div>
-  </div>
+    </NoriFormLoading>
+  </main>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
-import { Loader2, Save, Smartphone, X } from 'lucide-vue-next'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -244,18 +292,22 @@ import {
 } from '~/lib/noriApi'
 import type { AppVersionRow } from '~/types/appVersions'
 
-const props = defineProps<{
-  open: boolean
-  editingRow: AppVersionRow | null
-}>()
-
-const emit = defineEmits<{
-  'close': []
-  'saved': []
-}>()
-
+const route = useRoute()
+const router = useRouter()
 const { bi, msgText, toast } = useNori()
 
+const curVerId = computed(() => {
+  const raw = String(route.query?.id || '').trim()
+  return raw || null
+})
+
+const backUrl = computed(() => {
+  const rawFrom = String(route.query?.from || '').trim()
+  if (rawFrom.startsWith('/') && !rawFrom.startsWith('//')) return rawFrom
+  return '/app-versions'
+})
+
+const loadingVer = ref(false)
 const uploading = ref(false)
 const savingVersion = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -263,8 +315,8 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const form = reactive({
   app_code: 'CUSTOMER' as 'CUSTOMER' | 'DRIVER',
   platform: 'ANDROID' as 'ANDROID' | 'IOS',
-  version_name: '1.0.1',
-  build_number: 2,
+  version_name: '1.0.12',
+  build_number: 15,
   min_supported_version: '1.0.0',
   force_update: false,
   status: 'ACTIVE' as 'ACTIVE' | 'DRAFT' | 'DEPRECATED',
@@ -293,7 +345,7 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<VerField>
     version_name: !vn
       ? msgText('MSG-COM-E02', ['Số phiên bản', 'バージョン番号', 'Version Name'])
       : !semverRegex.test(vn)
-        ? bi('Định dạng phiên bản phải là X.Y.Z (VD: 1.0.1).', 'バージョンは X.Y.Z 形式で入力してください（例: 1.0.1）。', 'Version must follow X.Y.Z SemVer (e.g. 1.0.1).')
+        ? bi('Định dạng phiên bản phải là X.Y.Z (VD: 1.0.12).', 'バージョンは X.Y.Z 形式で入力してください（例: 1.0.12）。', 'Version must follow X.Y.Z SemVer (e.g. 1.0.12).')
         : '',
     build_number: Number.isNaN(bn) || bn < 1 || !Number.isInteger(bn)
       ? bi('Mã Build phải là số nguyên >= 1.', 'ビルド番号は1以上の整数を入力してください。', 'Build number must be an integer >= 1.')
@@ -319,7 +371,7 @@ function formatBytes(bytes: number): string {
 }
 
 function onAppOrOsChange(): void {
-  if (!props.editingRow) {
+  if (!curVerId.value) {
     form.bundle_id = form.app_code === 'DRIVER'
       ? 'vn.nori.partner.driver'
       : 'vn.nori.booking.customer'
@@ -327,54 +379,46 @@ function onAppOrOsChange(): void {
   }
 }
 
-watch(
-  () => [props.open, props.editingRow] as const,
-  ([isOpen, row]) => {
-    if (!isOpen) return
-    resetValidation()
-    if (fileInputRef.value) fileInputRef.value.value = ''
-    if (row) {
-      form.app_code = row.app_code
-      form.platform = row.platform
-      form.version_name = row.version_name
-      form.build_number = row.build_number
-      form.min_supported_version = row.min_supported_version
-      form.force_update = row.force_update
-      form.status = row.status.toUpperCase() as 'ACTIVE' | 'DRAFT' | 'DEPRECATED'
-      form.package_type = row.package_type
-      form.bundle_id = row.bundle_id
-      form.file_name = row.file_name
-      form.file_size_bytes = row.file_size_bytes
-      form.checksum_sha256 = row.checksum_sha256
-      form.download_url = row.download_url
-      form.ota_manifest_url = row.ota_manifest_url
-      form.store_url = row.store_url
-      form.release_notes_vi = row.release_notes_vi
-      form.release_notes_ja = row.release_notes_ja
-      form.release_notes_en = row.release_notes_en
-    } else {
-      form.app_code = 'CUSTOMER'
-      form.platform = 'ANDROID'
-      form.version_name = '1.0.1'
-      form.build_number = 2
-      form.min_supported_version = '1.0.0'
-      form.force_update = false
-      form.status = 'ACTIVE'
-      form.package_type = 'APK'
-      form.bundle_id = 'vn.nori.booking.customer'
-      form.file_name = ''
-      form.file_size_bytes = 0
-      form.checksum_sha256 = ''
-      form.download_url = ''
-      form.ota_manifest_url = ''
-      form.store_url = ''
-      form.release_notes_vi = ''
-      form.release_notes_ja = ''
-      form.release_notes_en = ''
+async function initAppVersionForm(): Promise<void> {
+  resetValidation()
+  if (fileInputRef.value) fileInputRef.value.value = ''
+  const id = curVerId.value
+  if (!id) return
+  loadingVer.value = true
+  try {
+    const { status, envelope } = await apiRequest<AppVersionRow>(`/app-versions/${encodeURIComponent(id)}`)
+    if (status !== 200 || !envelope.ok || !envelope.data) {
+      toast('MSG-COM-E01', 'Error')
+      await router.push(backUrl.value)
+      return
     }
-  },
-  { immediate: true }
-)
+    const row = envelope.data
+    form.app_code = row.app_code
+    form.platform = row.platform
+    form.version_name = row.version_name
+    form.build_number = row.build_number
+    form.min_supported_version = row.min_supported_version
+    form.force_update = row.force_update
+    form.status = row.status.toUpperCase() as 'ACTIVE' | 'DRAFT' | 'DEPRECATED'
+    form.package_type = row.package_type
+    form.bundle_id = row.bundle_id
+    form.file_name = row.file_name
+    form.file_size_bytes = row.file_size_bytes
+    form.checksum_sha256 = row.checksum_sha256
+    form.download_url = row.download_url
+    form.ota_manifest_url = row.ota_manifest_url
+    form.store_url = row.store_url
+    form.release_notes_vi = row.release_notes_vi
+    form.release_notes_ja = row.release_notes_ja
+    form.release_notes_en = row.release_notes_en
+  } finally {
+    loadingVer.value = false
+  }
+}
+
+onMounted(() => {
+  void initAppVersionForm()
+})
 
 async function onBinaryFileSelected(e: Event): Promise<void> {
   const input = e.target as HTMLInputElement
@@ -455,13 +499,13 @@ async function onBinaryFileSelected(e: Event): Promise<void> {
 }
 
 async function saveVersion(): Promise<void> {
-  if (savingVersion.value || uploading.value) return
+  if (savingVersion.value || uploading.value || loadingVer.value) return
   if (!validateAll()) return
   savingVersion.value = true
   try {
     markLocalSyncActivity()
-    const path = props.editingRow ? `/app-versions/${encodeURIComponent(props.editingRow.id)}` : '/app-versions'
-    const method = props.editingRow ? 'PUT' : 'POST'
+    const path = curVerId.value ? `/app-versions/${encodeURIComponent(curVerId.value)}` : '/app-versions'
+    const method = curVerId.value ? 'PUT' : 'POST'
     const { status, envelope } = await apiRequest(path, {
       method,
       body: {
@@ -498,9 +542,8 @@ async function saveVersion(): Promise<void> {
       )
       return
     }
-    emit('close')
-    emit('saved')
     toast('MSG-COM-S01', 'Success')
+    await router.push(backUrl.value)
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {

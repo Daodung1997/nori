@@ -19,11 +19,14 @@ enum TripStep {
 
   String badgeLabel(AppLang lang) {
     return switch (this) {
-      TripStep.waiting => NoriI18n.tr(lang, 'Chờ đón', '待機中', 'Waiting'),
-      TripStep.pickup => NoriI18n.tr(lang, 'Đang đón', '迎車中', 'En Route'),
+      TripStep.waiting =>
+        NoriI18n.tr(lang, '⏳ Chưa đón', '⏳ 未迎車', '⏳ Not Picked Up'),
+      TripStep.pickup =>
+        NoriI18n.tr(lang, '🚗 Đang đi đón', '🚗 迎車中', '🚗 En Route'),
       TripStep.onboard =>
-        NoriI18n.tr(lang, 'Khách trên xe', '乗車中', 'On Board'),
-      TripStep.done => NoriI18n.tr(lang, 'Hoàn thành', '完了', 'Completed'),
+        NoriI18n.tr(lang, '🧑‍💼 Khách trên xe', '🧑‍💼 乗車中', '🧑‍💼 On Board'),
+      TripStep.done =>
+        NoriI18n.tr(lang, '✅ Hoàn thành', '✅ 完了', '✅ Completed'),
     };
   }
 }

@@ -24,6 +24,7 @@ pub mod contracts;
 pub mod customers;
 pub mod daily_report_ocr;
 pub mod dispatch;
+pub mod dispatch_series;
 pub mod drivers;
 pub mod map_engine;
 pub mod mileage;
@@ -42,6 +43,7 @@ pub fn api_v1_router() -> Router<AppState> {
         .merge(customers::router())
         .merge(contracts::router())
         .merge(dispatch::router())
+        .merge(dispatch_series::router())
         .merge(mileage::router())
         .merge(calendar::router())
         .merge(chat::router())

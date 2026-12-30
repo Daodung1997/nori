@@ -65,6 +65,12 @@ export interface BookingRowDto {
   vehicleId: string
   plate_no?: string | null
   vehicle_on_maint: boolean
+  is_substitute_bu?: boolean
+  substitute_kind?: 'BOTH' | 'VEHICLE' | 'DRIVER' | '' | string
+  fixed_vehicle_id?: string | null
+  fixed_vehicle_plate?: string | null
+  fixed_driver_id?: string | null
+  fixed_driver_name?: string | null
   is_multi_leg: boolean
   is_monthly_off: boolean
   monthly_off_id?: string | null
@@ -92,6 +98,10 @@ export interface MatrixTripCell {
   passenger: string
   type: string
   status: string
+  isSubstituteBu?: boolean
+  substituteKind?: 'BOTH' | 'VEHICLE' | 'DRIVER' | '' | string
+  fixedVehiclePlate?: string
+  fixedDriverName?: string
   tripStep?: string
   colorState: string
   mailSent: boolean
@@ -416,6 +426,10 @@ export interface BookingDetailDto {
   contract_start?: string | null
   contract_end?: string | null
   contract_model?: string | null
+  fixed_vehicle_id?: string | null
+  fixed_vehicle_plate?: string | null
+  fixed_driver_id?: string | null
+  fixed_driver_name?: string | null
   customer_profile_id?: string | null
   customer_name?: string | null
   requester_account_id?: string | null
@@ -431,6 +445,8 @@ export interface BookingDetailDto {
   end_time: string
   driver_id?: string | null
   vehicle_id?: string | null
+  is_substitute_bu?: boolean
+  substitute_kind?: 'BOTH' | 'VEHICLE' | 'DRIVER' | '' | string
   color_state: DispatchColorState
   status: string
   payment_type: 'invoice' | 'cash'

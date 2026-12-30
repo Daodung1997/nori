@@ -48,7 +48,7 @@
             data-testid="inp_search_ct"
             :placeholder="bi('Nhập mã HĐ, tên hợp đồng, tên doanh nghiệp, tên khách hàng...', '契約ID・契約名称・法人名・顧客名を入力...', 'Enter contract ID, contract name, company, customer...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -85,7 +85,21 @@
               :class="c.state_code === 'expiring' ? 'row-warn' : (c.state_code === 'expired' ? 'row-danger' : '')"
             >
               <td class="whitespace-nowrap"><b>{{ c.id }}</b></td>
-              <td class="min-w-[140px] max-w-[195px] leading-snug"><b>{{ c.name }}</b></td>
+              <td class="min-w-[155px] max-w-[230px] leading-snug">
+                <b>{{ c.name }}</b>
+                <div v-if="c.default_route" class="mt-0.5 text-[11px] text-slate-600 flex flex-wrap items-center gap-1">
+                  <span class="truncate max-w-[185px]" :title="c.default_route">📍 {{ c.default_route }}</span>
+                  <a
+                    v-if="c.default_maps_url && c.default_maps_url.startsWith('http')"
+                    :href="c.default_maps_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-blue-700 font-bold hover:underline shrink-0"
+                  >
+                    🗺️ Maps
+                  </a>
+                </div>
+              </td>
               <td class="min-w-[115px] max-w-[155px] leading-snug">
                 <NuxtLink :to="`/customers/detail?code=${encodeURIComponent(c.customer_code)}`" class="font-bold">
                   {{ c.customer_name || c.customer_code }}
@@ -228,9 +242,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery } from '~/lib/noriApi'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 
@@ -248,6 +268,8 @@ interface ContractRowDto {
   operating_weekdays: string[]
   fixed_start_time: string
   fixed_end_time: string
+  default_route?: string
+  default_maps_url?: string
   paired_driver_name?: string | null
   paired_vehicle_plate?: string | null
   daily_km_limit: number
@@ -276,6 +298,19 @@ const filterStatus = ref('')
 const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
+
+usePersistedListState(
+  'contracts',
+  {
+    q: persistedStringField(searchKw, '', { aliasQueryKeys: ['code'] }),
+    type: persistedStringField(filterType, '', { allowed: ['', 'corp', 'individual'] }),
+    model: persistedStringField(filterModel, '', { allowed: ['', 'fixed', 'shared', 'spot'] }),
+    status: persistedStringField(filterStatus, '', { allowed: ['', 'active', 'expiring', 'expired'] }),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/contracts', extraFlashQueryKeys: ['ym'] }
+)
 
 const genModalContract = ref<ContractRowDto | null>(null)
 const genTargetYm = ref('')
@@ -335,7 +370,16 @@ async function submitGenMonthly(): Promise<void> {
   }
 }
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadContracts(signal)
+})
 
 function modelLabel(m: string): string {
   if (m === 'fixed') return bi('Thuê tháng · Xe riêng cố định', '月極・専属固定', 'Dedicated Monthly')
@@ -343,8 +387,9 @@ function modelLabel(m: string): string {
   return bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental')
 }
 
-async function loadContracts(): Promise<void> {
+async function loadContracts(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       profile_type: filterType.value,
       rental_model: filterModel.value,
@@ -356,7 +401,7 @@ async function loadContracts(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       items: ContractRowDto[]
       total: number
-    }>(`/contracts${qs}`)
+    }>(`/contracts${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       contracts.value = envelope.data.items
       totalCount.value = envelope.data.total
@@ -367,21 +412,8 @@ async function loadContracts(): Promise<void> {
 }
 
 function onFilterChange(): void {
-  page.value = 1
-  void loadContracts()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadContracts()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadContracts()
-})
 
 onMounted(() => {
   const genCnt = Number(route.query.generated || 0)
@@ -398,8 +430,6 @@ onMounted(() => {
   } else if (route.query.saved === '1' || route.query.saved_contract === '1') {
     toast('MSG-WEB-S12', 'Success')
   }
-  const initCode = String(route.query.code || '').trim()
-  if (initCode) searchKw.value = initCode
   void loadContracts()
 })
 

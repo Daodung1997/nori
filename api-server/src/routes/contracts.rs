@@ -85,6 +85,10 @@ pub struct ContractDto {
     pub operating_weekdays: Vec<String>,
     pub fixed_start_time: String,
     pub fixed_end_time: String,
+    pub default_route: String,
+    pub default_maps_url: String,
+    pub fixed_schedule_vi: String,
+    pub fixed_maps_url: String,
     pub target_dept: String,
     pub approver_account_id: Option<String>,
     pub approver_name: Option<String>,
@@ -120,6 +124,19 @@ pub struct ContractDto {
     pub assigned_users: Vec<AssignedUserMini>,
     pub active_staff_count: i64,
 }
+
+const CONTRACT_CT_COLS: &str = "ct.id, ct.customer_profile_id, ct.name, ct.rental_model, \
+    ct.start_date, ct.end_date, ct.auto_renew, ct.operating_weekdays_csv, \
+    ct.fixed_start_time, ct.fixed_end_time, \
+    ct.fixed_schedule_vi, ct.fixed_schedule_ja, ct.fixed_schedule_en, ct.fixed_maps_url, \
+    ct.target_dept, ct.approver_account_id, ct.paired_driver_id, ct.paired_vehicle_id, \
+    ct.km_calc_mode, ct.daily_km_limit, ct.monthly_km_limit, ct.excess_km_rate_vnd, \
+    ct.cca_no, ct.cutoff_start_day, ct.cutoff_end_day, ct.base_monthly_fee_vnd, \
+    ct.overtime_hourly_rate_vnd, ct.weekend_start_time, ct.weekend_end_time, \
+    ct.sunday_holiday_extra_km, ct.sunday_sub_day_rate_vnd, ct.national_holiday_rate_vnd, \
+    ct.overnight_rate_vnd, ct.vat_percent, \
+    ct.fuel_norm_l_per_100km, ct.fuel_price_mode, ct.fixed_fuel_price_ex_vat_vnd, ct.fuel_terms_note, \
+    ct.contract_note, ct.created_at, ct.updated_at";
 
 async fn hydrate_contracts_batch(
     state: &AppState,
@@ -307,6 +324,23 @@ async fn hydrate_contracts_batch(
             &weekdays_csv_raw,
         );
 
+        let fixed_schedule_vi: String = r
+            .try_get::<String, _>("fixed_schedule_vi")
+            .unwrap_or_default();
+        let raw_fixed_maps_url: String = r
+            .try_get::<String, _>("fixed_maps_url")
+            .unwrap_or_default();
+        let eff_fixed_maps_url = if !raw_fixed_maps_url.trim().is_empty() {
+            raw_fixed_maps_url.trim().to_string()
+        } else if !fixed_schedule_vi.trim().is_empty() {
+            crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(
+                None,
+                &fixed_schedule_vi,
+            )
+        } else {
+            String::new()
+        };
+
         out.push(ContractDto {
             id: cid,
             customer_profile_id: cprof_id,
@@ -323,6 +357,10 @@ async fn hydrate_contracts_batch(
             operating_weekdays: weekdays,
             fixed_start_time: r.get("fixed_start_time"),
             fixed_end_time: r.get("fixed_end_time"),
+            default_route: fixed_schedule_vi.clone(),
+            default_maps_url: eff_fixed_maps_url.clone(),
+            fixed_schedule_vi,
+            fixed_maps_url: eff_fixed_maps_url,
             target_dept: r.get("target_dept"),
             approver_account_id: r.get("approver_account_id"),
             approver_name: r.get("approver_name"),
@@ -476,7 +514,7 @@ async fn list_contracts(
             .bind(&kw_like)
             .fetch_one(&state.db),
         crate::db::query(&format!(
-            "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
+            "SELECT {}, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
                     v.plate_no AS paired_vehicle_plate,
                     COALESCE(v.fuel_type, 'GASOLINE') AS paired_vehicle_fuel_type,
                     COALESCE(v.fuel_norm_l_per_100km, 0.0) AS paired_vehicle_suggested_norm,
@@ -486,6 +524,7 @@ async fn list_contracts(
              {}
              ORDER BY REPLACE(ct.created_at, 'T', ' ') DESC, LENGTH(ct.id) DESC, ct.id DESC
              LIMIT ? OFFSET ?",
+            CONTRACT_CT_COLS,
             where_sql
         ))
         .bind(&scoped_cprof)
@@ -534,8 +573,8 @@ async fn get_contract(
     let today = parse_date(&today_iso).unwrap_or_else(|_| {
         NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid fallback date")
     });
-    let r = crate::db::query(
-        "SELECT ct.*, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
+    let r = crate::db::query(&format!(
+        "SELECT {}, c.name AS customer_name, c.code AS customer_code, c.profile_type AS customer_profile_type,
                 v.plate_no AS paired_vehicle_plate,
                 COALESCE(v.fuel_type, 'GASOLINE') AS paired_vehicle_fuel_type,
                 COALESCE(v.fuel_norm_l_per_100km, 0.0) AS paired_vehicle_suggested_norm,
@@ -549,7 +588,8 @@ async fn get_contract(
          LEFT JOIN accounts da ON da.id = dp.account_id
          LEFT JOIN accounts ap ON ap.id = ct.approver_account_id
          WHERE ct.id = ? LIMIT 1",
-    )
+        CONTRACT_CT_COLS
+    ))
     .bind(&id)
     .fetch_optional(&state.db)
     .await?
@@ -745,6 +785,10 @@ pub struct UpsertContractReq {
     pub operating_weekdays: Option<Vec<String>>,
     pub fixed_start_time: Option<String>,
     pub fixed_end_time: Option<String>,
+    pub default_route: Option<String>,
+    pub fixed_schedule_vi: Option<String>,
+    pub default_maps_url: Option<String>,
+    pub fixed_maps_url: Option<String>,
     pub target_dept: Option<String>,
     pub approver_account_id: Option<String>,
     pub paired_driver_id: Option<String>,
@@ -779,6 +823,41 @@ pub fn normalize_fuel_price_mode(raw: Option<&str>) -> String {
         "CONTRACT_FIXED" | "FIXED" => "CONTRACT_FIXED".to_string(),
         _ => "MONTHLY_TABLE".to_string(),
     }
+}
+
+pub fn sanitize_and_resolve_contract_route_and_maps(
+    raw_route: Option<&str>,
+    raw_maps_url: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    let route: String = raw_route
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(255)
+        .collect();
+    let maps_raw: String = raw_maps_url
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(500)
+        .collect();
+    if !maps_raw.is_empty()
+        && !maps_raw.starts_with("http://")
+        && !maps_raw.starts_with("https://")
+    {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Link Google Maps lộ trình phải bắt đầu bằng http:// hoặc https://",
+        ));
+    }
+    let resolved_maps = if !maps_raw.is_empty() {
+        maps_raw
+    } else if !route.is_empty() {
+        crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(None, &route)
+    } else {
+        String::new()
+    };
+    Ok((route, resolved_maps))
 }
 
 pub fn normalize_year_month(raw: Option<&str>, fallback: &str) -> String {
@@ -1141,12 +1220,17 @@ async fn create_contract(
     };
     let fuel_note = req.fuel_terms_note.as_deref().unwrap_or("").trim().to_string();
     let eff_ym = normalize_year_month(req.effective_from_month.as_deref(), &req.start_date);
+    let (default_route, default_maps_url) = sanitize_and_resolve_contract_route_and_maps(
+        req.default_route.as_deref().or(req.fixed_schedule_vi.as_deref()),
+        req.default_maps_url.as_deref().or(req.fixed_maps_url.as_deref()),
+    )?;
 
     crate::db::query(
         "INSERT INTO contracts (
             id, customer_profile_id, name, rental_model, start_date, end_date,
-            operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
-            approver_account_id, paired_driver_id, paired_vehicle_id,
+            operating_weekdays_csv, fixed_start_time, fixed_end_time,
+            fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, fixed_maps_url,
+            target_dept, approver_account_id, paired_driver_id, paired_vehicle_id,
             km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd,
             cca_no, cutoff_start_day, cutoff_end_day, base_monthly_fee_vnd,
             overtime_hourly_rate_vnd, weekend_start_time, weekend_end_time,
@@ -1154,7 +1238,7 @@ async fn create_contract(
             overnight_rate_vnd, vat_percent,
             fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, fuel_terms_note,
             contract_note
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&req.customer_profile_id)
@@ -1165,6 +1249,10 @@ async fn create_contract(
     .bind(&days_csv)
     .bind(fst)
     .bind(fet)
+    .bind(&default_route)
+    .bind(&default_route)
+    .bind(&default_route)
+    .bind(&default_maps_url)
     .bind(req.target_dept.as_deref().unwrap_or(""))
     .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
     .bind(eff_paired_driver.as_deref())
@@ -1312,7 +1400,10 @@ async fn update_contract(
         ));
     }
 
-    let cur_ct = crate::db::query("SELECT * FROM contracts WHERE id = ?")
+    let cur_ct = crate::db::query(&format!(
+        "SELECT {} FROM contracts ct WHERE ct.id = ?",
+        CONTRACT_CT_COLS
+    ))
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -1486,10 +1577,39 @@ async fn update_contract(
         .map(str::to_string)
         .unwrap_or_else(|| prev_fuel_note.clone());
 
+    let prev_fixed_route: String = cur_ct
+        .try_get::<String, _>("fixed_schedule_vi")
+        .unwrap_or_default();
+    let prev_fixed_maps: String = cur_ct
+        .try_get::<String, _>("fixed_maps_url")
+        .unwrap_or_default();
+    let (next_default_route, next_default_maps_url) = if req.default_route.is_some()
+        || req.fixed_schedule_vi.is_some()
+        || req.default_maps_url.is_some()
+        || req.fixed_maps_url.is_some()
+    {
+        sanitize_and_resolve_contract_route_and_maps(
+            req.default_route
+                .as_deref()
+                .or(req.fixed_schedule_vi.as_deref())
+                .or(Some(prev_fixed_route.as_str())),
+            req.default_maps_url
+                .as_deref()
+                .or(req.fixed_maps_url.as_deref()),
+        )?
+    } else {
+        sanitize_and_resolve_contract_route_and_maps(
+            Some(prev_fixed_route.as_str()),
+            Some(prev_fixed_maps.as_str()),
+        )?
+    };
+
     crate::db::query(
         "UPDATE contracts
          SET customer_profile_id = ?, name = ?, rental_model = ?, start_date = ?, end_date = ?,
-             operating_weekdays_csv = ?, fixed_start_time = ?, fixed_end_time = ?, target_dept = ?,
+             operating_weekdays_csv = ?, fixed_start_time = ?, fixed_end_time = ?,
+             fixed_schedule_vi = ?, fixed_schedule_ja = ?, fixed_schedule_en = ?, fixed_maps_url = ?,
+             target_dept = ?,
              approver_account_id = ?, paired_driver_id = ?, paired_vehicle_id = ?, km_calc_mode = ?,
              daily_km_limit = ?, monthly_km_limit = ?, excess_km_rate_vnd = ?,
              cca_no = ?, cutoff_start_day = ?, cutoff_end_day = ?, base_monthly_fee_vnd = ?,
@@ -1508,6 +1628,10 @@ async fn update_contract(
     .bind(&days_csv)
     .bind(fst)
     .bind(fet)
+    .bind(&next_default_route)
+    .bind(&next_default_route)
+    .bind(&next_default_route)
+    .bind(&next_default_maps_url)
     .bind(req.target_dept.as_deref().unwrap_or(""))
     .bind(req.approver_account_id.as_deref().filter(|s| !s.is_empty()))
     .bind(eff_paired_driver.as_deref())
@@ -1594,6 +1718,35 @@ async fn update_contract(
 
     if model == "FIXED" {
         state.invalidate_fixed_months_cache();
+        if !next_default_route.is_empty()
+            && (next_default_route != prev_fixed_route || next_default_maps_url != prev_fixed_maps)
+        {
+            let today_iso = state.active_today_iso().await;
+            let _ = crate::db::query(
+                "UPDATE bookings
+                 SET route_vi = ?, route_ja = ?, route_en = ?, maps_url = ?
+                 WHERE contract_id = ?
+                   AND trip_step = 'WAITING'
+                   AND start_date >= ?
+                   AND (
+                       COALESCE(BTRIM(route_vi), '') = ''
+                       OR route_vi = 'Tuyến cố định theo Hợp đồng tháng'
+                       OR route_vi = ?
+                   )",
+            )
+            .bind(&next_default_route)
+            .bind(&next_default_route)
+            .bind(&next_default_route)
+            .bind(&next_default_maps_url)
+            .bind(&id)
+            .bind(&today_iso)
+            .bind(&prev_fixed_route)
+            .execute(&state.db)
+            .await;
+            let _ = state.ws_tx.send(WsEvent::StateSynced {
+                collection: "bookings".to_string(),
+            });
+        }
         let _ = sync_and_promote_fixed_contract_bookings(&state, &id).await;
     }
 
@@ -1623,7 +1776,10 @@ async fn clone_contract(
     Json(req): Json<CloneContractReq>,
 ) -> Result<Json<SuccessEnvelope<serde_json::Value>>, ApiError> {
     auth.require_admin()?;
-    let src = crate::db::query("SELECT * FROM contracts WHERE id = ?")
+    let src = crate::db::query(&format!(
+        "SELECT {} FROM contracts ct WHERE ct.id = ?",
+        CONTRACT_CT_COLS
+    ))
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -1678,12 +1834,19 @@ async fn clone_contract(
     let src_fuel_note = src
         .try_get::<String, _>("fuel_terms_note")
         .unwrap_or_default();
+    let src_fixed_route = src
+        .try_get::<String, _>("fixed_schedule_vi")
+        .unwrap_or_default();
+    let src_fixed_maps = src
+        .try_get::<String, _>("fixed_maps_url")
+        .unwrap_or_default();
 
     crate::db::query(
         "INSERT INTO contracts (
             id, customer_profile_id, name, rental_model, start_date, end_date,
-            operating_weekdays_csv, fixed_start_time, fixed_end_time, target_dept,
-            approver_account_id, paired_driver_id, paired_vehicle_id,
+            operating_weekdays_csv, fixed_start_time, fixed_end_time,
+            fixed_schedule_vi, fixed_schedule_ja, fixed_schedule_en, fixed_maps_url,
+            target_dept, approver_account_id, paired_driver_id, paired_vehicle_id,
             km_calc_mode, daily_km_limit, monthly_km_limit, excess_km_rate_vnd,
             cca_no, cutoff_start_day, cutoff_end_day, base_monthly_fee_vnd,
             overtime_hourly_rate_vnd, weekend_start_time, weekend_end_time,
@@ -1691,7 +1854,7 @@ async fn clone_contract(
             overnight_rate_vnd, vat_percent,
             fuel_norm_l_per_100km, fuel_price_mode, fixed_fuel_price_ex_vat_vnd, fuel_terms_note,
             contract_note
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&new_id)
     .bind(src.get::<String, _>("customer_profile_id"))
@@ -1702,6 +1865,10 @@ async fn clone_contract(
     .bind(&src_days_csv)
     .bind(&src_fst)
     .bind(&src_fet)
+    .bind(&src_fixed_route)
+    .bind(&src_fixed_route)
+    .bind(&src_fixed_route)
+    .bind(&src_fixed_maps)
     .bind(src.get::<String, _>("target_dept"))
     .bind(src.get::<Option<String>, _>("approver_account_id"))
     .bind(req.paired_driver_id)
@@ -1999,8 +2166,8 @@ async fn generate_monthly_bookings_internal(
     route_vi: Option<String>,
     allow_empty_if_out_of_range: bool,
 ) -> Result<Vec<String>, ApiError> {
-    let ct = crate::db::query(
-        "SELECT ct.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+    let ct = crate::db::query(&format!(
+        "SELECT {}, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
                 COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id) AS eff_vehicle_id,
                 v.branch_id AS vehicle_branch_id, v.seats AS vehicle_seats
          FROM contracts ct
@@ -2008,7 +2175,8 @@ async fn generate_monthly_bookings_internal(
          LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
          LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, dp.default_vehicle_id)
          WHERE ct.id = ?",
-    )
+        CONTRACT_CT_COLS
+    ))
     .bind(contract_id)
     .fetch_optional(&state.db)
     .await?
@@ -2075,16 +2243,29 @@ async fn generate_monthly_bookings_internal(
     let cemail: String = ct.get("customer_email");
     let rmodel: String = ct.get("rental_model");
     let fixed_route_vi: String = ct.get("fixed_schedule_vi");
+    let fixed_maps_raw: String = ct
+        .try_get::<String, _>("fixed_maps_url")
+        .unwrap_or_default();
+    let has_custom_route_override = route_vi.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let route = route_vi
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             if fixed_route_vi.trim().is_empty() {
                 None
             } else {
-                Some(fixed_route_vi)
+                Some(fixed_route_vi.clone())
             }
         })
         .unwrap_or_else(|| "Tuyến cố định theo Hợp đồng tháng".to_string());
+    let eff_maps_url = if has_custom_route_override {
+        crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(None, &route)
+    } else if !fixed_maps_raw.trim().is_empty() {
+        fixed_maps_raw.trim().to_string()
+    } else if !fixed_route_vi.trim().is_empty() {
+        crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(None, &route)
+    } else {
+        String::new()
+    };
 
     // Resolve primary assigned account for this contract (if any) so generated trips bind accurately
     let primary_acc_direct = crate::db::query(
@@ -2292,7 +2473,7 @@ async fn generate_monthly_bookings_internal(
             rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
             start_date, end_date, start_time, end_time, requested_seats,
             driver_id, vehicle_id, color_state, status, trip_step, payment_type,
-            route_vi, route_ja, route_en
+            route_vi, route_ja, route_en, maps_url
          ) ",
     );
     qb.push_values(
@@ -2323,7 +2504,8 @@ async fn generate_monthly_bookings_internal(
                 .push_bind("INVOICE")
                 .push_bind(&route)
                 .push_bind(&route)
-                .push_bind(&route);
+                .push_bind(&route)
+                .push_bind(&eff_maps_url);
         },
     );
     qb.build().execute(&state.db).await?;
@@ -2581,4 +2763,44 @@ async fn generate_monthly_bookings(
             "booking_nos": generated_nos
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_and_resolve_contract_route_and_maps;
+
+    #[test]
+    fn contract_expected_route_auto_generates_maps_url_and_validates_scheme() {
+        // Empty expected route and maps URL remain empty (optional on Contract Master)
+        let (r0, m0) = sanitize_and_resolve_contract_route_and_maps(None, None).unwrap();
+        assert_eq!(r0, "");
+        assert_eq!(m0, "");
+
+        // Entering an expected multi-stop route without a custom link auto-generates Google Maps Directions URL
+        let (r1, m1) = sanitize_and_resolve_contract_route_and_maps(
+            Some("Lotte Center -> KCN Thăng Long"),
+            Some(""),
+        )
+        .unwrap();
+        assert_eq!(r1, "Lotte Center -> KCN Thăng Long");
+        assert!(m1.starts_with("https://www.google.com/maps/dir/?api=1&origin="));
+        assert!(m1.contains("&destination="));
+
+        // Explicit valid https:// Google Maps link is preserved
+        let custom_link = "https://maps.google.com/?q=21.11860,105.78120";
+        let (r2, m2) = sanitize_and_resolve_contract_route_and_maps(
+            Some("Đào Tấn -> KCN Thăng Long"),
+            Some(custom_link),
+        )
+        .unwrap();
+        assert_eq!(r2, "Đào Tấn -> KCN Thăng Long");
+        assert_eq!(m2, custom_link);
+
+        // Non-http(s) scheme is strictly rejected
+        assert!(sanitize_and_resolve_contract_route_and_maps(
+            Some("A -> B"),
+            Some("javascript:alert(1)"),
+        )
+        .is_err());
+    }
 }

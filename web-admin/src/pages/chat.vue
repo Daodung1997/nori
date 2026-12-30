@@ -19,8 +19,8 @@
         :active-room-id="activeRoom?.id || ''"
         :cur-filter="curFilter"
         :mobile-show-thread="mobileShowThread"
+        :search-input-events="searchInputEvents"
         @set-filter="setFilter"
-        @search-input="onSearchInput"
         @select-room="selectRoom"
       />
 
@@ -135,6 +135,7 @@ import ChatMessageBubble from '~/components/chat/ChatMessageBubble.vue'
 import ChatRoomSidebar from '~/components/chat/ChatRoomSidebar.vue'
 import type { ChatRoomType } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import { soundEnabledRef, toggleNoriAlertSound } from '~/lib/noriSound'
 import {
@@ -176,8 +177,15 @@ const lightboxAttId = ref<string | null>(null)
 const mobileShowThread = ref(false)
 const msgListRef = ref<HTMLElement | null>(null)
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
 let chatPollTimer: ReturnType<typeof setInterval> | null = null
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  onCommit: ({ signal }) => loadRooms(true, false, signal)
+})
 const recentSentCache = new Map<string, { msg: ChatMessageDto, expiresAt: number }>()
 const liveTranslations = ref<Record<string, string>>({})
 const attemptedLiveKeys = new Set<string>()
@@ -443,8 +451,9 @@ function applyRoomLastMessageInMemory(
   return true
 }
 
-async function loadRooms(reloadActiveMsgs = true, silent = false): Promise<void> {
+async function loadRooms(reloadActiveMsgs = true, silent = false, signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       room_type: curFilter.value,
       q: searchKw.value.trim(),
@@ -454,7 +463,7 @@ async function loadRooms(reloadActiveMsgs = true, silent = false): Promise<void>
     const { status, envelope } = await apiRequest<{
       items: ChatRoomDto[]
       total: number
-    }>(`/chat/rooms${qs}`, { silent })
+    }>(`/chat/rooms${qs}`, { silent, signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       rooms.value = envelope.data.items
       roomsTotal.value = envelope.data.total
@@ -486,14 +495,7 @@ async function loadRooms(reloadActiveMsgs = true, silent = false): Promise<void>
 
 function setFilter(f: 'all' | ChatRoomType): void {
   curFilter.value = f
-  void loadRooms(true)
-}
-
-function onSearchInput(): void {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadRooms(true)
-  }, 250)
+  triggerFilterReload()
 }
 
 function selectRoom(roomId: string): void {
@@ -535,7 +537,6 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('keydown', handleLightboxKeydown)
   }
-  if (searchTimer) clearTimeout(searchTimer)
   if (chatPollTimer) clearInterval(chatPollTimer)
 })
 

@@ -4,6 +4,11 @@ import {
   readProtectedLocalStorage,
   writeProtectedLocalStorage
 } from '~/lib/noriLocalKvCipher'
+import {
+  buildLoginRedirectLocation,
+  markExplicitManualLogout,
+  rememberPostLoginRedirect
+} from '~/lib/noriNavigationHistory'
 
 export interface ApiEnvelope<T> {
   ok: boolean
@@ -199,11 +204,14 @@ export function enforceDailyReLoginBoundary(redirectOnExpire = false, nowMs = Da
   } catch {
     // ignore
   }
+  if (isClientEnv()) {
+    rememberPostLoginRedirect(undefined, nowMs)
+  }
   setAuthSession(null, null, null)
   if (redirectOnExpire && isClientEnv()) {
     const p = window.location.pathname
     if (!p.startsWith('/login') && !p.startsWith('/forgot-password') && !p.startsWith('/reset-password')) {
-      window.location.replace('/login')
+      window.location.replace(buildLoginRedirectLocation(undefined, nowMs))
     }
   }
   return true
@@ -434,6 +442,7 @@ export async function tryRefreshAccessToken(timeoutMs = 20000): Promise<boolean>
 }
 
 export async function logoutSessionRemote(allDevices = false): Promise<void> {
+  markExplicitManualLogout()
   const prevToken = isClientEnv()
     ? readProtectedLocalStorage(window.localStorage, TOKEN_KEY)
     : null
@@ -469,10 +478,11 @@ function handleUnauthorizedRedirect(path: string): void {
   if (isAuthBypassRefreshPath(path)) {
     return
   }
+  const loginLocation = buildLoginRedirectLocation()
   setAuthSession(null, null, null)
   const p = window.location.pathname
   if (!p.startsWith('/login') && !p.startsWith('/forgot-password') && !p.startsWith('/reset-password')) {
-    window.location.replace('/login')
+    window.location.replace(loginLocation)
   }
 }
 

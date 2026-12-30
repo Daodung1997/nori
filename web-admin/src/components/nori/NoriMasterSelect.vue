@@ -78,6 +78,8 @@
             class="w-full h-8 pl-8 pr-7 text-[13px] bg-white border border-[#CBD5E1] rounded-[7px] text-[var(--nr-text)] focus:outline-none focus:border-[var(--nr-primary)]"
             :data-testid="testId ? `${testId}_search` : undefined"
             :placeholder="effectiveSearchPlaceholder"
+            @compositionstart="onSearchCompositionStart"
+            @compositionend="onSearchCompositionEnd"
             @input="onSearchInput"
             @keydown="onSearchKeydown"
           >
@@ -493,7 +495,9 @@ async function openDropdown(): Promise<void> {
   if (props.disabled || isOpen.value) return
   computeDropdownPlacement()
   isOpen.value = true
+  isSearchComposing = false
   searchQuery.value = ''
+  lastCommittedMasterQuery = ''
   await loadPage(1, false)
   await nextTick()
   searchInputRef.value?.focus()
@@ -535,15 +539,55 @@ function handleClear(): void {
   emit('change', props.clearValue, clearedOpt)
 }
 
-function onSearchInput(): void {
+let isSearchComposing = false
+let lastCommittedMasterQuery = ''
+
+function onSearchCompositionStart(): void {
+  isSearchComposing = true
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+}
+
+function onSearchCompositionEnd(): void {
+  isSearchComposing = false
+  onSearchInput()
+}
+
+function onSearchInput(ev?: Event): void {
+  const nativeComposing = Boolean(
+    ev && typeof ev === 'object' && 'isComposing' in ev && (ev as InputEvent).isComposing
+  )
+  if (isSearchComposing || nativeComposing) {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer)
+      searchDebounceTimer = null
+    }
+    return
+  }
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  const nextTrimmed = searchQuery.value.trim()
+  if (nextTrimmed === lastCommittedMasterQuery) {
+    return
+  }
   searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null
+    const committed = searchQuery.value.trim()
+    if (committed === lastCommittedMasterQuery) return
+    lastCommittedMasterQuery = committed
     void loadPage(1, false)
   }, 220)
 }
 
 function clearSearch(): void {
+  isSearchComposing = false
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
   searchQuery.value = ''
+  lastCommittedMasterQuery = ''
   void loadPage(1, false)
   searchInputRef.value?.focus()
 }

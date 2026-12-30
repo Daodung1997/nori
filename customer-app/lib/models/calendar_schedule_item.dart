@@ -3,6 +3,7 @@ class AssignedCalendarDriver {
     this.driverId = '',
     this.driverName = '',
     this.driverPhone = '',
+    this.driverAvatarUrl = '',
     this.vehicleId = '',
     this.plateNo = '',
     this.vehicleModel = '',
@@ -12,6 +13,7 @@ class AssignedCalendarDriver {
   final String driverId;
   final String driverName;
   final String driverPhone;
+  final String driverAvatarUrl;
   final String vehicleId;
   final String plateNo;
   final String vehicleModel;
@@ -24,6 +26,8 @@ class AssignedCalendarDriver {
       driverId: (json['driver_id'] ?? '').toString(),
       driverName: (json['driver_name'] ?? '').toString(),
       driverPhone: (json['driver_phone'] ?? '').toString(),
+      driverAvatarUrl:
+          (json['driver_avatar_url'] ?? json['avatarUrl'] ?? '').toString(),
       vehicleId: (json['vehicle_id'] ?? '').toString(),
       plateNo: (json['plate_no'] ?? '').toString(),
       vehicleModel: (json['vehicle_model'] ?? '').toString(),
@@ -46,6 +50,7 @@ class CalendarScheduleItem {
     this.assignedDriverId = '',
     this.driverName = '',
     this.driverPhone = '',
+    this.driverAvatarUrl = '',
     this.assignedVehicleId = '',
     this.plateNo = '',
     this.passengerName = '',
@@ -71,6 +76,7 @@ class CalendarScheduleItem {
   final String assignedDriverId;
   final String driverName;
   final String driverPhone;
+  final String driverAvatarUrl;
   final String assignedVehicleId;
   final String plateNo;
   final String passengerName;
@@ -110,6 +116,8 @@ class CalendarScheduleItem {
       driverPhone:
           (json['driver_phone'] ?? json['assigned_driver_phone'] ?? '')
               .toString(),
+      driverAvatarUrl:
+          (json['driver_avatar_url'] ?? json['avatarUrl'] ?? '').toString(),
       assignedVehicleId: (json['assigned_vehicle_id'] ?? '').toString(),
       plateNo: (json['plate_no'] ?? '').toString(),
       passengerName: (json['passenger_name'] ?? '').toString(),

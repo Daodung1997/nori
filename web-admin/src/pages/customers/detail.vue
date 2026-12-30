@@ -128,7 +128,21 @@
                 :class="c.state_code === 'expiring' ? 'row-warn' : (c.state_code === 'expired' ? 'row-danger' : '')"
               >
                 <td class="whitespace-nowrap"><b>{{ c.id }}</b></td>
-                <td class="min-w-[140px] max-w-[200px] leading-snug"><b>{{ c.name }}</b></td>
+                <td class="min-w-[155px] max-w-[230px] leading-snug">
+                  <b>{{ c.name }}</b>
+                  <div v-if="c.default_route" class="mt-0.5 text-[11px] text-slate-600 flex flex-wrap items-center gap-1">
+                    <span class="truncate max-w-[185px]" :title="c.default_route">📍 {{ c.default_route }}</span>
+                    <a
+                      v-if="c.default_maps_url && c.default_maps_url.startsWith('http')"
+                      :href="c.default_maps_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-blue-700 font-bold hover:underline shrink-0"
+                    >
+                      🗺️ Maps
+                    </a>
+                  </div>
+                </td>
                 <td>
                   <span class="badge" :class="c.model === 'fixed' ? 'info' : c.model === 'shared' ? 'teal' : ''">
                     {{ modelLabel(c.model) }}
@@ -339,6 +353,8 @@ interface DetailContractDto {
   weekdays: string[]
   fixed_start_time: string
   fixed_end_time: string
+  default_route?: string
+  default_maps_url?: string
   daily_km_limit: number
   excess_km_rate_vnd: number
   contract_note: string

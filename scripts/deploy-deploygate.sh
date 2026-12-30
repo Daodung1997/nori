@@ -207,14 +207,14 @@ upload_to_deploygate \
   "$CUS_APK" \
   "nori-booking-customer-qa" \
   "NORI Booking Customer v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 15 · ${BUILD_TIME}): Bảo mật phiên đăng nhập theo ngày (00:00 ICT) + mã hóa AES-256-GCM, chuẩn hóa ô nhập số định dạng xxx,xxx,xxx, và gắn sẵn 2 tài khoản test (R03 Quản lý phê duyệt & R04 Chuyên gia xe cố định) với lịch điều phối chuẩn không trùng chuyến."
+  "Bản phát hành v${APP_VERSION} (Build 16 · ${BUILD_TIME}): Chuẩn hóa 4 bước trạng thái chuyến đi (Chưa đón > Đang đi đón > Khách trên xe > Hoàn thành), chọn giờ nhanh Select Option 30 phút (00:00 -> 23:30), hiển thị ảnh thẻ tài xế và tối ưu tách module hiệu năng cao."
 
 upload_to_deploygate \
   "NORI Partner — App Tài xế (Android v${APP_VERSION})" \
   "$DRV_APK" \
   "nori-partner-driver-qa" \
   "NORI Partner Driver v${APP_VERSION} (${GIT_SHA} · ${BUILD_TIME})" \
-  "Bản phát hành v${APP_VERSION} (Build 15 · ${BUILD_TIME}): Bảo mật phiên đăng nhập theo ngày (00:00 ICT) + mã hóa AES-256-GCM, chuẩn hóa ô nhập số ODO/chi phí xxx,xxx,xxx chặn nhập chữ, và gắn sẵn 2 tài khoản test (D01 HĐ cố định & D02 HĐ dùng chung) với lịch điều phối chuẩn không trùng chuyến."
+  "Bản phát hành v${APP_VERSION} (Build 16 · ${BUILD_TIME}): Chuẩn hóa 4 bước trạng thái chuyến đi (Chưa đón > Đang đi đón > Khách trên xe > Hoàn thành + quay lại Chưa đón trước khi nhập ODO đón), chọn giờ nhanh 30 phút (00:00 -> 23:30) và tối ưu tách module hiệu năng cao."
 
 echo ""
 echo "🎉 Hoàn tất phát hành cả 2 ứng dụng lên DeployGate!"

@@ -39,7 +39,7 @@
             data-testid="inp_search_cus"
             :placeholder="bi('SAKURA-VN, Tanaka, Takahashi, 098...', '社名・個人名・電話番号で検索...', 'Search SAKURA-VN, Tanaka, Takahashi, 098...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -130,7 +130,7 @@
                     📂 {{ bi('Chi tiết', '詳細', 'Detail') }}
                   </NuxtLink>
                   <NuxtLink
-                    :to="`/contracts/form?code=${encodeURIComponent(row.code)}`"
+                    :to="`/contracts/form?code=${encodeURIComponent(row.code)}&back=customers`"
                     class="btn btn-sm"
                   >
                     ＋ {{ bi('Hợp đồng', '契約', 'Contract') }}
@@ -160,13 +160,19 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import { useBulkSelection } from '~/composables/useBulkSelection'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { confirmNori } from '~/composables/useNoriConfirm'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 
 interface CustomerRowDto {
@@ -201,7 +207,28 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+usePersistedListState(
+  'customers',
+  {
+    q: persistedStringField(searchKw, ''),
+    type: persistedStringField(filterType, '', { allowed: ['', 'corp', 'individual'] }),
+    model: persistedStringField(filterModel, '', { allowed: ['', 'fixed', 'shared', 'spot'] }),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/customers' }
+)
+
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadCustomers(signal)
+})
 
 function formatCustomerPreview(r: CustomerRowDto): string {
   const parts = [`${r.code} · ${r.name}`]
@@ -210,8 +237,9 @@ function formatCustomerPreview(r: CustomerRowDto): string {
   return parts.join(' · ')
 }
 
-async function loadCustomers(): Promise<void> {
+async function loadCustomers(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       profile_type: filterType.value,
       rental_model: filterModel.value,
@@ -222,7 +250,7 @@ async function loadCustomers(): Promise<void> {
     const { status, envelope } = await apiRequest<{
       items: CustomerRowDto[]
       total: number
-    }>(`/customers${qs}`)
+    }>(`/customers${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       rows.value = envelope.data.items
       totalCount.value = envelope.data.total
@@ -238,22 +266,9 @@ async function loadCustomers(): Promise<void> {
 }
 
 function onFilterChange(): void {
-  page.value = 1
   bulk.clearSelection()
-  void loadCustomers()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadCustomers()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadCustomers()
-})
 
 onMounted(() => {
   if (route.query.saved === '1') {

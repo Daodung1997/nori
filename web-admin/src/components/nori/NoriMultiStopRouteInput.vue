@@ -2,8 +2,8 @@
   <div class="col-span-full flex flex-col gap-3">
     <!-- Ô 1: Lộ trình đón -> trả (1 ô text duy nhất cách nhau bởi -> hoặc -, kèm nút Chọn trên Maps) -->
     <div class="field full !mb-0">
-      <label class="req">
-        {{ bi('Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route') }}
+      <label :class="{ req: required }">
+        {{ routeLabel || bi('Lộ trình đón → trả', '乗降ルート', 'Pickup → Drop-off Route') }}
       </label>
 
       <div class="relative flex items-center gap-2">
@@ -12,10 +12,10 @@
             :value="routeValue"
             class="input w-full"
             :class="{ invalid: Boolean(routeError) }"
-            data-testid="inp_disp_route"
+            :data-testid="`${testIdPrefix === 'disp' ? 'inp_disp_route' : `inp_${testIdPrefix}_route`}`"
             autocomplete="off"
             :placeholder="
-              bi(
+              routePlaceholder || bi(
                 'VD: Myrcella Đào Tấn -> KCN Yên Phong - KCN Thăng Long (hoặc bấm Chọn trên Maps)',
                 '例: ダオタン Myrcella -> イエンフォン - タンロン工業団地（またはマップから選択）',
                 'e.g. Myrcella Dao Tan -> Yen Phong IP - Thang Long IP (or click Pick on Maps)'
@@ -30,7 +30,7 @@
           <!-- Inline Place Autocomplete for trailing segment -->
           <div
             v-if="routeAcOpen && routeSuggestions.length > 0"
-            data-testid="ac_disp_route"
+            :data-testid="`${testIdPrefix === 'disp' ? 'ac_disp_route' : `ac_${testIdPrefix}_route`}`"
             class="absolute left-0 right-0 top-[calc(100%+4px)] z-[10025] max-h-[210px] overflow-y-auto rounded-xl border border-slate-300 bg-white shadow-xl"
           >
             <button
@@ -51,7 +51,7 @@
 
         <button
           type="button"
-          data-testid="btn_pick_map_route"
+          :data-testid="`${testIdPrefix === 'disp' ? 'btn_pick_map_route' : `btn_${testIdPrefix}_pick_map_route`}`"
           class="btn shrink-0 !h-[38px] !px-3 !border-blue-200 !bg-blue-50 !text-blue-700 hover:!bg-blue-100 font-bold"
           @click="openMapPicker()"
         >
@@ -86,7 +86,7 @@
           <button
             v-if="parsedStops.length === 1"
             type="button"
-            data-testid="btn_pick_map_dropoff"
+            :data-testid="`${testIdPrefix === 'disp' ? 'btn_pick_map_dropoff' : `btn_${testIdPrefix}_pick_map_dropoff`}`"
             class="inline-flex items-center gap-1 rounded-md border border-dashed border-rose-300 bg-rose-50/70 px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
             @click="openMapPicker({ kind: 'dropoff' })"
           >
@@ -95,7 +95,7 @@
           <button
             v-else
             type="button"
-            data-testid="btn_pick_map_add_stop"
+            :data-testid="`${testIdPrefix === 'disp' ? 'btn_pick_map_add_stop' : `btn_${testIdPrefix}_pick_map_add_stop`}`"
             class="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-300 bg-blue-50/70 px-2 py-0.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 transition-colors cursor-pointer"
             @click="openMapPicker({ kind: 'add' })"
           >
@@ -106,7 +106,7 @@
         <template v-else>
           <button
             type="button"
-            data-testid="btn_pick_map_pickup"
+            :data-testid="`${testIdPrefix === 'disp' ? 'btn_pick_map_pickup' : `btn_${testIdPrefix}_pick_map_pickup`}`"
             class="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 transition-colors cursor-pointer"
             @click="openMapPicker({ kind: 'pickup' })"
           >
@@ -114,7 +114,7 @@
           </button>
           <button
             type="button"
-            data-testid="btn_pick_map_dropoff"
+            :data-testid="`${testIdPrefix === 'disp' ? 'btn_pick_map_dropoff' : `btn_${testIdPrefix}_pick_map_dropoff`}`"
             class="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
             @click="openMapPicker({ kind: 'dropoff' })"
           >
@@ -130,13 +130,13 @@
     <div class="field full !mb-0">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
         <label class="!mb-0 flex items-center gap-1.5">
-          <span>{{ bi('🗺️ Link Google Maps lộ trình', '🗺️ Googleマップ経路URL', '🗺️ Google Maps Route Link') }}</span>
+          <span>{{ mapsLabel || bi('🗺️ Link Google Maps lộ trình', '🗺️ Googleマップ経路URL', '🗺️ Google Maps Route Link') }}</span>
           <Loader2 v-if="geocodingMaps" class="w-3.5 h-3.5 animate-spin text-blue-600" />
         </label>
         <div class="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            data-testid="btn_disp_regen_maps"
+            :data-testid="`${testIdPrefix === 'disp' ? 'btn_disp_regen_maps' : `btn_${testIdPrefix}_regen_maps`}`"
             class="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 transition-colors cursor-pointer"
             @click="regenerateMapsUrl"
           >
@@ -159,7 +159,7 @@
         :value="mapsUrlValue"
         class="input"
         :class="{ invalid: Boolean(mapsUrlError) }"
-        data-testid="inp_disp_maps"
+        :data-testid="`${testIdPrefix === 'disp' ? 'inp_disp_maps' : `inp_${testIdPrefix}_maps`}`"
         :placeholder="
           bi(
             'Tự động tạo từ lộ trình / chấm ghim bản đồ hoặc dán link Google Maps...',
@@ -205,13 +205,29 @@ import {
   type PlaceSuggestionItem
 } from '~/lib/multiStopRoute'
 
-const props = defineProps<{
-  routeValue: string
-  mapsUrlValue: string
-  routeError?: string
-  mapsUrlError?: string
-  bi: (vi: string, ja: string, en?: string) => string
-}>()
+const props = withDefaults(
+  defineProps<{
+    routeValue: string
+    mapsUrlValue: string
+    routeError?: string
+    mapsUrlError?: string
+    required?: boolean
+    routeLabel?: string
+    mapsLabel?: string
+    routePlaceholder?: string
+    testIdPrefix?: string
+    bi: (vi: string, ja: string, en?: string) => string
+  }>(),
+  {
+    routeError: '',
+    mapsUrlError: '',
+    required: true,
+    routeLabel: '',
+    mapsLabel: '',
+    routePlaceholder: '',
+    testIdPrefix: 'disp'
+  }
+)
 
 const emit = defineEmits<{
   (e: 'update:routeValue', value: string): void

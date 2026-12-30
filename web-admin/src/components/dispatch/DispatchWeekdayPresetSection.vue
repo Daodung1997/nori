@@ -1,7 +1,7 @@
 <template>
-  <div class="field full" data-testid="box_disp_weekday_presets">
-    <div class="field-head flex-wrap">
-      <label class="req">{{ bi('Các ngày chạy trong dải lịch (Tạo nhanh theo Thứ như Hợp đồng)', '運行曜日（契約と同様の一括スケジュール作成）', 'Operating Weekdays (Fast Batch Schedule Like Contract)') }}</label>
+  <div class="mt-3 pt-2.5 border-t border-slate-100" data-testid="box_disp_weekday_presets">
+    <div class="flex items-center justify-between gap-2 flex-wrap mb-1.5">
+      <label class="req text-[12px] font-bold text-slate-700">{{ bi('Các ngày chạy trong dải lịch (Tạo nhanh theo Thứ như Hợp đồng)', '運行曜日（契約と同様の一括スケジュール作成）', 'Operating Weekdays (Fast Batch Schedule Like Contract)') }}</label>
       <div class="flex gap-1 flex-wrap">
         <button
           type="button"

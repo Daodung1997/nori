@@ -552,12 +552,12 @@ export function stateBadgeTone(st: string): string {
 
 export function formatFleetStateLabel(st: string, bi: BiTranslator): string {
   switch (st) {
-    case 'on_trip': return bi('Đang chở khách', '乗客輸送中', 'Passenger Onboard')
-    case 'pickup': return bi('Đang tới điểm đón', '迎車移動中', 'En Route to Pickup')
+    case 'on_trip': return bi('Khách trên xe', '乗車中', 'Passenger Onboard')
+    case 'pickup': return bi('Đang đi đón', '迎車中', 'En Route to Pickup')
     case 'overdue': return bi('Treo ca quá hạn', '未完了超過', 'Overdue Unclosed')
     case 'need_sub': return bi('Cần xe thay thế (BU)', '代替手配要', 'Needs Replacement')
-    case 'waiting': return bi('Chờ xuất phát', '出発待機中', 'Scheduled Waiting')
-    case 'completed_today': return bi('Đã xong ca hôm nay', '本日運行完了', 'Shift Completed')
+    case 'waiting': return bi('Chưa đón', '未迎車', 'Not Picked Up')
+    case 'completed_today': return bi('Hoàn thành', '運行完了', 'Completed')
     case 'monthly_off': return bi('Khách nghỉ tháng (Trống)', '月極運休空き', 'Monthly Off Pool')
     case 'maintenance': return bi('Đang bảo dưỡng / Khóa KT', '整備・車検中', 'In Maintenance')
     default: return bi('Đang rảnh tại bãi', '待機中（空き）', 'Idle at Depot')
@@ -566,12 +566,12 @@ export function formatFleetStateLabel(st: string, bi: BiTranslator): string {
 
 export function formatFleetStateShortLabel(st: string, bi: BiTranslator): string {
   switch (st) {
-    case 'on_trip': return bi('Đang chạy', '乗車中', 'Onboard')
-    case 'pickup': return bi('Đang đón', '迎車中', 'Pickup')
+    case 'on_trip': return bi('Khách trên xe', '乗車中', 'Onboard')
+    case 'pickup': return bi('Đang đi đón', '迎車中', 'En Route')
     case 'overdue': return bi('Quá hạn', '未完超過', 'Overdue')
     case 'need_sub': return bi('Cần đổi xe', '代替要', 'Need Sub')
-    case 'waiting': return bi('Chờ ca', '待機中', 'Waiting')
-    case 'completed_today': return bi('Xong ca', '完了', 'Done')
+    case 'waiting': return bi('Chưa đón', '未迎車', 'Pending')
+    case 'completed_today': return bi('Hoàn thành', '完了', 'Done')
     case 'monthly_off': return bi('Nghỉ tháng', '運休空', 'MO Pool')
     case 'maintenance': return bi('Bảo dưỡng', '整備中', 'Maint.')
     default: return bi('Xe rảnh', '空き', 'Idle')

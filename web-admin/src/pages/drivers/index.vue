@@ -7,15 +7,14 @@
         </h1>
       </div>
       <div class="spacer" />
-      <button
-        type="button"
+      <NuxtLink
+        to="/drivers/form"
         class="btn btn-primary"
         data-testid="btn_add_driver"
-        @click="openDrv(null)"
       >
         <Plus class="w-4 h-4 shrink-0" />
         <span>{{ bi('Thêm Tài xế mới', '運転手を登録', 'Add Driver') }}</span>
-      </button>
+      </NuxtLink>
     </div>
 
     <div class="card">
@@ -72,7 +71,7 @@
             data-testid="inp_search_drv"
             :placeholder="bi('Nhập tên tài xế, SĐT 091...', '氏名・電話番号を入力...', 'Enter driver name, phone 091...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -147,7 +146,26 @@
               </td>
               <td class="min-w-[95px] whitespace-nowrap"><b>{{ d.id }}</b></td>
               <td><span class="badge">{{ branchName(d.branch, branchList) }}</span></td>
-              <td class="whitespace-nowrap"><b>{{ d.name }}</b></td>
+              <td class="whitespace-nowrap">
+                <div class="flex items-center gap-2.5">
+                  <div
+                    class="w-[30px] h-[40px] rounded-md border overflow-hidden shrink-0 flex items-center justify-center bg-slate-100"
+                    :class="(d.avatar_url || d.avatarUrl) ? 'border-blue-300' : 'border-slate-200'"
+                    :data-testid="`thumb_driver_avatar_${d.id}`"
+                  >
+                    <img
+                      v-if="d.avatar_url || d.avatarUrl"
+                      :src="d.avatar_url || d.avatarUrl"
+                      :alt="d.name"
+                      class="w-full h-full object-cover"
+                    >
+                    <span v-else class="text-[10.5px] font-extrabold text-blue-800">
+                      {{ extractDriverInitials(d.name) }}
+                    </span>
+                  </div>
+                  <b>{{ d.name }}</b>
+                </div>
+              </td>
               <td class="whitespace-nowrap">{{ d.phone }}</td>
               <td class="whitespace-nowrap">{{ d.email || '—' }}</td>
               <td><span class="badge info">{{ d.license }}</span></td>
@@ -198,17 +216,21 @@
               </td>
               <td>
                 <div class="flex gap-1.5 flex-nowrap">
-                  <button type="button" class="btn btn-sm" @click="openDrv(d.id)">
+                  <NuxtLink
+                    class="btn btn-sm"
+                    :data-testid="`btn_edit_driver_${d.id}`"
+                    :to="`/drivers/form?id=${encodeURIComponent(d.id)}`"
+                  >
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
-                  </button>
-                  <button
-                    type="button"
+                  </NuxtLink>
+                  <NuxtLink
                     class="btn btn-sm"
                     :class="d.active_leave ? 'btn-warn' : 'btn-teal'"
-                    @click="openLeaveModal(d.id)"
+                    :data-testid="`btn_leave_driver_${d.id}`"
+                    :to="`/drivers/leaves?id=${encodeURIComponent(d.id)}`"
                   >
                     📅 {{ bi('Nghỉ', '休暇', 'Leave') }} ({{ (d.leaves || []).length }})
-                  </button>
+                  </NuxtLink>
                   <button type="button" class="btn btn-sm btn-danger" :disabled="deletingDrivers" @click="deleteDrv(d)">
                     🗑️ {{ bi('Xóa', '削除', 'Delete') }}
                   </button>
@@ -288,9 +310,12 @@
               </td>
               <td class="whitespace-nowrap">
                 <div class="flex gap-1.5 flex-nowrap">
-                  <button type="button" class="btn btn-sm btn-teal" @click="openLeaveModal(row.driver_id)">
+                  <NuxtLink
+                    class="btn btn-sm btn-teal"
+                    :to="`/drivers/leaves?id=${encodeURIComponent(row.driver_id)}&from=${encodeURIComponent(currentDriversPath)}`"
+                  >
                     📅 {{ bi('Quản lý nghỉ', '休暇管理', 'Manage Leave') }}
-                  </button>
+                  </NuxtLink>
                   <button type="button" class="btn btn-sm btn-danger" :disabled="deletingDrivers" @click="deleteMonthlyLeaveRow(row)">
                     🗑️ {{ bi('Xóa', '削除', 'Delete') }}
                   </button>
@@ -307,33 +332,12 @@
         :total="totalCount"
       />
     </div>
-
-    <DriverFormModal
-      :open="drvModalOpen"
-      :driver-id="curDrvId"
-      :cached-driver="cachedEditDriver"
-      :default-branch-code="defaultActiveBranchCode"
-      @close="drvModalOpen = false"
-      @saved="loadActiveTab"
-    />
-
-    <DriverLeaveModal
-      :open="leaveModalOpen"
-      :driver-id="curLeaveDrvId"
-      :cached-driver="cachedLeaveDriver"
-      :branch-list="branchList"
-      @close="leaveModalOpen = false"
-      @changed="loadActiveTab"
-    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onMounted, ref } from 'vue'
 import { Plus } from 'lucide-vue-next'
-import DriverFormModal from '~/components/drivers/DriverFormModal.vue'
-import DriverLeaveModal from '~/components/drivers/DriverLeaveModal.vue'
 import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriMonthPicker from '~/components/nori/NoriMonthPicker.vue'
@@ -342,10 +346,16 @@ import { useBulkSelection } from '~/composables/useBulkSelection'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { confirmNori } from '~/composables/useNoriConfirm'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
+import { extractDriverInitials } from '~/lib/driverAvatarHelper'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import type { BranchRow, DriverLeaveDto, DriverRowDto } from '~/types/drivers'
 
-const route = useRoute()
 const {
   TODAY,
   LANG_SKILLS,
@@ -381,24 +391,31 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
-const drvModalOpen = ref(false)
-const curDrvId = ref<string | null>(null)
-const leaveModalOpen = ref(false)
-const curLeaveDrvId = ref<string | null>(null)
-
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-
-const defaultActiveBranchCode = computed(
-  () => branchList.value.find(b => b.status !== 'inactive')?.code || 'HN'
+const { currentListPath: currentDriversPath } = usePersistedListState(
+  'drivers',
+  {
+    tab: persistedStringField<'list' | 'leave'>(curTab, 'list', { allowed: ['list', 'leave'] }),
+    ym: persistedStringField(leaveMonth, TODAY.slice(0, 7)),
+    branch: persistedStringField(filterBranch, ''),
+    lang: persistedStringField(filterLang, ''),
+    status: persistedStringField(filterStatus, ''),
+    q: persistedStringField(searchKw, ''),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/drivers' }
 )
 
-const cachedEditDriver = computed<DriverRowDto | null>(
-  () => (curDrvId.value ? driverRows.value.find(d => d.id === curDrvId.value) || null : null)
-)
-
-const cachedLeaveDriver = computed<DriverRowDto | null>(
-  () => (curLeaveDrvId.value ? driverRows.value.find(d => d.id === curLeaveDrvId.value) || null : null)
-)
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadActiveTab(signal)
+})
 
 async function loadBranches(): Promise<void> {
   try {
@@ -411,8 +428,9 @@ async function loadBranches(): Promise<void> {
   }
 }
 
-async function loadActiveTab(): Promise<void> {
+async function loadActiveTab(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     if (curTab.value === 'list') {
       const qs = buildQuery({
         branch: filterBranch.value,
@@ -425,7 +443,7 @@ async function loadActiveTab(): Promise<void> {
       const { status, envelope } = await apiRequest<{
         items: DriverRowDto[]
         total: number
-      }>(`/drivers${qs}`)
+      }>(`/drivers${qs}`, { signal: activeSignal })
       if (status === 200 && envelope.ok && envelope.data) {
         driverRows.value = envelope.data.items
         totalCount.value = envelope.data.total
@@ -446,7 +464,7 @@ async function loadActiveTab(): Promise<void> {
       const { status, envelope } = await apiRequest<{
         items: DriverLeaveDto[]
         total: number
-      }>(`/drivers/leaves${qs}`)
+      }>(`/drivers/leaves${qs}`, { signal: activeSignal })
       if (status === 200 && envelope.ok && envelope.data) {
         leaveRows.value = envelope.data.items
         totalCount.value = envelope.data.total
@@ -464,35 +482,18 @@ async function loadActiveTab(): Promise<void> {
 
 function switchTab(t: 'list' | 'leave'): void {
   curTab.value = t
-  page.value = 1
   drvBulk.clearSelection()
   leaveBulk.clearSelection()
-  void loadActiveTab()
+  triggerFilterReload()
 }
 
 function onFilterChange(): void {
-  page.value = 1
   drvBulk.clearSelection()
   leaveBulk.clearSelection()
-  void loadActiveTab()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadActiveTab()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadActiveTab()
-})
 
 onMounted(() => {
-  if (route.query.tab === 'leave') {
-    curTab.value = 'leave'
-  }
   void loadBranches()
   void loadActiveTab()
 })
@@ -505,16 +506,6 @@ onNoriRealtime(['drivers', 'vehicles', 'bookings', 'branches'], () => {
 
 function langFlag(code: string): string {
   return LANG_SKILLS.find(s => s.code === code)?.flag || '🌐'
-}
-
-function openDrv(id: string | null): void {
-  curDrvId.value = id
-  drvModalOpen.value = true
-}
-
-function openLeaveModal(id: string): void {
-  curLeaveDrvId.value = id
-  leaveModalOpen.value = true
 }
 
 async function deleteDrv(d: DriverRowDto): Promise<void> {

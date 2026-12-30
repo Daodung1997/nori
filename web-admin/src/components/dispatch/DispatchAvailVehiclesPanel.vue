@@ -109,7 +109,7 @@
       :always-show-bar="true"
       :focus-label="bi('Khung giờ ★', '時間帯★', 'Slot ★')"
     >
-      <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board">
+      <table class="tbl tbl-matrix" data-testid="tbl_dispatch_board" data-equal-hour-cols="true">
         <thead>
           <tr>
             <th class="sticky left-0 z-10 min-w-[265px] sm:min-w-[295px] !bg-[#EFF6FF]">
@@ -232,7 +232,7 @@
       :always-show-bar="true"
       :focus-label="bi('Ngày chọn ★', '選択日★', 'Target Date ★')"
     >
-      <table class="tbl tbl-matrix" data-testid="tbl_avail_vehicles_30d">
+      <table class="tbl tbl-matrix" data-testid="tbl_avail_vehicles_30d" data-equal-day-cols="true">
         <thead>
           <tr>
             <th class="sticky left-0 z-10 min-w-[265px] sm:min-w-[295px] !bg-[#EFF6FF]">

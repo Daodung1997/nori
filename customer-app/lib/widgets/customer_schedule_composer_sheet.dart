@@ -259,26 +259,22 @@ class _CustomerScheduleComposerSheetState
     }
   }
 
-  Future<void> _pickTime({required bool isStart}) async {
-    final raw = isStart ? _startTime : _endTime;
-    final parts = raw.split(':');
-    final initial = TimeOfDay(
-      hour: int.tryParse(parts[0]) ?? 8,
-      minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0,
-    );
-    final picked = await showTimePicker(context: context, initialTime: initial);
-    if (picked != null && mounted) {
-      final formatted =
-          '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
-      setState(() {
-        if (isStart) {
-          _startTime = formatted;
-        } else {
-          _endTime = formatted;
-        }
-        _validationError = null;
-      });
+  static final List<String> _halfHourBaseSlots = List<String>.generate(
+    48,
+    (idx) {
+      final hh = (idx ~/ 2).toString().padLeft(2, '0');
+      final mm = (idx.isEven ? 0 : 30).toString().padLeft(2, '0');
+      return '$hh:$mm';
+    },
+  );
+
+  List<String> _timeSelectOptions(String currentVal) {
+    final trimmed = currentVal.trim();
+    if (trimmed.isEmpty || _halfHourBaseSlots.contains(trimmed)) {
+      return _halfHourBaseSlots;
     }
+    final merged = <String>[..._halfHourBaseSlots, trimmed]..sort();
+    return merged;
   }
 
   String? _routeInlineError() {
@@ -904,80 +900,110 @@ class _CustomerScheduleComposerSheetState
                             const SizedBox(height: 10),
                           ],
 
-                          // Side-by-side Outlined Floating-Label Time Pickers
+                          // Side-by-side 30-Minute Select Dropdown Time Pickers (00:00 -> 00:30 -> ... -> 23:30)
                           Row(
                             children: [
                               Expanded(
-                                child: InkWell(
+                                child: InputDecorator(
                                   key: const Key('inp_start_time'),
-                                  onTap: () => _pickTime(isStart: true),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: InputDecorator(
-                                    decoration: InputDecoration(
-                                      labelText:
-                                          '${bi(lang, 'Giờ xuất phát', '出発時刻', 'Start Time')} *',
-                                      labelStyle: const TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                      isDense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 10,
-                                      ),
-                                      suffixIcon: const Icon(
-                                        Icons.access_time,
-                                        size: 17,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
+                                  decoration: InputDecoration(
+                                    labelText:
+                                        '${bi(lang, 'Giờ xuất phát', '出発時刻', 'Start Time')} *',
+                                    labelStyle: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
                                     ),
-                                    child: Text(
-                                      _startTime,
-                                      style: const TextStyle(
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: DropdownButtonHideUnderline(
+                                    child: DropdownButton<String>(
+                                      value: _startTime,
+                                      isExpanded: true,
+                                      isDense: true,
+                                      menuMaxHeight: 320,
+                                      icon: const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 19,
+                                      ),
+                                      style: TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w800,
+                                        color: Theme.of(context).colorScheme.onSurface,
                                       ),
+                                      items: [
+                                        for (final t in _timeSelectOptions(_startTime))
+                                          DropdownMenuItem<String>(
+                                            value: t,
+                                            child: Text(t),
+                                          ),
+                                      ],
+                                      onChanged: (next) {
+                                        if (next == null) return;
+                                        setState(() {
+                                          _startTime = next;
+                                          _validationError = null;
+                                        });
+                                      },
                                     ),
                                   ),
                                 ),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: InkWell(
+                                child: InputDecorator(
                                   key: const Key('inp_end_time'),
-                                  onTap: () => _pickTime(isStart: false),
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: InputDecorator(
-                                    decoration: InputDecoration(
-                                      labelText:
-                                          '${bi(lang, 'Giờ kết thúc', '終了時刻', 'End Time')} *',
-                                      labelStyle: const TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                      isDense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 10,
-                                      ),
-                                      suffixIcon: const Icon(
-                                        Icons.access_time,
-                                        size: 17,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
+                                  decoration: InputDecoration(
+                                    labelText:
+                                        '${bi(lang, 'Giờ kết thúc', '終了時刻', 'End Time')} *',
+                                    labelStyle: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
                                     ),
-                                    child: Text(
-                                      _endTime,
-                                      style: const TextStyle(
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  child: DropdownButtonHideUnderline(
+                                    child: DropdownButton<String>(
+                                      value: _endTime,
+                                      isExpanded: true,
+                                      isDense: true,
+                                      menuMaxHeight: 320,
+                                      icon: const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 19,
+                                      ),
+                                      style: TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w800,
+                                        color: Theme.of(context).colorScheme.onSurface,
                                       ),
+                                      items: [
+                                        for (final t in _timeSelectOptions(_endTime))
+                                          DropdownMenuItem<String>(
+                                            value: t,
+                                            child: Text(t),
+                                          ),
+                                      ],
+                                      onChanged: (next) {
+                                        if (next == null) return;
+                                        setState(() {
+                                          _endTime = next;
+                                          _validationError = null;
+                                        });
+                                      },
                                     ),
                                   ),
                                 ),

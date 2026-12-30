@@ -17,6 +17,8 @@ import '../widgets/nori_driver_chrome.dart';
 import '../widgets/nori_driver_mobile_web_overlays.dart';
 import '../widgets/trip_step_odo_prompt_sheet.dart';
 
+part 'scr_drv_004_home_widgets.dart';
+
 /// SCR_DRV_004 — Driver Home: Personal Identity Strip, Active Trip 3-Step Progress,
 /// Payment Instructions, Google Maps, Customer Notes, and Personal Schedule & History Tabs.
 class ScrDrv004Home extends StatefulWidget {
@@ -440,39 +442,103 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
             color: NoriColors.tealLight,
             border: Border(bottom: BorderSide(color: NoriColors.tealBorder)),
           ),
-          child: Row(
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  '🪪 ${store.bi('Mã', 'ID', 'ID')} ${drv.id} · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${store.bi('Chi nhánh', '拠点', 'Branch')} ${drv.branch}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11.4,
-                    fontWeight: FontWeight.w800,
-                    color: NoriColors.tealDark,
-                  ),
+              Text(
+                '🪪 ${store.bi('Mã', 'ID', 'ID')} ${drv.id} · ${store.bi('Hạng', '免許', 'Class')} ${drv.license} · ${store.bi('Chi nhánh', '拠点', 'Branch')} ${drv.branch}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.4,
+                  fontWeight: FontWeight.w800,
+                  color: NoriColors.tealDark,
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8.5, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: NoriColors.tealBorder),
-                ),
-                child: Text(
-                  veh != null
-                      ? '🚘 ${veh.plate} (${veh.seats}c)'
-                      : store.bi('🚘 Chưa gán xe', '🚘 車両未割当', '🚘 Unassigned'),
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: NoriColors.tealDark,
+              Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (hasTripToday)
+                    Container(
+                      key: const ValueKey('chip_drv_identity_vehicle_state'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: switch (cur.tripStep) {
+                          TripStep.waiting => const Color(0xFFF1F5F9),
+                          TripStep.pickup => const Color(0xFFFFFBEB),
+                          TripStep.onboard => const Color(0xFFEFF6FF),
+                          TripStep.done => const Color(0xFFECFDF5),
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: switch (cur.tripStep) {
+                            TripStep.waiting => const Color(0xFFCBD5E1),
+                            TripStep.pickup => const Color(0xFFF59E0B),
+                            TripStep.onboard => const Color(0xFF60A5FA),
+                            TripStep.done => const Color(0xFF34D399),
+                          },
+                        ),
+                      ),
+                      child: Text(
+                        switch (cur.tripStep) {
+                          TripStep.waiting =>
+                            store.bi('⏳ Chưa đón', '⏳ 未迎車', '⏳ Not Picked'),
+                          TripStep.pickup =>
+                            store.bi('🚗 Đang đi đón', '🚗 迎車中', '🚗 En Route'),
+                          TripStep.onboard => store.bi(
+                              '🧑‍💼 Khách trên xe',
+                              '🧑‍💼 乗車中',
+                              '🧑‍💼 On Board',
+                            ),
+                          TripStep.done =>
+                            store.bi('✅ Hoàn thành', '✅ 完了', '✅ Completed'),
+                        },
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: switch (cur.tripStep) {
+                            TripStep.waiting => const Color(0xFF475569),
+                            TripStep.pickup => const Color(0xFFB45309),
+                            TripStep.onboard => NoriColors.primary,
+                            TripStep.done => NoriColors.tealDark,
+                          },
+                        ),
+                      ),
+                    ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: NoriColors.tealBorder),
+                    ),
+                    child: Text(
+                      veh != null
+                          ? '🚘 ${veh.plate} (${veh.seats}c)'
+                          : store.bi(
+                              '🚘 Chưa gán xe',
+                              '🚘 車両未割当',
+                              '🚘 Unassigned',
+                            ),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: NoriColors.tealDark,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -877,76 +943,100 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
                     ),
                     const SizedBox(height: 8),
 
-                    // 2. 3-Step Sequential Trip Progress Confirmation Bar
+                    // 2. Unified 4-Step Sequential Trip Progress Card (Chưa đón > Đang đi đón > Khách trên xe > Hoàn thành)
                     NoriCard(
                       padding: EdgeInsets.zero,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
-                            padding:
-                                const EdgeInsets.fromLTRB(11, 5.5, 11, 3.5),
-                            child: Text(
-                              store.bi(
-                                '🚦 Xác nhận tiến trình chuyến đang chọn',
-                                '🚦 選択中便の運行ステータス確認',
-                                '🚦 Confirm Active Trip Progress',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: NoriColors.textMuted,
-                              ),
-                            ),
+                          _VehicleLiveStatusBanner(
+                            key: const ValueKey('box_drv_vehicle_live_status'),
+                            store: store,
+                            booking: cur,
                           ),
                           const Divider(color: NoriColors.border, height: 1),
-                          Row(
-                            key: const ValueKey('stp_drv_trip_status'),
-                            children: [
-                              _TripProgressStepButton(
-                                step: TripStep.pickup,
-                                currentStep: cur.tripStep,
-                                label: store.bi(
-                                  '1. Đang đón',
-                                  '1. 迎車中',
-                                  '1. En Route',
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(5, 6, 5, 6),
+                            child: Row(
+                              key: const ValueKey('stp_drv_trip_status'),
+                              children: [
+                                _TripProgressStepButton(
+                                  step: TripStep.waiting,
+                                  currentStep: cur.tripStep,
+                                  label: store.bi(
+                                    'Chưa đón',
+                                    '未迎車',
+                                    'Pending',
+                                  ),
+                                  canTapWhenPassed:
+                                      cur.tripStep == TripStep.pickup &&
+                                          cur.odoStartKm <= 0,
+                                  onTap: () =>
+                                      store.pausePickupToStandby(cur.id),
                                 ),
-                                onTap: () => store.advanceTripStep(
-                                  cur.id,
-                                  TripStep.pickup,
+                                const SizedBox(width: 4),
+                                _TripProgressStepButton(
+                                  step: TripStep.pickup,
+                                  currentStep: cur.tripStep,
+                                  label: store.bi(
+                                    'Đang đi đón',
+                                    '迎車中',
+                                    'En Route',
+                                  ),
+                                  nextActionLabel: store.bi(
+                                    '▶ Đang đi đón',
+                                    '▶ 迎車中',
+                                    '▶ En Route',
+                                  ),
+                                  onTap: () => store.advanceTripStep(
+                                    cur.id,
+                                    TripStep.pickup,
+                                  ),
                                 ),
-                              ),
-                              _TripProgressStepButton(
-                                step: TripStep.onboard,
-                                currentStep: cur.tripStep,
-                                label: store.bi(
-                                  '2. Khách trên xe',
-                                  '2. 乗車中',
-                                  '2. On Board',
+                                const SizedBox(width: 4),
+                                _TripProgressStepButton(
+                                  step: TripStep.onboard,
+                                  currentStep: cur.tripStep,
+                                  label: store.bi(
+                                    'Khách trên xe',
+                                    '乗車中',
+                                    'On Board',
+                                  ),
+                                  nextActionLabel: store.bi(
+                                    '▶ Khách trên xe',
+                                    '▶ 乗車中',
+                                    '▶ On Board',
+                                  ),
+                                  onTap: () => TripStepOdoPromptSheet.show(
+                                    context,
+                                    store: store,
+                                    booking: cur,
+                                    targetStep: TripStep.onboard,
+                                  ),
                                 ),
-                                onTap: () => TripStepOdoPromptSheet.show(
-                                  context,
-                                  store: store,
-                                  booking: cur,
-                                  targetStep: TripStep.onboard,
+                                const SizedBox(width: 4),
+                                _TripProgressStepButton(
+                                  step: TripStep.done,
+                                  currentStep: cur.tripStep,
+                                  label: store.bi(
+                                    'Hoàn thành',
+                                    '完了',
+                                    'Completed',
+                                  ),
+                                  nextActionLabel: store.bi(
+                                    '▶ Hoàn thành',
+                                    '▶ 完了',
+                                    '▶ Complete',
+                                  ),
+                                  onTap: () => TripStepOdoPromptSheet.show(
+                                    context,
+                                    store: store,
+                                    booking: cur,
+                                    targetStep: TripStep.done,
+                                  ),
                                 ),
-                              ),
-                              _TripProgressStepButton(
-                                step: TripStep.done,
-                                currentStep: cur.tripStep,
-                                label: store.bi(
-                                  '3. Hoàn thành',
-                                  '3. 運行完了',
-                                  '3. Completed',
-                                ),
-                                onTap: () => TripStepOdoPromptSheet.show(
-                                  context,
-                                  store: store,
-                                  booking: cur,
-                                  targetStep: TripStep.done,
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -1336,232 +1426,6 @@ class _ScrDrv004HomeState extends State<ScrDrv004Home> {
 
         NoriDriverBottomNav(store: store),
       ],
-    );
-  }
-}
-
-class _PassengerServiceNotesBox extends StatefulWidget {
-  const _PassengerServiceNotesBox({
-    super.key,
-    required this.bookingId,
-    required this.title,
-    required this.notesText,
-    required this.emptyText,
-    required this.showMoreLabel,
-    required this.showLessLabel,
-  });
-
-  final String bookingId;
-  final String title;
-  final String notesText;
-  final String emptyText;
-  final String showMoreLabel;
-  final String showLessLabel;
-
-  @override
-  State<_PassengerServiceNotesBox> createState() =>
-      _PassengerServiceNotesBoxState();
-}
-
-class _PassengerServiceNotesBoxState extends State<_PassengerServiceNotesBox> {
-  bool _expanded = false;
-
-  @override
-  void didUpdateWidget(covariant _PassengerServiceNotesBox oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.bookingId != widget.bookingId) {
-      _expanded = false;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hasNotes = widget.notesText.trim().isNotEmpty;
-    final displayNotes = hasNotes ? widget.notesText.trim() : widget.emptyText;
-    const bodyStyle = TextStyle(
-      fontSize: 12.0,
-      height: 1.35,
-      color: NoriColors.warningText,
-      fontWeight: FontWeight.w500,
-    );
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-      decoration: BoxDecoration(
-        color: NoriColors.amberNoteBg,
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(
-          color: const Color(0xFFFCD34D),
-          width: 1.2,
-        ),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          var isOverflowing = false;
-          if (hasNotes) {
-            final maxW =
-                constraints.maxWidth.isFinite && constraints.maxWidth > 0
-                    ? constraints.maxWidth
-                    : 300.0;
-            final painter = TextPainter(
-              text: TextSpan(text: displayNotes, style: bodyStyle),
-              maxLines: 3,
-              textDirection: Directionality.of(context),
-              textScaler: MediaQuery.textScalerOf(context),
-            )..layout(maxWidth: maxW);
-            isOverflowing = painter.didExceedMaxLines;
-            painter.dispose();
-          }
-
-          return AnimatedSize(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topLeft,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Text('📌 ', style: TextStyle(fontSize: 11.5)),
-                    Expanded(
-                      child: Text(
-                        widget.title,
-                        style: const TextStyle(
-                          fontSize: 11.8,
-                          fontWeight: FontWeight.w800,
-                          color: NoriColors.warningDark,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2.5),
-                Text(
-                  key: const ValueKey('txt_drv_customer_notes_body'),
-                  displayNotes,
-                  maxLines: (!hasNotes || _expanded) ? null : 3,
-                  overflow: (!hasNotes || _expanded)
-                      ? TextOverflow.visible
-                      : TextOverflow.ellipsis,
-                  style: hasNotes
-                      ? bodyStyle
-                      : bodyStyle.copyWith(
-                          fontSize: 11.8,
-                          color: NoriColors.warningDark.withValues(alpha: 0.8),
-                        ),
-                ),
-                if (isOverflowing)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: InkWell(
-                      key: const ValueKey('btn_drv_notes_toggle'),
-                      onTap: () => setState(() => _expanded = !_expanded),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Padding(
-                        padding: const EdgeInsets.only(
-                          top: 3.5,
-                          left: 6,
-                          right: 2,
-                          bottom: 1,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _expanded
-                                  ? widget.showLessLabel
-                                  : widget.showMoreLabel,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: NoriColors.warningDark,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              _expanded
-                                  ? Icons.keyboard_arrow_up_rounded
-                                  : Icons.keyboard_arrow_down_rounded,
-                              size: 15,
-                              color: NoriColors.warningDark,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _TripProgressStepButton extends StatelessWidget {
-  const _TripProgressStepButton({
-    required this.step,
-    required this.currentStep,
-    required this.label,
-    required this.onTap,
-  });
-
-  final TripStep step;
-  final TripStep currentStep;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final isCurrent = step.order == currentStep.order;
-    final isPassed = step.order < currentStep.order;
-    final isNext = step.order == currentStep.order + 1;
-
-    final fgColor = isCurrent
-        ? NoriColors.tealDark
-        : (isNext
-            ? NoriColors.primary
-            : (isPassed ? NoriColors.successDark : NoriColors.textSub));
-
-    final opacity = (isCurrent || isNext) ? 1.0 : (isPassed ? 0.75 : 0.42);
-
-    return Expanded(
-      child: InkWell(
-        key: ValueKey('btn_step_${step.code}'),
-        onTap: isNext ? onTap : null,
-        child: Opacity(
-          opacity: opacity,
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-            decoration: BoxDecoration(
-              color: isNext ? const Color(0xFFF0F9FF) : Colors.white,
-              border: Border(
-                bottom: BorderSide(
-                  color: isCurrent
-                      ? NoriColors.teal
-                      : (isNext ? NoriColors.primary : Colors.transparent),
-                  width: 2.5,
-                ),
-              ),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              isPassed ? '✓ $label' : label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: (isCurrent || isNext)
-                    ? FontWeight.w800
-                    : FontWeight.w600,
-                color: fgColor,
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

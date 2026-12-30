@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import MapSettingsPage from '../src/pages/map-settings.vue'
-import VehicleFormModal from '../src/components/vehicles/VehicleFormModal.vue'
+import VehicleFormPage from '../src/pages/vehicles/form.vue'
 import {
   applyMapEngineClientConfig,
   buildGatewayTileUrl,
@@ -9,6 +9,11 @@ import {
 } from '../src/composables/useMapEngineClient'
 import { computeSelectedRoadSvg, tileUrlForStyle } from '../src/composables/fleetMapHelpers'
 import type { FleetVehicleMapItem, SnappedVehiclePose } from '../src/types/fleetMap'
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/vehicles/form', query: {}, fullPath: '/vehicles/form' }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
+}))
 
 describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator', () => {
   beforeEach(() => {
@@ -141,7 +146,7 @@ describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator
     expect(wrapper.text()).toContain('SAFE_FALLBACK_OSRM')
   })
 
-  it('VehicleFormModal hides IMEI fields for APP_ONLY, auto-suggests chassis routing profile, and requires IMEI when OBD provider is chosen', async () => {
+  it('VehicleFormPage (/vehicles/form) hides IMEI fields for APP_ONLY, auto-suggests chassis routing profile, and requires IMEI when OBD provider is chosen', async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ ok: true, data: { items: [], errors: {} } }), {
         status: 200,
@@ -150,36 +155,34 @@ describe('MapSettingsPage (/map-settings) 3-Option Architecture & Cost Simulator
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    const modal = mount(VehicleFormModal, {
-      props: { defaultBranchCode: 'HN' }
+    const formPage = mount(VehicleFormPage, {
+      global: { stubs: { NuxtLink: { template: '<a><slot /></a>' } } }
     })
-    const exposed = modal.vm as unknown as { openForVehicle: (id: string | null) => Promise<void> }
-    await exposed.openForVehicle(null)
     await flushPromises()
 
-    expect(modal.find('[data-testid="sel_veh_gps_provider"]').exists()).toBe(true)
-    expect(modal.find('[data-testid="inp_veh_gps_device_id"]').exists()).toBe(false)
+    expect(formPage.find('[data-testid="sel_veh_gps_provider"]').exists()).toBe(true)
+    expect(formPage.find('[data-testid="inp_veh_gps_device_id"]').exists()).toBe(false)
 
-    const modelInp = modal.find('[data-testid="inp_veh_model"]')
-    const seatsInp = modal.find('[data-testid="inp_veh_seats"]')
+    const modelInp = formPage.find('[data-testid="inp_veh_model"]')
+    const seatsInp = formPage.find('[data-testid="inp_veh_seats"]')
     await modelInp.setValue('Toyota Camry 2.5Q')
     await seatsInp.setValue('4')
     await seatsInp.trigger('input')
-    expect((modal.find('[data-testid="sel_veh_routing_profile"]').element as HTMLSelectElement).value).toBe(
+    expect((formPage.find('[data-testid="sel_veh_routing_profile"]').element as HTMLSelectElement).value).toBe(
       'CAR_LOW_SEDAN'
     )
 
     await seatsInp.setValue('29')
     await seatsInp.trigger('input')
-    expect((modal.find('[data-testid="sel_veh_routing_profile"]').element as HTMLSelectElement).value).toBe(
+    expect((formPage.find('[data-testid="sel_veh_routing_profile"]').element as HTMLSelectElement).value).toBe(
       'COACH_29_45'
     )
 
-    const gpsProvSel = modal.find('[data-testid="sel_veh_gps_provider"]')
+    const gpsProvSel = formPage.find('[data-testid="sel_veh_gps_provider"]')
     await gpsProvSel.setValue('VIETMAP_MOTRAK')
     await gpsProvSel.trigger('change')
-    expect(modal.find('[data-testid="inp_veh_gps_device_id"]').exists()).toBe(true)
-    expect(modal.find('[data-testid="inp_veh_gps_sim_note"]').exists()).toBe(true)
+    expect(formPage.find('[data-testid="inp_veh_gps_device_id"]').exists()).toBe(true)
+    expect(formPage.find('[data-testid="inp_veh_gps_sim_note"]').exists()).toBe(true)
   })
 
   it('useMapEngineClient & fleetMapHelpers switch Vietmap tile proxy URLs and color traffic jam polylines red/amber', () => {

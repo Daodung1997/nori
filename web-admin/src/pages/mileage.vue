@@ -193,7 +193,7 @@
             data-testid="inp_search_mileage"
             :placeholder="bi('Nhập biển số 29LD, tên tài xế, khách hàng...', '車両番号・運転手名・顧客名を入力...', 'Search plate, driver, customer...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -340,10 +340,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { AlertTriangle, Banknote, Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiDownloadText, apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -386,7 +387,16 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadSettlements(signal)
+})
 
 function roundKm(n: number): number {
   return Math.round((Number(n) || 0) * 10) / 10
@@ -419,8 +429,9 @@ function quickFilterMileage(nextMode: string): void {
   onFilterChange()
 }
 
-async function loadSettlements(): Promise<void> {
+async function loadSettlements(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       date: filterDate.value,
       filter: filterMode.value,
@@ -436,7 +447,7 @@ async function loadSettlements(): Promise<void> {
       }
       items: MileageRowDto[]
       total: number
-    }>(`/mileage/settlements${qs}`)
+    }>(`/mileage/settlements${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       summary.total_effective_km = envelope.data.summary.total_effective_km
       summary.total_excess_km = envelope.data.summary.total_excess_km
@@ -450,21 +461,8 @@ async function loadSettlements(): Promise<void> {
 }
 
 function onFilterChange(): void {
-  page.value = 1
-  void loadSettlements()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadSettlements()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadSettlements()
-})
 
 onMounted(() => {
   liveToday.value = getRealTodayIso()

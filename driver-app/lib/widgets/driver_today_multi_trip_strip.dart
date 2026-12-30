@@ -117,13 +117,16 @@ class _DriverTodayMultiTripStripState extends State<DriverTodayMultiTripStrip> {
     final isSelected = item.id == widget.activeBookingId;
     final isDone = item.tripStep == TripStep.done;
     final isOnboard = item.tripStep == TripStep.onboard;
+    final isPickup = item.tripStep == TripStep.pickup;
     final statusTag = item.hasRecordedOdoPair
         ? '${item.recordedOdoDeltaKm}km'
         : isDone
             ? '${item.effectiveKm.toStringAsFixed(0)}km'
             : isOnboard
-                ? store.bi('Trên xe', '乗車中', 'Onboard')
-                : store.bi('Đón', '迎車', 'Pickup');
+                ? store.bi('Khách trên xe', '乗車中', 'On Board')
+                : isPickup
+                    ? store.bi('Đang đi đón', '迎車中', 'En Route')
+                    : store.bi('Chưa đón', '未迎車', 'Not Picked');
 
     return SizedBox(
       width: width,

@@ -28,7 +28,8 @@
           :key="b.id"
           :class="[
             b.ui_status === 'need_sub' && !b.is_monthly_off ? 'row-warn' : '',
-            b.is_monthly_off ? 'row-teal' : ''
+            b.is_monthly_off ? 'row-teal' : '',
+            isSubRow(b) && !b.is_monthly_off && b.ui_status !== 'need_sub' ? 'row-sub-bu' : ''
           ]"
         >
           <td class="whitespace-nowrap sticky-col-left">
@@ -61,6 +62,13 @@
           >
             <div class="flex items-center gap-1 flex-wrap">
               <b>{{ b.driver_name || '—' }}</b>
+              <span
+                v-if="isDriverSub(b)"
+                class="inline-flex items-center px-1.5 py-0.2 rounded bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047] text-[10px] font-extrabold"
+                :title="b.fixed_driver_name ? bi(`Lái thay cho TX cố định: ${b.fixed_driver_name}`, `専属運転手 ${b.fixed_driver_name} の代替`, `Substitute for fixed driver: ${b.fixed_driver_name}`) : ''"
+              >
+                🔄 {{ bi('Lái thay', '代替運', 'Sub Drv') }}
+              </span>
               <span v-if="b.driver_on_leave" class="badge orange">🟠</span>
             </div>
             <div v-if="b.driverId && !b.is_monthly_off" class="mt-1">
@@ -86,6 +94,13 @@
           </td>
           <td class="whitespace-nowrap">
             <b>{{ b.plate_no || '—' }}</b>
+            <span
+              v-if="isVehicleSub(b)"
+              class="inline-flex items-center ml-1 px-1.5 py-0.2 rounded bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047] text-[10px] font-extrabold"
+              :title="b.fixed_vehicle_plate ? bi(`Đổi từ xe cố định HĐ: ${b.fixed_vehicle_plate}`, `専属車両 ${b.fixed_vehicle_plate} の代替`, `Substitute for fixed vehicle: ${b.fixed_vehicle_plate}`) : ''"
+            >
+              🔄 {{ bi('Xe BU', '代替車', 'Sub Veh') }}
+            </span>
             <span v-if="b.vehicle_on_maint" class="badge danger ml-1">🔴</span>
           </td>
           <td>
@@ -107,6 +122,14 @@
               </span>
               <span v-else-if="b.colorState === 'yellow' || b.ui_status === 'pending_corp'" class="badge warn">
                 🟡 {{ bi('Chờ bổ sung', '要確認', 'Pending') }}
+              </span>
+              <span
+                v-else-if="isSubRow(b)"
+                data-testid="badge_dispatch_sub_bu"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047] text-[11px] font-extrabold"
+                :title="subRowTooltip(b)"
+              >
+                🔄 {{ subRowBadgeLabel(b) }}
               </span>
               <span v-else class="badge ok">
                 🟢 {{ bi('Đủ thông tin', '手配完了', 'Confirmed') }}
@@ -349,16 +372,53 @@ function paymentDisplay(b: BookingRowDto): string {
   return bi('Công nợ', '請求書払い', 'Corporate Invoice')
 }
 
+function isSubRow(b: BookingRowDto): boolean {
+  return b.ui_status === 'sub_assigned' || Boolean(b.is_substitute_bu)
+}
+
+function isDriverSub(b: BookingRowDto): boolean {
+  const k = (b.substitute_kind || '').toUpperCase()
+  return k === 'BOTH' || k === 'DRIVER'
+}
+
+function isVehicleSub(b: BookingRowDto): boolean {
+  const k = (b.substitute_kind || '').toUpperCase()
+  return k === 'BOTH' || k === 'VEHICLE'
+}
+
+function subRowBadgeLabel(b: BookingRowDto): string {
+  switch ((b.substitute_kind || '').toUpperCase()) {
+    case 'BOTH':
+      return bi('Đổi Xe + TX (BU)', '車両・運転手変更 (BU)', 'Changed Veh + Drv (BU)')
+    case 'VEHICLE':
+      return bi('Đổi Xe (BU)', '代替車両 (BU)', 'Changed Vehicle (BU)')
+    case 'DRIVER':
+      return bi('Lái thay (BU)', '代替運転手 (BU)', 'Substitute Driver (BU)')
+    default:
+      return bi('Xe/TX thay thế (BU)', '代替配車 (BU)', 'Substitute (BU)')
+  }
+}
+
+function subRowTooltip(b: BookingRowDto): string {
+  const fixedPair = [b.fixed_vehicle_plate, b.fixed_driver_name].filter(Boolean).join(' · ')
+  if (!fixedPair) return ''
+  return bi(
+    `Cặp cố định trên Hợp đồng: ${fixedPair}`,
+    `契約上の固定ペア: ${fixedPair}`,
+    `Contract fixed pair: ${fixedPair}`
+  )
+}
+
 function tripStepDisplay(step?: string): string {
   switch ((step || '').toUpperCase()) {
     case 'PICKUP':
-      return bi('🟣 1. Đang đón', '🟣 1. 迎車中', '🟣 1. En Route')
+      return bi('🚗 Đang đi đón', '🚗 迎車中', '🚗 En Route')
     case 'ONBOARD':
-      return bi('🔵 2. Khách trên xe', '🔵 2. 乗車中', '🔵 2. On Board')
+      return bi('🧑‍💼 Khách trên xe', '🧑‍💼 乗車中', '🧑‍💼 On Board')
     case 'DONE':
-      return bi('✅ 3. Đã hoàn thành', '✅ 3. 運行完了', '✅ 3. Completed')
+      return bi('✅ Hoàn thành', '✅ 完了', '✅ Completed')
     default:
-      return bi('⏳ Chờ xuất phát', '⏳ 出発待機', '⏳ Waiting')
+      return bi('⏳ Chưa đón', '⏳ 未迎車', '⏳ Not Picked Up')
   }
 }
 

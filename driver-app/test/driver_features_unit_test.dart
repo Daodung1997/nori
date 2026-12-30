@@ -2124,4 +2124,87 @@ void main() {
       store.dispose();
     },
   );
+
+  testWidgets(
+    'SCR_DRV_004 renders unified 4-step pipeline (Chưa đón -> Đang đi đón -> Khách trên xe -> Hoàn thành) and allows reverting to Chưa đón before onboarding',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = DriverStore();
+      store.navigateTo('SCR_DRV_004');
+      store.selectBooking('BK-105'); // Initially TripStep.waiting
+
+      await tester.pumpWidget(NoriDriverApp(store: store));
+      await tester.pumpAndSettle();
+
+      // 1. All 4 steps render cleanly in order: Chưa đón -> Đang đi đón -> Khách trên xe -> Hoàn thành
+      expect(
+        find.byKey(const ValueKey('box_drv_vehicle_live_status')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('btn_step_waiting')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_step_pickup')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_step_onboard')), findsOneWidget);
+      expect(find.byKey(const ValueKey('btn_step_done')), findsOneWidget);
+      expect(
+        find.textContaining('Trạng thái chuyến: Chưa đón'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_drv_pause_to_waiting')),
+        findsNothing,
+      );
+
+      // 2. Tap '▶ Đang đi đón' -> switches to PICKUP ('Trạng thái chuyến: Đang đi đón')
+      final step1Btn = find.byKey(const ValueKey('btn_step_pickup'));
+      await tester.ensureVisible(step1Btn);
+      await tester.tap(step1Btn);
+      await tester.pumpAndSettle();
+
+      expect(store.activeBooking.tripStep, TripStep.pickup);
+      expect(
+        find.textContaining('Trạng thái chuyến: Đang đi đón'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('btn_drv_pause_to_waiting')),
+        findsOneWidget,
+      );
+
+      // 3. Before passenger boards (`odoStartKm == 0`), tapping '↩ Chưa đón' (`btn_step_waiting`) reverts to Chưa đón
+      final step0Btn = find.byKey(const ValueKey('btn_step_waiting'));
+      await tester.ensureVisible(step0Btn);
+      await tester.tap(step0Btn);
+      await tester.pumpAndSettle();
+
+      expect(store.activeBooking.tripStep, TripStep.waiting);
+      expect(
+        find.textContaining('Trạng thái chuyến: Chưa đón'),
+        findsOneWidget,
+      );
+
+      // 4. Advance to PICKUP -> ONBOARD (with ODO 46,100) -> reverting to Chưa đón is now blocked
+      await tester.tap(step1Btn);
+      await tester.pumpAndSettle();
+      expect(
+        store.advanceTripStep('BK-105', TripStep.onboard, odoKm: 46100),
+        isTrue,
+      );
+      await tester.pumpAndSettle();
+
+      expect(store.activeBooking.tripStep, TripStep.onboard);
+      expect(
+        find.textContaining('Trạng thái chuyến: Khách trên xe'),
+        findsOneWidget,
+      );
+      expect(store.pausePickupToStandby('BK-105'), isFalse);
+      expect(
+        find.byKey(const ValueKey('btn_drv_pause_to_waiting')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      store.dispose();
+    },
+  );
 }

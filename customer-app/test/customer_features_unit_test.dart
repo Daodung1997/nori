@@ -13,6 +13,7 @@ import 'package:nori_customer/services/nori_api_client.dart';
 import 'package:nori_customer/services/nori_route_map_engine.dart';
 import 'package:nori_customer/services/nori_transport.dart';
 import 'package:nori_customer/state/customer_store.dart';
+import 'package:nori_customer/widgets/driver_id_avatar.dart';
 
 void main() {
   group('CustomerStore Auth, Registration & OTP Password Workflows', () {
@@ -1613,6 +1614,78 @@ void main() {
       await tester.pumpAndSettle();
       expect(identTf.controller?.text, '0901234567');
       expect(pwTf.controller?.text, 'Nori@2026');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Customer App renders Driver 3x4 ID photo on Today (SCR_CUS_005) & Calendar (SCR_CUS_006) and opens ID Card zoom modal cleanly',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const samplePngDataUrl =
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
+
+      expect(DriverIdAvatar.decodeDataUrlBytes(samplePngDataUrl), isNotNull);
+      expect(
+        DriverIdAvatar.decodeDataUrlBytes('data:image/svg+xml;base64,PHN2Zz4='),
+        isNull,
+      );
+
+      final baseSnap = MockCustomerRepository().loadInitialData();
+      final driversWithPhoto = baseSnap.drivers.map((d) {
+        if (d.id == 'D01') {
+          final map = d.toJson()..['avatarUrl'] = samplePngDataUrl;
+          return Driver.fromJson(map);
+        }
+        return d;
+      }).toList();
+
+      final customSnap = CustomerDataSnapshot(
+        today: baseSnap.today,
+        vehicles: baseSnap.vehicles,
+        drivers: driversWithPhoto,
+        companyProfiles: baseSnap.companyProfiles,
+        users: baseSnap.users,
+        contracts: baseSnap.contracts,
+        bookings: baseSnap.bookings,
+        monthlyOffPool: baseSnap.monthlyOffPool,
+        memberRequests: baseSnap.memberRequests,
+        mileageLogs: baseSnap.mileageLogs,
+        chatRooms: baseSnap.chatRooms,
+        chatMessages: baseSnap.chatMessages,
+        subReminders: baseSnap.subReminders,
+      );
+
+      final repo = _FixedSnapshotRepo(customSnap);
+      await tester.pumpWidget(NoriCustomerApp(repository: repo));
+      await tester.pumpAndSettle();
+      final store =
+          CustomerStoreScope.of(tester.element(find.byType(Scaffold)));
+      expect(store.loginWithCredentials('0901234567', 'Nori2026').ok, isTrue);
+      store.dismissPostLoginBiometricPrompt();
+      await tester.pumpAndSettle();
+      expect(store.driverById('D01')?.avatarUrl, samplePngDataUrl);
+
+      // Tab 1 (Today): Driver 3x4 ID avatar renders and opens zoom recognition dialog
+      final todayAvatar = find.byKey(const Key('img_cus_today_driver_avatar'));
+      expect(todayAvatar, findsOneWidget);
+      await tester.tap(todayAvatar);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dlg_cus_driver_id_card')), findsOneWidget);
+      expect(find.byKey(const Key('img_dlg_driver_id_photo')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('btn_close_driver_id_card')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dlg_cus_driver_id_card')), findsNothing);
+
+      // Tab 2 (Calendar): Assigned driver strip also displays the 3x4 ID photo
+      store.navigate(CustomerScreenId.scrCus006);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('img_cus_cal_driver_avatar')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

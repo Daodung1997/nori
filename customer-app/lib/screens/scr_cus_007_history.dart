@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import '../core/i18n/nori_i18n.dart';
 import '../core/theme/nori_theme.dart';
 import '../models/models.dart';
+import '../services/nori_transport.dart';
 import '../state/customer_store.dart';
+import '../widgets/driver_id_avatar.dart';
 import '../widgets/nori_app_header.dart';
 import '../widgets/nori_badge.dart';
 import '../widgets/nori_card.dart';
@@ -441,6 +443,30 @@ class _ScrCus007HistoryState extends State<ScrCus007History> {
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
+                                    if (drv != null) ...[
+                                      DriverIdAvatar(
+                                        avatarUrl: drv.avatarUrl,
+                                        driverName: drv.name,
+                                        width: 24,
+                                        height: 32,
+                                        borderRadius: 5,
+                                        showZoomBadge: false,
+                                        onTap: () => showDriverIdCardDialog(
+                                          context: context,
+                                          lang: lang,
+                                          driverName: drv.name,
+                                          driver: drv,
+                                          vehicleLabel: veh != null
+                                              ? '${veh.plate} · ${veh.model}'
+                                              : '',
+                                          onCallDriver: drv.phone.isNotEmpty
+                                              ? () =>
+                                                  launchPhoneDialer(drv.phone)
+                                              : null,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                    ],
                                     Expanded(
                                       child: Text(
                                         drv != null || veh != null

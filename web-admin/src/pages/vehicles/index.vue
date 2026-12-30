@@ -7,15 +7,14 @@
         </h1>
       </div>
       <div class="spacer" />
-      <button
-        type="button"
+      <NuxtLink
+        to="/vehicles/form"
         class="btn btn-primary"
         data-testid="btn_add_vehicle"
-        @click="openVeh(null)"
       >
         <Plus class="w-4 h-4 shrink-0" />
         <span>{{ bi('Thêm Xe mới', '車両を登録', 'Add Vehicle') }}</span>
-      </button>
+      </NuxtLink>
     </div>
 
     <!-- Inspection Expiry Alert Banner (Due / Overdue in Red + Expiring within 1 Month / 30 Days) -->
@@ -69,7 +68,7 @@
           class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-bold cursor-pointer transition-opacity hover:opacity-90"
           :class="ia.inspection_status === 'DUE' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-amber-900 border-amber-300'"
           :data-testid="`pill_inspection_alert_${ia.id}`"
-          @click="openVeh(ia.id)"
+          @click="goEditVeh(ia.id)"
         >
           <span>{{ ia.inspection_status === 'DUE' ? '🚨' : '⚠️' }}</span>
           <span>{{ ia.plate }} ({{ ia.model }})</span>
@@ -142,7 +141,7 @@
             data-testid="inp_search_veh"
             :placeholder="bi('Nhập biển số 29LD, Innova, mã IMEI hộp đen...', 'ナンバー・車種・車載IMEIを入力...', 'Enter plate 29LD, Innova, or OBD IMEI...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -306,9 +305,13 @@
                   >
                     🪪 {{ bi('Gia hạn ĐK', '車検更新', 'Renew') }}
                   </button>
-                  <button type="button" class="btn btn-sm" @click="openVeh(v.id)">
+                  <NuxtLink
+                    class="btn btn-sm"
+                    :data-testid="`btn_edit_vehicle_${v.id}`"
+                    :to="`/vehicles/form?id=${encodeURIComponent(v.id)}`"
+                  >
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
-                  </button>
+                  </NuxtLink>
                   <button
                     type="button"
                     class="btn btn-sm"
@@ -346,26 +349,26 @@
         :total="totalCount"
       />
     </div>
-
-    <VehicleFormModal
-      ref="vehicleFormModalRef"
-      :default-branch-code="defaultActiveBranchCode"
-      @saved="loadVehicles"
-    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { Plus } from 'lucide-vue-next'
 import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
-import VehicleFormModal from '~/components/vehicles/VehicleFormModal.vue'
 import { useBulkSelection } from '~/composables/useBulkSelection'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { confirmNori } from '~/composables/useNoriConfirm'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import type {
   IdleVehicleDto,
@@ -374,6 +377,7 @@ import type {
   VehicleRowDto
 } from '~/types/vehicles'
 
+const router = useRouter()
 const {
   TODAY,
   bi,
@@ -405,15 +409,35 @@ const searchKw = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 
+usePersistedListState(
+  'vehicles',
+  {
+    q: persistedStringField(searchKw, ''),
+    branch: persistedStringField(filterBranch, ''),
+    status: persistedStringField(filterStatus, ''),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/vehicles' }
+)
+
 const vehBranchFilterRef = ref<InstanceType<typeof NoriMasterSelect> | null>(null)
-const vehicleFormModalRef = ref<InstanceType<typeof VehicleFormModal> | null>(null)
 const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadVehicles(signal)
+})
 
-const defaultActiveBranchCode = computed(
-  () => branchList.value.find(b => b.status !== 'inactive')?.code || 'HN'
-)
+function goEditVeh(id: string): void {
+  void router.push({ path: '/vehicles/form', query: { id } })
+}
 
 function formatVehiclePreview(v: VehicleRowDto): string {
   const parts = [`${v.id} · 🚘 ${v.plate}`, `${v.model} (${v.seats} chỗ)`]
@@ -501,8 +525,9 @@ async function loadBranches(): Promise<void> {
   }
 }
 
-async function loadVehicles(): Promise<void> {
+async function loadVehicles(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       branch: filterBranch.value,
       status: filterStatus.value,
@@ -517,7 +542,7 @@ async function loadVehicles(): Promise<void> {
       inspection_due_count?: number
       inspection_soon_count?: number
       total: number
-    }>(`/vehicles${qs}`)
+    }>(`/vehicles${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       vehicles.value = envelope.data.items
       idleVehicles.value = envelope.data.idle_vehicles || []
@@ -537,22 +562,9 @@ async function loadVehicles(): Promise<void> {
 }
 
 function onFilterChange(): void {
-  page.value = 1
   bulk.clearSelection()
-  void loadVehicles()
+  triggerFilterReload()
 }
-
-function onSearchInput(): void {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadVehicles()
-  }, 250)
-}
-
-watch([page, pageSize], () => {
-  void loadVehicles()
-})
 
 onMounted(() => {
   void loadBranches()
@@ -564,11 +576,6 @@ onNoriRealtime(['vehicles', 'drivers', 'branches'], () => {
   void loadVehicles()
   void vehBranchFilterRef.value?.reload()
 })
-
-function openVeh(id: string | null): void {
-  const cached = id ? vehicles.value.find(v => v.id === id) || null : null
-  void vehicleFormModalRef.value?.openForVehicle(id, cached)
-}
 
 async function toggleMaint(v: VehicleRowDto): Promise<void> {
   try {

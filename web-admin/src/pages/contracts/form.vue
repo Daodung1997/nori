@@ -275,6 +275,13 @@
               <div v-if="err('assignedUserIds')" class="field-error">{{ err('assignedUserIds') }}</div>
             </div>
 
+            <ContractExpectedRouteSection
+              v-model:route-value="form.defaultRoute"
+              v-model:maps-url-value="form.defaultMapsUrl"
+              :maps-url-error="err('defaultMapsUrl')"
+              @touch-maps-url="touch('defaultMapsUrl')"
+            />
+
             <div v-if="!isSpot" class="field sm:col-span-2">
               <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Ghi chú hợp đồng', '契約備考', 'Contract Notes') }}</label>
               <textarea
@@ -425,7 +432,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
-import type { CustomerType, RentalModel } from '~/types/nori'
+import type { CustomerType } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import {
@@ -434,36 +441,36 @@ import {
   createDriverMasterLoader
 } from '~/composables/useMasterSelectLoaders'
 import {
-  buildContractApiPayload,
+  computeContractAutoTitle,
+  createDefaultContractFormState,
+  deleteContractFuelRevisionRequest,
   detectFixedPairConflict,
   hydrateContractFormFromDto,
+  resolvePairedDriverVehicleMeta,
+  submitContractSaveRequest,
+  validateContractFormFields,
+  type ContractField,
   type DriverOptionDto,
   type FixedContractSlotDto,
   type LoadedContractDto,
   type ProfileOptionDto,
   type UserOptionDto
 } from '~/lib/contractFormHelpers'
-import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
+import { apiRequest } from '~/lib/noriApi'
 import ContractBillingAndFuelSection, {
   type LatestMonthlyFuelSnapshot
 } from '~/components/contracts/ContractBillingAndFuelSection.vue'
+import ContractExpectedRouteSection from '~/components/contracts/ContractExpectedRouteSection.vue'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
 import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
-import type { ContractFuelPriceMode, ContractFuelRevisionDto } from '~/types/billingReports'
+import type { ContractFuelRevisionDto } from '~/types/billingReports'
 
 const route = useRoute()
 const router = useRouter()
-const {
-  TODAY,
-  WEEKDAYS_META,
-  bi,
-  msgText,
-  toast,
-  addMonthsIso
-} = useNori()
+const { TODAY, WEEKDAYS_META, bi, msgText, toast, addMonthsIso } = useNori()
 
 const editId = computed(() => String(route.query.id || '').trim() || null)
 const cloneId = computed(() => String(route.query.clone || '').trim() || null)
@@ -475,41 +482,7 @@ const driverList = ref<DriverOptionDto[]>([])
 const userList = ref<UserOptionDto[]>([])
 const fixedContractList = ref<FixedContractSlotDto[]>([])
 
-const form = reactive({
-  cusType: 'corp' as CustomerType,
-  model: 'fixed' as RentalModel,
-  profileCode: 'SAKURA-VN',
-  sharedDept: '',
-  name: '',
-  contractStart: TODAY,
-  contractEnd: addMonthsIso(TODAY, 12),
-  weekdays: ['mon', 'tue', 'wed', 'thu', 'fri'] as string[],
-  fixedStart: '07:30',
-  fixedEnd: '17:30',
-  approverId: '',
-  pairDriver: '',
-  assignedUserIds: [] as string[],
-  limitKm: 100,
-  monthlyLimitKm: 2200,
-  overRate: 15000,
-  ccaNo: '',
-  cutoffStartDay: 1,
-  cutoffEndDay: 31,
-  baseMonthlyFee: 34500000,
-  overtimeHourlyRate: 94000,
-  weekendStart: '08:00',
-  weekendEnd: '17:00',
-  sundayRate: 1470000,
-  nationalHolidayRate: 1920000,
-  overnightRate: 520000,
-  vatPercent: 8,
-  fuelNorm: 13,
-  fuelPriceMode: 'MONTHLY_TABLE' as ContractFuelPriceMode,
-  fixedFuelPriceExVat: 20843,
-  fuelTermsNote: '',
-  effectiveFromMonth: TODAY.slice(0, 7),
-  contractNote: ''
-})
+const form = reactive(createDefaultContractFormState(TODAY, addMonthsIso(TODAY, 12)))
 
 const monthlyKmManuallyEdited = ref(false)
 const fuelNormManuallyEdited = ref(false)
@@ -526,25 +499,18 @@ const latestMonthlyFuelPrice = ref<LatestMonthlyFuelSnapshot>({
   diesel_price_ex_vat_vnd: 17850
 })
 
-const pairedDriverVehicleMeta = computed(() => {
-  if (
-    editId.value
-    && form.pairDriver === loadedPairedDriverId.value
-    && (loadedPairedVehicleId.value || loadedPairedVehiclePlate.value)
-  ) {
-    return {
-      plate: loadedPairedVehiclePlate.value,
-      fuelType: loadedPairedVehicleFuelType.value,
-      suggestedNorm: loadedPairedVehicleSuggestedNorm.value
-    }
-  }
-  const drv = driverList.value.find(d => d.id === form.pairDriver)
-  return {
-    plate: drv?.plate || '',
-    fuelType: String(drv?.vehicleFuelType || 'GASOLINE').toUpperCase() === 'DIESEL' ? 'DIESEL' : 'GASOLINE',
-    suggestedNorm: Number(drv?.vehicleSuggestedNorm) > 0 ? Number(drv?.vehicleSuggestedNorm) : 13
-  }
-})
+const pairedDriverVehicleMeta = computed(() =>
+  resolvePairedDriverVehicleMeta({
+    editId: editId.value,
+    pairDriver: form.pairDriver,
+    loadedPairedDriverId: loadedPairedDriverId.value,
+    loadedPairedVehicleId: loadedPairedVehicleId.value,
+    loadedPairedVehiclePlate: loadedPairedVehiclePlate.value,
+    loadedPairedVehicleFuelType: loadedPairedVehicleFuelType.value,
+    loadedPairedVehicleSuggestedNorm: loadedPairedVehicleSuggestedNorm.value,
+    drivers: driverList.value
+  })
+)
 
 function onPairDriverChange(): void {
   if (!editId.value && !fuelNormManuallyEdited.value) {
@@ -558,11 +524,9 @@ function onContractStartInput(): void {
   }
 }
 
-const standardWorkingDays = computed(() => {
-  if (form.weekdays.includes('sun')) return 30
-  if (form.weekdays.includes('sat')) return 26
-  return 22
-})
+const standardWorkingDays = computed(() =>
+  form.weekdays.includes('sun') ? 30 : form.weekdays.includes('sat') ? 26 : 22
+)
 
 function onDailyLimitInput(): void {
   if (!monthlyKmManuallyEdited.value) {
@@ -576,28 +540,20 @@ function syncMonthlyFromDaily(): void {
 }
 
 const pageTitle = computed(() => {
-  if (editId.value) {
-    return bi(`✏️ Chỉnh sửa Hợp đồng: ${editId.value}`, `✏️ 顧客契約を編集: ${editId.value}`, `✏️ Edit Customer Contract: ${editId.value}`)
-  }
-  if (cloneId.value) {
-    return bi(`📋 Nhân bản Hợp đồng ${cloneId.value}`, `📋 契約 ${cloneId.value} を複製`, `📋 Clone Contract ${cloneId.value}`)
-  }
+  if (editId.value) return bi(`✏️ Chỉnh sửa Hợp đồng: ${editId.value}`, `✏️ 顧客契約を編集: ${editId.value}`, `✏️ Edit Customer Contract: ${editId.value}`)
+  if (cloneId.value) return bi(`📋 Nhân bản Hợp đồng ${cloneId.value}`, `📋 契約 ${cloneId.value} を複製`, `📋 Clone Contract ${cloneId.value}`)
   return bi('📝 Tạo Hợp đồng mới', '📝 新規契約を登録', '📝 New Contract')
 })
 
 const saveButtonLabel = computed(() => {
   if (savingContract.value) return bi('Đang lưu...', '保存中...', 'Saving...')
-  if (!editId.value && form.model === 'fixed') {
-    return bi('Lưu & Sinh lịch tháng', '保存して月間配車生成', 'Save & Gen Monthly')
-  }
+  if (!editId.value && form.model === 'fixed') return bi('Lưu & Sinh lịch tháng', '保存して月間配車生成', 'Save & Gen Monthly')
   return bi('Lưu Hợp đồng', '契約を保存', 'Save Contract')
 })
 
 const backUrl = computed(() => {
-  if (backMode.value === 'detail') {
-    const cc = form.profileCode || presetCode.value || 'SAKURA-VN'
-    return `/customers/detail?code=${encodeURIComponent(cc)}`
-  }
+  if (backMode.value === 'customers') return '/customers'
+  if (backMode.value === 'detail') return `/customers/detail?code=${encodeURIComponent(form.profileCode || presetCode.value || 'SAKURA-VN')}`
   return '/contracts'
 })
 
@@ -608,44 +564,26 @@ const matchingProfiles = computed(() => profileList.value.filter(p => p.type ===
 const selectedProfileObj = computed(() =>
   profileList.value.find(p => p.code.toUpperCase() === form.profileCode.toUpperCase()) || null
 )
-
 const activeCorpMemberCount = computed(() =>
   userList.value.filter(u => u.companyCode.toUpperCase() === form.profileCode.toUpperCase()).length
 )
-
 const matchingApprovers = computed(() => {
   const all = userList.value.filter(u => u.role === 'R03')
-  return form.profileCode
-    ? all.filter(a => a.companyCode.toUpperCase() === form.profileCode.toUpperCase())
-    : all
+  return form.profileCode ? all.filter(a => a.companyCode.toUpperCase() === form.profileCode.toUpperCase()) : all
 })
-
 const matchingCustomerUsers = computed(() => {
   const p = selectedProfileObj.value
-  if (!p) return []
-  return userList.value.filter(
-    u => u.companyCode.toUpperCase() === p.code.toUpperCase() || u.id === p.primaryUserId
-  )
+  return p ? userList.value.filter(u => u.companyCode.toUpperCase() === p.code.toUpperCase() || u.id === p.primaryUserId) : []
 })
 
 function autoFillTitle(): void {
-  if (editId.value) return
-  const p = selectedProfileObj.value
-  if (!p) return
-  const suffix = form.model === 'shared'
-    ? bi('Xe chung phòng ban', '部署共有車両', 'Shared Car')
-    : form.model === 'fixed'
-      ? bi('Thuê tháng cố định', '月極専属車両', 'Dedicated Monthly')
-      : bi('Thuê theo chuyến', 'スポット利用', 'Per-Trip Rental')
-  form.name = `${p.name} — ${suffix}`
+  if (editId.value || !selectedProfileObj.value) return
+  form.name = computeContractAutoTitle(selectedProfileObj.value.name, form.model, bi)
 }
 
 function onCusTypeChange(): void {
-  if (form.cusType === 'individual' && form.model === 'shared') {
-    form.model = 'fixed'
-  }
-  const first = matchingProfiles.value[0]
-  form.profileCode = first ? first.code : ''
+  if (form.cusType === 'individual' && form.model === 'shared') form.model = 'fixed'
+  form.profileCode = matchingProfiles.value[0]?.code || ''
   onProfileChange()
 }
 
@@ -659,17 +597,14 @@ function onProfileChange(): void {
 }
 
 function onProfileMasterChange(code: string, opt: MasterSelectOption | null): void {
-  if (opt && opt.meta) {
-    const exists = profileList.value.some(p => p.code.toUpperCase() === code.toUpperCase())
-    if (!exists) {
-      profileList.value.unshift({
-        id: String(opt.meta.id || ''),
-        code,
-        name: String(opt.meta.name || opt.label),
-        type: (opt.meta.type === 'individual' ? 'individual' : 'corp') as CustomerType,
-        primaryUserId: String(opt.meta.primaryUserId || '')
-      })
-    }
+  if (opt?.meta && !profileList.value.some(p => p.code.toUpperCase() === code.toUpperCase())) {
+    profileList.value.unshift({
+      id: String(opt.meta.id || ''),
+      code,
+      name: String(opt.meta.name || opt.label),
+      type: (opt.meta.type === 'individual' ? 'individual' : 'corp') as CustomerType,
+      primaryUserId: String(opt.meta.primaryUserId || '')
+    })
   }
   onProfileChange()
 }
@@ -679,7 +614,6 @@ const cusProfileMasterLoader = createCustomerMasterLoader({
   valueField: 'code',
   showTypeIcon: true
 })
-
 const approverMasterLoader = createCustomerAccountMasterLoader({
   role: () => 'R03',
   companyCode: () => form.profileCode,
@@ -704,21 +638,15 @@ function findFixedPairConflict(driverId: string): FixedContractSlotDto | null {
   })
 }
 
-function driverFixedConflictLabel(driverId: string): string {
-  const hit = findFixedPairConflict(driverId)
-  if (!hit) return ''
-  return ` [⛔ ${bi(`Đang gắn HĐ cố định ${hit.id}`, `固定契約 ${hit.id} 割当済`, `Bound to Fixed ${hit.id}`)}]`
-}
-
 const pairDriverMasterLoader = createDriverMasterLoader({
   decorateOption: (d, base) => {
-    const conflictNote = driverFixedConflictLabel(d.id)
-    if (!conflictNote) return base
+    const hit = findFixedPairConflict(d.id)
+    if (!hit) return base
     return {
       ...base,
       badge: bi('Trùng khung giờ HĐ', '固定契約重複', 'Contract Overlap'),
       badgeTone: 'warn',
-      sublabel: `${base.sublabel || ''}${conflictNote}`
+      sublabel: `${base.sublabel || ''} [⛔ ${bi(`Đang gắn HĐ cố định ${hit.id}`, `固定契約 ${hit.id} 割当済`, `Bound to Fixed ${hit.id}`)}]`
     }
   }
 })
@@ -729,29 +657,26 @@ const savingContract = ref(false)
 async function initForm(): Promise<void> {
   loadingContract.value = true
   try {
-    const { status, envelope } = await apiRequest<{
-      today?: string
+    const optRes = await apiRequest<{
       profiles: ProfileOptionDto[]
       drivers: DriverOptionDto[]
       users: UserOptionDto[]
       fixed_contracts?: FixedContractSlotDto[]
       latest_monthly_fuel_price?: LatestMonthlyFuelSnapshot
     }>('/contracts/form-options')
-    if (status === 200 && envelope.ok && envelope.data) {
-      profileList.value = envelope.data.profiles
-      driverList.value = envelope.data.drivers
-      userList.value = envelope.data.users
-      fixedContractList.value = envelope.data.fixed_contracts || []
-      if (envelope.data.latest_monthly_fuel_price) {
-        latestMonthlyFuelPrice.value = envelope.data.latest_monthly_fuel_price
-      }
+    if (optRes.status === 200 && optRes.envelope.ok && optRes.envelope.data) {
+      profileList.value = optRes.envelope.data.profiles
+      driverList.value = optRes.envelope.data.drivers
+      userList.value = optRes.envelope.data.users
+      fixedContractList.value = optRes.envelope.data.fixed_contracts || []
+      if (optRes.envelope.data.latest_monthly_fuel_price) latestMonthlyFuelPrice.value = optRes.envelope.data.latest_monthly_fuel_price
     }
 
     const srcId = editId.value || cloneId.value
     if (srcId) {
       const res = await apiRequest<LoadedContractDto>(`/contracts/${encodeURIComponent(srcId)}`)
       if (res.status === 200 && res.envelope.ok && res.envelope.data) {
-        const hydrated = hydrateContractFormFromDto({
+        const h = hydrateContractFormFromDto({
           form,
           dto: res.envelope.data,
           isClone: Boolean(cloneId.value),
@@ -761,20 +686,18 @@ async function initForm(): Promise<void> {
         })
         monthlyKmManuallyEdited.value = true
         fuelNormManuallyEdited.value = true
-        fuelRevisions.value = hydrated.fuelRevisions
-        loadedPairedDriverId.value = hydrated.pairedDriverId
-        loadedPairedVehicleId.value = hydrated.pairedVehicleId
-        loadedPairedVehiclePlate.value = hydrated.pairedVehiclePlate
-        loadedPairedVehicleFuelType.value = hydrated.pairedVehicleFuelType
-        loadedPairedVehicleSuggestedNorm.value = hydrated.pairedVehicleSuggestedNorm
-        loadedScheduleKey.value = hydrated.scheduleKey
+        fuelRevisions.value = h.fuelRevisions
+        loadedPairedDriverId.value = h.pairedDriverId
+        loadedPairedVehicleId.value = h.pairedVehicleId
+        loadedPairedVehiclePlate.value = h.pairedVehiclePlate
+        loadedPairedVehicleFuelType.value = h.pairedVehicleFuelType
+        loadedPairedVehicleSuggestedNorm.value = h.pairedVehicleSuggestedNorm
+        loadedScheduleKey.value = h.scheduleKey
         return
       }
     }
 
-    const presetProf = presetCode.value
-      ? profileList.value.find(p => p.code.toUpperCase() === presetCode.value) || null
-      : null
+    const presetProf = presetCode.value ? profileList.value.find(p => p.code.toUpperCase() === presetCode.value) || null : null
     form.cusType = presetProf ? presetProf.type : 'corp'
     form.profileCode = presetProf ? presetProf.code : (matchingProfiles.value[0]?.code || 'SAKURA-VN')
     onProfileChange()
@@ -783,9 +706,7 @@ async function initForm(): Promise<void> {
     form.pairDriver = freeDrv ? freeDrv.id : ''
     form.fuelNorm = pairedDriverVehicleMeta.value.suggestedNorm
     form.effectiveFromMonth = (form.contractStart || TODAY).slice(0, 7)
-  } catch {
-    // handled by apiRequest
-  } finally {
+  } catch { /* handled by apiRequest */ } finally {
     loadingContract.value = false
   }
 }
@@ -794,133 +715,36 @@ onMounted(() => {
   void initForm()
 })
 
-type ContractField = 'name' | 'contractStart' | 'contractEnd' | 'weekdays' | 'fixedStart' | 'fixedEnd' | 'approverId' | 'pairDriver' | 'assignedUserIds' | 'limitKm' | 'overRate'
-
-const { touch, err, validateAll } = useFormValidation<ContractField>(() => {
-  const nonSpot = form.model !== 'spot'
-  const lim = Number(form.limitKm)
-  const rate = Number(form.overRate)
-  const pairHit = findFixedPairConflict(form.pairDriver)
-  return {
-    name: !form.name.trim()
-      ? msgText('MSG-COM-E02', ['Tên gói hợp đồng', '契約プラン名', 'Contract Package Name'])
-      : '',
-    contractStart: nonSpot && !form.contractStart
-      ? msgText('MSG-COM-E02', ['Ngày bắt đầu hợp đồng', '契約開始日', 'Contract Start Date'])
-      : '',
-    contractEnd: nonSpot
-      ? (!form.contractEnd
-          ? msgText('MSG-COM-E02', ['Ngày kết thúc hợp đồng', '契約終了日', 'Contract End Date'])
-          : (form.contractStart && form.contractEnd < form.contractStart
-              ? bi('Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
-              : ''))
-      : '',
-    weekdays: nonSpot && !form.weekdays.length
-      ? msgText('MSG-COM-E02', ['Ngày chạy trong tuần', '運行曜日', 'Operating Weekdays'])
-      : '',
-    fixedStart: nonSpot && !form.fixedStart
-      ? msgText('MSG-COM-E02', ['Giờ đón cố định', '固定開始時刻', 'Fixed Start Time'])
-      : '',
-    fixedEnd: nonSpot
-      ? (!form.fixedEnd
-          ? msgText('MSG-COM-E02', ['Giờ kết thúc cố định', '固定終了時刻', 'Fixed End Time'])
-          : (form.fixedStart && form.fixedEnd <= form.fixedStart
-              ? bi('Giờ kết thúc phải lớn hơn giờ bắt đầu.', '終了時刻は開始時刻より後にしてください。', 'End time must be after start time.')
-              : ''))
-      : '',
-    approverId: form.model === 'shared' && !form.approverId
-      ? msgText('MSG-COM-E02', ['Người phê duyệt xe dùng chung', '共用車承認者', 'Shared-Car Approver'])
-      : '',
-    pairDriver: pairHit
-      ? bi(
-          `Tài xế / Xe này đã gắn cố định cho hợp đồng ${pairHit.id} (${pairHit.name}) khung giờ ${pairHit.fixed_start_time}–${pairHit.fixed_end_time}.`,
-          `この運転手・車両は固定契約 ${pairHit.id}（${pairHit.fixed_start_time}–${pairHit.fixed_end_time}）に既に割り当てられています。`,
-          `This driver/vehicle is already bound to fixed contract ${pairHit.id} (${pairHit.fixed_start_time}–${pairHit.fixed_end_time}).`
-        )
-      : '',
-    assignedUserIds: form.model === 'fixed' && !form.assignedUserIds.length
-      ? msgText('MSG-COM-E02', ['Người sử dụng xe cố định', '固定車利用者', 'Assigned User(s)'])
-      : '',
-    limitKm: Number.isNaN(lim) || lim <= 0
-      ? bi('Định mức Km phải lớn hơn 0.', '距離上限は1以上で入力してください。', 'Daily Km limit must be greater than 0.')
-      : '',
-    overRate: Number.isNaN(rate) || rate < 0
-      ? bi('Đơn giá vượt Km không được âm.', '超過単価は0以上で入力してください。', 'Excess Km rate cannot be negative.')
-      : ''
-  }
-})
+const { touch, err, validateAll } = useFormValidation<ContractField>(() =>
+  validateContractFormFields({
+    form,
+    pairHit: findFixedPairConflict(form.pairDriver),
+    bi,
+    msgText
+  })
+)
 
 async function saveContract(): Promise<void> {
-  if (savingContract.value || loadingContract.value) return
-  if (!validateAll()) return
+  if (savingContract.value || loadingContract.value || !validateAll()) return
   const p = selectedProfileObj.value
   if (!p) return
-  const pairedDrvObj = form.model !== 'spot' && form.pairDriver
-    ? driverList.value.find(d => d.id === form.pairDriver) || null
-    : null
-  const pairedVehId = (
-    editId.value
-    && form.pairDriver === loadedPairedDriverId.value
-    && loadedPairedVehicleId.value
-  )
-    ? loadedPairedVehicleId.value
-    : (pairedDrvObj ? pairedDrvObj.defaultVeh : '')
-
   savingContract.value = true
   try {
-    markLocalSyncActivity()
-    const isCreatingNew = !editId.value
-    const path = editId.value ? `/contracts/${encodeURIComponent(editId.value)}` : '/contracts'
-    const method = editId.value ? 'PUT' : 'POST'
-    const { status, envelope } = await apiRequest<{
-      contract_id?: string
-      generated_count?: number
-      generated_month?: string
-    }>(path, {
-      method,
-      body: buildContractApiPayload({
-        form,
-        customerProfileId: p.id,
-        pairedVehicleId: pairedVehId,
-        standardWorkingDays: standardWorkingDays.value,
-        todayIso: TODAY,
-        nextYearIso: addMonthsIso(TODAY, 12)
-      })
+    const dest = await submitContractSaveRequest({
+      editId: editId.value,
+      form,
+      profile: p,
+      drivers: driverList.value,
+      loadedPairedDriverId: loadedPairedDriverId.value,
+      loadedPairedVehicleId: loadedPairedVehicleId.value,
+      standardWorkingDays: standardWorkingDays.value,
+      todayIso: TODAY,
+      nextYearIso: addMonthsIso(TODAY, 12),
+      backMode: backMode.value,
+      touchPairDriver: () => touch('pairDriver'),
+      toast
     })
-    if (status !== 200 || !envelope.ok) {
-      touch('pairDriver')
-      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
-      return
-    }
-
-    let generatedCount = typeof envelope.data?.generated_count === 'number' ? envelope.data.generated_count : undefined
-    const targetYm = (form.contractStart && form.contractStart > TODAY ? form.contractStart : TODAY).slice(0, 7)
-    let generatedYm = envelope.data?.generated_month || targetYm
-
-    if (isCreatingNew && form.model === 'fixed' && generatedCount === undefined && envelope.data?.contract_id) {
-      try {
-        const genRes = await apiRequest<{ generated_count: number }>(
-          `/contracts/${encodeURIComponent(envelope.data.contract_id)}/generate-monthly-bookings`,
-          { method: 'POST', body: { year_month: targetYm } }
-        )
-        if (genRes.status === 200 && genRes.envelope.ok && genRes.envelope.data) {
-          generatedCount = genRes.envelope.data.generated_count
-          generatedYm = targetYm
-        }
-      } catch { /* Ignore fallback generation outside month */ }
-    }
-
-    const extraQuery: Record<string, string> = { saved_contract: '1' }
-    if (isCreatingNew && typeof generatedCount === 'number' && generatedCount > 0) {
-      extraQuery.generated = String(generatedCount)
-      extraQuery.ym = generatedYm
-    }
-
-    if (backMode.value === 'detail') {
-      await router.push({ path: '/customers/detail', query: { code: p.code, ...extraQuery } })
-    } else {
-      await router.push({ path: '/contracts', query: extraQuery })
-    }
+    if (dest) await router.push(dest)
   } catch {
     toast('MSG-COM-E01', 'Error')
   } finally {
@@ -931,25 +755,13 @@ async function saveContract(): Promise<void> {
 async function deleteFuelRevision(effectiveMonth: string): Promise<void> {
   if (!editId.value || fuelRevisions.value.length <= 1) return
   try {
-    markLocalSyncActivity()
-    const { status, envelope } = await apiRequest(
-      `/contracts/${encodeURIComponent(editId.value)}/fuel-revisions/${encodeURIComponent(effectiveMonth)}`,
-      { method: 'DELETE' }
-    )
-    if (status === 200 && envelope.ok) {
-      fuelRevisions.value = fuelRevisions.value.filter(r => r.effective_month !== effectiveMonth)
-      if (fuelRevisions.value[0]) {
-        const latest = fuelRevisions.value[0]
-        form.effectiveFromMonth = latest.effective_month
-        form.fuelNorm = latest.fuel_norm_l_per_100km
-        form.fuelPriceMode = latest.fuel_price_mode === 'CONTRACT_FIXED' ? 'CONTRACT_FIXED' : 'MONTHLY_TABLE'
-        form.fixedFuelPriceExVat = latest.fixed_fuel_price_ex_vat_vnd || 0
-        form.fuelTermsNote = latest.note || ''
-      }
-      toast('MSG-COM-S01', 'Success')
-    } else {
-      toast(envelope.detail || envelope.code || 'MSG-COM-E01', 'Error')
-    }
+    fuelRevisions.value = await deleteContractFuelRevisionRequest({
+      editId: editId.value,
+      effectiveMonth,
+      form,
+      revisions: fuelRevisions.value,
+      toast
+    })
   } catch {
     toast('MSG-COM-E01', 'Error')
   }

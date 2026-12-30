@@ -84,6 +84,8 @@ describe('Contract Create & Edit Wide 2-Column Low-Scroll Workspace (/contracts/
               operating_weekdays: ['mon', 'tue', 'wed', 'thu', 'fri'],
               fixed_start_time: '07:30',
               fixed_end_time: '17:30',
+              default_route: 'Lotte Center -> KCN Thăng Long',
+              default_maps_url: 'https://www.google.com/maps/dir/?api=1&origin=21.03210,105.81260&destination=21.11860,105.78120&travelmode=driving',
               target_dept: '',
               paired_driver_id: 'D01',
               paired_vehicle_id: 'V01',
@@ -163,7 +165,30 @@ describe('Contract Create & Edit Wide 2-Column Low-Scroll Workspace (/contracts/
     expect(wrapper.find('[data-testid="sec_contract_billing_rules"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="txa_contract_note"]')).toHaveLength(1)
 
-    // Edit mode (?id=C01) hydrates vehicle badge, billing rules, and revision history cleanly
+    // Expected Route & Google Maps section works identically to Dispatch (auto-generates Google Maps URL & optional when empty)
+    expect(wrapper.find('[data-testid="sec_contract_expected_route"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="btn_ct_pick_map_route"]').exists()).toBe(true)
+    const ctRouteInput = wrapper.find('[data-testid="inp_ct_route"]')
+    await ctRouteInput.setValue('Myrcella Đào Tấn -> KCN Thăng Long')
+    await flushPromises()
+    const autoMapsVal = (wrapper.find('[data-testid="inp_ct_maps"]').element as HTMLInputElement).value
+    expect(autoMapsVal).toContain('https://www.google.com/maps/dir/?api=1')
+
+    // Edit mode (?id=C01) hydrates vehicle badge, expected route & Google Maps URL, billing rules, and revision history cleanly
+    let updatedPayload: Record<string, unknown> | null = null
+    const baseFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/contracts/C01') && init?.method === 'PUT') {
+        updatedPayload = JSON.parse(String(init.body || '{}'))
+        return new Response(JSON.stringify({ ok: true, data: { contract_id: 'C01' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      }
+      return baseFetch(input, init)
+    }))
+
     mockRoute.query = { id: 'C01' }
     const editWrapper = mount(ContractFormPage, {
       global: {
@@ -175,5 +200,17 @@ describe('Contract Create & Edit Wide 2-Column Low-Scroll Workspace (/contracts/
     await flushPromises()
     expect(editWrapper.find('[data-testid="lbl_contract_form_title"]').text()).toContain('C01')
     expect(editWrapper.find('[data-testid="tbl_contract_fuel_revisions"]').text()).toContain('12.5 L/100km')
+    expect((editWrapper.find('[data-testid="inp_ct_route"]').element as HTMLInputElement).value).toBe(
+      'Lotte Center -> KCN Thăng Long'
+    )
+    expect((editWrapper.find('[data-testid="inp_ct_maps"]').element as HTMLInputElement).value).toContain(
+      'https://www.google.com/maps/dir/?api=1'
+    )
+
+    await editWrapper.find('[data-testid="btn_save_contract"]').trigger('click')
+    await flushPromises()
+    expect(updatedPayload).not.toBeNull()
+    expect(updatedPayload?.['default_route']).toBe('Lotte Center -> KCN Thăng Long')
+    expect(String(updatedPayload?.['default_maps_url'] || '')).toContain('https://www.google.com/maps/dir/?api=1')
   })
 })

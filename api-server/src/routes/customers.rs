@@ -429,6 +429,20 @@ async fn get_customer_detail(
         })
         .collect();
 
+        let fixed_route: String = r
+            .try_get::<String, _>("fixed_schedule_vi")
+            .unwrap_or_default();
+        let raw_maps: String = r
+            .try_get::<String, _>("fixed_maps_url")
+            .unwrap_or_default();
+        let eff_maps = if !raw_maps.trim().is_empty() {
+            raw_maps.trim().to_string()
+        } else if !fixed_route.trim().is_empty() {
+            crate::routes::dispatch::resolve_or_generate_multi_stop_maps_url(None, &fixed_route)
+        } else {
+            String::new()
+        };
+
         contracts.push(serde_json::json!({
             "id": cid,
             "name": r.get::<String, _>("name"),
@@ -439,6 +453,8 @@ async fn get_customer_detail(
             "weekdays": weekdays,
             "fixed_start_time": r.get::<String, _>("fixed_start_time"),
             "fixed_end_time": r.get::<String, _>("fixed_end_time"),
+            "default_route": fixed_route,
+            "default_maps_url": eff_maps,
             "daily_km_limit": r.get::<i64, _>("daily_km_limit"),
             "excess_km_rate_vnd": r.get::<i64, _>("excess_km_rate_vnd"),
             "contract_note": r.get::<String, _>("contract_note"),

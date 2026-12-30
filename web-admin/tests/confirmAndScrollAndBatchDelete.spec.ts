@@ -8,7 +8,7 @@ import { useNori } from '~/composables/useNori'
 import { confirmNori, maskPrivateText, resolveNoriConfirm } from '~/composables/useNoriConfirm'
 import { authAccountRef } from '~/lib/noriApi'
 import CustomersIndexPage from '~/pages/customers/index.vue'
-import VehiclesPage from '~/pages/vehicles.vue'
+import VehiclesPage from '~/pages/vehicles/index.vue'
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/vehicles', query: {}, fullPath: '/vehicles' }),

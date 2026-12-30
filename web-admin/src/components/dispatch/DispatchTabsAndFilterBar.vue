@@ -175,7 +175,12 @@
               : bi('Biển số, tài xế, mã/tên khách hàng, mã booking...', '車番・運転手・顧客名・予約番号...', 'Plate, driver, customer, booking ID...'))
             : bi('Mã booking, tên khách, tên tài xế...', '予約番号・顧客名・運転手名...', 'Booking ID, customer, driver...')"
           maxlength="100"
-          @input="emit('update:searchKw', ($event.target as HTMLInputElement).value); emit('searchInput')"
+          @compositionstart="searchInputEvents?.compositionstart()"
+          @compositionend="onSearchCompEnd"
+          @input="onSearchBoxInput"
+          @keydown="searchInputEvents?.keydown($event)"
+          @blur="searchInputEvents?.blur()"
+          @search="onSearchBoxClear"
         >
       </div>
 
@@ -303,7 +308,12 @@
             :placeholder="availTarget === 'veh'
               ? bi('Biển số 30K..., Innova, Sedona...', '車両番号・車種を入力...', 'Plate 30K..., Innova, Sedona...')
               : bi('Tên lái xe, mã DRV, SĐT 09...', '氏名・運転手ID・電話番号...', 'Driver name, DRV ID, phone...')"
-            @input="emit('update:searchKw', ($event.target as HTMLInputElement).value); emit('searchInput')"
+            @compositionstart="searchInputEvents?.compositionstart()"
+            @compositionend="onSearchCompEnd"
+            @input="onSearchBoxInput"
+            @keydown="searchInputEvents?.keydown($event)"
+            @blur="searchInputEvents?.blur()"
+            @search="onSearchBoxClear"
           >
         </div>
       </div>
@@ -328,9 +338,10 @@ import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { useNori } from '~/composables/useNori'
+import type { SmartSearchInputEventHandlers } from '~/composables/useSmartFilterSearch'
 import type { AvailTargetOption, BoardView, MatrixScopeOption } from '~/types/dispatch'
 
-defineProps<{
+const props = defineProps<{
   curView: BoardView
   matrixScope: MatrixScopeOption
   availTarget: AvailTargetOption
@@ -350,6 +361,7 @@ defineProps<{
   availMinSeats: number
   availDrvLicense: string
   availDrvCheckinFilter: string
+  searchInputEvents?: SmartSearchInputEventHandlers
 }>()
 
 const emit = defineEmits<{
@@ -377,6 +389,28 @@ const branchFilterLoader = createBranchMasterLoader({ activeOnly: false, valueFi
 
 function switchView(view: BoardView): void {
   emit('switchView', view)
+}
+
+function onSearchBoxInput(e: Event): void {
+  const val = (e.target as HTMLInputElement).value
+  emit('update:searchKw', val)
+  if (props.searchInputEvents) {
+    props.searchInputEvents.input(e)
+  } else {
+    emit('searchInput')
+  }
+}
+
+function onSearchCompEnd(e: Event): void {
+  const val = (e.target as HTMLInputElement).value
+  emit('update:searchKw', val)
+  props.searchInputEvents?.compositionend()
+}
+
+function onSearchBoxClear(e: Event): void {
+  const val = (e.target as HTMLInputElement).value
+  emit('update:searchKw', val)
+  props.searchInputEvents?.search()
 }
 
 defineExpose({

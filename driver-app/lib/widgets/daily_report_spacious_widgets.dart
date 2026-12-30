@@ -22,9 +22,19 @@ class NoriSpaciousReportField extends StatelessWidget {
     this.maxLines = 1,
     this.hintText,
     this.isVoiceListening = false,
+    this.enableHalfHourSelect = false,
     this.onVoiceTap,
     this.onChanged,
   });
+
+  static final List<String> halfHourSlots24 = List<String>.generate(
+    48,
+    (idx) {
+      final hh = (idx ~/ 2).toString().padLeft(2, '0');
+      final mm = (idx.isEven ? 0 : 30).toString().padLeft(2, '0');
+      return '$hh:$mm';
+    },
+  );
 
   final TextEditingController controller;
   final String label;
@@ -37,6 +47,7 @@ class NoriSpaciousReportField extends StatelessWidget {
   final int maxLines;
   final String? hintText;
   final bool isVoiceListening;
+  final bool enableHalfHourSelect;
   final VoidCallback? onVoiceTap;
   final ValueChanged<String>? onChanged;
 
@@ -88,28 +99,71 @@ class NoriSpaciousReportField extends StatelessWidget {
           contentPadding: EdgeInsets.fromLTRB(
             13,
             15,
-            (!readOnly && onVoiceTap != null) ? 4 : 13,
+            (!readOnly && (onVoiceTap != null || enableHalfHourSelect)) ? 4 : 13,
             15,
           ),
-          suffixIcon: (!readOnly && onVoiceTap != null)
-              ? IconButton(
-                  key: voiceButtonKey,
-                  onPressed: onVoiceTap,
-                  tooltip: 'Nhập bằng giọng nói',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 38,
-                    minHeight: 38,
-                  ),
-                  icon: Icon(
-                    isVoiceListening
-                        ? Icons.graphic_eq_rounded
-                        : Icons.mic_none_rounded,
-                    size: 19,
-                    color: isVoiceListening
-                        ? const Color(0xFFDC2626)
-                        : NoriColors.teal,
-                  ),
+          suffixIcon: (!readOnly && (onVoiceTap != null || enableHalfHourSelect))
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (enableHalfHourSelect)
+                      PopupMenuButton<String>(
+                        tooltip: 'Chọn giờ nhanh (30p)',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          maxHeight: 300,
+                          minWidth: 112,
+                        ),
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: NoriColors.tealDark,
+                        ),
+                        onSelected: (picked) {
+                          controller.text = picked;
+                          onChanged?.call(picked);
+                        },
+                        itemBuilder: (_) => [
+                          for (final slot in halfHourSlots24)
+                            PopupMenuItem<String>(
+                              value: slot,
+                              height: 36,
+                              child: Text(
+                                slot,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: controller.text.trim() == slot
+                                      ? FontWeight.w900
+                                      : FontWeight.w600,
+                                  color: controller.text.trim() == slot
+                                      ? NoriColors.tealDark
+                                      : NoriColors.text,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    if (onVoiceTap != null)
+                      IconButton(
+                        key: voiceButtonKey,
+                        onPressed: onVoiceTap,
+                        tooltip: 'Nhập bằng giọng nói',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        icon: Icon(
+                          isVoiceListening
+                              ? Icons.graphic_eq_rounded
+                              : Icons.mic_none_rounded,
+                          size: 18,
+                          color: isVoiceListening
+                              ? const Color(0xFFDC2626)
+                              : NoriColors.teal,
+                        ),
+                      ),
+                  ],
                 )
               : null,
           enabledBorder: OutlineInputBorder(

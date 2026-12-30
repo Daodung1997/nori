@@ -95,6 +95,9 @@ pub struct DriverItemDto {
     pub today_vehicle_id: Option<String>,
     pub today_vehicle_plate: Option<String>,
     pub today_vehicle_model: Option<String>,
+    pub avatar_url: String,
+    #[serde(rename = "avatarUrl")]
+    pub avatar_url_camel: String,
     pub rating: String,
     pub status: String,
     pub active_leave: Option<DriverLeaveItemDto>,
@@ -188,6 +191,7 @@ fn map_driver_row_to_dto(
 
     let lic: String = r.get("license_class");
     let rating_num: f64 = r.get("rating");
+    let avatar_url = r.try_get::<String, _>("avatar_url").unwrap_or_default();
 
     DriverItemDto {
         id: did,
@@ -209,6 +213,8 @@ fn map_driver_row_to_dto(
         today_vehicle_id: today_vid,
         today_vehicle_plate: today_plate,
         today_vehicle_model: today_model,
+        avatar_url: avatar_url.clone(),
+        avatar_url_camel: avatar_url,
         rating: format!("{:.1}", rating_num),
         status: r.get::<String, _>("status").to_lowercase(),
         active_leave,
@@ -376,7 +382,7 @@ async fn list_drivers(
             .fetch_one(&state.db),
         crate::db::query(&format!(
             "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
-                    d.default_vehicle_id, d.rating,
+                    d.default_vehicle_id, COALESCE(d.avatar_url, '') AS avatar_url, d.rating,
                     a.full_name, a.phone, a.email, a.ui_lang, a.status,
                     b.code AS branch_code,
                     v.plate_no AS default_vehicle_plate,
@@ -515,7 +521,7 @@ async fn get_driver(
     }
     let r = crate::db::query(
         "SELECT d.id, d.account_id, d.branch_id, d.license_class, d.spoken_langs_csv,
-                d.default_vehicle_id, d.rating,
+                d.default_vehicle_id, COALESCE(d.avatar_url, '') AS avatar_url, d.rating,
                 a.full_name, a.phone, a.email, a.ui_lang, a.status,
                 b.code AS branch_code,
                 v.plate_no AS default_vehicle_plate,
@@ -677,7 +683,47 @@ pub struct UpsertDriverReq {
     pub spoken_langs: Vec<String>,
     pub ui_lang: Option<String>,
     pub default_vehicle_id: Option<String>,
+    pub avatar_url: Option<String>,
     pub status: Option<String>,
+}
+
+/// Validates and sanitizes an optional Driver ID card portrait (`avatar_url`):
+/// - `None` -> `Ok(None)` (caller omitted field; preserve existing DB value on update)
+/// - `Some("")` -> `Ok(Some(""))` (caller explicitly cleared the ID photo)
+/// - `Some(data_or_https)` -> allows raster `data:image/(jpeg|jpg|png|webp);base64,...` or `http(s)://` / `/releases/...`
+///   up to 450 KB, blocking SVG (`image/svg+xml`) and `javascript:` URIs.
+pub fn sanitize_driver_avatar_url(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    if trimmed.len() > 450_000 {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Ảnh thẻ tài xế vượt quá dung lượng cho phép (tối đa ~330 KB sau nén).",
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_safe_raster_data = (lower.starts_with("data:image/jpeg;base64,")
+        || lower.starts_with("data:image/jpg;base64,")
+        || lower.starts_with("data:image/png;base64,")
+        || lower.starts_with("data:image/webp;base64,"))
+        && !lower.contains("<svg")
+        && !lower.contains("javascript:");
+    let is_safe_http_or_rel = (lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("/releases/"))
+        && !lower.contains("javascript:");
+    if !is_safe_raster_data && !is_safe_http_or_rel {
+        return Err(ApiError::bad_request_detail(
+            "MSG-COM-E01",
+            "Định dạng ảnh thẻ không hợp lệ (chỉ chấp nhận JPG, PNG hoặc WEBP).",
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 async fn create_driver(
@@ -750,9 +796,11 @@ async fn create_driver(
     .execute(&state.db)
     .await?;
 
+    let avatar_url = sanitize_driver_avatar_url(req.avatar_url.as_deref())?.unwrap_or_default();
+
     crate::db::query(
-        "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO driver_profiles (id, account_id, branch_id, license_class, spoken_langs_csv, default_vehicle_id, avatar_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&drv_id)
     .bind(&acc_id)
@@ -760,6 +808,7 @@ async fn create_driver(
     .bind(&lic)
     .bind(&langs_csv)
     .bind(req.default_vehicle_id.as_deref().filter(|s| !s.trim().is_empty()))
+    .bind(&avatar_url)
     .execute(&state.db)
     .await?;
 
@@ -874,14 +923,19 @@ async fn update_driver(
         }
     }
 
+    let sanitized_avatar_opt = sanitize_driver_avatar_url(req.avatar_url.as_deref())?;
     let langs_csv = req.spoken_langs.join(",").to_uppercase();
     crate::db::query(
-        "UPDATE driver_profiles SET branch_id = ?, license_class = ?, spoken_langs_csv = ?, default_vehicle_id = ? WHERE id = ?",
+        "UPDATE driver_profiles
+         SET branch_id = ?, license_class = ?, spoken_langs_csv = ?, default_vehicle_id = ?,
+             avatar_url = COALESCE(?, avatar_url)
+         WHERE id = ?",
     )
     .bind(&branch_id)
     .bind(&lic)
     .bind(&langs_csv)
     .bind(req.default_vehicle_id.as_deref().filter(|s| !s.trim().is_empty()))
+    .bind(sanitized_avatar_opt.as_deref())
     .bind(&driver_id)
     .execute(&state.db)
     .await?;
@@ -1205,4 +1259,34 @@ async fn batch_remove_leaves_global(
             "deleted_ids": deleted_ids,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_driver_avatar_url;
+
+    #[test]
+    fn driver_avatar_url_allows_safe_raster_and_blocks_svg_or_oversized() {
+        assert_eq!(sanitize_driver_avatar_url(None).unwrap(), None);
+        assert_eq!(
+            sanitize_driver_avatar_url(Some("   ")).unwrap(),
+            Some(String::new())
+        );
+        let sample_jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+        assert_eq!(
+            sanitize_driver_avatar_url(Some(sample_jpeg)).unwrap(),
+            Some(sample_jpeg.to_string())
+        );
+        let sample_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA";
+        assert_eq!(
+            sanitize_driver_avatar_url(Some(sample_png)).unwrap(),
+            Some(sample_png.to_string())
+        );
+        // Reject SVG XSS vector and javascript: URIs
+        assert!(sanitize_driver_avatar_url(Some("data:image/svg+xml;base64,PHN2Zz4=")).is_err());
+        assert!(sanitize_driver_avatar_url(Some("javascript:alert(1)")).is_err());
+        // Reject payloads over 450 KB
+        let huge = format!("data:image/jpeg;base64,{}", "A".repeat(450_010));
+        assert!(sanitize_driver_avatar_url(Some(&huge)).is_err());
+    }
 }

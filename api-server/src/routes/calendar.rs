@@ -41,6 +41,7 @@ pub struct AssignedDriverInfoDto {
     pub driver_id: Option<String>,
     pub driver_name: String,
     pub driver_phone: String,
+    pub driver_avatar_url: String,
     pub vehicle_id: Option<String>,
     pub plate_no: String,
     pub vehicle_model: String,
@@ -70,6 +71,7 @@ pub struct CalendarScheduleDto {
     pub assigned_driver_id: Option<String>,
     pub driver_name: String,
     pub driver_phone: String,
+    pub driver_avatar_url: String,
     pub assigned_driver_name: String,
     pub assigned_driver_phone: String,
     pub assigned_vehicle_id: Option<String>,
@@ -207,6 +209,7 @@ pub async fn resolve_assigned_driver_for_account(
     if let Some(r) = crate::db::query(
         "SELECT ct.id AS contract_id, ct.paired_driver_id AS driver_id, ct.paired_vehicle_id AS vehicle_id,
                 COALESCE(da.full_name, '') AS driver_name, COALESCE(da.phone, '') AS driver_phone,
+                COALESCE(dp.avatar_url, '') AS driver_avatar_url,
                 COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS vehicle_model
          FROM contract_assigned_accounts caa
          JOIN contracts ct ON ct.id = caa.contract_id
@@ -226,6 +229,7 @@ pub async fn resolve_assigned_driver_for_account(
             driver_phone: crate::domain::crypto_vault::decrypt_phone(
                 &r.get::<String, _>("driver_phone"),
             ),
+            driver_avatar_url: r.get("driver_avatar_url"),
             vehicle_id: r.get("vehicle_id"),
             plate_no: r.get("plate_no"),
             vehicle_model: r.get("vehicle_model"),
@@ -237,6 +241,7 @@ pub async fn resolve_assigned_driver_for_account(
     if let Some(r) = crate::db::query(
         "SELECT b.contract_id, b.driver_id, b.vehicle_id,
                 COALESCE(da.full_name, '') AS driver_name, COALESCE(da.phone, '') AS driver_phone,
+                COALESCE(dp.avatar_url, '') AS driver_avatar_url,
                 COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS vehicle_model
          FROM bookings b
          LEFT JOIN driver_profiles dp ON dp.id = b.driver_id
@@ -257,6 +262,7 @@ pub async fn resolve_assigned_driver_for_account(
             driver_phone: crate::domain::crypto_vault::decrypt_phone(
                 &r.get::<String, _>("driver_phone"),
             ),
+            driver_avatar_url: r.get("driver_avatar_url"),
             vehicle_id: r.get("vehicle_id"),
             plate_no: r.get("plate_no"),
             vehicle_model: r.get("vehicle_model"),
@@ -269,6 +275,7 @@ pub async fn resolve_assigned_driver_for_account(
         if let Some(r) = crate::db::query(
             "SELECT ct.id AS contract_id, ct.paired_driver_id AS driver_id, ct.paired_vehicle_id AS vehicle_id,
                     COALESCE(da.full_name, '') AS driver_name, COALESCE(da.phone, '') AS driver_phone,
+                    COALESCE(dp.avatar_url, '') AS driver_avatar_url,
                     COALESCE(v.plate_no, '') AS plate_no, COALESCE(v.model_name, '') AS vehicle_model
              FROM contracts ct
              LEFT JOIN driver_profiles dp ON dp.id = ct.paired_driver_id
@@ -290,6 +297,7 @@ pub async fn resolve_assigned_driver_for_account(
                 driver_phone: crate::domain::crypto_vault::decrypt_phone(
                     &r.get::<String, _>("driver_phone"),
                 ),
+                driver_avatar_url: r.get("driver_avatar_url"),
                 vehicle_id: r.get("vehicle_id"),
                 plate_no: r.get("plate_no"),
                 vehicle_model: r.get("vehicle_model"),
@@ -302,6 +310,7 @@ pub async fn resolve_assigned_driver_for_account(
         driver_id: None,
         driver_name: String::new(),
         driver_phone: String::new(),
+        driver_avatar_url: String::new(),
         vehicle_id: None,
         plate_no: String::new(),
         vehicle_model: String::new(),
@@ -433,6 +442,7 @@ async fn query_schedules_for_claims(
                         COALESCE(cp.name, '') AS company_name,
                         COALESCE(NULLIF(bda.full_name, ''), da.full_name, '') AS eff_driver_name,
                         COALESCE(NULLIF(bda.phone, ''), da.phone, '') AS eff_driver_phone,
+                        COALESCE(NULLIF(bdp.avatar_url, ''), dp.avatar_url, '') AS eff_driver_avatar_url,
                         COALESCE(NULLIF(bv.plate_no, ''), v.plate_no, '') AS eff_plate_no,
                         bk.id AS linked_booking_id,
                         bk.booking_no AS linked_booking_no,
@@ -594,6 +604,7 @@ async fn query_schedules_for_claims(
 
         let driver_name: String = r.get("eff_driver_name");
         let driver_phone = crate::domain::crypto_vault::decrypt_phone(&r.get::<String, _>("eff_driver_phone"));
+        let driver_avatar_url: String = r.try_get("eff_driver_avatar_url").unwrap_or_default();
         let plate_no: String = r.get("eff_plate_no");
         let title: String = r.get("title");
         let route_text: String = r.get("route_text");
@@ -630,6 +641,7 @@ async fn query_schedules_for_claims(
             assigned_driver_phone: driver_phone.clone(),
             driver_name,
             driver_phone,
+            driver_avatar_url,
             assigned_vehicle_id: r.get("assigned_vehicle_id"),
             plate_no,
             passenger_name,

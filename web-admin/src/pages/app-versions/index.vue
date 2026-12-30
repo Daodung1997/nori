@@ -7,10 +7,10 @@
         </h1>
       </div>
       <div class="spacer" />
-      <button type="button" class="btn btn-primary" data-testid="btn_add_app_version" @click="openModal(null)">
+      <NuxtLink to="/app-versions/form" class="btn btn-primary" data-testid="btn_add_app_version">
         <Plus class="w-4 h-4 shrink-0" />
         <span>{{ bi('Phát hành Phiên bản mới', '新規バージョン登録', 'New App Release') }}</span>
-      </button>
+      </NuxtLink>
     </div>
 
     <!-- Summary KPI Cards -->
@@ -181,7 +181,7 @@
             data-testid="inp_search_version"
             :placeholder="bi('Số phiên bản, tên file .apk/.ipa, bundle ID, ghi chú...', 'バージョン・APK/IPAファイル名・備考で検索...', 'Version, .apk/.ipa filename, bundle ID, notes...')"
             maxlength="100"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
 
@@ -361,9 +361,13 @@
 
               <td class="whitespace-nowrap">
                 <div class="flex gap-1.5 flex-nowrap">
-                  <button type="button" class="btn btn-sm" @click="openModal(v)">
+                  <NuxtLink
+                    class="btn btn-sm"
+                    :data-testid="`btn_edit_app_version_${v.id}`"
+                    :to="`/app-versions/form?id=${encodeURIComponent(v.id)}`"
+                  >
                     ✏️ {{ bi('Sửa', '編集', 'Edit') }}
-                  </button>
+                  </NuxtLink>
                   <button
                     type="button"
                     class="btn btn-sm"
@@ -388,27 +392,25 @@
         :total="totalCount"
       />
     </div>
-
-    <AppVersionFormModal
-      :open="modalOpen"
-      :editing-row="editingRow"
-      @close="modalOpen = false"
-      @saved="loadVersions"
-    />
   </main>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Package, Plus, ShieldAlert } from 'lucide-vue-next'
 import customerLogoUrl from '~/assets/images/nori-customer-logo.png'
 import driverLogoUrl from '~/assets/images/nori-driver-logo.png'
-import AppVersionFormModal from '~/components/app-versions/AppVersionFormModal.vue'
 import NoriBulkActionBar from '~/components/nori/NoriBulkActionBar.vue'
 import NoriPagination from '~/components/nori/NoriPagination.vue'
 import { useBulkSelection } from '~/composables/useBulkSelection'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { confirmNori } from '~/composables/useNoriConfirm'
+import {
+  persistedIntField,
+  persistedStringField,
+  usePersistedListState
+} from '~/composables/usePersistedListState'
+import { useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import {
   resolveDownloadHref,
@@ -431,6 +433,19 @@ const filterApp = ref('')
 const filterPlatform = ref('')
 const filterStatus = ref('')
 
+usePersistedListState(
+  'app-versions',
+  {
+    q: persistedStringField(searchKw, ''),
+    app: persistedStringField(filterApp, '', { allowed: ['', 'CUSTOMER', 'DRIVER'] }),
+    platform: persistedStringField(filterPlatform, '', { allowed: ['', 'ANDROID', 'IOS'] }),
+    status: persistedStringField(filterStatus, '', { allowed: ['', 'ACTIVE', 'DRAFT', 'DEPRECATED'] }),
+    page: persistedIntField(page, 1, { min: 1 }),
+    per_page: persistedIntField(pageSize, 10, { min: 1, max: 200 })
+  },
+  { basePath: '/app-versions' }
+)
+
 const summary = reactive<VersionSummary>({
   total_releases: 0,
   active_count: 0,
@@ -448,9 +463,6 @@ function quickFilterApp(nextApp: string): void {
   onFilterChange()
 }
 
-const modalOpen = ref(false)
-const editingRow = ref<AppVersionRow | null>(null)
-
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return bi('Chưa gắn tệp', '未添付', 'No binary')
   const mb = bytes / (1024 * 1024)
@@ -459,8 +471,20 @@ function formatBytes(bytes: number): string {
   return `${kb.toFixed(1)} KB`
 }
 
-async function loadVersions(): Promise<void> {
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadVersions(signal)
+})
+
+async function loadVersions(signal?: AbortSignal): Promise<void> {
   try {
+    const activeSignal = signal ?? nextAbortSignal()
     const qs = buildQuery({
       app_code: filterApp.value || undefined,
       platform: filterPlatform.value || undefined,
@@ -473,7 +497,7 @@ async function loadVersions(): Promise<void> {
       items: AppVersionRow[]
       total: number
       summary: VersionSummary
-    }>(`/app-versions${qs}`)
+    }>(`/app-versions${qs}`, { signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       items.value = envelope.data.items
       totalCount.value = envelope.data.total
@@ -490,24 +514,10 @@ async function loadVersions(): Promise<void> {
   }
 }
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-function onSearchInput(): void {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    page.value = 1
-    void loadVersions()
-  }, 240)
-}
-
 function onFilterChange(): void {
-  page.value = 1
   bulk.clearSelection()
-  void loadVersions()
+  triggerFilterReload()
 }
-
-watch([page, pageSize], () => {
-  void loadVersions()
-})
 
 onMounted(() => {
   void loadVersions()
@@ -516,11 +526,6 @@ onMounted(() => {
 onNoriRealtime(['appVersions'], () => {
   void loadVersions()
 })
-
-function openModal(row: AppVersionRow | null): void {
-  editingRow.value = row
-  modalOpen.value = true
-}
 
 async function toggleStatus(v: AppVersionRow): Promise<void> {
   const next = v.status === 'active' ? 'DEPRECATED' : 'ACTIVE'

@@ -63,7 +63,7 @@ describe('Multilingual Date, Month & 24-Hour Time Pickers (VI / JA / EN, zero AM
     expect(wrapper.emitted('change')?.[0]).toEqual(['2026-12-22'])
   })
 
-  it('renders NoriTimePicker strictly in 24-hour HH:mm format without AM/PM', async () => {
+  it('renders NoriTimePicker as a fast 24-hour 30-minute select dropdown (00:00 -> 00:30 -> ... -> 23:30) without AM/PM', async () => {
     expect(normalizeTime24h('7:30')).toBe('07:30')
     expect(normalizeTime24h('17:45')).toBe('17:45')
     expect(normalizeTime24h('1830')).toBe('18:30')
@@ -76,17 +76,34 @@ describe('Multilingual Date, Month & 24-Hour Time Pickers (VI / JA / EN, zero AM
       }
     })
 
-    expect(wrapper.text()).toContain('17:30')
-    expect(wrapper.text()).toContain('24h')
+    const selectEl = wrapper.find('select[data-testid="tm_test"]')
+    expect(selectEl.exists()).toBe(true)
+    expect((selectEl.element as HTMLSelectElement).value).toBe('17:30')
     expect(wrapper.text()).not.toContain('AM')
     expect(wrapper.text()).not.toContain('PM')
 
-    await wrapper.find('[data-testid="tm_test"]').trigger('click')
-    await wrapper.find('[data-testid="tm_test_hr_21"]').trigger('click')
-    await wrapper.find('[data-testid="tm_test_min_15"]').trigger('click')
+    const optionValues = wrapper.findAll('option').map(o => (o.element as HTMLOptionElement).value)
+    expect(optionValues).toHaveLength(48)
+    expect(optionValues[0]).toBe('00:00')
+    expect(optionValues[1]).toBe('00:30')
+    expect(optionValues[2]).toBe('01:00')
+    expect(optionValues[3]).toBe('01:30')
+    expect(optionValues[47]).toBe('23:30')
 
+    await selectEl.setValue('21:30')
     const emitted = wrapper.emitted('update:modelValue') || []
-    expect(emitted[emitted.length - 1]).toEqual(['21:15'])
+    expect(emitted[emitted.length - 1]).toEqual(['21:30'])
+    expect(wrapper.emitted('change')?.[0]).toEqual(['21:30'])
+
+    // Preserves non-30-minute existing value (e.g. 17:45) cleanly in option list
+    const customWrapper = mount(NoriTimePicker, {
+      props: {
+        modelValue: '17:45',
+        testId: 'tm_custom'
+      }
+    })
+    expect((customWrapper.find('select').element as HTMLSelectElement).value).toBe('17:45')
+    expect(customWrapper.findAll('option').some(o => (o.element as HTMLOptionElement).value === '17:45')).toBe(true)
   })
 
   it('renders NoriMonthPicker in VI/JA/EN and emits YYYY-MM on selection', async () => {

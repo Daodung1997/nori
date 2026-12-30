@@ -302,7 +302,7 @@
             class="input"
             data-testid="inp_morning_alert_search"
             :placeholder="bi('Tên tài xế, SĐT, biển số xe, mã booking, điểm hẹn...', '運転手名・電話番号・車両番号・予約番号・迎車場所...', 'Driver name, phone, plate, booking ID, pickup...')"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
       </div>
@@ -329,242 +329,18 @@
           </div>
         </div>
 
-        <div
+        <MorningAlertOperatorCard
           v-for="al in alerts"
           :key="al.id"
-          :id="`morning-alert-${al.id}`"
-          :data-testid="`card_morning_alert_${al.id}`"
-          class="rounded-xl border p-4 transition-all shadow-xs space-y-3"
-          :class="[
-            alertCardClass(al),
-            focusedAlertId === al.id ? 'ring-2 ring-blue-600 !border-blue-500' : ''
-          ]"
-        >
-          <!-- Card Header Strip -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
-            <div class="flex flex-wrap items-center gap-2">
-              <span
-                v-if="!al.is_read"
-                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11.5px] font-extrabold animate-pulse"
-              >
-                🔴 {{ bi('THÔNG BÁO MỚI · CHƯA ĐỌC', '新着アラート・未読', 'NEW UNREAD ALERT') }}
-              </span>
-              <span
-                v-else
-                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-300 text-[11.5px] font-bold"
-              >
-                ✓ {{ bi(`Đã đọc lúc ${formatShortTs(al.read_at)} (${al.read_by_name || 'Operator'})`, `既読 ${formatShortTs(al.read_at)}`, `Read ${formatShortTs(al.read_at)}`) }}
-              </span>
-
-              <span
-                class="badge"
-                :class="al.severity === 'CRITICAL' ? 'danger' : 'warn'"
-              >
-                {{ al.severity === 'CRITICAL'
-                  ? bi('🚨 Khẩn cấp · Nguy cơ trễ giờ hẹn', '🚨 緊急・遅刻リスク高', '🚨 Critical · Late Risk')
-                  : bi('⚠️ Cảnh báo xe chưa di chuyển', '⚠️ 車両未移動', '⚠️ Vehicle Unmoved') }}
-              </span>
-
-              <span class="badge info">#{{ al.booking_no }}</span>
-              <span class="badge">{{ al.branch }}</span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 text-[12px] font-bold">
-              <span class="px-2.5 py-1 rounded-lg bg-amber-100/80 text-amber-950 border border-amber-300">
-                ⏰ {{ bi(
-                  `Check 15p: từ ${al.first_triggered_slot} → ${al.last_check_slot} (${al.check_count} lần)`,
-                  `15分監視: ${al.first_triggered_slot} → ${al.last_check_slot} (${al.check_count}回)`,
-                  `15m Checks: ${al.first_triggered_slot} → ${al.last_check_slot} (${al.check_count}x)`
-                ) }}
-              </span>
-              <span class="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-extrabold">
-                🕐 {{ bi(`Giờ hẹn đầu tiên: ${al.pickup_time}`, `初回迎車時刻: ${al.pickup_time}`, `First Pickup: ${al.pickup_time}`) }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 3-Column Operational Detail Grid -->
-          <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
-            <!-- Column 1: Driver, Check-in Status & Phone -->
-            <div class="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
-              <div class="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
-                1. {{ bi('Lái xe & Trạng thái Check-in App', '担当運転手・アプリ出勤状況', 'Assigned Driver & App Check-In') }}
-              </div>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-extrabold text-[15px] text-slate-900">
-                  👤 {{ al.driver_name || bi('Chưa gán tài xế', '未割当', 'Unassigned') }}
-                </div>
-                <span class="badge info">🚘 {{ al.plate_no }}</span>
-              </div>
-
-              <div>
-                <span
-                  v-if="!al.driver_checked_in"
-                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[12px] font-extrabold"
-                >
-                  🚨 {{ bi('CHƯA CHECK-IN TRÊN APP TÀI XẾ', 'アプリ未チェックイン', 'NOT CHECKED IN ON APP') }}
-                </span>
-                <span
-                  v-else
-                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300 text-[12px] font-bold"
-                >
-                  ✅ {{ bi(`Đã Check-in lúc ${al.driver_checkin_time}`, `${al.driver_checkin_time} チェックイン済`, `Checked in at ${al.driver_checkin_time}`) }}
-                </span>
-              </div>
-
-              <div class="pt-1 flex items-center justify-between gap-2">
-                <div class="text-[13.5px] font-extrabold text-blue-800">
-                  📞 {{ al.driver_phone || '—' }}
-                </div>
-                <button
-                  v-if="al.driver_phone"
-                  type="button"
-                  class="btn btn-sm !h-7 !text-[11.5px]"
-                  @click="copyPhone(al.driver_phone)"
-                >
-                  <Copy class="w-3.5 h-3.5 shrink-0" />
-                  <span>{{ bi('Copy SĐT', '番号コピー', 'Copy') }}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Column 2: Nearest / First Appointment Info -->
-            <div class="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
-              <div class="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
-                2. {{ bi('Điểm hẹn đầu tiên cần đón', '最初の迎車地点・乗客', 'First Appointment & Passenger') }}
-              </div>
-              <div class="font-bold text-[13.5px] text-slate-900">
-                🧑‍💼 {{ al.passenger_name }}
-                <span v-if="al.customer_name" class="text-[12px] font-semibold text-slate-500">· {{ al.customer_name }}</span>
-              </div>
-              <div class="text-[12.5px] text-slate-700 leading-snug">
-                📍 <b>{{ bi('Điểm hẹn:', '迎車場所:', 'Pickup:') }}</b> {{ al.pickup_address }}
-              </div>
-              <div class="pt-1">
-                <a
-                  :href="buildDirectionsUrl(al)"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 text-[12px] font-bold text-blue-700 hover:underline"
-                >
-                  🗺️ {{ bi('Mở lộ trình từ vị trí xe tới điểm hẹn ↗', '車両位置から迎車地点へのルートを見る ↗', 'Open route from vehicle to pickup ↗') }}
-                </a>
-              </div>
-            </div>
-
-            <!-- Column 3: 00:00 Baseline vs 05:00+ 15-Min Check Comparison -->
-            <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1.5">
-              <div class="text-[11px] font-extrabold uppercase tracking-wide text-rose-800">
-                3. {{ bi('Đối chiếu Quét 00:00 vs Kiểm tra 15 phút', '0:00計測値 vs 現在の距離・到着時間', '00:00 Baseline vs Latest 15m Check') }}
-              </div>
-              <div class="grid grid-cols-2 gap-2 text-[12px]">
-                <div class="p-2 rounded-lg bg-white border border-slate-200">
-                  <div class="text-[10.5px] font-bold text-slate-500">🕛 {{ bi('Lúc 00:00', '0:00 時点', 'At 00:00') }}</div>
-                  <div class="font-extrabold text-[14px] text-slate-900">
-                    {{ al.baseline_distance_km }} km · {{ al.baseline_eta_minutes }} {{ bi('phút', '分', 'min') }}
-                  </div>
-                </div>
-                <div class="p-2 rounded-lg bg-white border border-rose-300">
-                  <div class="text-[10.5px] font-bold text-rose-700">⏰ {{ bi(`Lúc ${al.last_check_slot}`, `${al.last_check_slot} 時点`, `At ${al.last_check_slot}`) }}</div>
-                  <div class="font-extrabold text-[14px] text-rose-700">
-                    {{ al.current_distance_km }} km · {{ al.current_eta_minutes }} {{ bi('phút', '分', 'min') }}
-                  </div>
-                </div>
-              </div>
-              <div class="text-[11.5px] text-slate-700 truncate" :title="al.current_vehicle_address">
-                🚘 {{ bi('Vị trí xe hiện tại:', '現在位置:', 'Vehicle GPS:') }} <b>{{ al.current_vehicle_address }}</b>
-              </div>
-              <div class="text-[11.5px] font-extrabold text-rose-700">
-                ⚠️ {{ bi(
-                  'Thời gian từ vị trí xe đến điểm đến đầu tiên CHƯA THAY ĐỔI!',
-                  '車両位置から最初の迎車地点までの所要時間が変化していません！',
-                  'Driving time from vehicle to first pickup has NOT changed!'
-                ) }}
-              </div>
-            </div>
-          </div>
-
-          <!-- Operator Workflow Footer: 1. Mark Read -> 2. Call Driver -> 3. Confirm Outcome -->
-          <div class="pt-2 border-t border-slate-200/80 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-            <div class="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
-              <span
-                v-if="al.call_status === 'CALLED_CONFIRMED' || al.call_status === 'CALLED'"
-                class="badge ok !h-7 !px-3 !text-[12px]"
-              >
-                ✅ {{ al.call_status === 'CALLED'
-                  ? bi('Tài xế đã xuất phát trên App · Tự động đóng cảnh báo', '運転手アプリ出発検知 · 自動クローズ済', 'Driver started trip in App · Auto-closed')
-                  : bi(`Đã gọi xác nhận lúc ${formatShortTs(al.called_at)} · TX đang di chuyển`, `架電確認済 (${formatShortTs(al.called_at)}) · 出発確認`, `Called (${formatShortTs(al.called_at)}) · Driver En Route`) }}
-              </span>
-              <span
-                v-else-if="al.call_status === 'NO_ANSWER_NEED_SUB'"
-                class="badge danger !h-7 !px-3 !text-[12px]"
-              >
-                🔄 {{ bi(`Không nghe máy (${formatShortTs(al.called_at)}) · Đã chuyển chờ xe BU`, `応答なし (${formatShortTs(al.called_at)}) · 代替車手配へ`, `No Answer (${formatShortTs(al.called_at)}) · Flagged Need BU`) }}
-              </span>
-              <input
-                v-model="noteInputs[al.id]"
-                type="text"
-                class="input !h-9 flex-1 min-w-[210px] !text-[12.5px]"
-                :placeholder="bi('Ghi chú của Operator khi gọi kiểm tra lái xe...', '架電確認メモ（例：起床確認、5分後に出発など）...', 'Operator call verification note...')"
-              >
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                v-if="!al.is_read"
-                type="button"
-                class="btn btn-sm !h-9 !px-3 !bg-white !border-slate-300"
-                :data-testid="`btn_mark_read_${al.id}`"
-                :disabled="actingId === al.id"
-                @click="markRead(al)"
-              >
-                <Eye class="w-3.5 h-3.5 shrink-0" />
-                <span>{{ bi('1. Đánh dấu Đã đọc', '1. 既読にする', '1. Mark Read') }}</span>
-              </button>
-
-              <a
-                v-if="al.driver_phone"
-                :href="`tel:${cleanPhone(al.driver_phone)}`"
-                class="btn btn-sm btn-primary !h-9 !px-3.5"
-                :data-testid="`btn_call_driver_${al.id}`"
-                @click="onClickCallDriver(al)"
-              >
-                <PhoneCall class="w-3.5 h-3.5 shrink-0" />
-                <span>{{ bi(`Gọi điện cho Lái xe (${al.driver_phone})`, `運転手へ電話 (${al.driver_phone})`, `Call Driver (${al.driver_phone})`) }}</span>
-              </a>
-
-              <button
-                type="button"
-                class="btn btn-sm btn-teal !h-9 !px-3"
-                :data-testid="`btn_confirm_called_${al.id}`"
-                :disabled="actingId === al.id"
-                @click="submitCallOutcome(al, 'CALLED_CONFIRMED')"
-              >
-                <CheckCircle2 class="w-3.5 h-3.5 shrink-0" />
-                <span>{{ bi('Đã gọi · TX đang đi', '電話済・出発確認', 'Called · Driver Moving') }}</span>
-              </button>
-
-              <button
-                type="button"
-                class="btn btn-sm btn-warn !h-9 !px-3"
-                :data-testid="`btn_need_sub_${al.id}`"
-                :disabled="actingId === al.id"
-                @click="submitCallOutcome(al, 'NO_ANSWER_NEED_SUB')"
-              >
-                <RefreshCw class="w-3.5 h-3.5 shrink-0" />
-                <span>{{ bi('Không nghe máy · Đổi xe BU', '応答なし・代替車手配', 'No Answer · Need BU') }}</span>
-              </button>
-
-              <NuxtLink
-                :to="{ path: '/dispatch', query: { date: al.alert_date } }"
-                class="btn btn-sm !h-9 !px-3 !bg-white !border-slate-300 !no-underline"
-                :data-testid="`lnk_morning_to_dispatch_${al.id}`"
-              >
-                <span>📅 {{ bi('Bảng Điều phối', '配車表へ', 'Dispatch Board') }}</span>
-              </NuxtLink>
-            </div>
-          </div>
-        </div>
+          v-model:note="noteInputs[al.id]"
+          :alert="al"
+          :focused="focusedAlertId === al.id"
+          :acting="actingId === al.id"
+          @mark-read="markRead"
+          @call-driver="onClickCallDriver"
+          @submit-outcome="submitCallOutcome"
+          @copy-phone="copyPhone"
+        />
       </div>
 
       <!-- TAB 2: 00:00 VEHICLE POSITION TO NEAREST APPOINTMENT BASELINE TABLE -->
@@ -645,7 +421,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   BellOff,
@@ -656,17 +432,12 @@ import {
   CheckCircle2,
   ChevronLeft,
   Clock,
-  Copy,
-  Eye,
   Loader2,
   PhoneCall,
-  Radar,
-  RefreshCw
+  Radar
 } from 'lucide-vue-next'
 import {
-  buildDirectionsUrl,
   cleanPhone,
-  formatShortTs,
   isMorningPopupSnoozedComputed,
   snoozeMorningAlertPopups,
   unsnoozeMorningAlertPopups,
@@ -676,9 +447,11 @@ import {
 } from '~/composables/useMorningAlertTriage'
 import { addDaysIso, getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { createBranchMasterLoader } from '~/composables/useMasterSelectLoaders'
+import { isCallerAbortError, useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 import { apiRequest, buildQuery, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
+import MorningAlertOperatorCard from '~/components/operations/MorningAlertOperatorCard.vue'
 
 const route = useRoute()
 const { TODAY, bi, toast } = useNori()
@@ -711,22 +484,16 @@ const baselines = ref<MorningBaselineDto[]>([])
 const noteInputs = reactive<Record<string, string>>({})
 
 const branchLoader = createBranchMasterLoader({ activeOnly: false, valueField: 'code' })
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const {
+  searchInputEvents,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  onCommit: ({ signal }) => loadData(false, signal)
+})
 
-function alertCardClass(al: MorningAlertDto): string {
-  if (al.call_status === 'CALLED_CONFIRMED') {
-    return 'bg-emerald-50/40 border-emerald-300'
-  }
-  if (al.call_status === 'NO_ANSWER_NEED_SUB') {
-    return 'bg-amber-50/50 border-amber-300'
-  }
-  if (!al.is_read) {
-    return 'bg-rose-50/65 border-rose-400 ring-1 ring-rose-200'
-  }
-  return 'bg-white border-amber-300'
-}
-
-async function loadData(silent = false): Promise<void> {
+async function loadData(silent = false, signal?: AbortSignal): Promise<void> {
+  const activeSignal = signal ?? nextAbortSignal()
   loading.value = !silent
   try {
     const qs = buildQuery({
@@ -739,7 +506,7 @@ async function loadData(silent = false): Promise<void> {
       summary: MorningSummaryDto
       alerts: MorningAlertDto[]
       baselines: MorningBaselineDto[]
-    }>(`/morning-alerts${qs}`, { silent })
+    }>(`/morning-alerts${qs}`, { silent, signal: activeSignal })
     if (status === 200 && envelope.ok && envelope.data) {
       Object.assign(summary, envelope.data.summary)
       alerts.value = envelope.data.alerts || []
@@ -750,16 +517,15 @@ async function loadData(silent = false): Promise<void> {
         }
       }
     }
+  } catch (err) {
+    if (!isCallerAbortError(err, activeSignal)) {
+      throw err
+    }
   } finally {
-    loading.value = false
+    if (!activeSignal.aborted) {
+      loading.value = false
+    }
   }
-}
-
-function onSearchInput(): void {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    void loadData()
-  }, 240)
 }
 
 async function runManualScan(): Promise<void> {
@@ -939,10 +705,6 @@ onMounted(async () => {
   focusedAlertId.value = String(route.query.focus || '').trim()
   await loadData()
   await scrollFocusedCardIntoView()
-})
-
-onBeforeUnmount(() => {
-  if (searchTimer) clearTimeout(searchTimer)
 })
 
 onNoriRealtime(['morning_alerts', 'checkins', 'bookings'], () => {

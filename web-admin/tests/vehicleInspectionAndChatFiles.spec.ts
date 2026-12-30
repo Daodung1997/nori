@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatPage from '~/pages/chat.vue'
-import VehiclesPage from '~/pages/vehicles.vue'
+import VehiclesPage from '~/pages/vehicles/index.vue'
 import { useNori } from '~/composables/useNori'
 
 vi.mock('vue-router', () => ({

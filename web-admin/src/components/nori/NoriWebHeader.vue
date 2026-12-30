@@ -285,146 +285,17 @@
     </div>
 
     <!-- Mobile & Tablet Slide-Over Navigation Drawer (< 1180px) -->
-    <div
-      v-if="mobileMenuOpen"
-      class="nr-drawer-backdrop"
-      data-testid="dlg_mobile_drawer"
-      @click.self="closeAll"
-    >
-      <aside class="nr-drawer" role="dialog" aria-modal="true" @click.stop>
-        <div class="nr-drawer-head">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <img :src="adminLogoUrl" alt="NORI Control" class="nr-logo-img">
-            <div class="min-w-0">
-              <div class="font-extrabold text-[15px] text-white leading-tight">
-                NORI Control
-              </div>
-              <div class="text-[11.5px] text-blue-100 truncate">
-                {{ adminDisplayName }}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="nr-drawer-close"
-            aria-label="Close navigation"
-            @click="closeAll"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div class="nr-drawer-body">
-          <div class="nr-drawer-group">
-            <div class="nr-drawer-group-title">
-              {{ bi('Điều hành & Vận tải', '配車・運行オペレーション', 'Dispatch & Operations') }}
-            </div>
-            <NuxtLink to="/dispatch" class="nr-drawer-link" :class="{ active: activeSection === 'dispatch' }" @click="closeAll">
-              <span>📅</span>
-              <span>{{ bi('Điều phối Lịch chạy', '配車・30日表', 'Dispatch Schedule') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/morning-alerts" class="nr-drawer-link" :class="{ active: activeSection === 'morning-alerts' }" @click="closeAll">
-              <span>🚨</span>
-              <span class="flex-1">{{ bi('Cảnh báo Buổi sáng (5:00 · 15p)', '朝未出発アラート（5:00〜）', 'Morning No-Show Alerts') }}</span>
-              <span
-                v-if="morningAlertBadgeCount > 0"
-                class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold"
-              >
-                {{ morningAlertBadgeCount > 99 ? '99+' : morningAlertBadgeCount }}
-              </span>
-            </NuxtLink>
-            <NuxtLink to="/vehicles" class="nr-drawer-link" :class="{ active: activeSection === 'vehicles' }" @click="closeAll">
-              <span>🚘</span>
-              <span>{{ bi('Quản lý Xe', '車両管理', 'Vehicle Management') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/drivers" class="nr-drawer-link" :class="{ active: activeSection === 'drivers' }" @click="closeAll">
-              <span>👤</span>
-              <span>{{ bi('Quản lý Tài xế', '運転手管理', 'Driver Management') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/mileage" class="nr-drawer-link" :class="{ active: activeSection === 'mileage' }" @click="closeAll">
-              <span>📏</span>
-              <span>{{ bi('Đối soát Km GPS', '距離精算', 'Excess Km Settlement') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/billing-reports" class="nr-drawer-link" :class="{ active: activeSection === 'billing-reports' }" @click="closeAll">
-              <span>🧾</span>
-              <span>{{ bi('Báo cáo Hoạt động Xe & Thanh toán', '車両稼働報告・請求書出力', 'Vehicle Activity & Billing Reports') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/chat" class="nr-drawer-link" :class="{ active: activeSection === 'chat' }" @click="closeAll">
-              <span>💬</span>
-              <span class="flex-1">{{ bi('Trung tâm Tin nhắn', 'チャット', 'Message Center') }}</span>
-              <span
-                v-if="chatUnreadCount > 0"
-                class="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[10.5px] font-extrabold"
-              >
-                {{ chatUnreadCount > 99 ? '99+' : chatUnreadCount }}
-              </span>
-            </NuxtLink>
-          </div>
-
-          <div class="nr-drawer-group">
-            <div class="nr-drawer-group-title">
-              {{ bi('Khách hàng & Hợp đồng', '顧客・契約管理', 'Customers & Contracts') }}
-            </div>
-            <NuxtLink to="/customers" class="nr-drawer-link" :class="{ active: activeSection === 'customers' }" @click="closeAll">
-              <span>🏢</span>
-              <span>{{ bi('Quản lý Khách hàng', '顧客管理', 'Customer Management') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/contracts" class="nr-drawer-link" :class="{ active: activeSection === 'contracts' }" @click="closeAll">
-              <span>📄</span>
-              <span>{{ bi('Quản lý Hợp đồng', '契約管理', 'Contract Management') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/customer-accounts" class="nr-drawer-link" :class="{ active: activeSection === 'customer-accounts' }" @click="closeAll">
-              <span>🪪</span>
-              <span>{{ bi('Tài khoản Khách hàng', '顧客アカウント管理', 'Customer Accounts') }}</span>
-            </NuxtLink>
-          </div>
-
-          <div class="nr-drawer-group">
-            <div class="nr-drawer-group-title">
-              {{ bi('Quản trị Hệ thống', 'システム管理', 'System Administration') }}
-            </div>
-            <NuxtLink to="/branches" class="nr-drawer-link" :class="{ active: activeSection === 'branches' }" @click="closeAll">
-              <span>🗺️</span>
-              <span>{{ bi('Quản lý Chi nhánh', '拠点・チーム管理', 'Branch Management') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/admin-accounts" class="nr-drawer-link" :class="{ active: activeSection === 'admin-accounts' }" @click="closeAll">
-              <span>👥</span>
-              <span>{{ bi('Tài khoản Admin', '管理者アカウント管理', 'Admin Accounts') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/app-versions" class="nr-drawer-link" :class="{ active: activeSection === 'app-versions' }" @click="closeAll">
-              <span>📱</span>
-              <span>{{ bi('Quản lý Phiên bản App', 'アプリバージョン管理', 'App Version Master') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/email-settings" class="nr-drawer-link" :class="{ active: activeSection === 'email-settings' }" @click="closeAll">
-              <span>📧</span>
-              <span>{{ bi('Cấu hình Email & SMTP', 'メール・SMTP設定', 'Email & SMTP Settings') }}</span>
-            </NuxtLink>
-            <NuxtLink to="/map-settings" class="nr-drawer-link" :class="{ active: activeSection === 'map-settings' }" @click="closeAll">
-              <span>🧭</span>
-              <span>{{ bi('Cấu hình Bản đồ, GPS & Giao thông', '地図・GPS・渋滞設定', 'Map, GPS & Traffic Engine') }}</span>
-            </NuxtLink>
-          </div>
-        </div>
-
-        <div class="nr-drawer-foot">
-          <NuxtLink
-            :to="settingsLink"
-            class="btn btn-sm flex-1"
-            :class="activeSection === 'settings' ? 'btn-primary' : ''"
-            @click="closeAll"
-          >
-            {{ bi('⚙️ Cài đặt & MK', '⚙️ 言語・設定', '⚙️ Settings & PW') }}
-          </NuxtLink>
-          <button
-            type="button"
-            class="btn btn-sm btn-danger"
-            @click="onLogout"
-          >
-            {{ bi('Đăng xuất', 'ログアウト', 'Sign Out') }}
-          </button>
-        </div>
-      </aside>
-    </div>
+    <NoriMobileNavDrawer
+      :open="mobileMenuOpen"
+      :admin-logo-url="adminLogoUrl"
+      :admin-display-name="adminDisplayName"
+      :active-section="activeSection"
+      :morning-alert-badge-count="morningAlertBadgeCount"
+      :chat-unread-count="chatUnreadCount"
+      :settings-link="settingsLink"
+      @close="closeAll"
+      @logout="onLogout"
+    />
   </header>
 </template>
 
@@ -432,6 +303,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { NoriLang } from '~/types/nori'
+import NoriMobileNavDrawer from '~/components/nori/NoriMobileNavDrawer.vue'
 import {
   isMorningPopupSnoozed,
   morningDrawerOpenRef,
@@ -441,6 +313,13 @@ import {
 import { onNoriRealtime, useNori } from '~/composables/useNori'
 import { apiRequest, authAccountRef, buildQuery, markLocalSyncActivity, wsConnectedRef } from '~/lib/noriApi'
 import {
+  notifBadgeClass,
+  notifBadgeLabel as formatNotifBadgeLabel,
+  notifIcon,
+  resolveHeaderSectionLabel,
+  type WebNotifDto
+} from '~/lib/noriHeaderHelpers'
+import {
   initNoriAlertSound,
   playChatChime,
   playSystemAlertChime,
@@ -448,21 +327,6 @@ import {
   toggleNoriAlertSound
 } from '~/lib/noriSound'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
-
-interface WebNotifDto {
-  id: string
-  notif_type: string
-  title_vi: string
-  title_ja: string
-  title_en: string
-  desc_vi: string
-  desc_ja: string
-  desc_en: string
-  target_route: string
-  is_read: boolean
-  read_at?: string | null
-  read_time_vn?: string | null
-}
 
 const route = useRoute()
 const router = useRouter()
@@ -495,44 +359,8 @@ const adminDisplayName = computed(() => {
   return acc.login_id ? `${acc.full_name} · ${acc.login_id}` : acc.full_name
 })
 
-const currentSectionLabel = computed(() => {
-  switch (activeSection.value) {
-    case 'dispatch':
-      return bi('📅 Điều phối', '📅 配車表', '📅 Dispatch')
-    case 'morning-alerts':
-      return bi('🚨 Cảnh báo sáng', '🚨 朝アラート', '🚨 Morning Alerts')
-    case 'vehicles':
-      return bi('🚘 Quản lý Xe', '🚘 車両管理', '🚘 Vehicles')
-    case 'drivers':
-      return bi('👤 Tài xế', '👤 運転手', '👤 Drivers')
-    case 'customers':
-      return bi('🏢 Khách hàng', '🏢 顧客管理', '🏢 Customers')
-    case 'contracts':
-      return bi('📄 Hợp đồng', '📄 契約管理', '📄 Contracts')
-    case 'customer-accounts':
-      return bi('🪪 TK Khách hàng', '🪪 顧客アカウント', '🪪 Customer Accts')
-    case 'branches':
-      return bi('🗺️ Chi nhánh', '🗺️ 拠点管理', '🗺️ Branches')
-    case 'admin-accounts':
-      return bi('👥 TK Admin', '👥 管理者', '👥 Admins')
-    case 'app-versions':
-      return bi('📱 Phiên bản App', '📱 アプリ版管理', '📱 App Versions')
-    case 'map-settings':
-      return bi('🧭 Cấu hình Bản đồ & GPS', '🧭 地図・GPS設定', '🧭 Map & GPS Engine')
-    case 'email-settings':
-      return bi('📧 Email & SMTP', '📧 メール・SMTP', '📧 Email & SMTP')
-    case 'mileage':
-      return bi('📏 Đối soát Km', '📏 距離精算', '📏 Mileage')
-    case 'billing-reports':
-      return bi('🧾 Báo cáo & Thanh toán', '🧾 稼働報告・請求書', '🧾 Activity & Billing')
-    case 'chat':
-      return bi('💬 Tin nhắn', '💬 チャット', '💬 Chat')
-    case 'settings':
-      return bi('⚙️ Cài đặt', '⚙️ 設定', '⚙️ Settings')
-    default:
-      return bi('📅 Điều phối', '📅 配車表', '📅 Dispatch')
-  }
-})
+const currentSectionLabel = computed(() => resolveHeaderSectionLabel(activeSection.value, bi))
+const notifBadgeLabel = (type: string): string => formatNotifBadgeLabel(type, bi)
 
 const settingsLink = computed(() => {
   if (activeSection.value === 'settings') {
@@ -556,82 +384,6 @@ watch(
     closeAll()
   }
 )
-
-function notifIcon(type: string): string {
-  switch (type.toUpperCase()) {
-    case 'MORNING_ALERT':
-      return '🚨'
-    case 'INSPECTION_EXPIRY':
-      return '🪪'
-    case 'SUB_REMINDER':
-    case 'OVER_KM':
-      return '⚠️'
-    case 'NEW_BOOKING':
-      return '📨'
-    case 'CORP_PENDING':
-      return '🏢'
-    case 'TRIP_STATUS':
-      return '🚘'
-    case 'DRIVER_LEAVE':
-      return '🟠'
-    case 'VEHICLE_MAINT':
-      return '🔴'
-    case 'MONTHLY_OFF':
-      return '🏖️'
-    case 'CUSTOMER_CALENDAR':
-      return '📅'
-    default:
-      return '🔔'
-  }
-}
-
-function notifBadgeClass(type: string): string {
-  switch (type.toUpperCase()) {
-    case 'MORNING_ALERT':
-    case 'INSPECTION_EXPIRY':
-    case 'SUB_REMINDER':
-    case 'VEHICLE_MAINT':
-    case 'OVER_KM':
-      return 'danger'
-    case 'DRIVER_LEAVE':
-    case 'CORP_PENDING':
-      return 'orange'
-    case 'MONTHLY_OFF':
-    case 'TRIP_STATUS':
-      return 'teal'
-    default:
-      return 'info'
-  }
-}
-
-function notifBadgeLabel(type: string): string {
-  switch (type.toUpperCase()) {
-    case 'MORNING_ALERT':
-      return bi('Cảnh báo sáng', '朝アラート', 'Morning Alert')
-    case 'INSPECTION_EXPIRY':
-      return bi('Hạn đăng kiểm', '車検期限', 'Inspection')
-    case 'SUB_REMINDER':
-      return bi('Nhắc xe BU', '代替車催促', 'BU Reminder')
-    case 'NEW_BOOKING':
-      return bi('Yêu cầu mới', '新規依頼', 'New Request')
-    case 'CORP_PENDING':
-      return bi('Chờ KH duyệt', '企業承認待', 'Corp Approval')
-    case 'TRIP_STATUS':
-      return bi('Tiến độ chuyến', '運行状況', 'Trip Progress')
-    case 'OVER_KM':
-      return bi('Vượt Km', '距離超過', 'Over Km')
-    case 'DRIVER_LEAVE':
-      return bi('Lịch nghỉ TX', '運転手休暇', 'Driver Leave')
-    case 'VEHICLE_MAINT':
-      return bi('Bảo dưỡng xe', '車両整備', 'Maintenance')
-    case 'MONTHLY_OFF':
-      return bi('Xe tháng nghỉ', '月極運休', 'Monthly Off')
-    case 'CUSTOMER_CALENDAR':
-      return bi('Lịch KH', '顧客予定', 'Customer Plan')
-    default:
-      return bi('Hệ thống', 'システム', 'System')
-  }
-}
 
 let lastRealtimeChimeAt = 0
 let headerPollTimer: ReturnType<typeof setInterval> | null = null

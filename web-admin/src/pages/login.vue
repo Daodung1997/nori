@@ -147,18 +147,28 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Loader2, LogIn } from 'lucide-vue-next'
 import { definePageMeta } from '#imports'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
 import { consumeDailyReLoginNotice } from '~/lib/noriApi'
+import {
+  consumePostLoginRedirect,
+  rememberPostLoginRedirect
+} from '~/lib/noriNavigationHistory'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
 definePageMeta({ layout: 'auth' })
 
+let route: ReturnType<typeof useRoute> | undefined
+try {
+  route = useRoute()
+} catch {
+  route = undefined
+}
 const router = useRouter()
 const { bi, lang, setLang, loginWebApi, msgText } = useNori()
 
@@ -170,6 +180,10 @@ const dailyNoticeMsg = ref('')
 const loggingIn = ref(false)
 
 onMounted(() => {
+  const rawRedirect = route?.query?.redirect
+  if (typeof rawRedirect === 'string' && rawRedirect.trim()) {
+    rememberPostLoginRedirect(rawRedirect)
+  }
   if (consumeDailyReLoginNotice()) {
     dailyNoticeMsg.value = bi(
       '🔒 Phiên đăng nhập ngày trước đã kết thúc (bảo mật đăng nhập lại 1 lần/ngày). Vui lòng đăng nhập cho ngày làm việc hôm nay.',
@@ -219,7 +233,9 @@ async function onSubmit() {
       errorMsg.value = res.errorMsg || msgText('MSG-AUTH-E01')
       return
     }
-    await router.push('/dispatch')
+    const rawRedirect = typeof route?.query?.redirect === 'string' ? route.query.redirect : null
+    const destination = consumePostLoginRedirect(rawRedirect) || '/dispatch'
+    await router.push(destination)
   } finally {
     loggingIn.value = false
   }

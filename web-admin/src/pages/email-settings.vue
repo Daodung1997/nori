@@ -283,7 +283,7 @@
             data-testid="inp_search_email"
             :placeholder="bi('Email người nhận, tiêu đề, mã OTP, mã chuyến...', '宛先メール・件名・予約番号で検索...', 'Recipient email, subject, booking ref...')"
             maxlength="120"
-            @input="onSearchInput"
+            v-on="searchInputEvents"
           >
         </div>
 
@@ -426,6 +426,7 @@ import {
   type EmailOutboxSummary,
   type SmtpSettingsDto
 } from '~/types/emailSettings'
+import { isCallerAbortError, useSmartFilterSearch } from '~/composables/useSmartFilterSearch'
 
 const { bi, toast } = useNori()
 
@@ -478,7 +479,16 @@ const smtpModalOpen = ref(false)
 const testModalOpen = ref(false)
 const viewRow = ref<EmailOutboxRow | null>(null)
 const resendingId = ref<string | null>(null)
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+const {
+  searchInputEvents,
+  triggerFilterReload,
+  nextAbortSignal
+} = useSmartFilterSearch({
+  searchKw,
+  page,
+  pageSize,
+  onCommit: ({ signal }) => loadOutbox(signal)
+})
 
 function applySmtpDto(dto: SmtpSettingsDto): void {
   Object.assign(smtpConfig, dto)
@@ -491,21 +501,33 @@ async function loadSmtpSettings(): Promise<void> {
   }
 }
 
-async function loadOutbox(): Promise<void> {
+async function loadOutbox(signal?: AbortSignal): Promise<void> {
+  const activeSignal = signal ?? nextAbortSignal()
   loading.value = true
-  const qs = buildQuery({
-    q: searchKw.value.trim() || undefined,
-    template_id: filterTemplate.value || undefined,
-    delivery_status: filterStatus.value || undefined,
-    page: page.value,
-    per_page: pageSize.value
-  })
-  const { envelope } = await apiRequest<EmailOutboxPagedRes>(`/emails/outbox/paged${qs}`)
-  loading.value = false
-  if (envelope.ok && envelope.data) {
-    items.value = envelope.data.items
-    total.value = envelope.data.total
-    Object.assign(summary, envelope.data.summary)
+  try {
+    const qs = buildQuery({
+      q: searchKw.value.trim() || undefined,
+      template_id: filterTemplate.value || undefined,
+      delivery_status: filterStatus.value || undefined,
+      page: page.value,
+      per_page: pageSize.value
+    })
+    const { envelope } = await apiRequest<EmailOutboxPagedRes>(`/emails/outbox/paged${qs}`, {
+      signal: activeSignal
+    })
+    if (envelope.ok && envelope.data) {
+      items.value = envelope.data.items
+      total.value = envelope.data.total
+      Object.assign(summary, envelope.data.summary)
+    }
+  } catch (err) {
+    if (!isCallerAbortError(err, activeSignal)) {
+      throw err
+    }
+  } finally {
+    if (!activeSignal.aborted) {
+      loading.value = false
+    }
   }
 }
 
@@ -513,17 +535,8 @@ async function reloadAll(): Promise<void> {
   await Promise.all([loadSmtpSettings(), loadOutbox()])
 }
 
-function onSearchInput(): void {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    page.value = 1
-    void loadOutbox()
-  }, 260)
-}
-
 function onFilterChange(): void {
-  page.value = 1
-  void loadOutbox()
+  triggerFilterReload()
 }
 
 async function onResendRow(row: EmailOutboxRow): Promise<void> {
@@ -582,10 +595,6 @@ function templateLabel(tpl: string): string {
       return tpl
   }
 }
-
-watch([page, pageSize], () => {
-  void loadOutbox()
-})
 
 onMounted(() => {
   void reloadAll()

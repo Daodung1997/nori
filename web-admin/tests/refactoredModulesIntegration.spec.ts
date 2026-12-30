@@ -2,13 +2,24 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NoriMapPickerModal from '~/components/nori/NoriMapPickerModal.vue'
 import { useNori } from '~/composables/useNori'
-import AppVersionsPage from '~/pages/app-versions.vue'
+import AppVersionFormPage from '~/pages/app-versions/form.vue'
+import AppVersionsPage from '~/pages/app-versions/index.vue'
+import BranchFormPage from '~/pages/branches/form.vue'
+import BranchesPage from '~/pages/branches/index.vue'
 import ChatPage from '~/pages/chat.vue'
 import DispatchPage from '~/pages/dispatch.vue'
-import DriversPage from '~/pages/drivers.vue'
+import DriverFormPage from '~/pages/drivers/form.vue'
+import DriversPage from '~/pages/drivers/index.vue'
+import DriverLeavesPage from '~/pages/drivers/leaves.vue'
+
+const mockRouteState = {
+  path: '/dispatch',
+  query: {} as Record<string, string>,
+  fullPath: '/dispatch'
+}
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/dispatch', query: {}, fullPath: '/dispatch' }),
+  useRoute: () => mockRouteState,
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
 }))
 
@@ -843,8 +854,15 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
   })
 
   it('DriversPage and AppVersionsPage coordinate extracted form and leave modals cleanly', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    let createdDriverPayload: Record<string, unknown> | null = null
+    const sampleTinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII='
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
+      if (url.includes('/drivers') && init?.method === 'POST') {
+        createdDriverPayload = JSON.parse(String(init.body || '{}'))
+        return jsonOk({ id: 'DRV-NEW', ...createdDriverPayload })
+      }
       if (url.includes('/branches')) {
         return jsonOk({
           items: [{ id: 'BR-HN', code: 'HN', name_vi: 'Hà Nội', name_ja: 'ハノイ', name_en: 'Hanoi', status: 'active' }]
@@ -884,6 +902,7 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
               appLang: 'vi',
               defaultVeh: 'V01',
               default_vehicle_plate: '30K-123.45',
+              avatar_url: sampleTinyPngDataUrl,
               leaves: [],
               upcoming_leaves: []
             }
@@ -932,40 +951,109 @@ describe('Refactored Modular Components End-to-End Integration Suite', () => {
       return jsonOk({ items: [], total: 0 })
     })
 
-    // Test DriversPage + DriverFormModal + DriverLeaveModal
-    const drvWrapper = mount(DriversPage)
+    const nuxtLinkStub = { NuxtLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : \'\'"><slot /></a>' } }
+
+    // Test DriversPage + dedicated DriverFormPage + DriverLeavesPage
+    mockRouteState.path = '/drivers'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/drivers'
+    const drvWrapper = mount(DriversPage, { global: { stubs: nuxtLinkStub } })
     await flushPromises()
     expect(drvWrapper.find('[data-testid="tbl_drivers"]').text()).toContain('Phùng Văn Đạt')
-
-    await drvWrapper.find('[data-testid="btn_add_driver"]').trigger('click')
-    await flushPromises()
-    expect(drvWrapper.find('[data-testid="dlg_driver_form"]').exists()).toBe(true)
-    await drvWrapper.find('[data-testid="btn_gen_drv_pw"]').trigger('click')
-    expect(((drvWrapper.find('[data-testid="inp_drv_password"]').element as HTMLInputElement).value).length).toBeGreaterThanOrEqual(8)
-    await drvWrapper.find('[data-testid="btn_drv_cancel"]').trigger('click')
-    await flushPromises()
-
-    const leaveBtn = drvWrapper.findAll('[data-testid="tbl_drivers"] button').find(b => b.text().includes('Nghỉ'))
-    expect(leaveBtn).toBeDefined()
-    await leaveBtn!.trigger('click')
-    await flushPromises()
-    expect(drvWrapper.find('[data-testid="dlg_leave_schedule"]').exists()).toBe(true)
-    await drvWrapper.find('[data-testid="btn_leave_close"]').trigger('click')
+    expect(drvWrapper.find('[data-testid="thumb_driver_avatar_DRV-01"] img').attributes('src')).toBe(sampleTinyPngDataUrl)
+    expect(drvWrapper.find('[data-testid="btn_add_driver"]').attributes('href')).toBe('/drivers/form')
+    expect(drvWrapper.find('[data-testid="btn_leave_driver_DRV-01"]').attributes('href')).toContain('/drivers/leaves?id=DRV-01')
     drvWrapper.unmount()
 
-    // Test AppVersionsPage + AppVersionFormModal
-    const verWrapper = mount(AppVersionsPage)
+    mockRouteState.path = '/drivers/form'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/drivers/form'
+    const drvFormWrapper = mount(DriverFormPage, { global: { stubs: nuxtLinkStub } })
+    await flushPromises()
+    expect(drvFormWrapper.find('[data-testid="dlg_driver_form"]').exists()).toBe(true)
+    expect(drvFormWrapper.find('[data-testid="box_drv_avatar_upload"]').exists()).toBe(true)
+
+    // Upload a PNG ID portrait file and verify preview + POST payload
+    const pngBytes = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+      0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0,
+      10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180,
+      0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+    ])
+    const fileInput = drvFormWrapper.find('[data-testid="inp_drv_avatar_file"]')
+    const mockFile = new File([pngBytes], 'driver-id-3x4.png', { type: 'image/png' })
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [mockFile],
+      configurable: true
+    })
+    await fileInput.trigger('change')
+    await new Promise((r) => setTimeout(r, 30))
+    await flushPromises()
+    const previewImg = drvFormWrapper.find('[data-testid="preview_drv_avatar"] img')
+    expect(previewImg.exists()).toBe(true)
+    expect(previewImg.attributes('src')?.startsWith('data:image/')).toBe(true)
+    expect(drvFormWrapper.find('[data-testid="btn_clear_drv_avatar"]').exists()).toBe(true)
+
+    await drvFormWrapper.find('[data-testid="inp_drv_name"]').setValue('Trần Quốc Bảo')
+    await drvFormWrapper.find('[data-testid="inp_drv_phone"]').setValue('0918223344')
+    await drvFormWrapper.find('[data-testid="inp_drv_email"]').setValue('bao.tran@nori-car.vn')
+    await drvFormWrapper.find('[data-testid="btn_gen_drv_pw"]').trigger('click')
+    expect(((drvFormWrapper.find('[data-testid="inp_drv_password"]').element as HTMLInputElement).value).length).toBeGreaterThanOrEqual(8)
+    await drvFormWrapper.find('[data-testid="btn_drv_save"]').trigger('click')
+    await flushPromises()
+    expect(createdDriverPayload).not.toBeNull()
+    expect(String(createdDriverPayload?.['avatar_url'] || '').startsWith('data:image/')).toBe(true)
+    drvFormWrapper.unmount()
+
+    mockRouteState.path = '/drivers/leaves'
+    mockRouteState.query = { id: 'DRV-01' }
+    mockRouteState.fullPath = '/drivers/leaves?id=DRV-01'
+    const drvLeavesWrapper = mount(DriverLeavesPage, { global: { stubs: nuxtLinkStub } })
+    await flushPromises()
+    expect(drvLeavesWrapper.find('[data-testid="dlg_leave_schedule"]').exists()).toBe(true)
+    expect(drvLeavesWrapper.find('[data-testid="lbl_leave_driver_info"]').text()).toContain('Phùng Văn Đạt')
+    drvLeavesWrapper.unmount()
+
+    // Test BranchesPage + dedicated BranchFormPage
+    mockRouteState.path = '/branches'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/branches'
+    const brWrapper = mount(BranchesPage, { global: { stubs: nuxtLinkStub } })
+    await flushPromises()
+    expect(brWrapper.find('[data-testid="btn_add_branch"]').attributes('href')).toBe('/branches/form')
+    brWrapper.unmount()
+
+    mockRouteState.path = '/branches/form'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/branches/form'
+    const brFormWrapper = mount(BranchFormPage, { global: { stubs: nuxtLinkStub } })
+    await flushPromises()
+    expect(brFormWrapper.find('[data-testid="dlg_branch_form"]').exists()).toBe(true)
+    await brFormWrapper.find('[data-testid="btn_br_save"]').trigger('click')
+    expect(brFormWrapper.find('.field-error').exists()).toBe(true)
+    brFormWrapper.unmount()
+
+    // Test AppVersionsPage + dedicated AppVersionFormPage
+    mockRouteState.path = '/app-versions'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/app-versions'
+    const verWrapper = mount(AppVersionsPage, { global: { stubs: nuxtLinkStub } })
     await flushPromises()
     expect(verWrapper.find('[data-testid="kpi_ver_total"]').text()).toBe('2')
     expect(verWrapper.find('[data-testid="tbl_app_versions"]').text()).toContain('v1.0.2')
-
-    await verWrapper.find('[data-testid="btn_add_app_version"]').trigger('click')
-    await flushPromises()
-    expect(verWrapper.find('[data-testid="dlg_app_version_form"]').exists()).toBe(true)
-    await verWrapper.find('[data-testid="sel_form_platform"]').setValue('IOS')
-    await verWrapper.find('[data-testid="inp_form_version_name"]').setValue('bad-ver')
-    await verWrapper.find('[data-testid="btn_save_app_version"]').trigger('click')
-    expect(verWrapper.find('.field-error').exists()).toBe(true)
+    expect(verWrapper.find('[data-testid="btn_add_app_version"]').attributes('href')).toBe('/app-versions/form')
     verWrapper.unmount()
+
+    mockRouteState.path = '/app-versions/form'
+    mockRouteState.query = {}
+    mockRouteState.fullPath = '/app-versions/form'
+    const verFormWrapper = mount(AppVersionFormPage, { global: { stubs: nuxtLinkStub } })
+    await flushPromises()
+    expect(verFormWrapper.find('[data-testid="dlg_app_version_form"]').exists()).toBe(true)
+    await verFormWrapper.find('[data-testid="sel_form_platform"]').setValue('IOS')
+    await verFormWrapper.find('[data-testid="inp_form_version_name"]').setValue('bad-ver')
+    await verFormWrapper.find('[data-testid="btn_save_app_version"]').trigger('click')
+    expect(verFormWrapper.find('.field-error').exists()).toBe(true)
+    verFormWrapper.unmount()
   })
 })

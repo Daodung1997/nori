@@ -141,20 +141,14 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
     _setClockText('$h:$m');
   }
 
-  Future<void> _pickClockTime() async {
-    final curMin = Booking.parseHhMmToMinutes(_timeCtrl.text) ??
-        Booking.parseHhMmToMinutes(isPickupStep ? bk.start : bk.end) ??
-        480;
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay(hour: curMin ~/ 60, minute: curMin % 60),
-    );
-    if (picked != null && mounted) {
-      final h = picked.hour.toString().padLeft(2, '0');
-      final m = picked.minute.toString().padLeft(2, '0');
-      _setClockText('$h:$m');
-    }
-  }
+  static final List<String> _halfHourSlots = List<String>.generate(
+    48,
+    (idx) {
+      final hh = (idx ~/ 2).toString().padLeft(2, '0');
+      final mm = (idx.isEven ? 0 : 30).toString().padLeft(2, '0');
+      return '$hh:$mm';
+    },
+  );
 
   void _confirmAndSave() {
     final enteredOdo = NoriNumberFormat.parseInt(_odoCtrl.text);
@@ -382,10 +376,36 @@ class _TripStepOdoPromptSheetState extends State<TripStepOdoPromptSheet> {
                         labelText: isPickupStep
                             ? store.bi('⏰ Giờ đón TT', '⏰ 実乗車時刻', '⏰ Actual Pickup')
                             : store.bi('⏰ Giờ trả TT', '⏰ 実降車時刻', '⏰ Actual End'),
-                        suffixIcon: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _pickClockTime,
-                          icon: const Icon(Icons.access_time_rounded, size: 18),
+                        suffixIcon: PopupMenuButton<String>(
+                          tooltip: store.bi('Chọn giờ nhanh (30p)', '30分単位で選択', 'Quick 30m time select'),
+                          constraints: const BoxConstraints(
+                            maxHeight: 300,
+                            minWidth: 118,
+                          ),
+                          icon: const Icon(
+                            Icons.arrow_drop_down_circle_outlined,
+                            size: 19,
+                          ),
+                          onSelected: _setClockText,
+                          itemBuilder: (_) => [
+                            for (final slot in _halfHourSlots)
+                              PopupMenuItem<String>(
+                                value: slot,
+                                height: 36,
+                                child: Text(
+                                  slot,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: _timeCtrl.text.trim() == slot
+                                        ? FontWeight.w900
+                                        : FontWeight.w600,
+                                    color: _timeCtrl.text.trim() == slot
+                                        ? NoriColors.primary
+                                        : NoriColors.text,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(

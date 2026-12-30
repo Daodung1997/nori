@@ -24,7 +24,12 @@
         data-testid="inp_search_chat"
         :placeholder="bi('Tìm tài khoản khách hàng, tài xế, biển số...', '顧客アカウント・運転手・車番で検索...', 'Search customer account, driver, plate...')"
         maxlength="100"
+        @compositionstart="searchInputEvents?.compositionstart()"
+        @compositionend="onSearchCompositionEnd"
         @input="onSearchChange"
+        @keydown="searchInputEvents?.keydown($event)"
+        @blur="searchInputEvents?.blur()"
+        @search="searchInputEvents?.search()"
       >
     </div>
 
@@ -71,15 +76,17 @@
 <script setup lang="ts">
 import type { ChatRoomType } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
+import type { SmartSearchInputEventHandlers } from '~/composables/useSmartFilterSearch'
 import { stripPlaceholderTranslation } from '~/lib/chatTranslation'
 import { normRoomType, type ChatRoomDto } from '~/types/chat'
 
-defineProps<{
+const props = defineProps<{
   rooms: ChatRoomDto[]
   activeRoomId: string
   curFilter: 'all' | ChatRoomType
   searchKw: string
   mobileShowThread: boolean
+  searchInputEvents?: SmartSearchInputEventHandlers
 }>()
 
 const emit = defineEmits<{
@@ -94,7 +101,17 @@ const { lang, bi, tri, msgText } = useNori()
 function onSearchChange(e: Event): void {
   const target = e.target as HTMLInputElement
   emit('update:searchKw', target.value)
-  emit('search-input')
+  if (props.searchInputEvents) {
+    props.searchInputEvents.input(e)
+  } else {
+    emit('search-input')
+  }
+}
+
+function onSearchCompositionEnd(e: Event): void {
+  const target = e.target as HTMLInputElement
+  emit('update:searchKw', target.value)
+  props.searchInputEvents?.compositionend()
 }
 
 function lastMessageText(r: ChatRoomDto): string {

@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS driver_profiles (
   exp_vi TEXT NOT NULL DEFAULT '',
   exp_ja TEXT NOT NULL DEFAULT '',
   exp_en TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT NOT NULL DEFAULT '',
   rating DOUBLE PRECISION NOT NULL DEFAULT 5.0,
   created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
@@ -170,6 +171,7 @@ CREATE TABLE IF NOT EXISTS contracts (
   fixed_schedule_vi TEXT NOT NULL DEFAULT '',
   fixed_schedule_ja TEXT NOT NULL DEFAULT '',
   fixed_schedule_en TEXT NOT NULL DEFAULT '',
+  fixed_maps_url TEXT NOT NULL DEFAULT '',
   target_dept TEXT NOT NULL DEFAULT '',
   approver_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
   paired_driver_id TEXT REFERENCES driver_profiles(id) ON DELETE SET NULL,
@@ -1082,3 +1084,9 @@ CREATE INDEX IF NOT EXISTS idx_web_notifs_read_created
   ON web_notifications(is_read, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_room_created
   ON chat_messages(room_id, created_at DESC);
+
+-- Driver ID Card Portrait Photo for Customer App Driver Identification
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';
+
+-- Expected Pickup -> Drop-off Route & Google Maps Link on Contracts
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS fixed_maps_url TEXT NOT NULL DEFAULT '';
