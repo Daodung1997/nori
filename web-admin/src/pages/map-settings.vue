@@ -392,6 +392,10 @@
           <input
             v-model="form.peak_hours_csv"
             type="text"
+            name="nori_map_peak_hours_csv"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
             class="input font-mono text-[12.5px]"
             :disabled="form.engine_mode !== 'HYBRID_VIETMAP_GOOGLE_PEAK'"
             placeholder="06:30-09:00,16:30-19:30"
@@ -424,10 +428,18 @@
           </label>
           <input
             v-model="form.vietmap_api_key"
-            type="password"
+            :type="resolveSafeManagementSecretInputType(false, vietmapKeyFocused, form.vietmap_api_key)"
+            name="nori_map_vietmap_api_secret"
+            autocomplete="new-password"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input font-mono text-[12.5px]"
             data-testid="inp_vietmap_api_key"
             :placeholder="vietmapMasked || 'Nhập khóa từ maps.vietmap.vn...'"
+            @mousedown="vietmapKeyFocused = true"
+            @focus="vietmapKeyFocused = true"
+            @blur="vietmapKeyFocused = false"
           >
         </div>
 
@@ -440,11 +452,19 @@
           </label>
           <input
             v-model="form.google_maps_api_key"
-            type="password"
+            :type="resolveSafeManagementSecretInputType(false, googleKeyFocused, form.google_maps_api_key)"
+            name="nori_map_google_api_secret"
+            autocomplete="new-password"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input font-mono text-[12.5px]"
             data-testid="inp_google_maps_api_key"
             :disabled="form.engine_mode === 'PURE_VIETMAP'"
             :placeholder="googleMasked || 'AIzaSy... (Google Standard Traffic Routing)'"
+            @mousedown="googleKeyFocused = true"
+            @focus="googleKeyFocused = true"
+            @blur="googleKeyFocused = false"
           >
         </div>
       </div>
@@ -597,6 +617,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Activity, Coins, Compass, KeyRound, Loader2, Navigation, Save } from 'lucide-vue-next'
 import { ensureMapEngineClientConfigLoaded } from '~/composables/useMapEngineClient'
+import { resolveSafeManagementSecretInputType } from '~/composables/useFormValidation'
 import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
 import { useNori } from '~/composables/useNori'
 import {
@@ -621,6 +642,8 @@ const fleetCostTiers = FLEET_COST_TIERS
 const loading = ref(false)
 const saving = ref(false)
 const testingRoute = ref(false)
+const vietmapKeyFocused = ref(false)
+const googleKeyFocused = ref(false)
 
 const hasVietmapKey = ref(false)
 const hasGoogleKey = ref(false)

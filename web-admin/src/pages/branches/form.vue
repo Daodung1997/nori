@@ -61,6 +61,7 @@
               <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Mã chi nhánh', '拠点コード', 'Branch Code') }}</label>
               <input
                 v-model="form.code"
+                autocomplete="off"
                 class="input"
                 :class="{ invalid: Boolean(err('code')) }"
                 data-testid="inp_br_code"
@@ -164,6 +165,7 @@
               <label class="!h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Số điện thoại', '電話番号', 'Phone') }}</label>
               <input
                 v-model="form.phone"
+                autocomplete="off"
                 class="input"
                 :class="{ invalid: Boolean(err('phone')) }"
                 data-testid="inp_br_phone"
@@ -213,11 +215,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
-import { useFormValidation } from '~/composables/useFormValidation'
+import { normalizeCleanPhone, useFormValidation } from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 
@@ -269,7 +271,7 @@ const form = reactive({
 const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<'code' | 'name_vi' | 'phone'>(() => {
   const code = form.code.trim().toUpperCase().replace(/\s+/g, '_')
   const nameVi = form.name_vi.trim()
-  const cleanPhone = form.phone.replace(/[-\s().]/g, '').trim()
+  const cleanPhone = normalizeCleanPhone(form.phone)
   return {
     code: !code
       ? msgText('MSG-COM-E02', ['Mã chi nhánh', '拠点コード', 'Branch Code'])
@@ -277,19 +279,23 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
     name_vi: !nameVi
       ? msgText('MSG-COM-E02', ['Tên chi nhánh tiếng Việt', '拠点名（ベトナム語）', 'Branch Name (VI)'])
       : '',
-    phone: cleanPhone && !/^\d{9,11}$/.test(cleanPhone)
+    phone: cleanPhone && !/^\d{8,12}$/.test(cleanPhone)
       ? msgText('MSG-COM-E04')
       : ''
   }
+}, {
+  isHydrating: () => loadingBr.value
 })
 
 function onBranchCodeInput(): void {
   touch('code')
+  const normalizedCode = form.code.trim().toUpperCase().replace(/\s+/g, '_')
   scheduleRemoteUniqueCheck(
-    () => ({ branch_code: form.code.trim().toUpperCase().replace(/\s+/g, '_'), exclude_branch_id: curBrId.value }),
+    () => ({ branch_code: normalizedCode || undefined, exclude_branch_id: curBrId.value }),
     key => key === 'branch_code'
       ? { field: 'code', text: bi('Mã chi nhánh đã tồn tại trên CSDL.', 'この拠点コードは既に登録されています。', 'Branch code already exists in database.') }
-      : null
+      : null,
+    ['code']
   )
 }
 
@@ -317,6 +323,8 @@ async function initBranchForm(): Promise<void> {
     form.address = b.address || ''
   } finally {
     loadingBr.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 

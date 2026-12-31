@@ -145,6 +145,10 @@
                 <label>{{ bi('Máy chủ SMTP (Host) *', 'SMTPホスト *', 'SMTP Host *') }}</label>
                 <input
                   v-model="smtpForm.smtp_host"
+                  name="nori_smtp_server_host"
+                  autocomplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   class="input"
                   :class="{ invalid: smtpVal.err('smtp_host') }"
                   :disabled="!smtpForm.enabled"
@@ -196,6 +200,11 @@
                 </label>
                 <input
                   v-model="smtpForm.smtp_username"
+                  name="nori_smtp_auth_user"
+                  autocomplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   class="input"
                   :class="{ invalid: smtpVal.err('smtp_username') }"
                   :disabled="!smtpForm.enabled"
@@ -220,8 +229,12 @@
                 </label>
                 <input
                   v-model="smtpForm.smtp_password"
-                  type="password"
+                  :type="resolveSafeManagementSecretInputType(false, smtpPwFocused, smtpForm.smtp_password)"
+                  name="nori_smtp_auth_secret"
                   autocomplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   class="input"
                   :class="{ invalid: smtpVal.err('smtp_password') }"
                   :disabled="!smtpForm.enabled"
@@ -230,8 +243,10 @@
                     : smtpForm.provider_preset === 'MAILTRAP'
                       ? bi('Nhập Password của Mailtrap Inbox', 'MailtrapのPasswordを入力', 'Enter Mailtrap Inbox Password')
                       : 'abcd efgh ijkl mnop'"
+                  @mousedown="smtpPwFocused = true"
+                  @focus="smtpPwFocused = true"
                   @input="smtpVal.touch('smtp_password')"
-                  @blur="smtpVal.touch('smtp_password')"
+                  @blur="smtpPwFocused = false; smtpVal.touch('smtp_password')"
                 >
                 <div v-if="smtpVal.err('smtp_password')" class="field-error">{{ smtpVal.err('smtp_password') }}</div>
               </div>
@@ -240,6 +255,7 @@
                 <label>{{ bi('Tên hiển thị Người gửi *', '送信者表示名 *', 'Sender Display Name *') }}</label>
                 <input
                   v-model="smtpForm.from_name"
+                  autocomplete="off"
                   class="input"
                   placeholder="NORI Control"
                 >
@@ -250,6 +266,10 @@
                 <input
                   v-model="smtpForm.from_email"
                   type="email"
+                  name="nori_smtp_sender_from_email"
+                  autocomplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   class="input"
                   :class="{ invalid: smtpVal.err('from_email') }"
                   placeholder="no-reply@nori-car.vn"
@@ -284,11 +304,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { Loader2, RotateCcw, Save, Settings, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriNumberInput from '~/components/nori/NoriNumberInput.vue'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  resolveSafeManagementSecretInputType,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { useNori } from '~/composables/useNori'
 import { apiRequest } from '~/lib/noriApi'
 import {
@@ -311,6 +334,8 @@ const emit = defineEmits<{
 const { bi, toast } = useNori()
 
 const savingSmtp = ref(false)
+const smtpHydrating = ref(false)
+const smtpPwFocused = ref(false)
 const smtpForm = reactive({
   enabled: true,
   provider_preset: 'MAILPIT',
@@ -352,12 +377,16 @@ const smtpVal = useFormValidation<SmtpField>(() => {
     errs.from_email = bi('Email người gửi không đúng định dạng.', '送信元メール形式が不正です。', 'Invalid sender email format.')
   }
   return errs
+}, {
+  isHydrating: () => smtpHydrating.value
 })
 
 watch(
   () => props.open,
-  (isOpen) => {
+  async (isOpen) => {
     if (!isOpen) return
+    smtpHydrating.value = true
+    smtpVal.resetValidation()
     smtpForm.enabled = props.smtpConfig.enabled
     smtpForm.provider_preset = props.smtpConfig.provider_preset
     smtpForm.smtp_host = props.smtpConfig.smtp_host || '127.0.0.1'
@@ -368,6 +397,9 @@ watch(
     smtpForm.from_name = props.smtpConfig.from_name || 'NORI Control'
     smtpForm.from_email = props.smtpConfig.from_email || 'no-reply@nori-car.vn'
     smtpForm.mailpit_web_url = props.smtpConfig.mailpit_web_url
+    await nextTick()
+    smtpForm.smtp_password = ''
+    smtpHydrating.value = false
     smtpVal.resetValidation()
   },
   { immediate: true }

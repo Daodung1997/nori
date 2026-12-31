@@ -36,7 +36,7 @@
         <NoriMasterSelect
           v-model="form.userId"
           :disabled="form.lockedContract"
-          :invalid="Boolean(passengerConflictMsg && form.userId)"
+          :invalid="Boolean(err('passenger') && passengerConflictMsg && form.userId)"
           :fetch-key="activeDispatchCusProfileId"
           :fetch-page="fetchDispatchMemberPage"
           :resolve-selected="resolveDispatchMemberOption"
@@ -45,13 +45,14 @@
           test-id="sel_disp_user"
           @change="(val, opt) => emit('userSelect', val, opt)"
         />
-        <div v-if="passengerConflictMsg && form.userId" class="field-error">{{ passengerConflictMsg }}</div>
+        <div v-if="err('passenger') && passengerConflictMsg && form.userId" class="field-error">{{ passengerConflictMsg }}</div>
       </div>
 
       <div class="field">
         <label class="nr-disp-label req">{{ bi('Tên hành khách / Đoàn', '乗客名・団体名', 'Passenger / Group Name') }}</label>
         <input
           v-model="form.passenger"
+          autocomplete="off"
           class="input"
           :class="{ invalid: Boolean(err('passenger')) }"
           data-testid="inp_disp_passenger"
@@ -72,6 +73,7 @@
         <label class="nr-disp-label req">{{ bi('Số điện thoại khách', '顧客電話番号', 'Guest Phone Number') }}</label>
         <input
           v-model="form.guestPhone"
+          autocomplete="off"
           class="input"
           :class="{ invalid: Boolean(err('guestPhone')) }"
           data-testid="inp_disp_guest_phone"
@@ -86,6 +88,7 @@
         <label class="nr-disp-label">{{ bi('Email nhận xác nhận', '確認メール宛先', 'Confirmation Email') }}</label>
         <input
           v-model="form.guestEmail"
+          autocomplete="off"
           class="input"
           :class="{ invalid: Boolean(err('guestEmail')) }"
           type="email"

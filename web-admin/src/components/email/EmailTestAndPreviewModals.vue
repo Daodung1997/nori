@@ -40,6 +40,7 @@
               <input
                 v-model="testForm.recipient_email"
                 type="email"
+                autocomplete="off"
                 class="input"
                 :class="{ invalid: testVal.err('recipient_email') }"
                 data-testid="inp_test_recipient"
@@ -288,7 +289,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { nextTick, reactive, ref, watch } from 'vue'
 import { Loader2, Mail, RotateCcw, Send, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -341,11 +342,13 @@ const testVal = useFormValidation<TestField>(() => {
 
 watch(
   () => props.testOpen,
-  (isOpen) => {
+  async (isOpen) => {
     if (!isOpen) return
+    testVal.resetValidation()
     lastTestResult.value = null
     testForm.recipient_email = authAccountRef.value?.email || 'admin@nori-car.vn'
     testForm.lang = lang.value
+    await nextTick()
     testVal.resetValidation()
   },
   { immediate: true }

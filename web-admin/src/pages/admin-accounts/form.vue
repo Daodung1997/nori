@@ -24,6 +24,11 @@
           <label class="req">{{ bi('Mã đăng nhập ID', 'ログインID', 'Login ID') }}</label>
           <input
             v-model="form.loginId"
+            name="nori_adm_login_code"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('loginId')) }"
             data-testid="inp_admin_login_id"
@@ -38,6 +43,11 @@
           <label class="req">{{ bi('Họ và tên', '氏名', 'Full Name') }}</label>
           <input
             v-model="form.name"
+            name="nori_adm_full_name"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('name')) }"
             data-testid="inp_admin_name"
@@ -52,6 +62,11 @@
           <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
           <input
             v-model="form.phone"
+            name="nori_adm_contact_phone"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('phone')) }"
             data-testid="inp_admin_phone"
@@ -67,6 +82,11 @@
           <input
             v-model="form.email"
             type="email"
+            name="nori_adm_contact_email"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('email')) }"
             data-testid="inp_admin_email"
@@ -81,6 +101,7 @@
           <label>{{ bi('Phòng ban / Chức vụ', '部署・役職', 'Department / Title') }}</label>
           <input
             v-model="form.dept"
+            autocomplete="off"
             class="input"
             data-testid="inp_admin_dept"
             :placeholder="bi('VD: Phòng Điều phối / Kinh doanh', '例: 配車部・営業部', 'e.g. Dispatch / Sales Dept')"
@@ -106,7 +127,12 @@
           <div class="nr-pw-wrap">
             <input
               v-model="form.password"
-              :type="showPw ? 'text' : 'password'"
+              :type="resolveSafeManagementSecretInputType(showPw, pwFocused, form.password)"
+              name="nori_adm_optional_secret"
+              autocomplete="new-password"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
               class="input !pr-10"
               :class="{ invalid: Boolean(err('password')) }"
               data-testid="inp_admin_password"
@@ -114,8 +140,10 @@
                 ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password')
                 : bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
               maxlength="64"
+              @mousedown="pwFocused = true"
+              @focus="pwFocused = true"
               @input="touch('password')"
-              @blur="touch('password')"
+              @blur="pwFocused = false; touch('password')"
             >
             <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showPw = !showPw">
               {{ showPw ? '🙈' : '👁' }}
@@ -145,11 +173,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import { useNori } from '~/composables/useNori'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  isValidEmailFormat,
+  isValidPhoneFormat,
+  resolveSafeManagementSecretInputType,
+  sanitizeUniqueEmail,
+  sanitizeUniquePhone,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 
@@ -176,6 +211,8 @@ const {
 
 const curUserId = computed(() => String(route.query.id || '').trim() || null)
 const showPw = ref(false)
+const pwFocused = ref(false)
+const loadingAdminUser = ref(false)
 
 const form = reactive({
   loginId: '',
@@ -188,11 +225,10 @@ const form = reactive({
 
 type AdminField = 'loginId' | 'name' | 'phone' | 'email' | 'password'
 
-const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<AdminField>(() => {
+const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<AdminField>(() => {
   const loginId = form.loginId.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
-  const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
   const pw = form.password
 
@@ -207,18 +243,20 @@ const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = u
       : '',
     phone: !phone
       ? msgText('MSG-COM-E02', ['Số điện thoại', '電話番号', 'Phone Number'])
-      : !/^[0-9]{9,11}$/.test(cleanPhone)
+      : !isValidPhoneFormat(phone)
         ? msgText('MSG-COM-E04')
         : '',
     email: !email
       ? msgText('MSG-COM-E02', ['Email bảo mật', '登録メールアドレス', 'Security Email'])
-      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      : !isValidEmailFormat(email)
         ? msgText('MSG-COM-E03')
         : '',
     password: pw && !isValidPassword(pw)
       ? msgText('MSG-AUTH-E05')
       : ''
   }
+}, {
+  isHydrating: () => loadingAdminUser.value
 })
 
 function fillRandomAdminPassword(): void {
@@ -229,11 +267,12 @@ function fillRandomAdminPassword(): void {
 
 function onAdminUniqueInput(f: AdminField): void {
   touch(f)
+  const cleanLogin = form.loginId.trim()
   scheduleRemoteUniqueCheck(
     () => ({
-      login_id: form.loginId.trim() || undefined,
-      phone: form.phone.trim() || undefined,
-      email: form.email.trim() || undefined,
+      login_id: cleanLogin && !/\s/.test(cleanLogin) ? cleanLogin : undefined,
+      phone: sanitizeUniquePhone(form.phone),
+      email: sanitizeUniqueEmail(form.email),
       exclude_account_id: curUserId.value
     }),
     (key, msgId) => {
@@ -241,13 +280,14 @@ function onAdminUniqueInput(f: AdminField): void {
       if (key === 'phone') return { field: 'phone', text: msgText(msgId) }
       if (key === 'email') return { field: 'email', text: msgText(msgId) }
       return null
-    }
+    },
+    ['loginId', 'phone', 'email']
   )
 }
 
-const loadingAdminUser = ref(false)
-
 async function loadExistingAdmin(): Promise<void> {
+  resetValidation()
+  form.password = ''
   if (!curUserId.value) return
   loadingAdminUser.value = true
   try {
@@ -265,7 +305,11 @@ async function loadExistingAdmin(): Promise<void> {
   } catch {
     // handled by apiRequest
   } finally {
+    form.password = ''
     loadingAdminUser.value = false
+    await nextTick()
+    form.password = ''
+    resetValidation()
   }
 }
 

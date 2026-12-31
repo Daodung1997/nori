@@ -45,6 +45,7 @@ export async function fetchAndApplyDispatchFormOptions(params: {
   resolveDispatchDriverOption: (val: string) => Promise<MasterSelectOption | null>
   resolveDispatchVehicleOption: (val: string) => Promise<MasterSelectOption | null>
   touch: (field: DispValidationField) => void
+  touchOnLoad?: boolean
 }): Promise<void> {
   const {
     form,
@@ -139,12 +140,14 @@ export async function fetchAndApplyDispatchFormOptions(params: {
       if (form.vehicleId && !envelope.data.available_vehicles.some(v => v.id === form.vehicleId)) {
         await params.resolveDispatchVehicleOption(form.vehicleId)
       }
-      if (formOptions.passenger_conflict) {
-        params.touch('passenger')
-        if (isWalkIn) params.touch('guestPhone')
+      if (params.touchOnLoad !== false) {
+        if (formOptions.passenger_conflict) {
+          params.touch('passenger')
+          if (isWalkIn) params.touch('guestPhone')
+        }
+        if (form.driverId) params.touch('driverId')
+        if (form.vehicleId) params.touch('vehicleId')
       }
-      if (form.driverId) params.touch('driverId')
-      if (form.vehicleId) params.touch('vehicleId')
     }
   } catch {
     // handled by apiRequest

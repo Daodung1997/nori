@@ -308,6 +308,7 @@
                 <label class="req">{{ bi('Lý do điều chỉnh', '調整理由', 'Adjustment Reason') }}</label>
                 <input
                   v-model="editKmNote"
+                  autocomplete="off"
                   class="input"
                   :class="{ invalid: Boolean(err('note')) }"
                   type="text"
@@ -340,7 +341,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { AlertTriangle, Banknote, Download, Gauge, Loader2, Save, X } from 'lucide-vue-next'
 import { getRealTodayIso, onNoriRealtime, useNori } from '~/composables/useNori'
 import { useFormValidation } from '~/composables/useFormValidation'
@@ -474,6 +475,7 @@ onNoriRealtime(['mileageLogs', 'bookings'], () => {
 })
 
 const editModalOpen = ref(false)
+const hydratingKmModal = ref(false)
 const editingLogId = ref<string | null>(null)
 const editInfoLabel = ref('')
 const editGpsKm = ref<number | string>('')
@@ -490,16 +492,23 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<'gpsKm' |
       ? msgText('MSG-COM-E02', ['Lý do điều chỉnh', '調整理由', 'Adjustment Reason'])
       : ''
   }
+}, {
+  isHydrating: () => hydratingKmModal.value
 })
 
 function openEditKm(row: MileageRowDto): void {
   if (row.is_settled) return
+  hydratingKmModal.value = true
   resetValidation()
   editingLogId.value = row.id
   editInfoLabel.value = `${row.service_date} · ${row.plate_no || row.vehicle_id} · ${row.driver_name || row.driver_id}`
   editGpsKm.value = roundKm(row.effective_km)
   editKmNote.value = row.adjust_reason || ''
   editModalOpen.value = true
+  void nextTick(() => {
+    hydratingKmModal.value = false
+    resetValidation()
+  })
 }
 
 const savingKm = ref(false)

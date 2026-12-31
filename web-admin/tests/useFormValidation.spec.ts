@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  resolveSafeManagementSecretInputType,
+  sanitizeUniqueEmail,
+  sanitizeUniquePhone,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import * as noriApi from '~/lib/noriApi'
 
 describe('useFormValidation realtime & debounced unique validation', () => {
@@ -74,5 +79,83 @@ describe('useFormValidation realtime & debounced unique validation', () => {
 
     setRemoteError('plate', null)
     expect(err('plate')).toBe('')
+  })
+
+  it('ignores touch/unique checks during isHydrating and discards stale out-of-order unique responses', async () => {
+    vi.useFakeTimers()
+    const resolvers: Array<(val: Record<string, string>) => void> = []
+    const uniqueSpy = vi.spyOn(noriApi, 'validateUniqueRemote').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+
+    const hydrating = ref(true)
+    const email = ref('ADMIN-01')
+
+    const { touch, err, resetValidation, scheduleRemoteUniqueCheck } = useFormValidation<'email'>(
+      () => ({
+        email: !email.value.includes('@') ? 'MSG-COM-E03' : ''
+      }),
+      { isHydrating: () => hydrating.value }
+    )
+
+    // 1. Browser autofill fires input/blur while Edit form is still loading API data
+    touch('email')
+    scheduleRemoteUniqueCheck(
+      () => ({ email: email.value }),
+      (k, m) => (k === 'email' ? { field: 'email', text: m } : null),
+      ['email']
+    )
+    await vi.advanceTimersByTimeAsync(300)
+    expect(uniqueSpy).not.toHaveBeenCalled()
+    expect(err('email')).toBe('')
+
+    // 2. Suppose hydration finished, an earlier value triggered a remote request, then value changed to valid drv.qa1@nori.vn
+    hydrating.value = false
+    touch('email')
+    scheduleRemoteUniqueCheck(
+      () => ({ email: email.value }),
+      (k, m) => (k === 'email' ? { field: 'email', text: m } : null),
+      ['email']
+    )
+    await vi.advanceTimersByTimeAsync(250)
+    expect(uniqueSpy).toHaveBeenCalledTimes(1)
+
+    // Form hydrates or user updates value to valid email BEFORE the old request resolves
+    email.value = 'drv.qa1@nori.vn'
+    resolvers[0]?.({ email: 'MSG-COM-E03' })
+    await Promise.resolve()
+
+    // Stale MSG-COM-E03 response from "ADMIN-01" MUST be discarded!
+    expect(err('email')).toBe('')
+
+    // Calling resetValidation() also cancels any pending timer
+    scheduleRemoteUniqueCheck(
+      () => ({ email: email.value }),
+      (k, m) => (k === 'email' ? { field: 'email', text: m } : null),
+      ['email']
+    )
+    resetValidation()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(uniqueSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('sanitizes malformed email/phone from unique checks and guards management password input type', () => {
+    expect(sanitizeUniqueEmail('ADMIN-01')).toBeUndefined()
+    expect(sanitizeUniqueEmail('drv.qa1@nori.vn')).toBe('drv.qa1@nori.vn')
+    expect(sanitizeUniquePhone('abc')).toBeUndefined()
+    expect(sanitizeUniquePhone('0919888771')).toBe('0919888771')
+    expect(sanitizeUniquePhone('+84 919.888.771')).toBe('+84 919.888.771')
+
+    // Empty + unfocused -> 'text' so browser password manager never autofills saved login credentials
+    expect(resolveSafeManagementSecretInputType(false, false, '')).toBe('text')
+    // Focused while empty -> 'password' before first keystroke
+    expect(resolveSafeManagementSecretInputType(false, true, '')).toBe('password')
+    // Non-empty unfocused -> stays 'password'
+    expect(resolveSafeManagementSecretInputType(false, false, 'Nori@2026')).toBe('password')
+    // Eye toggle revealed -> 'text'
+    expect(resolveSafeManagementSecretInputType(true, true, 'Nori@2026')).toBe('text')
   })
 })

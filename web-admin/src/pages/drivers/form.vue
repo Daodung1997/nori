@@ -161,6 +161,11 @@
               <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Họ tên Tài xế', '運転手氏名', 'Driver Full Name') }}</label>
               <input
                 v-model="drvForm.name"
+                name="nori_drv_full_name"
+                autocomplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input"
                 :class="{ invalid: Boolean(err('name')) }"
                 data-testid="inp_drv_name"
@@ -177,6 +182,11 @@
               <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
               <input
                 v-model="drvForm.phone"
+                name="nori_drv_contact_phone"
+                autocomplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input"
                 :class="{ invalid: Boolean(err('phone')) }"
                 data-testid="inp_drv_phone"
@@ -194,6 +204,11 @@
               <input
                 v-model="drvForm.email"
                 type="email"
+                name="nori_drv_contact_email"
+                autocomplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input"
                 :class="{ invalid: Boolean(err('email')) }"
                 data-testid="inp_drv_email"
@@ -222,15 +237,22 @@
               <div class="nr-pw-wrap">
                 <input
                   v-model="drvForm.password"
-                  :type="showDrvPw ? 'text' : 'password'"
+                  :type="resolveSafeManagementSecretInputType(showDrvPw, drvPwFocused, drvForm.password)"
+                  name="nori_drv_optional_secret"
+                  autocomplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   class="input !pr-10"
                   :class="{ invalid: Boolean(err('password')) }"
                   data-testid="inp_drv_password"
                   :disabled="savingDrv"
                   :placeholder="driverId ? bi('Để trống nếu giữ nguyên mật khẩu', '変更しない場合は空欄', 'Leave blank to keep current password') : bi('Để trống tự sinh & gửi qua Email', '空欄で自動生成・メール送信', 'Leave blank to auto-generate & email')"
                   maxlength="64"
+                  @mousedown="drvPwFocused = true"
+                  @focus="drvPwFocused = true"
                   @input="touch('password')"
-                  @blur="touch('password')"
+                  @blur="drvPwFocused = false; touch('password')"
                 >
                 <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showDrvPw = !showDrvPw">
                   {{ showDrvPw ? '🙈' : '👁' }}
@@ -363,12 +385,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, CalendarDays, Camera, Loader2, Save, Trash2, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
 import NoriMasterSelect, { type MasterSelectOption } from '~/components/nori/NoriMasterSelect.vue'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  isValidEmailFormat,
+  isValidPhoneFormat,
+  resolveSafeManagementSecretInputType,
+  sanitizeUniqueEmail,
+  sanitizeUniquePhone,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { createBranchMasterLoader, createVehicleMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { useNori } from '~/composables/useNori'
 import {
@@ -421,6 +450,7 @@ const selectedDefaultVehMinLic = ref<LicenseClass | null>(null)
 const drvLoading = ref(false)
 const savingDrv = ref(false)
 const showDrvPw = ref(false)
+const drvPwFocused = ref(false)
 const processingAvatar = ref(false)
 const avatarPreviewLoadError = ref(false)
 const avatarFileInputRef = ref<HTMLInputElement | null>(null)
@@ -443,7 +473,6 @@ type DrvField = 'name' | 'phone' | 'email' | 'password' | 'defaultVeh'
 const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<DrvField>(() => {
   const name = drvForm.name.trim()
   const phone = drvForm.phone.trim()
-  const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = drvForm.email.trim()
   const pw = drvForm.password
   const selVehMinLic = drvForm.defaultVeh ? selectedDefaultVehMinLic.value : null
@@ -454,12 +483,12 @@ const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemote
       : '',
     phone: !phone
       ? msgText('MSG-COM-E02', ['Số điện thoại tài xế', '運転手電話番号', 'Driver Phone'])
-      : !/^[0-9]{9,11}$/.test(cleanPhone)
+      : !isValidPhoneFormat(phone)
         ? msgText('MSG-COM-E04')
         : '',
     email: !email
       ? msgText('MSG-COM-E02', ['Email tài xế', '運転手メールアドレス', 'Driver Email'])
-      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      : !isValidEmailFormat(email)
         ? msgText('MSG-COM-E03')
         : '',
     password: pw && !/^(?=.*[A-Za-z])(?=.*\d)\S{8,64}$/.test(pw)
@@ -469,6 +498,8 @@ const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemote
       ? `${msgText('MSG-WEB-E02')} (${drvForm.license} < ≥${selVehMinLic})`
       : ''
   }
+}, {
+  isHydrating: () => drvLoading.value
 })
 
 function fillRandomDrvPassword(): void {
@@ -544,15 +575,16 @@ function onDrvContactInput(f: 'phone' | 'email'): void {
   touch(f)
   scheduleRemoteUniqueCheck(
     () => ({
-      phone: drvForm.phone.trim() || undefined,
-      email: drvForm.email.trim() || undefined,
+      phone: sanitizeUniquePhone(drvForm.phone),
+      email: sanitizeUniqueEmail(drvForm.email),
       exclude_driver_id: driverId.value
     }),
     (key, msgId) => {
       if (key === 'phone') return { field: 'phone', text: msgText(msgId) }
       if (key === 'email') return { field: 'email', text: msgText(msgId) }
       return null
-    }
+    },
+    ['phone', 'email']
   )
 }
 
@@ -611,7 +643,15 @@ async function initDriverForm(): Promise<void> {
       selectedDefaultVehMinLic.value = null
     }
   } finally {
+    if (driverId.value) {
+      drvForm.password = ''
+    }
     drvLoading.value = false
+    await nextTick()
+    if (driverId.value) {
+      drvForm.password = ''
+    }
+    resetValidation()
   }
 }
 

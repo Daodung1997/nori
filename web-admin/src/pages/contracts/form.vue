@@ -429,7 +429,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { CustomerType } from '~/types/nori'
@@ -655,6 +655,7 @@ const loadingContract = ref(false)
 const savingContract = ref(false)
 
 async function initForm(): Promise<void> {
+  resetValidation()
   loadingContract.value = true
   try {
     const optRes = await apiRequest<{
@@ -708,6 +709,8 @@ async function initForm(): Promise<void> {
     form.effectiveFromMonth = (form.contractStart || TODAY).slice(0, 7)
   } catch { /* handled by apiRequest */ } finally {
     loadingContract.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 
@@ -715,13 +718,16 @@ onMounted(() => {
   void initForm()
 })
 
-const { touch, err, validateAll } = useFormValidation<ContractField>(() =>
+const { touch, err, resetValidation, validateAll } = useFormValidation<ContractField>(() =>
   validateContractFormFields({
     form,
     pairHit: findFixedPairConflict(form.pairDriver),
     bi,
     msgText
-  })
+  }),
+  {
+    isHydrating: () => loadingContract.value
+  }
 )
 
 async function saveContract(): Promise<void> {

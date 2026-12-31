@@ -134,7 +134,7 @@
           type="button"
           class="btn btn-warn nr-btn-secondary"
           data-testid="btn_disp_save_draft"
-          :disabled="modalLoading || savingDispatch || Boolean(passengerConflictMsg)"
+          :disabled="modalLoading || savingDispatch || Boolean(err('passenger') && passengerConflictMsg)"
           @click="saveDispatch(true)"
         >
           <Loader2 v-if="savingDispatch && draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
@@ -145,7 +145,7 @@
           type="button"
           class="btn btn-primary nr-btn-submit"
           data-testid="btn_disp_save"
-          :disabled="modalLoading || savingDispatch || Boolean(passengerConflictMsg)"
+          :disabled="modalLoading || savingDispatch || Boolean(err('passenger') && passengerConflictMsg)"
           @click="saveDispatch(false)"
         >
           <Loader2 v-if="savingDispatch && !draftSaveMode" class="w-4 h-4 animate-spin shrink-0" />
@@ -158,7 +158,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { CalendarPlus, FileEdit, Loader2, Save, X } from 'lucide-vue-next'
 import type { DispatchColorState, NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
@@ -394,7 +394,7 @@ const passengerConflictMsg = computed<string>(() =>
   buildPassengerConflictMessage(formOptions.passenger_conflict, bi)
 )
 
-async function loadFormOptions(): Promise<void> {
+async function loadFormOptions(touchOnLoad = true): Promise<void> {
   await fetchAndApplyDispatchFormOptions({
     form,
     formOptions,
@@ -412,7 +412,8 @@ async function loadFormOptions(): Promise<void> {
     resolveDispatchCustomerOption,
     resolveDispatchDriverOption,
     resolveDispatchVehicleOption,
-    touch
+    touch,
+    touchOnLoad
   })
 }
 
@@ -434,7 +435,10 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<DispValid
     canDrive,
     bi,
     msgText
-  })
+  }),
+  {
+    isHydrating: () => modalLoading.value
+  }
 )
 
 function scheduleFormOptionsReload(): void {
@@ -534,10 +538,15 @@ function onFormVehicleMasterChange(): void {
 }
 
 async function openForBooking(id: string | null, prefill?: DispatchPrefillPayload): Promise<void> {
+  if (modalOptTimer) {
+    clearTimeout(modalOptTimer)
+    modalOptTimer = null
+  }
   resetValidation()
   lastAutoContractRoute = ''
   draftSaveMode.value = false
   formErr.value = ''
+  formOptions.passenger_conflict = null
   editId.value = id
   sourceCalendarId.value = !id && prefill?.sourceCalendarId ? prefill.sourceCalendarId : ''
   editingBooking.value = null
@@ -564,14 +573,13 @@ async function openForBooking(id: string | null, prefill?: DispatchPrefillPayloa
       form.end = b.end_time || '17:00'
       form.driverId = b.driver_id || ''
       form.vehicleId = b.vehicle_id || ''
-      await loadFormOptions()
       initialEditSnapshot.value = hydrateDispatchFormFromBooking({
         booking: b,
         form,
         seriesEdit,
         routeText: tri(b, 'route')
       })
-      await loadFormOptions()
+      await loadFormOptions(false)
     } else {
       const defDate = prefill?.startDate || props.defaultDate || TODAY
       form.date = defDate
@@ -582,18 +590,20 @@ async function openForBooking(id: string | null, prefill?: DispatchPrefillPayloa
       form.end = prefill?.endTime || '17:00'
       form.driverId = prefill?.driverId || ''
       form.vehicleId = prefill?.vehicleId || ''
-      await loadFormOptions()
+      await loadFormOptions(false)
       hydrateDispatchFormFromPrefill({
         form,
         prefill,
         firstCorpId: formOptions.corp_profiles[0]?.id
       })
-      if (prefill) await loadFormOptions()
+      if (prefill) await loadFormOptions(false)
     }
   } catch {
     modalOpen.value = false
   } finally {
     modalLoading.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 

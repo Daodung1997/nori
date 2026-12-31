@@ -274,7 +274,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -360,6 +360,8 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<VerField>
       ? msgText('MSG-COM-E02', ['Nội dung cập nhật', 'リリースノート', 'Release Notes'])
       : ''
   }
+}, {
+  isHydrating: () => loadingVer.value
 })
 
 function formatBytes(bytes: number): string {
@@ -413,6 +415,8 @@ async function initAppVersionForm(): Promise<void> {
     form.release_notes_en = row.release_notes_en
   } finally {
     loadingVer.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 

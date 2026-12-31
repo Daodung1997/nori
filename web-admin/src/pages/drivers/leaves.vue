@@ -206,7 +206,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
@@ -270,7 +270,9 @@ const {
   to: leaveForm.to && leaveForm.from && leaveForm.to < leaveForm.from
     ? bi('Ngày kết thúc nghỉ phải lớn hơn hoặc bằng ngày bắt đầu.', '終了日は開始日以降の日付を指定してください。', 'End date must be on or after start date.')
     : ''
-}))
+}), {
+  isHydrating: () => leaveLoading.value
+})
 
 async function loadBranches(): Promise<void> {
   try {
@@ -307,6 +309,8 @@ async function initLeavePage(): Promise<void> {
     }
   } finally {
     leaveLoading.value = false
+    await nextTick()
+    resetLeaveValidation()
   }
 }
 

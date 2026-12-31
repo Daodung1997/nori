@@ -61,6 +61,7 @@
               <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Biển số xe', 'ナンバープレート', 'License Plate') }}</label>
               <input
                 v-model="form.plate"
+                autocomplete="off"
                 class="input"
                 :class="{ invalid: Boolean(err('plate')) }"
                 data-testid="inp_veh_plate"
@@ -356,6 +357,7 @@
                   <label class="req !h-[22px] !min-h-[22px] flex items-center truncate">{{ bi('Mã thiết bị Hộp đen / Số IMEI GPS', '車載GPS端末ID / IMEI番号', 'OBD Tracker Device ID / IMEI') }}</label>
                   <input
                     v-model="form.gpsDeviceId"
+                    autocomplete="off"
                     class="input !bg-white font-mono"
                     :class="{ invalid: Boolean(err('gpsDeviceId')) }"
                     data-testid="inp_veh_gps_device_id"
@@ -422,7 +424,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
@@ -546,6 +548,8 @@ const { touch, err, resetValidation, validateAll, scheduleRemoteUniqueCheck } = 
               : ''))
       : ''
   }
+}, {
+  isHydrating: () => vehLoading.value
 })
 
 function applyInspectionPresetMonths(months: number): void {
@@ -555,13 +559,14 @@ function applyInspectionPresetMonths(months: number): void {
 function onPlateInput(): void {
   touch('plate')
   scheduleRemoteUniqueCheck(
-    () => ({ plate_no: form.plate.trim(), exclude_vehicle_id: curVehId.value }),
+    () => ({ plate_no: form.plate.trim() || undefined, exclude_vehicle_id: curVehId.value }),
     key => key === 'plate_no'
       ? {
           field: 'plate',
           text: bi('Biển số xe này đã tồn tại trên CSDL.', 'この車両番号は既に登録されています。', 'License plate already exists in database.')
         }
-      : null
+      : null,
+    ['plate']
   )
 }
 
@@ -606,7 +611,8 @@ function onGpsDeviceIdInput(): void {
             'This OBD Device ID / IMEI is already linked to another vehicle.'
           )
         }
-      : null
+      : null,
+    ['gpsDeviceId']
   )
 }
 
@@ -680,6 +686,8 @@ async function initVehicleForm(): Promise<void> {
     }
   } finally {
     vehLoading.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 

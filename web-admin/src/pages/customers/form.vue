@@ -32,6 +32,11 @@
           <label class="req">{{ bi('Mã doanh nghiệp', '企業コード', 'Company Code') }}</label>
           <input
             v-model="form.code"
+            name="nori_prof_company_code"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('code')) }"
             data-testid="inp_profile_code"
@@ -50,6 +55,11 @@
           </label>
           <input
             v-model="form.name"
+            name="nori_prof_display_name"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('name')) }"
             data-testid="inp_profile_name"
@@ -73,6 +83,11 @@
             <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
             <input
               v-model="form.phone"
+              name="nori_ind_contact_phone"
+              autocomplete="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
               class="input"
               :class="{ invalid: Boolean(err('phone')) }"
               data-testid="inp_ind_phone"
@@ -88,6 +103,11 @@
             <input
               v-model="form.email"
               type="email"
+              name="nori_ind_contact_email"
+              autocomplete="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
               class="input"
               :class="{ invalid: Boolean(err('email')) }"
               data-testid="inp_ind_email"
@@ -113,14 +133,21 @@
             <div class="nr-pw-wrap">
               <input
                 v-model="form.initialPassword"
-                :type="showIndPw ? 'text' : 'password'"
+                :type="resolveSafeManagementSecretInputType(showIndPw, indPwFocused, form.initialPassword)"
+                name="nori_ind_initial_secret"
+                autocomplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input !pr-10"
                 :class="{ invalid: Boolean(err('initialPassword')) }"
                 data-testid="inp_ind_initial_password"
                 :placeholder="bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
                 maxlength="64"
+                @mousedown="indPwFocused = true"
+                @focus="indPwFocused = true"
                 @input="touch('initialPassword')"
-                @blur="touch('initialPassword')"
+                @blur="indPwFocused = false; touch('initialPassword')"
               >
               <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showIndPw = !showIndPw">
                 {{ showIndPw ? '🙈' : '👁' }}
@@ -198,6 +225,11 @@
               <label>{{ bi('SĐT đăng nhập App Quản lý', '管理者電話番号', 'Manager Login Phone') }}</label>
               <input
                 v-model="form.phone"
+                name="nori_corp_mgr_phone"
+                autocomplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input !bg-white"
                 :class="{ invalid: Boolean(err('phone')) }"
                 data-testid="inp_corp_mgr_phone"
@@ -213,6 +245,11 @@
               <input
                 v-model="form.email"
                 type="email"
+                name="nori_corp_mgr_email"
+                autocomplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 class="input !bg-white"
                 :class="{ invalid: Boolean(err('email')) }"
                 data-testid="inp_corp_mgr_email"
@@ -238,14 +275,21 @@
               <div class="nr-pw-wrap">
                 <input
                   v-model="form.initialPassword"
-                  :type="showIndPw ? 'text' : 'password'"
+                  :type="resolveSafeManagementSecretInputType(showIndPw, indPwFocused, form.initialPassword)"
+                  name="nori_corp_initial_secret"
+                  autocomplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   class="input !bg-white !pr-10"
                   :class="{ invalid: Boolean(err('initialPassword')) }"
                   data-testid="inp_corp_initial_password"
                   :placeholder="bi('Để trống hệ thống tự sinh mật khẩu chuẩn bảo mật', '空欄の場合は自動生成', 'Leave blank to auto-generate secure password')"
                   maxlength="64"
+                  @mousedown="indPwFocused = true"
+                  @focus="indPwFocused = true"
                   @input="touch('initialPassword')"
-                  @blur="touch('initialPassword')"
+                  @blur="indPwFocused = false; touch('initialPassword')"
                 >
                 <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showIndPw = !showIndPw">
                   {{ showIndPw ? '🙈' : '👁' }}
@@ -399,12 +443,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { CustomerType } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  isValidEmailFormat,
+  isValidPhoneFormat,
+  resolveSafeManagementSecretInputType,
+  sanitizeUniqueEmail,
+  sanitizeUniquePhone,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -453,6 +504,7 @@ const backUrl = computed(() =>
 )
 
 const showIndPw = ref(false)
+const indPwFocused = ref(false)
 
 const form = reactive({
   type: 'corp' as CustomerType,
@@ -483,6 +535,9 @@ let codeCheckTimer: ReturnType<typeof setTimeout> | null = null
 const loadingProfile = ref(false)
 
 async function loadExistingProfile(): Promise<void> {
+  resetValidation()
+  dupCorpCodeMsg.value = ''
+  form.initialPassword = ''
   if (!editCode.value) return
   loadingProfile.value = true
   try {
@@ -505,7 +560,11 @@ async function loadExistingProfile(): Promise<void> {
   } catch {
     // handled by apiRequest
   } finally {
+    dupCorpCodeMsg.value = ''
+    form.initialPassword = ''
     loadingProfile.value = false
+    await nextTick()
+    resetValidation()
   }
 }
 
@@ -515,13 +574,12 @@ onMounted(() => {
 
 type CusProfField = 'code' | 'name' | 'phone' | 'email' | 'initialPassword' | 'conLimit' | 'conStart' | 'conEnd' | 'conFixedStart' | 'conFixedEnd' | 'conWeekdays'
 
-const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusProfField>(() => {
+const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusProfField>(() => {
   const isCorp = form.type === 'corp'
   const isInd = form.type === 'individual'
   const code = form.code.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
-  const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
   const initPw = form.initialPassword
   const autoCon = isInd && !isEditMode.value && form.autoContract && form.conModel !== 'spot'
@@ -538,19 +596,19 @@ const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = u
     phone: isInd
       ? (!phone
           ? msgText('MSG-COM-E02', ['Số điện thoại', '電話番号', 'Phone Number'])
-          : !/^[0-9]{9,11}$/.test(cleanPhone)
+          : !isValidPhoneFormat(phone)
             ? msgText('MSG-COM-E04')
             : '')
-      : (isCorp && !isEditMode.value && phone && !/^[0-9]{9,11}$/.test(cleanPhone)
+      : (isCorp && !isEditMode.value && phone && !isValidPhoneFormat(phone)
           ? msgText('MSG-COM-E04')
           : ''),
     email: isInd
       ? (!email
           ? msgText('MSG-COM-E02', ['Email', 'メールアドレス', 'Email'])
-          : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+          : !isValidEmailFormat(email)
             ? msgText('MSG-COM-E03')
             : '')
-      : (isCorp && !isEditMode.value && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      : (isCorp && !isEditMode.value && email && !isValidEmailFormat(email)
           ? msgText('MSG-COM-E03')
           : ''),
     initialPassword: !isEditMode.value && (isCorp || form.autoUser || form.autoContract) && initPw && !isValidPassword(initPw)
@@ -583,6 +641,8 @@ const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = u
       ? msgText('MSG-COM-E02', ['Ngày chạy trong tuần', '運行曜日', 'Operating Weekdays'])
       : ''
   }
+}, {
+  isHydrating: () => loadingProfile.value
 })
 
 function onCorpCodeInput(): void {
@@ -635,15 +695,16 @@ function onIndContactInput(f: 'phone' | 'email'): void {
   touch(f)
   scheduleRemoteUniqueCheck(
     () => ({
-      phone: form.phone.trim() || undefined,
-      email: form.email.trim() || undefined,
+      phone: sanitizeUniquePhone(form.phone),
+      email: sanitizeUniqueEmail(form.email),
       exclude_account_id: existingProfile.value?.primary_user_id || null
     }),
     (key, msgId) => {
       if (key === 'phone') return { field: 'phone', text: msgText(msgId) }
       if (key === 'email') return { field: 'email', text: msgText(msgId) }
       return null
-    }
+    },
+    ['phone', 'email']
   )
 }
 

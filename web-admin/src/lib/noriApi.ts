@@ -748,6 +748,7 @@ export interface UniqueCheckPayload {
   plate_no?: string
   branch_code?: string
   company_code?: string
+  gps_device_id?: string
   exclude_account_id?: string | null
   exclude_driver_id?: string | null
   exclude_vehicle_id?: string | null

@@ -54,6 +54,11 @@
           <label class="req">{{ bi('Họ và tên', '氏名', 'Full Name') }}</label>
           <input
             v-model="form.name"
+            name="nori_cus_acc_full_name"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('name')) }"
             data-testid="inp_cus_user_name"
@@ -69,6 +74,11 @@
           <label class="req">{{ bi('Số điện thoại', '電話番号', 'Phone Number') }}</label>
           <input
             v-model="form.phone"
+            name="nori_cus_acc_phone"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('phone')) }"
             data-testid="inp_cus_user_phone"
@@ -85,6 +95,11 @@
           <input
             v-model="form.email"
             type="email"
+            name="nori_cus_acc_email"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('email')) }"
             data-testid="inp_cus_user_email"
@@ -135,7 +150,12 @@
           <div class="nr-pw-wrap">
             <input
               v-model="form.password"
-              :type="showPw ? 'text' : 'password'"
+              :type="resolveSafeManagementSecretInputType(showPw, pwFocused, form.password)"
+              name="nori_cus_acc_optional_secret"
+              autocomplete="new-password"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-form-type="other"
               class="input !pr-10"
               :class="{ invalid: Boolean(err('password')) }"
               data-testid="inp_cus_user_password"
@@ -143,8 +163,10 @@
                 ? bi('Để trống nếu giữ nguyên mật khẩu hiện tại', '変更しない場合は空欄', 'Leave blank to keep current password')
                 : bi('Để trống hệ thống tự sinh & gửi qua Email', '空欄の場合は自動生成してメール送信', 'Leave blank to auto-generate & email')"
               maxlength="64"
+              @mousedown="pwFocused = true"
+              @focus="pwFocused = true"
               @input="touch('password')"
-              @blur="touch('password')"
+              @blur="pwFocused = false; touch('password')"
             >
             <button type="button" class="nr-pw-eye" aria-label="Toggle password" @click="showPw = !showPw">
               {{ showPw ? '🙈' : '👁' }}
@@ -260,12 +282,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Loader2, Save, X } from 'lucide-vue-next'
 import type { UserRole } from '~/types/nori'
 import { onNoriRealtime, useNori } from '~/composables/useNori'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  isValidEmailFormat,
+  isValidPhoneFormat,
+  resolveSafeManagementSecretInputType,
+  sanitizeUniqueEmail,
+  sanitizeUniquePhone,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { createCustomerMasterLoader } from '~/composables/useMasterSelectLoaders'
 import { apiRequest, markLocalSyncActivity } from '~/lib/noriApi'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
@@ -324,6 +353,7 @@ const corpMasterLoader = createCustomerMasterLoader({
 const loadedAccount = ref<LoadedCustomerAccountDto | null>(null)
 
 const showPw = ref(false)
+const pwFocused = ref(false)
 
 const form = reactive({
   role: 'R03' as UserRole,
@@ -400,6 +430,8 @@ function onRoleChange(): void {
 }
 
 async function initForm(): Promise<void> {
+  resetValidation()
+  form.password = ''
   loadingCusUser.value = true
   try {
     if (curUserId.value) {
@@ -435,7 +467,15 @@ async function initForm(): Promise<void> {
   } catch {
     // handled by apiRequest
   } finally {
+    if (curUserId.value) {
+      form.password = ''
+    }
     loadingCusUser.value = false
+    await nextTick()
+    if (curUserId.value) {
+      form.password = ''
+    }
+    resetValidation()
   }
 }
 
@@ -449,12 +489,11 @@ onNoriRealtime(['customerProfiles', 'customers'], () => {
 
 type CusAccField = 'companyCode' | 'name' | 'phone' | 'email' | 'password'
 
-const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusAccField>(() => {
+const { touch, err, setRemoteError, resetValidation, validateAll, scheduleRemoteUniqueCheck } = useFormValidation<CusAccField>(() => {
   const ind = form.role === 'R05'
   const ccode = form.companyCode.trim().toUpperCase()
   const name = form.name.trim()
   const phone = form.phone.trim()
-  const cleanPhone = phone.replace(/[-\s]/g, '')
   const email = form.email.trim()
   const pw = form.password
 
@@ -467,18 +506,20 @@ const { touch, err, setRemoteError, validateAll, scheduleRemoteUniqueCheck } = u
       : '',
     phone: !phone
       ? msgText('MSG-COM-E02', ['Số điện thoại', '電話番号', 'Phone Number'])
-      : !/^[0-9]{9,11}$/.test(cleanPhone)
+      : !isValidPhoneFormat(phone)
         ? msgText('MSG-COM-E04')
         : '',
     email: !email
       ? msgText('MSG-COM-E02', ['Email', 'メールアドレス', 'Email'])
-      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      : !isValidEmailFormat(email)
         ? msgText('MSG-COM-E03')
         : '',
     password: pw && !isValidPassword(pw)
       ? msgText('MSG-AUTH-E05')
       : ''
   }
+}, {
+  isHydrating: () => loadingCusUser.value
 })
 
 function fillRandomPassword(): void {
@@ -491,8 +532,8 @@ function onCusUserUniqueInput(f: CusAccField): void {
   touch(f)
   scheduleRemoteUniqueCheck(
     () => ({
-      phone: form.phone.trim() || undefined,
-      email: form.email.trim() || undefined,
+      phone: sanitizeUniquePhone(form.phone),
+      email: sanitizeUniqueEmail(form.email),
       company_code: form.role !== 'R05' ? (form.companyCode.trim() || undefined) : undefined,
       exclude_account_id: curUserId.value
     }),
@@ -501,7 +542,8 @@ function onCusUserUniqueInput(f: CusAccField): void {
       if (key === 'email') return { field: 'email', text: msgText(msgId) }
       if (key === 'company_code') return { field: 'companyCode', text: msgText(msgId) }
       return null
-    }
+    },
+    ['companyCode', 'phone', 'email']
   )
 }
 

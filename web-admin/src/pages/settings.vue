@@ -130,11 +130,18 @@
           </label>
           <input
             v-model="ocrGeminiKeyInput"
-            type="password"
+            :type="resolveSafeManagementSecretInputType(false, geminiKeyFocused, ocrGeminiKeyInput)"
+            name="nori_ocr_gemini_api_secret"
+            autocomplete="new-password"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             data-testid="inp_ocr_gemini_key"
             :placeholder="ocrGeminiConfigured ? bi('Đã cấu hình — nhập mới nếu muốn đổi', '設定済 — 変更する場合のみ入力', 'Configured — enter to replace') : 'AIzaSy...'"
-            autocomplete="off"
+            @mousedown="geminiKeyFocused = true"
+            @focus="geminiKeyFocused = true"
+            @blur="geminiKeyFocused = false"
           >
         </div>
         <div class="field">
@@ -144,11 +151,18 @@
           </label>
           <input
             v-model="ocrOpenaiKeyInput"
-            type="password"
+            :type="resolveSafeManagementSecretInputType(false, openaiKeyFocused, ocrOpenaiKeyInput)"
+            name="nori_ocr_openai_api_secret"
+            autocomplete="new-password"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             data-testid="inp_ocr_openai_key"
             :placeholder="ocrOpenaiConfigured ? bi('Đã cấu hình — nhập mới nếu muốn đổi', '設定済 — 変更する場合のみ入力', 'Configured — enter to replace') : 'sk-...'"
-            autocomplete="off"
+            @mousedown="openaiKeyFocused = true"
+            @focus="openaiKeyFocused = true"
+            @blur="openaiKeyFocused = false"
           >
         </div>
       </div>
@@ -177,6 +191,11 @@
         <div class="flex flex-col sm:flex-row gap-2.5">
           <input
             v-model="accountEmail"
+            name="nori_settings_sec_email"
+            autocomplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input flex-1"
             :class="{ invalid: Boolean(err('accountEmail')) }"
             type="email"
@@ -210,9 +229,15 @@
           <label>{{ bi('Mã xác thực (6 số)', '認証コード（6桁）', 'Verification Code (6 digits)') }}</label>
           <input
             v-model="otpCode"
+            name="nori_settings_email_otp_6d"
+            autocomplete="one-time-code"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('otpCode')) }"
             type="text"
+            inputmode="numeric"
             data-testid="inp_email_otp"
             maxlength="6"
             placeholder="682419"
@@ -225,14 +250,21 @@
           <label>{{ bi('Mật khẩu mới', '新しいパスワード', 'New Password') }}</label>
           <input
             v-model="newPassword"
+            :type="resolveSafeManagementSecretInputType(false, newPwFocused, newPassword)"
+            name="nori_settings_new_pw_secret"
+            autocomplete="new-password"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-form-type="other"
             class="input"
             :class="{ invalid: Boolean(err('newPassword')) }"
-            type="password"
             data-testid="inp_new_password"
             :placeholder="bi('8–64 ký tự (gồm chữ và số)', '英数字8〜64文字', '8–64 characters (letters & numbers)')"
             maxlength="64"
+            @mousedown="newPwFocused = true"
+            @focus="newPwFocused = true"
             @input="touch('newPassword'); if (newPassword) touch('otpCode')"
-            @blur="touch('newPassword')"
+            @blur="newPwFocused = false; touch('newPassword')"
           >
           <div v-if="err('newPassword')" class="field-error">{{ err('newPassword') }}</div>
         </div>
@@ -255,12 +287,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowLeft, Loader2, Mail, Save, X } from 'lucide-vue-next'
 import type { NoriLang } from '~/types/nori'
 import { useNori } from '~/composables/useNori'
-import { useFormValidation } from '~/composables/useFormValidation'
+import {
+  isValidEmailFormat,
+  resolveSafeManagementSecretInputType,
+  useFormValidation
+} from '~/composables/useFormValidation'
 import { apiRequest } from '~/lib/noriApi'
 import adminLogoUrl from '~/assets/images/nori-admin-logo.png'
 import NoriFormLoading from '~/components/nori/NoriFormLoading.vue'
@@ -286,6 +322,9 @@ const {
 const accountEmail = ref('')
 const otpCode = ref('')
 const newPassword = ref('')
+const newPwFocused = ref(false)
+const geminiKeyFocused = ref(false)
+const openaiKeyFocused = ref(false)
 const otpHintText = ref('')
 const sendingOtp = ref(false)
 const loadingMe = ref(false)
@@ -373,7 +412,7 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<'accountE
   return {
     accountEmail: !em
       ? msgText('MSG-COM-E02', ['Email nội bộ', '登録メールアドレス', 'Registered Admin Email'])
-      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)
+      : !isValidEmailFormat(em)
         ? msgText('MSG-COM-E03')
         : '',
     newPassword: pw && !isValidPassword(pw)
@@ -387,6 +426,8 @@ const { touch, err, resetValidation, validateAll } = useFormValidation<'accountE
             : '')
       : ''
   }
+}, {
+  isHydrating: () => loadingMe.value
 })
 
 const backHref = computed(() => {
@@ -398,13 +439,20 @@ const backHref = computed(() => {
 })
 
 onMounted(async () => {
+  resetValidation()
   loadingMe.value = true
   try {
     void loadOcrSettings()
     const me = await fetchMeApi()
     accountEmail.value = me?.email || authAccount.value?.email || ''
   } finally {
+    otpCode.value = ''
+    newPassword.value = ''
     loadingMe.value = false
+    await nextTick()
+    otpCode.value = ''
+    newPassword.value = ''
+    resetValidation()
   }
 })
 
