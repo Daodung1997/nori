@@ -232,9 +232,20 @@ extension CustomerStoreAuthSessionExt on CustomerStore {
     final accLang = acc['ui_lang']?.toString() ?? _currentUser.lang;
     final faceEnabled = acc['face_id_enabled'] != false;
     if (acc['senior_ui_mode'] is bool) {
-      _seniorUiMode = acc['senior_ui_mode'] as bool;
+      final serverSenior = acc['senior_ui_mode'] as bool;
+      if (!serverSenior) {
+        _uiScaleMode = NoriUiScaleMode.standard;
+      } else if (_uiScaleMode != NoriUiScaleMode.extraLarge) {
+        final localSaved = NoriCustomerApiClient.isTestEnv
+            ? null
+            : readLocalKV('nori_cus_senior_ui');
+        _uiScaleMode =
+            NoriUiScaleMode.fromStorage(localSaved) == NoriUiScaleMode.extraLarge
+                ? NoriUiScaleMode.extraLarge
+                : NoriUiScaleMode.senior;
+      }
       if (!NoriCustomerApiClient.isTestEnv) {
-        writeLocalKV('nori_cus_senior_ui', _seniorUiMode ? '1' : '0');
+        writeLocalKV('nori_cus_senior_ui', _uiScaleMode.storageCode);
       }
     }
 

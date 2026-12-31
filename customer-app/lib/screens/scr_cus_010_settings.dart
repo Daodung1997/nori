@@ -414,7 +414,7 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                 ),
                 const SizedBox(height: 12),
 
-                // Senior / Elder-Friendly Large Menu & Button UI Mode Card
+                // 3-Option Display Scale Radio Card (Standard / Senior / Extra Large 1.2x Senior)
                 NoriCard(
                   key: const Key('crd_cus_senior_ui'),
                   backgroundColor: store.seniorUiMode
@@ -423,49 +423,225 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                   borderColor: store.seniorUiMode
                       ? NoriTheme.primary
                       : NoriTheme.border,
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              bi(
-                                lang,
-                                '👓 Giao diện Người lớn tuổi (Menu & Nút to)',
-                                '👓 シニア向けUI（大きなメニュー・ボタン）',
-                                '👓 Senior UI Mode (Large Menus & Buttons)',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
-                                color: NoriTheme.text,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              bi(
-                                lang,
-                                'Phóng to thanh menu dưới, nút bấm đặt xe / gọi tài xế và cỡ chữ để dễ nhìn & dễ bấm hơn.',
-                                '下部メニュー・予約ボタン・文字サイズを大きく表示し、見やすく押しやすくします。',
-                                'Enlarges bottom menu tabs, booking & call buttons, and text size for easier tapping.',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                height: 1.35,
-                                color: NoriTheme.textSub,
-                              ),
-                            ),
-                          ],
+                      Text(
+                        bi(
+                          lang,
+                          '👓 Cỡ chữ & Kích thước Giao diện',
+                          '👓 文字・ボタン表示サイズ設定',
+                          '👓 Display & Text Size Mode',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: NoriTheme.text,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Switch.adaptive(
-                        key: const Key('tgl_cus_senior_ui'),
-                        value: store.seniorUiMode,
-                        activeTrackColor: NoriTheme.primary,
-                        onChanged: (val) => store.setSeniorUiMode(val),
+                      const SizedBox(height: 3),
+                      Text(
+                        bi(
+                          lang,
+                          'Chọn 1 trong 3 mức hiển thị phù hợp cho menu, nút bấm đặt xe / gọi tài xế và cỡ chữ.',
+                          'メニュー・予約ボタン・文字サイズを見やすさに合わせて3段階から選択できます。',
+                          'Choose 1 of 3 display sizes for menus, booking & call buttons, and readable text.',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: NoriTheme.textSub,
+                        ),
                       ),
+                      const SizedBox(height: 10),
+                      ...[
+                        (
+                          mode: NoriUiScaleMode.standard,
+                          key: const Key('opt_cus_ui_scale_standard'),
+                          title: bi(
+                            lang,
+                            'Chế độ thường (Tiêu chuẩn)',
+                            '標準モード（通常サイズ）',
+                            'Standard Mode (Normal)',
+                          ),
+                          desc: bi(
+                            lang,
+                            'Kích thước chữ, menu và nút bấm mặc định.',
+                            '通常の文字・メニュー・ボタンサイズ。',
+                            'Default text, menu, and button sizing.',
+                          ),
+                          badge: '1.0×',
+                        ),
+                        (
+                          mode: NoriUiScaleMode.senior,
+                          key: const Key('opt_cus_ui_scale_senior'),
+                          title: bi(
+                            lang,
+                            'Người lớn tuổi (Chữ & nút lớn)',
+                            'シニア向け（大きな文字・ボタン）',
+                            'Senior Mode (Large Menus & Buttons)',
+                          ),
+                          desc: bi(
+                            lang,
+                            'Phóng to thanh menu dưới, nút bấm và cỡ chữ dễ nhìn hơn.',
+                            '下部メニュー・ボタン・文字を見やすく拡大表示します。',
+                            'Enlarges bottom tabs, buttons, and text for easier tapping.',
+                          ),
+                          badge: '1.12×',
+                        ),
+                        (
+                          mode: NoriUiScaleMode.extraLarge,
+                          key: const Key('opt_cus_ui_scale_xl'),
+                          title: bi(
+                            lang,
+                            'Siêu lớn (+20% so với Người lớn tuổi)',
+                            '特大サイズ（シニアの1.2倍）',
+                            'Extra Large (1.2× Senior Mode)',
+                          ),
+                          desc: bi(
+                            lang,
+                            'Tăng thêm 1.2× cỡ chữ, nút bấm và khoảng đệm cực dễ nhìn.',
+                            'シニア向けからさらに1.2倍拡大し、最大視認性で表示します。',
+                            '1.2× larger than Senior mode for maximum legibility.',
+                          ),
+                          badge: '1.34×',
+                        ),
+                      ].map((opt) {
+                        final selected = store.uiScaleMode == opt.mode;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 7),
+                          child: Semantics(
+                            inMutuallyExclusiveGroup: true,
+                            selected: selected,
+                            button: true,
+                            child: Material(
+                              color: selected
+                                  ? Colors.white
+                                  : const Color(0xFFF8FAFC),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: BorderSide(
+                                  color: selected
+                                      ? NoriTheme.primary
+                                      : NoriTheme.border,
+                                  width: selected ? 1.8 : 1.0,
+                                ),
+                              ),
+                              child: InkWell(
+                                key: opt.key,
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => store.setUiScaleMode(opt.mode),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Container(
+                                          width: 19,
+                                          height: 19,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: selected
+                                                  ? NoriTheme.primary
+                                                  : const Color(0xFF94A3B8),
+                                              width: selected ? 2.0 : 1.6,
+                                            ),
+                                            color: Colors.white,
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: selected
+                                              ? Container(
+                                                  width: 9,
+                                                  height: 9,
+                                                  decoration:
+                                                      const BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: NoriTheme.primary,
+                                                  ),
+                                                )
+                                              : null,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 9),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Text(
+                                                  opt.title,
+                                                  style: TextStyle(
+                                                    fontSize: 12.6,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: selected
+                                                        ? NoriTheme.primaryDark
+                                                        : NoriTheme.text,
+                                                  ),
+                                                ),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 1.5,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: selected
+                                                        ? NoriTheme.primaryLight
+                                                        : const Color(
+                                                            0xFFE2E8F0,
+                                                          ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      99,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    opt.badge,
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      color: selected
+                                                          ? NoriTheme.primary
+                                                          : NoriTheme.textSub,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              opt.desc,
+                                              style: const TextStyle(
+                                                fontSize: 11.2,
+                                                height: 1.3,
+                                                color: NoriTheme.textSub,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
                     ],
                   ),
                 ),
@@ -1120,26 +1296,35 @@ class _ScrCus010SettingsState extends State<ScrCus010Settings> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
-                          Expanded(
-                            child: Text(
-                              bi(
-                                lang,
-                                '📱 NORI Booking · v1.0.12 (Build 13)',
-                                '📱 NORI Booking · v1.0.12 (Build 13)',
-                                '📱 NORI Booking · v1.0.12 (Build 13)',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: NoriTheme.text,
-                              ),
+                          Text(
+                            bi(
+                              lang,
+                              '📱 NORI Booking · v1.0.12 (Build 13)',
+                              '📱 NORI Booking · v1.0.12 (Build 13)',
+                              '📱 NORI Booking · v1.0.12 (Build 13)',
+                            ),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: NoriTheme.text,
                             ),
                           ),
                           TextButton(
                             key: const Key('btn_cus_check_version'),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
                             onPressed: _checkingVersion
                                 ? null
                                 : () => _checkVersionUpdate(store),

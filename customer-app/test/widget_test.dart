@@ -610,11 +610,28 @@ void main() {
       store.navigate(CustomerScreenId.scrCus010);
       await tester.pumpAndSettle();
 
-      final seniorToggle = find.byKey(const Key('tgl_cus_senior_ui'));
-      await tester.ensureVisible(seniorToggle);
-      await tester.tap(seniorToggle);
+      // Verify 3 radio options exist & test Senior (1.12x) and Extra Large (1.344x = 1.2x Senior)
+      final optStd = find.byKey(const Key('opt_cus_ui_scale_standard'));
+      final optSenior = find.byKey(const Key('opt_cus_ui_scale_senior'));
+      final optXl = find.byKey(const Key('opt_cus_ui_scale_xl'));
+      expect(optStd, findsOneWidget);
+      expect(optSenior, findsOneWidget);
+      expect(optXl, findsOneWidget);
+      expect(store.uiTextScaleFactor, closeTo(1.0, 0.001));
+
+      await tester.ensureVisible(optSenior);
+      await tester.tap(optSenior);
       await tester.pumpAndSettle();
       expect(store.seniorUiMode, isTrue);
+      expect(store.extraLargeUiMode, isFalse);
+      expect(store.uiTextScaleFactor, closeTo(1.12, 0.001));
+
+      await tester.ensureVisible(optXl);
+      await tester.tap(optXl);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isTrue);
+      expect(store.extraLargeUiMode, isTrue);
+      expect(store.uiTextScaleFactor, closeTo(1.12 * 1.2, 0.001));
 
       for (final scr in [
         CustomerScreenId.scrCus005,
@@ -626,6 +643,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
+
+      // Switch back to Standard radio option cleanly
+      store.navigate(CustomerScreenId.scrCus010);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(optStd);
+      await tester.tap(optStd);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isFalse);
+      expect(store.uiTextScaleFactor, closeTo(1.0, 0.001));
     },
   );
 

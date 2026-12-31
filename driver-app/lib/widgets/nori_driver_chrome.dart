@@ -115,8 +115,12 @@ class NoriDriverHeader extends StatelessWidget {
                   onTap: () => store.navigateTo('SCR_DRV_007'),
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
-                    height: store.seniorUiMode ? 38 : 32,
-                    width: store.seniorUiMode ? 38 : 32,
+                    height: store.extraLargeUiMode
+                        ? 44
+                        : (store.seniorUiMode ? 38 : 32),
+                    width: store.extraLargeUiMode
+                        ? 44
+                        : (store.seniorUiMode ? 38 : 32),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: const Color(0x2EFFFFFF),
@@ -128,7 +132,9 @@ class NoriDriverHeader extends StatelessWidget {
                     child: Icon(
                       Icons.settings_rounded,
                       color: Colors.white,
-                      size: store.seniorUiMode ? 20 : 17.5,
+                      size: store.extraLargeUiMode
+                          ? 24
+                          : (store.seniorUiMode ? 20 : 17.5),
                     ),
                   ),
                 ),
@@ -220,6 +226,7 @@ class NoriDriverBottomNav extends StatelessWidget {
   Widget build(BuildContext context) {
     final activeId = store.currentScreenId;
     final isSenior = store.seniorUiMode;
+    final isXl = store.extraLargeUiMode;
     final items = [
       (
         'SCR_DRV_004',
@@ -248,7 +255,12 @@ class NoriDriverBottomNav extends StatelessWidget {
         color: NoriColors.surface,
         border: Border(top: BorderSide(color: NoriColors.border)),
       ),
-      padding: EdgeInsets.fromLTRB(6, isSenior ? 8 : 6, 6, isSenior ? 10 : 8),
+      padding: EdgeInsets.fromLTRB(
+        6,
+        isXl ? 10 : (isSenior ? 8 : 6),
+        6,
+        isXl ? 12 : (isSenior ? 10 : 8),
+      ),
       child: Row(
         children: items.map((item) {
           final id = item.$1;
@@ -266,18 +278,25 @@ class NoriDriverBottomNav extends StatelessWidget {
               child: InkWell(
                 key: ValueKey('drv_tab_$id'),
                 onTap: () => store.navigateTo(id),
-                borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                borderRadius: BorderRadius.circular(
+                  isXl ? 12 : (isSenior ? 10 : 8),
+                ),
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 140),
                   padding: EdgeInsets.symmetric(
-                    vertical: isSenior ? 9 : 5,
+                    vertical: isXl ? 11 : (isSenior ? 9 : 5),
                     horizontal: 2,
                   ),
                   decoration: BoxDecoration(
                     color: isActive ? NoriColors.tealLight : Colors.transparent,
-                    borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                    borderRadius: BorderRadius.circular(
+                      isXl ? 12 : (isSenior ? 10 : 8),
+                    ),
                     border: isSenior && isActive
-                        ? Border.all(color: NoriColors.teal, width: 1.4)
+                        ? Border.all(
+                            color: NoriColors.teal,
+                            width: isXl ? 1.8 : 1.4,
+                          )
                         : null,
                   ),
                   child: Stack(
@@ -290,17 +309,17 @@ class NoriDriverBottomNav extends StatelessWidget {
                           Text(
                             ico,
                             style: TextStyle(
-                              fontSize: isSenior ? 20 : 17,
+                              fontSize: isXl ? 24 : (isSenior ? 20 : 17),
                               height: 1.15,
                             ),
                           ),
-                          SizedBox(height: isSenior ? 3 : 2),
+                          SizedBox(height: isXl ? 4 : (isSenior ? 3 : 2)),
                           Text(
                             label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: isSenior ? 11.8 : 10.8,
+                              fontSize: isXl ? 12.2 : (isSenior ? 11.8 : 10.8),
                               fontWeight: isSenior || isActive
                                   ? FontWeight.w800
                                   : FontWeight.w600,

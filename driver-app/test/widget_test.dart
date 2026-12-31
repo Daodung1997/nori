@@ -229,14 +229,31 @@ void main() {
         findsOneWidget,
       );
 
-      // 4. Enable Senior UI Mode on SCR_DRV_007 and verify zero overflow across all 4 bottom tabs at 360px
+      // 4. Verify 3-option Radio Display Scale (Standard 1.0x -> Senior 1.12x -> Extra Large 1.344x = 1.2x Senior)
+      //    and zero overflow across all 4 bottom tabs at 360px
       store.navigateTo('SCR_DRV_007');
       await tester.pumpAndSettle();
-      final seniorToggle = find.byKey(const ValueKey('tgl_drv_senior_ui'));
-      await tester.ensureVisible(seniorToggle);
-      await tester.tap(seniorToggle);
+      final optStd = find.byKey(const ValueKey('opt_drv_ui_scale_standard'));
+      final optSenior = find.byKey(const ValueKey('opt_drv_ui_scale_senior'));
+      final optXl = find.byKey(const ValueKey('opt_drv_ui_scale_xl'));
+      expect(optStd, findsOneWidget);
+      expect(optSenior, findsOneWidget);
+      expect(optXl, findsOneWidget);
+      expect(store.uiTextScaleFactor, closeTo(1.0, 0.001));
+
+      await tester.ensureVisible(optSenior);
+      await tester.tap(optSenior);
       await tester.pumpAndSettle();
       expect(store.seniorUiMode, isTrue);
+      expect(store.extraLargeUiMode, isFalse);
+      expect(store.uiTextScaleFactor, closeTo(1.12, 0.001));
+
+      await tester.ensureVisible(optXl);
+      await tester.tap(optXl);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isTrue);
+      expect(store.extraLargeUiMode, isTrue);
+      expect(store.uiTextScaleFactor, closeTo(1.12 * 1.2, 0.001));
 
       for (final scr in [
         'SCR_DRV_004',
@@ -248,6 +265,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
+
+      // Switch back to Standard radio option cleanly
+      store.navigateTo('SCR_DRV_007');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(optStd);
+      await tester.tap(optStd);
+      await tester.pumpAndSettle();
+      expect(store.seniorUiMode, isFalse);
+      expect(store.uiTextScaleFactor, closeTo(1.0, 0.001));
     },
   );
 

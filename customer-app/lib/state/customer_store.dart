@@ -56,6 +56,36 @@ class AuthOutcome {
 /// Reactive state container managing language, current screen navigation,
 /// logged-in customer profile, bookings, member approvals, monthly off calendar,
 /// mileage logs, and 3-party auto-translated chat.
+/// 3-tier UI scale mode (Standard 1.0x, Senior 1.12x, Extra Large 1.344x = 1.2x Senior).
+enum NoriUiScaleMode {
+  standard('0', 1.0),
+  senior('1', 1.12),
+  extraLarge('2', 1.344);
+
+  const NoriUiScaleMode(this.storageCode, this.textScaleFactor);
+
+  final String storageCode;
+  final double textScaleFactor;
+
+  bool get isSenior => this != NoriUiScaleMode.standard;
+  bool get isExtraLarge => this == NoriUiScaleMode.extraLarge;
+
+  static NoriUiScaleMode fromStorage(String? raw) {
+    switch (raw?.trim()) {
+      case '2':
+      case 'extra_large':
+      case 'xl':
+        return NoriUiScaleMode.extraLarge;
+      case '1':
+      case 'true':
+      case 'senior':
+        return NoriUiScaleMode.senior;
+      default:
+        return NoriUiScaleMode.standard;
+    }
+  }
+}
+
 class CustomerStore extends ChangeNotifier {
   void _notifyStore() => notifyListeners();
 
@@ -236,10 +266,13 @@ class CustomerStore extends ChangeNotifier {
 
   bool get soundEnabled => _soundEnabled;
 
-  // --- Senior / Elder-Friendly Large Menu & Button UI Mode ---
-  bool _seniorUiMode = false;
+  // --- 3-Tier Display Size Mode (Standard / Senior / Extra Large 1.2x Senior) ---
+  NoriUiScaleMode _uiScaleMode = NoriUiScaleMode.standard;
 
-  bool get seniorUiMode => _seniorUiMode;
+  NoriUiScaleMode get uiScaleMode => _uiScaleMode;
+  double get uiTextScaleFactor => _uiScaleMode.textScaleFactor;
+  bool get seniorUiMode => _uiScaleMode.isSenior;
+  bool get extraLargeUiMode => _uiScaleMode.isExtraLarge;
 
   // --- In-Car & Chat Voice Readout (TTS) Settings & Playback State ---
   bool _ttsEnabled = true;
@@ -439,7 +472,7 @@ extension CustomerStoreCoreExt on CustomerStore {
 
   void _loadPersistedTtsSettings() {
     if (NoriCustomerApiClient.isTestEnv) return;
-    _seniorUiMode = readLocalKV('nori_cus_senior_ui') == '1';
+    _uiScaleMode = NoriUiScaleMode.fromStorage(readLocalKV('nori_cus_senior_ui'));
     final en = readLocalKV('nori_cus_tts_enabled');
     if (en != null) _ttsEnabled = en != '0';
     final mode = readLocalKV('nori_cus_tts_voice_mode');
@@ -465,26 +498,38 @@ extension CustomerStoreCoreExt on CustomerStore {
     _notifyStore();
   }
 
-  void setSeniorUiMode(bool value) {
-    if (_seniorUiMode == value) return;
-    _seniorUiMode = value;
-    writeLocalKV('nori_cus_senior_ui', value ? '1' : '0');
+  void setUiScaleMode(NoriUiScaleMode mode) {
+    if (_uiScaleMode == mode) return;
+    _uiScaleMode = mode;
+    writeLocalKV('nori_cus_senior_ui', mode.storageCode);
     if (_api.hasSessionCredentials) {
-      unawaited(_api.updateSettings(seniorUiMode: value));
+      unawaited(_api.updateSettings(seniorUiMode: mode.isSenior));
     }
     emitToast(
-      value
-          ? tr(
-              '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm to dễ thao tác.',
-              '👓 シニア向け大文字・大ボタンモードを有効にしました。',
-              '👓 Senior-Friendly Large Menu & Button Mode enabled.',
-            )
-          : tr(
-              'Đã chuyển về giao diện kích thước tiêu chuẩn.',
-              '標準サイズUIに戻しました。',
-              'Switched back to standard UI size.',
-            ),
+      switch (mode) {
+        NoriUiScaleMode.standard => tr(
+            'Đã chuyển về giao diện kích thước tiêu chuẩn (1.0×).',
+            '標準サイズUI（1.0×）に切り替えました。',
+            'Switched to Standard UI size (1.0×).',
+          ),
+        NoriUiScaleMode.senior => tr(
+            '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm lớn (1.12×).',
+            '👓 シニア向けモード（1.12×）を有効にしました。',
+            '👓 Senior UI Mode enabled (1.12×).',
+          ),
+        NoriUiScaleMode.extraLarge => tr(
+            '🔍 Đã bật Chế độ Siêu lớn (+20% so với Người lớn tuổi · 1.34×).',
+            '🔍 特大サイズモード（シニアの1.2倍 · 1.34×）を有効にしました。',
+            '🔍 Extra Large UI Mode enabled (1.2× Senior · 1.34×).',
+          ),
+      },
       forceType: NoriMsgType.success,
+    );
+  }
+
+  void setSeniorUiMode(bool value) {
+    setUiScaleMode(
+      value ? NoriUiScaleMode.senior : NoriUiScaleMode.standard,
     );
   }
 

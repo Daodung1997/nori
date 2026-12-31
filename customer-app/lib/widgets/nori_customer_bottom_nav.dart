@@ -46,6 +46,7 @@ class NoriCustomerBottomNav extends StatelessWidget {
     ];
 
     final isSenior = store.seniorUiMode;
+    final isXl = store.extraLargeUiMode;
     return Container(
       decoration: const BoxDecoration(
         color: NoriTheme.surface,
@@ -56,7 +57,7 @@ class NoriCustomerBottomNav extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: 6,
-            vertical: isSenior ? 8 : 6,
+            vertical: isXl ? 10 : (isSenior ? 8 : 6),
           ),
           child: Row(
             children: items.map((item) {
@@ -69,20 +70,24 @@ class NoriCustomerBottomNav extends StatelessWidget {
                         ? NoriTheme.primaryLight
                         : Colors.transparent,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                      borderRadius: BorderRadius.circular(
+                        isXl ? 12 : (isSenior ? 10 : 8),
+                      ),
                       side: isSenior && isSelected
-                          ? const BorderSide(
+                          ? BorderSide(
                               color: NoriTheme.primary,
-                              width: 1.4,
+                              width: isXl ? 1.8 : 1.4,
                             )
                           : BorderSide.none,
                     ),
                     child: InkWell(
                       onTap: () => store.navigate(item.id),
-                      borderRadius: BorderRadius.circular(isSenior ? 10 : 8),
+                      borderRadius: BorderRadius.circular(
+                        isXl ? 12 : (isSenior ? 10 : 8),
+                      ),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
-                          vertical: isSenior ? 9 : 5,
+                          vertical: isXl ? 11 : (isSenior ? 9 : 5),
                           horizontal: 2,
                         ),
                         child: Stack(
@@ -95,17 +100,17 @@ class NoriCustomerBottomNav extends StatelessWidget {
                                 Text(
                                   item.emoji,
                                   style: TextStyle(
-                                    fontSize: isSenior ? 21 : 18,
+                                    fontSize: isXl ? 24 : (isSenior ? 21 : 18),
                                     height: 1.1,
                                   ),
                                 ),
-                                SizedBox(height: isSenior ? 3 : 2),
+                                SizedBox(height: isXl ? 4 : (isSenior ? 3 : 2)),
                                 Text(
                                   item.label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: isSenior ? 11.8 : 11,
+                                    fontSize: isXl ? 12.2 : (isSenior ? 11.8 : 11),
                                     fontWeight: isSenior || isSelected
                                         ? FontWeight.w800
                                         : FontWeight.w600,

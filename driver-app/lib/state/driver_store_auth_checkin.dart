@@ -156,9 +156,21 @@ extension DriverStoreAuthCheckinExt on DriverStore {
       _lang = AppLang.fromCode(rawLang);
     }
     if (acc['senior_ui_mode'] is bool) {
-      _seniorUiMode = acc['senior_ui_mode'] as bool;
+      final serverSenior = acc['senior_ui_mode'] as bool;
+      if (!serverSenior) {
+        _uiScaleMode = NoriDriverUiScaleMode.standard;
+      } else if (_uiScaleMode != NoriDriverUiScaleMode.extraLarge) {
+        final localSaved = NoriDriverApiClient.isTestEnv
+            ? null
+            : readLocalKV('nori_drv_senior_ui');
+        _uiScaleMode =
+            NoriDriverUiScaleMode.fromStorage(localSaved) ==
+                    NoriDriverUiScaleMode.extraLarge
+                ? NoriDriverUiScaleMode.extraLarge
+                : NoriDriverUiScaleMode.senior;
+      }
       if (!NoriDriverApiClient.isTestEnv) {
-        writeLocalKV('nori_drv_senior_ui', _seniorUiMode ? '1' : '0');
+        writeLocalKV('nori_drv_senior_ui', _uiScaleMode.storageCode);
       }
     }
 

@@ -177,7 +177,10 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
             debugShowCheckedModeBanner: false,
             navigatorKey: _navigatorKey,
             scaffoldMessengerKey: _messengerKey,
-            theme: NoriTheme.buildTheme(seniorMode: _store.seniorUiMode),
+            theme: NoriTheme.buildTheme(
+              seniorMode: _store.seniorUiMode,
+              uiScaleLevel: _store.uiScaleMode.index,
+            ),
             builder: (context, child) {
               if (child == null) return const SizedBox.shrink();
               final keyedNav = KeyedSubtree(
@@ -185,10 +188,11 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
                 child: child,
               );
               final baseMq = MediaQuery.of(context);
+              final scaleFactor = _store.uiTextScaleFactor;
               final scaledChild = _store.seniorUiMode
                   ? MediaQuery(
                       data: baseMq.copyWith(
-                        textScaler: const TextScaler.linear(1.12),
+                        textScaler: TextScaler.linear(scaleFactor),
                       ),
                       child: keyedNav,
                     )
@@ -224,7 +228,7 @@ class _NoriCustomerAppState extends State<NoriCustomerApp>
                       data: mq.copyWith(
                         size: Size(phoneW, phoneH),
                         textScaler: _store.seniorUiMode
-                            ? const TextScaler.linear(1.12)
+                            ? TextScaler.linear(scaleFactor)
                             : mq.textScaler,
                       ),
                       child: keyedNav,

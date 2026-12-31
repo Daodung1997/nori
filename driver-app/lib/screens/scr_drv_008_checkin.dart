@@ -118,6 +118,7 @@ class _ScrDrv008CheckInState extends State<ScrDrv008CheckIn> {
     final ci = store.todayCheckIn;
     final checkedIn = store.hasCheckedInToday && ci != null;
     final isSenior = store.seniorUiMode;
+    final isXl = store.extraLargeUiMode;
     final history = store.checkInHistory;
 
     return Column(
@@ -290,7 +291,7 @@ class _ScrDrv008CheckInState extends State<ScrDrv008CheckIn> {
                             ),
                             const SizedBox(height: 12),
                             SizedBox(
-                              height: isSenior ? 54 : 46,
+                              height: isXl ? 64 : (isSenior ? 54 : 46),
                               child: ElevatedButton.icon(
                                 key: const ValueKey('btn_drv_checkin_now'),
                                 onPressed: store.isCheckingIn
@@ -332,7 +333,7 @@ class _ScrDrv008CheckInState extends State<ScrDrv008CheckIn> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: isSenior ? 15 : 13.8,
+                                    fontSize: isXl ? 16.5 : (isSenior ? 15 : 13.8),
                                     fontWeight: FontWeight.w800,
                                   ),
                                 ),
@@ -512,7 +513,7 @@ class _ScrDrv008CheckInState extends State<ScrDrv008CheckIn> {
                             ),
                             const SizedBox(height: 11),
                             SizedBox(
-                              height: isSenior ? 46 : 38,
+                              height: isXl ? 54 : (isSenior ? 46 : 38),
                               child: OutlinedButton.icon(
                                 key: const ValueKey('btn_drv_recheckin'),
                                 onPressed: store.isCheckingIn

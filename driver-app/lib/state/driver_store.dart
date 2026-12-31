@@ -26,6 +26,36 @@ class DriverToastEvent {
   final DateTime timestamp;
 }
 
+/// 3-tier UI scale mode (Standard 1.0x, Senior 1.12x, Extra Large 1.344x = 1.2x Senior).
+enum NoriDriverUiScaleMode {
+  standard('0', 1.0),
+  senior('1', 1.12),
+  extraLarge('2', 1.344);
+
+  const NoriDriverUiScaleMode(this.storageCode, this.textScaleFactor);
+
+  final String storageCode;
+  final double textScaleFactor;
+
+  bool get isSenior => this != NoriDriverUiScaleMode.standard;
+  bool get isExtraLarge => this == NoriDriverUiScaleMode.extraLarge;
+
+  static NoriDriverUiScaleMode fromStorage(String? raw) {
+    switch (raw?.trim()) {
+      case '2':
+      case 'extra_large':
+      case 'xl':
+        return NoriDriverUiScaleMode.extraLarge;
+      case '1':
+      case 'true':
+      case 'senior':
+        return NoriDriverUiScaleMode.senior;
+      default:
+        return NoriDriverUiScaleMode.standard;
+    }
+  }
+}
+
 class DriverStore extends ChangeNotifier {
   void _notifyStore() => notifyListeners();
 
@@ -169,10 +199,13 @@ class DriverStore extends ChangeNotifier {
 
   bool get soundEnabled => _soundEnabled;
 
-  // --- Senior / Elder-Friendly Large Menu & Button UI Mode ---
-  bool _seniorUiMode = false;
+  // --- 3-Tier Display Size Mode (Standard / Senior / Extra Large 1.2x Senior) ---
+  NoriDriverUiScaleMode _uiScaleMode = NoriDriverUiScaleMode.standard;
 
-  bool get seniorUiMode => _seniorUiMode;
+  NoriDriverUiScaleMode get uiScaleMode => _uiScaleMode;
+  double get uiTextScaleFactor => _uiScaleMode.textScaleFactor;
+  bool get seniorUiMode => _uiScaleMode.isSenior;
+  bool get extraLargeUiMode => _uiScaleMode.isExtraLarge;
 
   // --- Daily Shift Check-In State ---
   DriverCheckInRecord? _todayCheckIn;
@@ -405,7 +438,9 @@ extension DriverStoreCoreExt on DriverStore {
 
   void _loadPersistedTtsSettings() {
     if (NoriDriverApiClient.isTestEnv) return;
-    _seniorUiMode = readLocalKV('nori_drv_senior_ui') == '1';
+    _uiScaleMode = NoriDriverUiScaleMode.fromStorage(
+      readLocalKV('nori_drv_senior_ui'),
+    );
     final en = readLocalKV('nori_drv_tts_enabled');
     if (en != null) _ttsEnabled = en != '0';
     final mode = readLocalKV('nori_drv_tts_voice_mode');
@@ -461,26 +496,38 @@ extension DriverStoreCoreExt on DriverStore {
     _notifyStore();
   }
 
-  void setSeniorUiMode(bool value) {
-    if (_seniorUiMode == value) return;
-    _seniorUiMode = value;
-    writeLocalKV('nori_drv_senior_ui', value ? '1' : '0');
+  void setUiScaleMode(NoriDriverUiScaleMode mode) {
+    if (_uiScaleMode == mode) return;
+    _uiScaleMode = mode;
+    writeLocalKV('nori_drv_senior_ui', mode.storageCode);
     if (isLiveMode && _api.hasSessionCredentials) {
-      unawaited(_api.updateSettings(seniorUiMode: value));
+      unawaited(_api.updateSettings(seniorUiMode: mode.isSenior));
     }
     emitToast(
-      value
-          ? bi(
-              '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm to dễ thao tác.',
-              '👓 シニア向け大文字・大ボタンモードを有効にしました。',
-              '👓 Senior-Friendly Large Menu & Button Mode enabled.',
-            )
-          : bi(
-              'Đã chuyển về giao diện kích thước tiêu chuẩn.',
-              '標準サイズUIに戻しました。',
-              'Switched back to standard UI size.',
-            ),
+      switch (mode) {
+        NoriDriverUiScaleMode.standard => bi(
+            'Đã chuyển về giao diện kích thước tiêu chuẩn (1.0×).',
+            '標準サイズUI（1.0×）に切り替えました。',
+            'Switched to Standard UI size (1.0×).',
+          ),
+        NoriDriverUiScaleMode.senior => bi(
+            '👓 Đã bật Chế độ Người lớn tuổi: Menu & nút bấm lớn (1.12×).',
+            '👓 シニア向けモード（1.12×）を有効にしました。',
+            '👓 Senior UI Mode enabled (1.12×).',
+          ),
+        NoriDriverUiScaleMode.extraLarge => bi(
+            '🔍 Đã bật Chế độ Siêu lớn (+20% so với Người lớn tuổi · 1.34×).',
+            '🔍 特大サイズモード（シニアの1.2倍 · 1.34×）を有効にしました。',
+            '🔍 Extra Large UI Mode enabled (1.2× Senior · 1.34×).',
+          ),
+      },
       forceType: NoriMsgType.success,
+    );
+  }
+
+  void setSeniorUiMode(bool value) {
+    setUiScaleMode(
+      value ? NoriDriverUiScaleMode.senior : NoriDriverUiScaleMode.standard,
     );
   }
 

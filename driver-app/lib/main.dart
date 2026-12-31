@@ -179,7 +179,10 @@ class _NoriDriverAppState extends State<NoriDriverApp>
               PointerDeviceKind.unknown,
             },
           ),
-          theme: NoriDriverTheme.light(seniorMode: _store.seniorUiMode),
+          theme: NoriDriverTheme.light(
+            seniorMode: _store.seniorUiMode,
+            uiScaleLevel: _store.uiScaleMode.index,
+          ),
           builder: (context, child) {
             if (child == null) return const SizedBox.shrink();
             final keyedNav = KeyedSubtree(
@@ -187,10 +190,11 @@ class _NoriDriverAppState extends State<NoriDriverApp>
               child: child,
             );
             final baseMq = MediaQuery.of(context);
+            final scaleFactor = _store.uiTextScaleFactor;
             final scaledChild = _store.seniorUiMode
                 ? MediaQuery(
                     data: baseMq.copyWith(
-                      textScaler: const TextScaler.linear(1.12),
+                      textScaler: TextScaler.linear(scaleFactor),
                     ),
                     child: keyedNav,
                   )
@@ -228,7 +232,7 @@ class _NoriDriverAppState extends State<NoriDriverApp>
                     data: mq.copyWith(
                       size: Size(phoneW, phoneH),
                       textScaler: _store.seniorUiMode
-                          ? const TextScaler.linear(1.12)
+                          ? TextScaler.linear(scaleFactor)
                           : mq.textScaler,
                     ),
                     child: keyedNav,
