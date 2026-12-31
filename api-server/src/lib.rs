@@ -43,6 +43,10 @@ impl state::DayRolloverHook for NoriDayRolloverHook {
             if is_clean_seed {
                 let _ =
                     seed_operational::ensure_clean_demo_accounts_today(&app_state.db, today).await;
+            } else {
+                let _ =
+                    seed_operational::ensure_dispatch_special_cases_showcase(&app_state.db, today)
+                        .await;
             }
             let _ = routes::calendar::heal_unlinked_calendar_schedules(
                 &app_state.db,
@@ -400,6 +404,8 @@ pub async fn init_state_with_schema(
         let _ = routes::contracts::ensure_fixed_contracts_rolling_2m(&app_state, &boot_today).await;
         if is_clean_op_seed {
             let _ = seed_operational::ensure_clean_demo_accounts_today(&app_state.db, &boot_today).await;
+        } else if is_live_mode {
+            let _ = seed_operational::ensure_dispatch_special_cases_showcase(&app_state.db, &boot_today).await;
         }
         routes::operations::spawn_morning_noshow_scheduler(app_state.clone());
         domain::s3_storage::spawn_chat_attachment_retention_cleaner(app_state.db.clone());

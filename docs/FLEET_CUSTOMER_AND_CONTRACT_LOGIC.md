@@ -6,7 +6,7 @@
 
 ## 1. Quản Lý Chi Nhánh Động (`branches`)
 
-- **Vị trí mã nguồn:** `web-admin/src/pages/branches.vue` ↔ `api-server/src/routes/branches.rs`
+- **Vị trí mã nguồn:** `web-admin/src/pages/branches/index.vue` & `pages/branches/form.vue` ↔ `api-server/crates/nori-routes-fleet/src/branches.rs`
 - **Quy tắc nghiệp vụ (`BR-FLEET-01`):**
   - Hệ thống không giới hạn cứng số lượng chi nhánh (mặc định khởi tạo Hà Nội `HN` và Hải Phòng `HP`, Admin có thể mở rộng thêm Đà Nẵng, TP.HCM, Bắc Ninh, v.v.).
   - Mỗi chi nhánh lưu tên đa ngôn ngữ (`name_vi`, `name_ja`, `name_en`), mã viết tắt `code` duy nhất và trạng thái `ACTIVE` / `INACTIVE`.
@@ -16,7 +16,7 @@
 
 ## 2. Quản Lý Đội Xe, Ma Trận Bằng Lái, Đăng Kiểm & Bảo Dưỡng (`vehicles`)
 
-- **Vị trí mã nguồn:** `web-admin/src/pages/vehicles.vue` ↔ `api-server/src/routes/vehicles.rs` & `domain/validation.rs`
+- **Vị trí mã nguồn:** `web-admin/src/pages/vehicles/index.vue` & `pages/vehicles/form.vue` ↔ `api-server/crates/nori-routes-fleet/src/vehicles.rs` & `crates/nori-core/src/domain/validation.rs`
 
 ### 2.1. Ma trận Hạng Bằng lái Tối thiểu theo Số chỗ ngồi
 Hệ thống áp dụng thứ bậc hạng bằng lái nghiêm ngặt: **`B2 < C < D < D2 < E`**.
@@ -56,7 +56,10 @@ Hàm `compute_inspection_status(inspection_expiry_date, today_iso)` tính số n
 
 ## 3. Quản Lý Tài Xế, Cặp Xe Tiêu Chuẩn 1:1 & Nghỉ Phép Theo Buổi (`drivers`)
 
-- **Vị trí mã nguồn:** `web-admin/src/pages/drivers.vue` ↔ `api-server/src/routes/drivers.rs`
+- **Vị trí mã nguồn:** `web-admin/src/pages/drivers/index.vue`, `pages/drivers/form.vue` & `pages/drivers/leaves.vue` ↔ `api-server/crates/nori-routes-fleet/src/drivers.rs`
+- **Ảnh thẻ Nhận diện Tài xế 3×4 Lưu trữ trên S3 (`driver_profiles.avatar_url`):**
+  - Trên trang Tạo/Sửa Tài xế (`/drivers/form`), Admin tải lên ảnh chân dung/ảnh thẻ tài xế (`JPG`, `PNG`, `WEBP` tối đa `12 MB`); hệ thống tự động căn khung chuẩn thẻ `3×4` sắc nét và tải thẳng lên **S3 Object Storage** qua `POST /api/v1/drivers/avatar-upload` (phục vụ ảnh qua `/api/v1/drivers/avatars/{key}` và lưu đường dẫn vào `driver_profiles.avatar_url`).
+  - Ảnh thẻ nhận diện của tài xế được hiển thị trực quan trên **App Khách hàng (`driver_id_avatar.dart`)** tại thẻ chuyến đi Hôm nay và chi tiết lịch xe để hành khách dễ dàng nhận diện tài xế khi đón xe (không đặt phần upload trên App Tài xế để giữ giao diện lái xe tinh gọn).
 - **Nguyên tắc Cặp Tài xế – Xe 1:1 (`BR-PAIR-01`):**
   - Mỗi hồ sơ tài xế (`driver_profiles`) lưu:
     - `default_vehicle_id`: Xe gắn cặp cố định lâu dài (hoặc để trống nếu là tài xế dự phòng Pool/BU).
@@ -122,14 +125,26 @@ flowchart TD
    - Trên Form Hợp đồng (`/contracts/form`), Admin cấu hình **`Định mức tiêu hao cam kết trên HĐ — Norm (L/100km)`**, **`Tháng bắt đầu áp dụng (effective_month YYYY-MM)`**, và **`Cơ chế áp Đơn giá Xăng/Dầu`** (`MONTHLY_TABLE` — tự động tra theo Bảng giá Xăng/Dầu trước thuế từng tháng trên `/billing-reports`, hoặc `CONTRACT_FIXED` — cố định một mức giá riêng trên hợp đồng).
    - Khi gia hạn hợp đồng sang năm mới hoặc ký phụ lục điều chỉnh Norm, Admin chỉ cần chọn `effective_month` mới (ví dụ `2027-01`); toàn bộ Giấy Yêu cầu Thanh toán của các tháng trước đó (`2026-12` trở về trước) được bảo toàn lịch sử 100%.
    - Toàn bộ các nhãn có kèm tag gợi ý nhập nhanh trên Form Hợp đồng được cố định chiều cao dòng đồng nhất để các ô input hai cột trái – phải luôn thẳng hàng tuyệt đối.
-3. **Tự động Nâng cấp & Sinh Lịch Điều phối Cuốn Chiếu 2 Tháng + Theo Cầu cho Hợp đồng `FIXED`:**
+3. **Lộ trình Đón → Trả Dự kiến & Link Google Maps ngay trên Hợp đồng (`default_route` & `default_maps_url` — `ContractExpectedRouteSection.vue`):**
+   - Trên trang Tạo/Sửa Hợp đồng (`/contracts/form` — bố cục rộng `max-w-[1860px]` giảm cuộn trang, căn thẳng hàng tuyệt đối các cột input `!h-[22px]`), Admin có thể chọn hoặc nhập sẵn **Lộ trình đón → trả dự kiến** kèm **Link Google Maps** bằng cùng bộ chọn đa điểm trên bản đồ (`NoriMultiStopRouteInput`) như màn Điều phối.
+   - Khi Hợp đồng sinh chuyến điều phối ban đầu (hoặc khi tạo chuyến mới theo hợp đồng trên `/dispatch`), toàn bộ điểm đón/trả và link chỉ đường Google Maps được điền sẵn đầy đủ để tài xế và khách hàng có thể vận hành ngay lập tức (vẫn cho phép sửa riêng trên từng chuyến lẻ khi thay đổi điểm đón trong ngày).
+4. **Tự động Nâng cấp & Sinh Lịch Điều phối Cuốn Chiếu 2 Tháng + Theo Cầu cho Hợp đồng `FIXED`:**
    - Ngay khi tạo mới, sửa hoặc nhân bản Hợp đồng `FIXED` đã gán đủ cặp Tài xế + Xe (áp dụng cho cả khách hàng Doanh nghiệp `CORPORATE` lẫn khách hàng Cá nhân `INDIVIDUAL` như `C34`), hệ thống tự động liên kết tài khoản người dùng đại diện, nâng cấp mọi chuyến `DRAFT` thuộc hợp đồng lên `CONFIRMED` (`GREEN`) và **sinh cuốn chiếu 2 tháng kế tiếp** bằng truy vấn batch đa dòng (giữ DB gọn nhẹ, không sinh tràn hàng trăm bản ghi cả năm cùng lúc).
    - Khi hệ thống bước sang tháng mới hoặc khi Admin mở xem bất kỳ khoảng ngày tương lai nào trên `/dispatch` / `/calendar-schedules` (hoặc bấm nút **`📅 Sinh lịch`** trên dòng hợp đồng `/contracts`), các tháng tiếp theo trong kỳ hạn `[start_date .. end_date]` được tự động sinh bổ sung tức thì và ghi nhớ trên bộ đệm RAM `AppState::ensured_fixed_months` (`O(1)`).
 
 ---
 
-## 6. Quy Chuẩn Xóa Bản Ghi & Xóa Hàng Loạt Toàn Hệ Thống (Custom Confirm Dialog)
+## 6. Quy Chuẩn Giao Diện Quản Trị Master Data: Page Tạo/Sửa Đồng Bộ, Lưu Lịch Sử Lọc, Nhập Số `xxx,xxx,xxx`, Chống Autofill & Xóa Hàng Loạt
 
-- Trên toàn bộ các màn hình quản trị của **Web Admin** (Điều phối `/dispatch`, Lịch nghỉ phép Tài xế `/drivers`, Bảo dưỡng Xe `/vehicles`, Phiên bản App `/app-versions`, ...):
-  1. **Không dùng hộp thoại `window.confirm` mặc định của trình duyệt:** Mọi thao tác xóa/hủy đều mở **Hộp thoại xác nhận riêng của hệ thống NORI (`ConfirmDeleteModal`)** với thiết kế tối giản, rõ ràng số lượng & mã bản ghi sắp xóa để tránh bấm nhầm.
-  2. **Hỗ trợ chọn Checkbox & Xóa hàng loạt (Batch Delete API):** Các bảng danh sách đều có cột tích chọn từng dòng / chọn tất cả trên trang kèm thanh tác vụ xóa nhiều bản ghi cùng lúc (`POST /bookings/batch-cancel`, `POST /drivers/leaves/batch-delete`, `POST /app-versions/batch-delete`, ...) giúp giảm tối đa thao tác click cho người vận hành.
+- Trên toàn bộ các phân hệ quản trị của **Web Admin**:
+  1. **Đồng bộ 100% Màn Tạo & Chỉnh sửa sang Page Riêng (Không trộn lẫn Popup và Page):** Toàn bộ các danh mục Master Data đều sử dụng trang Tạo/Sửa độc lập đồng nhất bố cục thanh tác vụ dính trên cùng (`sticky top-[54px]`): `/branches/form`, `/vehicles/form`, `/drivers/form`, `/drivers/leaves`, `/customers/form`, `/customer-accounts/form`, `/admin-accounts/form`, `/contracts/form`, `/app-versions/form`.
+  2. **Lưu Lịch sử Tìm kiếm & Phân trang khi Quay lại (`usePersistedListState.ts`) + Bắt Event Lọc Tối ưu (`useSmartFilterSearch.ts`):**
+     - Khi đang lọc/tìm kiếm ở trang danh sách rồi bấm vào màn Chi tiết / Tạo mới / Chỉnh sửa và bấm `Quay lại`, toàn bộ từ khóa, bộ lọc và trang hiện tại được khôi phục nguyên vẹn.
+     - Các ô input tìm kiếm tự động debounce `320ms`, nhận biết trạng thái bộ gõ tiếng Việt/tiếng Nhật (`IME composition`) và hủy request cũ (`AbortController`) để không gọi API dồn dập khi người dùng đang gõ.
+  3. **Component Nhập Số Chuẩn (`NoriNumberInput.vue`) & Chọn Giờ 30 Phút (`NoriTimePicker.vue`):**
+     - Mọi ô nhập tiền tệ, định mức Km, chỉ số ODO, số chỗ, Norm nhiên liệu đều dùng `<NoriNumberInput>` chặn ký tự chữ ngay từ bàn phím/dán, tự động phân cách hàng nghìn `xxx,xxx,xxx` và giữ nguyên vị trí con trỏ khi sửa giữa chuỗi.
+     - Mọi ô chọn giờ dùng `<NoriTimePicker>` dạng Select bước 30 phút (`00:00 → 00:30 → 01:00 ... → 23:30`) giúp thao tác nhanh 1 chạm.
+  4. **Khóa Validate Khi Đang Tải Edit & Chống Trình duyệt Tự điền Nhầm (`useFormValidation.ts`):**
+     - Khi mới mở bất kỳ trang Edit hoặc Popup Edit nào, cờ `isHydrating` khóa không cho đánh dấu `touched` sớm, hủy bỏ mọi phản hồi `/validate/unique` trễ và chặn trình duyệt tự điền tài khoản Admin đã lưu vào form, đảm bảo 0% lỗi validate giả trước khi người dùng thao tác.
+  5. **Hộp thoại Xác nhận Riêng (`confirmNori`) & Xóa Hàng Loạt (Batch Delete API):**
+     - Không dùng `window.confirm` / `alert` mặc định của trình duyệt; mọi thao tác xóa/hủy đều mở hộp thoại xác nhận chuẩn NORI và hỗ trợ tích chọn Checkbox xóa hàng loạt (`POST /bookings/batch-cancel`, `POST /drivers/{id}/leaves/batch-delete`, `POST /app-versions/batch-delete`, ...).

@@ -31,13 +31,13 @@ flowchart LR
   - Ngoài ra nhận thông báo tức thì mỗi khi Khách hàng vừa thêm/sửa/xóa lịch trình trên App hoặc Quản lý `R03` vừa duyệt đơn xe doanh nghiệp.
 
 ### 1.2. Cảnh báo Buổi sáng Tài xế Chưa Xuất Phát (`morning_noshow_alerts` — Tối ưu Đội xe lớn)
-- **API & Giao diện:** `web-admin/src/pages/morning-alerts.vue` ↔ `routes/operations.rs`.
+- **API & Giao diện:** `web-admin/src/pages/morning-alerts.vue` & ngăn kéo xử lý nhanh `components/nori/NoriMorningAlertQuickDrawer.vue` ↔ `api-server/crates/nori-routes-dispatch/src/operations.rs`.
 - **Cách tính số đếm Badge trên Menu `/morning-alerts`:**
   - Số đếm đỏ trên thanh Menu Header hiển thị chính xác `unread_total_today` = **số lượng cảnh báo của ngày hôm nay đang ở trạng thái chưa đọc (`is_read = 0`)**.
   - Số đếm **tăng lên** khi đợt quét 15 phút (từ `05:00` đến `23:45`) phát hiện thêm xe có chuyến sắp đón chưa thay đổi ETA so với mốc `00:00`.
   - Số đếm **giảm xuống / biến mất** ngay khi Operator bấm đọc từng cảnh báo, bấm ghi nhận kết quả cuộc gọi, hoặc bấm nút **Đánh dấu đã đọc tất cả (`POST /api/v1/morning-alerts/read-all`)**.
-- **Cơ chế Gom nhóm Toast chống tràn màn hình khi hệ thống quy mô lớn:**
-  - Khi một đợt quét 15 phút phát hiện cùng lúc nhiều tài xế chưa di chuyển (ví dụ 10–20 xe lúc `06:30`), Web Admin **không bắn 20 popup rời rạc che kín màn hình**, mà tự động **gom thành 1 hộp cảnh báo tổng hợp gọn gàng ở góc màn hình** (hiển thị tổng số ca cần kiểm tra, tóm tắt 1–2 ca gấp nhất, nút **Xem chi tiết & Xử lý ngay** dẫn thẳng tới `/morning-alerts` và nút đóng nhanh 1 chạm).
+- **Cơ chế Gom nhóm Toast chống tràn màn hình & Ngăn Kéo Xử Lý Nhanh (`NoriMorningAlertQuickDrawer`):**
+  - Khi một đợt quét 15 phút phát hiện cùng lúc nhiều tài xế chưa di chuyển (ví dụ 10–20 xe lúc `06:30`), Web Admin **không bắn 20 popup rời rạc che kín màn hình**, mà tự động **gom thành 1 hộp cảnh báo tổng hợp gọn gàng ở góc màn hình** (kèm tùy chọn tạm ẩn popup 30 phút nhưng vẫn cập nhật số đếm trên menu). Operator có thể mở **Ngăn kéo xử lý nhanh ngay trên trang hiện tại** để bấm gọi tài xế và chốt trạng thái (`✅ TX đang đi` hoặc `🔄 Đổi xe BU`) mà không bị ngắt mạch công việc đang làm.
 
 ### 1.3. Thông báo Đẩy Đa Ngôn Ngữ trên 2 App Mobile (`app_notifications`)
 - **API:** `GET /api/v1/app-notifications`, `PATCH /api/v1/app-notifications/{id}/read`, `POST /api/v1/app-notifications/read-all`.
@@ -75,14 +75,14 @@ flowchart LR
 
 ## 3. Quản Lý Phiên Bản App Mobile, Lưu Trữ Gói Cài Đặt & Phát Hành Qua DeployGate
 
-- **Vị trí mã nguồn:** `web-admin/src/pages/app-versions.vue` ↔ `api-server/src/routes/app_versions.rs` & thư mục `ios-signing/`
+- **Vị trí mã nguồn:** `web-admin/src/pages/app-versions/index.vue` & `pages/app-versions/form.vue` ↔ `api-server/crates/nori-routes-fleet/src/app_versions.rs` & thư mục `ios-signing/`
 
-1. **Quản lý phiên bản tách biệt cho 2 App × 2 Hệ điều hành:**
+1. **Quản lý phiên bản tách biệt cho 2 App × 2 Hệ điều hành (Page Tạo/Sửa riêng `/app-versions/form`):**
    - Quản lý riêng `app_code` (`CUSTOMER` cho **NORI Booking**, `DRIVER` cho **NORI Partner**) trên cả `ANDROID` (`.apk`) và `IOS` (`.ipa`).
-    - API kiểm tra cập nhật từ App: `GET /api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.12`:
-     - So sánh `current_version` với bản `ACTIVE` mới nhất (hiện hành **`v1.0.12 · Build 14`**) và `min_supported_version`.
+   - API kiểm tra cập nhật từ App: `GET /api/v1/app-versions/check?app_code=CUSTOMER&platform=ANDROID&current_version=1.0.12`:
+     - So sánh `current_version` với bản `ACTIVE` mới nhất (hiện hành **`v1.0.12 · Build 18`**) và `min_supported_version`.
      - Trả về cờ `update_available` và `force_update` (bắt buộc cập nhật mới cho dùng tiếp nếu bản cũ không còn tương thích API) kèm ghi chú phát hành đa ngôn ngữ (`release_notes_vi/ja/en`).
 2. **Lưu trữ nhị phân phân mảnh trong PostgreSQL (`app_release_blobs` & `app_release_chunks`):**
-   - Khi Admin tải gói `.apk` / `.ipa` (tối đa `300 MB`) lên Web Admin (`POST /api/v1/app-versions/upload` hoặc tự động qua script `scripts/deploy-deploygate.sh`), hệ thống tính mã kiểm tra `SHA-256` và cắt tệp thành các chunk `2 MB` lưu bền vững trong Neon PostgreSQL. Nhờ đó ngay cả khi API chạy trên hạ tầng Cloud Container tự xóa ổ đĩa tạm sau mỗi lần deploy (Render), các đường dẫn OTA trực tiếp (`/releases/android/nori-booking-customer-v1.0.12.apk` và `/releases/android/nori-partner-driver-v1.0.12.apk`) vẫn luôn phục vụ tệp nguyên vẹn 100%.
-3. **Kênh phân phối nội bộ thực tế (DeployGate & Apple Developer Signing):**
-   - Bản phát hành Android mới nhất **`v1.0.12 (Build 14)`** được triển khai tự động qua `bash scripts/deploy-deploygate.sh` lên tổ chức DeployGate `project-jdwtu` cho cả **NORI Booking (`com.vndriverz.nori.nori_customer` · rev `#17`)** và **NORI Partner (`com.vndriverz.nori.nori_driver` · rev `#16`)**, đồng bộ cùng lúc với bảng `app_versions` trên Render/PostgreSQL và cấu hình chứng chỉ ký Apple Distribution tại thư mục `ios-signing/`.
+   - Khi Admin tải gói `.apk` / `.ipa` (tối đa `300 MB`) lên `/app-versions/form` (`POST /api/v1/app-versions/upload` hoặc tự động qua script `scripts/deploy-deploygate.sh`), hệ thống tính mã kiểm tra `SHA-256` và cắt tệp thành các chunk `2 MB` lưu bền vững trong Neon PostgreSQL. Nhờ đó ngay cả khi API chạy trên hạ tầng Cloud Container tự xóa ổ đĩa tạm sau mỗi lần deploy (Render), các đường dẫn OTA trực tiếp (`/releases/android/nori-booking-customer-v1.0.12.apk` và `/releases/android/nori-partner-driver-v1.0.12.apk`) vẫn luôn phục vụ tệp nguyên vẹn 100%.
+3. **Kênh phân phối nội bộ thực tế (DeployGate & PWA Vercel chống cache cũ trên iOS):**
+   - Bản phát hành Android mới nhất **`v1.0.12 (Build 18)`** được triển khai tự động qua `bash scripts/deploy-deploygate.sh` (tự động dọn bản cũ vượt hạn mức Free plan trước khi upload) lên tổ chức DeployGate `project-jdwtu` cho cả **NORI Booking (`com.vndriverz.nori.nori_customer`)** và **NORI Partner (`com.vndriverz.nori.nori_driver`)**, đồng bộ cùng lúc với bảng `app_versions` trên Render/PostgreSQL, PWA Vercel (`scripts/deploy-ios-pwa-vercel.sh`) và cấu hình chứng chỉ ký Apple Distribution tại thư mục `ios-signing/`.

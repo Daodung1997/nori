@@ -318,14 +318,9 @@
         </div>
       </div>
 
-      <!-- Status Legend (Daily / Draft / Matrix views) -->
-      <div v-if="curView !== 'avail' && curView !== 'checkins'" class="flex gap-1.5 items-center text-[11px] flex-wrap ml-auto">
-        <span class="badge ok">{{ bi('🟢 Đủ thông tin', '🟢 手配完了', '🟢 Confirmed') }}</span>
-        <span class="badge warn">{{ bi('🟡 Chờ bổ sung', '🟡 要確認', '🟡 Pending') }}</span>
-        <span class="badge">{{ bi('⚪ Giữ chỗ tạm', '⚪ 仮予約', '⚪ Tentative') }}</span>
-        <span class="badge danger">{{ bi('🔴 Bảo dưỡng / Đăng kiểm', '🔴 整備・車検', '🔴 Maintenance') }}</span>
-        <span class="badge orange">{{ bi('🟠 Nghỉ phép', '🟠 休暇', '🟠 On Leave') }}</span>
-        <span class="badge teal">{{ bi('+ Chạy nối chuyến (Nhiều chuyến/ngày)', '+ 同日複数便（連続運行）', '+ Multi-leg trips same day') }}</span>
+      <!-- Compact Status Legend Icon (Daily / Draft views only; Matrix & Availability views place it beside their instruction text) -->
+      <div v-if="curView === 'day' || curView === 'draft'" class="flex items-center ml-auto self-end mb-0.5">
+        <DispatchStatusLegendPopover />
       </div>
     </div>
   </div>
@@ -333,6 +328,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import DispatchStatusLegendPopover from '~/components/dispatch/DispatchStatusLegendPopover.vue'
 import NoriDatePicker from '~/components/nori/NoriDatePicker.vue'
 import NoriMasterSelect from '~/components/nori/NoriMasterSelect.vue'
 import NoriTimePicker from '~/components/nori/NoriTimePicker.vue'

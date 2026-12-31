@@ -386,6 +386,130 @@ pub struct PassengerConflictInfo {
     pub status: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct CustomerMonthlyOffConflictInfo {
+    pub contract_id: String,
+    pub customer_name: String,
+    pub date: String,
+    pub plate_no: String,
+}
+
+/// Checks whether the target contract / dedicated customer account has reported Monthly-Off (`🏖️ Báo nghỉ`)
+/// on any date within `[start_date, end_date]`.
+/// Note: Borrowing a Monthly-Off car for a DIFFERENT customer/contract (Spot / BU Pool) is allowed;
+/// this only blocks scheduling a trip FOR the customer/contract that reported off on that day.
+pub async fn detect_customer_monthly_off_conflict(
+    pool: &PgPool,
+    contract_id: Option<&str>,
+    customer_profile_id: Option<&str>,
+    requester_account_id: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+) -> Result<Option<CustomerMonthlyOffConflictInfo>, ApiError> {
+    let _ = validate_date_range(start_date, end_date)?;
+    let cid = contract_id.map(str::trim).filter(|s| !s.is_empty());
+    let cprof = customer_profile_id.map(str::trim).filter(|s| !s.is_empty());
+    let req_acc = requester_account_id.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(c_id) = cid {
+        let hit = crate::db::query(
+            "SELECT mo.off_date,
+                    COALESCE(mo.contract_id, ct.id) AS contract_id,
+                    COALESCE(cp.name, ct.name, c_id_tbl.id) AS customer_name,
+                    COALESCE(v.plate_no, mo.vehicle_id, '') AS plate_no
+             FROM contracts ct
+             JOIN (SELECT ? AS id) c_id_tbl ON c_id_tbl.id = ct.id
+             LEFT JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
+             JOIN monthly_off_schedules mo
+               ON mo.off_date >= ? AND mo.off_date <= ?
+              AND (mo.contract_id = ct.id OR (UPPER(ct.rental_model) = 'FIXED' AND ct.paired_vehicle_id IS NOT NULL AND mo.vehicle_id = ct.paired_vehicle_id))
+             LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, mo.vehicle_id)
+             WHERE UPPER(ct.rental_model) = 'FIXED'
+             ORDER BY mo.off_date ASC
+             LIMIT 1",
+        )
+        .bind(c_id)
+        .bind(start_date)
+        .bind(end_date)
+        .fetch_optional(pool)
+        .await?;
+
+        if let Some(r) = hit {
+            return Ok(Some(CustomerMonthlyOffConflictInfo {
+                contract_id: r.get("contract_id"),
+                customer_name: r.get("customer_name"),
+                date: r.get("off_date"),
+                plate_no: r.get("plate_no"),
+            }));
+        }
+        return Ok(None);
+    }
+
+    let Some(cp_id) = cprof else {
+        return Ok(None);
+    };
+
+    // If requester_account_id is explicitly bound to a FIXED contract on Monthly-Off, flag it;
+    // or if this customer ONLY has FIXED contract(s) (no SHARED/SPOT contract) and its FIXED contract is on Monthly-Off.
+    let non_fixed_cnt: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM contracts
+         WHERE customer_profile_id = ? AND UPPER(rental_model) != 'FIXED'
+           AND NOT (end_date < ? OR start_date > ?)",
+    )
+    .bind(cp_id)
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+
+    let hit = crate::db::query(
+        "SELECT mo.off_date,
+                ct.id AS contract_id,
+                COALESCE(cp.name, ct.name) AS customer_name,
+                COALESCE(v.plate_no, mo.vehicle_id, '') AS plate_no
+         FROM contracts ct
+         LEFT JOIN customer_profiles cp ON cp.id = ct.customer_profile_id
+         JOIN monthly_off_schedules mo
+           ON mo.off_date >= ? AND mo.off_date <= ?
+          AND (mo.contract_id = ct.id OR (ct.paired_vehicle_id IS NOT NULL AND mo.vehicle_id = ct.paired_vehicle_id))
+         LEFT JOIN vehicles v ON v.id = COALESCE(ct.paired_vehicle_id, mo.vehicle_id)
+         WHERE ct.customer_profile_id = ?
+           AND UPPER(ct.rental_model) = 'FIXED'
+           AND NOT (ct.end_date < ? OR ct.start_date > ?)
+           AND (
+               ? = 0
+               OR (? != '' AND EXISTS (
+                   SELECT 1 FROM contract_assigned_accounts caa
+                   WHERE caa.contract_id = ct.id AND caa.account_id = ?
+               ))
+           )
+         ORDER BY mo.off_date ASC
+         LIMIT 1",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .bind(cp_id)
+    .bind(start_date)
+    .bind(end_date)
+    .bind(non_fixed_cnt)
+    .bind(req_acc.unwrap_or(""))
+    .bind(req_acc.unwrap_or(""))
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(r) = hit {
+        return Ok(Some(CustomerMonthlyOffConflictInfo {
+            contract_id: r.get("contract_id"),
+            customer_name: r.get("customer_name"),
+            date: r.get("off_date"),
+            plate_no: r.get("plate_no"),
+        }));
+    }
+
+    Ok(None)
+}
+
 pub fn normalize_passenger_key(raw: &str) -> Option<String> {
     let collapsed = raw
         .split_whitespace()
@@ -1180,6 +1304,34 @@ pub async fn check_booking_conflicts(
                     }
                 }
             }
+        }
+    }
+
+    // 5b. Customer Monthly-Off check: prevent accidentally scheduling a trip FOR a customer/contract
+    //     that already reported Monthly-Off on that date (unless Monthly-Off is undone first).
+    if !params.is_walk_in {
+        if let Some(moff) = detect_customer_monthly_off_conflict(
+            pool,
+            params.contract_id,
+            params.customer_profile_id,
+            params.requester_account_id,
+            params.start_date,
+            params.end_date,
+        )
+        .await?
+        {
+            let plate_suffix = if moff.plate_no.is_empty() {
+                String::new()
+            } else {
+                format!(" · xe {}", moff.plate_no)
+            };
+            return Err(ApiError::conflict(
+                "MSG-WEB-E01",
+                format!(
+                    "Khách hàng '{}' (HĐ #{}{}) đã đăng ký Báo nghỉ xe tháng (Monthly-Off) ngày {} — vui lòng hủy Báo nghỉ trước khi tạo/sửa lịch chạy cho khách này",
+                    moff.customer_name, moff.contract_id, plate_suffix, moff.date
+                ),
+            ));
         }
     }
 

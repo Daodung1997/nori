@@ -126,12 +126,27 @@ export function buildMatrixPrefillForRow(
   endDate: string
 ): DispatchPrefillPayload {
   const kind = rowKindOfMatrixRow(row, fallbackScope)
+  let startTime = '08:00'
+  let endTime = '17:00'
+
+  if (kind === 'mat_drv' && startDate === endDate) {
+    const targetCell = row.cells.find(c => c.date === startDate)
+    const lvSess = (targetCell?.leave?.session || '').toLowerCase()
+    if (lvSess === 'am') {
+      startTime = '13:00'
+      endTime = '17:30'
+    } else if (lvSess === 'pm') {
+      startTime = '07:30'
+      endTime = '11:30'
+    }
+  }
+
   if (kind === 'mat_veh') {
     return {
       startDate,
       endDate,
-      startTime: '08:00',
-      endTime: '17:00',
+      startTime,
+      endTime,
       vehicleId: row.id,
       driverId: row.pairedDriverId || row.paired_driver_id || ''
     }
@@ -140,8 +155,8 @@ export function buildMatrixPrefillForRow(
     return {
       startDate,
       endDate,
-      startTime: '08:00',
-      endTime: '17:00',
+      startTime,
+      endTime,
       driverId: row.id,
       vehicleId: row.defaultVehicleId || row.default_vehicle_id || ''
     }
@@ -151,8 +166,8 @@ export function buildMatrixPrefillForRow(
     return {
       startDate,
       endDate,
-      startTime: '08:00',
-      endTime: '17:00',
+      startTime,
+      endTime,
       cusSelect: cpid ? `PROF:${cpid}` : 'WALKIN',
       userId: row.id,
       passenger: row.name || '',
@@ -164,8 +179,8 @@ export function buildMatrixPrefillForRow(
   return {
     startDate,
     endDate,
-    startTime: '08:00',
-    endTime: '17:00',
+    startTime,
+    endTime,
     cusSelect: `PROF:${row.id}`,
     passenger: row.customer_name || row.name || '',
     vehicleId: row.pairedVehicleId || '',
@@ -177,8 +192,12 @@ export function isMatrixDaySelectable(row: MatrixRowDto, fallbackScope: MatrixSc
   const cell = row.cells[idx]
   if (!cell) return false
   const kind = rowKindOfMatrixRow(row, fallbackScope)
-  if (kind === 'mat_veh' && cell.maint) return false
-  if (kind === 'mat_drv' && cell.leave) return false
+  if (kind === 'mat_veh' && (cell.maint || cell.inspectionExpired)) return false
+  if (kind === 'mat_drv' && cell.leave) {
+    const sess = (cell.leave.session || 'all').toLowerCase()
+    if (sess === 'all') return false
+  }
+  if ((kind === 'mat_cus' || kind === 'mat_acc') && cell.monthlyOff) return false
   return true
 }
 
@@ -327,11 +346,16 @@ export function buildMatrixTripTooltip(bk: MatrixTripCell, bi: BiTextFn): string
   return lines.join('\n')
 }
 
+export function isMatrixNeedSubTrip(bk: MatrixTripCell): boolean {
+  return (bk.status || '').toLowerCase() === 'need_sub'
+}
+
 export function resolveMatrixTripChipClass(bk: MatrixTripCell): string {
   const st = (bk.status || '').toLowerCase()
   const step = (bk.tripStep || '').toLowerCase()
   const col = (bk.colorState || '').toLowerCase()
-  if (st === 'need_sub' || st === 'pending_corp' || col === 'yellow') return 'is-yellow'
+  if (st === 'need_sub') return 'is-need-sub'
+  if (st === 'pending_corp' || col === 'yellow') return 'is-yellow'
   if (isMatrixSubTrip(bk)) return 'is-sub'
   if (col === 'keep') return 'is-keep'
   if (step === 'done') return 'is-done'
@@ -356,9 +380,14 @@ export function resolveMatrixCellClass(params: {
       : ''
   if (kind === 'mat_veh') {
     if (cell.maint) return `nr-mat-cell-maint${offBorder}`
-    if ((row.idleDays || 0) >= 5 && cell.date === todayIso && !cell.trips.length) return `nr-mat-cell-yellow text-[#92400E]${offBorder}`
+    if (cell.inspectionExpired && !cell.trips.length) return `nr-mat-cell-insp-exp${offBorder}`
+    if ((cell.warmup || ((row.idleDays || 0) >= 5 && cell.date === todayIso)) && !cell.trips.length) {
+      return `nr-mat-cell-warmup${offBorder}`
+    }
   } else if (kind === 'mat_drv') {
-    if (cell.leave) return `nr-mat-cell-leave${offBorder}`
+    if (cell.leave && (!cell.trips.length || (cell.leave.session || 'all').toLowerCase() === 'all')) {
+      return `nr-mat-cell-leave${offBorder}`
+    }
     if (cell.uncheckin_alert) return `bg-rose-50! ring-2 ring-inset ring-rose-500${offBorder}`
   }
   if (!cell.trips.length) {
@@ -368,11 +397,20 @@ export function resolveMatrixCellClass(params: {
     if (cell.date === filterDate) return 'nr-mat-cell-focus'
     return ''
   }
-  if (cell.trips.some(x => x.status === 'need_sub' || x.colorState === 'yellow' || x.status === 'pending_corp')) {
+  if (cell.trips.some(x => (x.status || '').toLowerCase() === 'need_sub')) {
+    return `nr-mat-cell-need-sub${offBorder}`
+  }
+  if (cell.trips.some(x => x.colorState === 'yellow' || x.status === 'pending_corp')) {
     return `nr-mat-cell-yellow${offBorder}`
   }
   if (cell.trips.some(isMatrixSubTrip)) {
     return `nr-mat-cell-sub${offBorder}`
+  }
+  if (cell.monthlyOff) {
+    return `nr-mat-cell-moff${offBorder}`
+  }
+  if (kind === 'mat_drv' && cell.leave) {
+    return `nr-mat-cell-leave${offBorder}`
   }
   if (cell.trips.some(x => x.colorState === 'keep')) return `nr-mat-cell-keep${offBorder}`
   return `nr-mat-cell-green${offBorder}`

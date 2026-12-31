@@ -153,12 +153,27 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
     const win = ctx.getWindowParams()
     const langTag = d.langs?.length ? ` (${d.langs.join('/')})` : ''
     const platePart = d.defaultPlate ? `🚘 ${d.defaultPlate}` : bi('Xe dự phòng', '予備車', 'Spare')
+    const reason = (d.conflictReason || '').toLowerCase()
+    let badge: string | undefined
+    let badgeTone: MasterSelectOption['badgeTone']
+    if (d.hasConflict) {
+      if (reason.includes('nghỉ phép')) {
+        badge = `🟠 ${bi('Nghỉ phép', '休暇中', 'On Leave')}`
+        badgeTone = 'warn'
+      } else if (reason.includes('hợp đồng cố định')) {
+        badge = `🔒 ${bi('HĐ cố định', '月極専属中', 'Fixed Contract')}`
+        badgeTone = 'danger'
+      } else {
+        badge = `⛔ ${bi('Trùng chuyến', '予定重複', 'Busy')}`
+        badgeTone = 'danger'
+      }
+    }
     return {
       value: d.id,
       label: `👤 ${d.id} - ${d.name} [${bi('Bằng', '免許', 'Lic')} ${d.license}]${langTag}`,
       sublabel: [d.phone || '', platePart, d.branch, d.hasConflict && d.conflictReason ? d.conflictReason : ''].filter(Boolean).join(' · '),
-      badge: d.hasConflict ? `⛔ ${bi('Trùng lịch / Nghỉ', '予定重複・休暇', 'Busy')}` : undefined,
-      badgeTone: d.hasConflict ? 'danger' : undefined,
+      badge,
+      badgeTone,
       disabled: d.hasConflict && win.driverId !== d.id,
       meta: {
         id: d.id,
@@ -219,25 +234,34 @@ export function useDispatchBookingSelects(ctx: DispatchBookingSelectContext) {
 
   function mapDispatchVehicleOption(v: FormVehicleOption): MasterSelectOption {
     selectedVehicleCache.value = { ...selectedVehicleCache.value, [v.id]: v }
+    const win = ctx.getWindowParams()
+    const targetEndIso = win.endDate || win.startDate || TODAY
+    const isExpiredForTrip = Boolean(v.inspectionExpiryDate && v.inspectionExpiryDate < targetEndIso)
+    const reason = (v.conflictReason || '').toLowerCase()
     let badge: string | undefined
     let badgeTone: MasterSelectOption['badgeTone']
-    if (v.inspectionStatus === 'DUE') {
-      badge = `🚨 ${bi('Đến/Quá hạn ĐK', '車検期限切れ', 'Inspection Due')}`
+    if (isExpiredForTrip || reason.includes('đăng kiểm')) {
+      badge = `🛡️ ${bi('Quá hạn ĐK', '車検期限切れ', 'Insp. Expired')}`
+      badgeTone = 'danger'
+    } else if (v.hasConflict && reason.includes('bảo dưỡng')) {
+      badge = `🔧 ${bi('Đang bảo dưỡng', '整備ロック中', 'Maintenance')}`
+      badgeTone = 'danger'
+    } else if (v.hasConflict && reason.includes('hợp đồng cố định')) {
+      badge = `🔒 ${bi('HĐ cố định', '月極専属中', 'Fixed Contract')}`
       badgeTone = 'danger'
     } else if (v.hasConflict) {
-      badge = `⛔ ${bi('Trùng lịch / Bảo dưỡng', '予定重複・整備中', 'Busy / Maint')}`
+      badge = `⛔ ${bi('Trùng chuyến', '予定重複', 'Busy')}`
       badgeTone = 'danger'
-    } else if (v.inspectionStatus === 'EXPIRING_SOON') {
+    } else if (v.inspectionStatus === 'DUE' || v.inspectionStatus === 'EXPIRING_SOON') {
       const dl = v.inspectionDaysLeft ?? 0
-      badge = `⚠️ ${bi(`ĐK còn ${dl}d`, `車検残${dl}日`, `Insp ${dl}d`)}`
+      badge = `⚠️ ${bi(`ĐK còn ${Math.max(0, dl)}d`, `車検残${Math.max(0, dl)}日`, `Insp ${Math.max(0, dl)}d`)}`
       badgeTone = 'warn'
     } else if (v.hasMonthlyOff) {
-      badge = `🏖️ ${bi('Khách nghỉ tháng', '月極不使用', 'Monthly Off')}`
+      badge = `🏖️ ${bi('Khách nghỉ (Mở Pool)', '月極運休(プール可)', 'Monthly-Off Pool')}`
       badgeTone = 'teal'
     }
-    const win = ctx.getWindowParams()
-    const isBlockedVeh = Boolean(v.hasConflict || v.inspectionStatus === 'DUE')
-    const inspNote = v.inspectionExpiryDate && (v.inspectionStatus === 'DUE' || v.inspectionStatus === 'EXPIRING_SOON')
+    const isBlockedVeh = Boolean(v.hasConflict || isExpiredForTrip)
+    const inspNote = v.inspectionExpiryDate && (isExpiredForTrip || v.inspectionStatus === 'DUE' || v.inspectionStatus === 'EXPIRING_SOON')
       ? bi(`Hạn ĐK: ${v.inspectionExpiryDate}`, `車検: ${v.inspectionExpiryDate}`, `Insp: ${v.inspectionExpiryDate}`)
       : ''
     return {

@@ -552,32 +552,24 @@ sequenceDiagram
 
 ## 4. Thiết Kế Rust Backend API Server (`api-server/`)
 
-### 4.1. Kiến trúc Module trong `api-server/`
-- `Cargo.toml` — Sử dụng `axum 0.8`, `tokio`, `sqlx` (`runtime-tokio-rustls`, `sqlite`, `postgres` ready), `serde`, `jsonwebtoken`, `argon2`, `chrono`, `uuid`, `tower-http`.
-- `migrations/0001_init.sql` (SQLite Zero-Config) & `migrations_postgres/0001_init_postgres.sql` (PostgreSQL 16 Production DDL cho container `vndrivez_postgres`).
-- `src/error.rs` — Chuẩn hóa `ApiError` ánh xạ trực tiếp tới **51 mã `MSG-*`** của tab `02_MESSAGES` kèm nội dung 3 ngôn ngữ (`vi`, `ja`, `en`).
-- `src/domain/` — Bộ máy kiểm chứng nghiệp vụ thuần khiết:
-  - `license.rs`: Ma trận thứ bậc bằng lái `B2(1) < C(2) < D(3) < D2(4) < E(5)` & gợi ý theo số chỗ.
-  - `password.rs`: Kiểm tra chuẩn Mức 1 (8–64 ký tự, chữ + số, không khoảng trắng) + `Argon2` hash/verify.
-  - `translation.rs`: `TranslationAdapter` trait + từ điển song ngữ mẫu & bộ dịch đa chiều có lưu cache DB.
-  - `email.rs`: Bộ kết xuất **7 mẫu Email đơn ngữ** (`EML_AUTH_001`..`EML_CORP_002`) tự chọn đúng 1 ngôn ngữ của người nhận.
-- `src/routes/` — Bao phủ toàn bộ nhóm API cho 36 màn hình chức năng:
-  - `auth.rs`: 3 luồng Login riêng biệt (`web`, `customer`, `driver`), Đăng ký `R04/R05`, Gửi/Xác thực OTP Email (5 phút, cooldown 60s, khóa sau 5 lần sai), Cài đặt ngôn ngữ/Face ID/Đổi mật khẩu.
-  - `branches.rs`: CRUD & bật/tắt Chi nhánh động + thống kê tự động số Xe/Tài xế.
-  - `vehicles.rs`: CRUD Xe, khóa/mở Bảo dưỡng theo khoảng ngày (tự bật `NEED_SUB` cho chuyến cố định bị ảnh hưởng), xếp lịch Nổ máy xe đỗ `>= 5` ngày.
-  - `drivers.rs`: CRUD Tài xế, cặp Xe 1:1, quản lý Kỳ nghỉ phép theo khoảng ngày & Tab Lịch nghỉ tháng.
-  - `customers.rs`: Danh sách KH phẳng kèm tổng số HĐ/TK, Chi tiết KH 3 khối phẳng (`SCR_WEB_009-1`), Tạo mới KH hỗ trợ All-in-One Cá nhân, Quản lý Tài khoản KH (`R03/R04/R05`), Tài khoản Admin (`R01`), và Phê duyệt 2 lớp `R03` (`member-requests` & `booking-requests`).
-  - `contracts.rs`: CRUD Hợp đồng 1 Xe, Nhân bản Hợp đồng (`clone`), Tự sinh lịch cố định đầu tháng (`CT-YYMM-XXXX`).
-  - `dispatch.rs`: Bảng điều phối 5 góc nhìn (Lịch ngày + multi-leg `+`, Đơn nháp, Lưới 30 ngày Xe ⇄ Tài xế, Tra cứu Xe trống theo khoảng ngày/giờ gồm cả Monthly Off Pool), Tạo/Lưu nháp/Chốt điều phối, Gửi Email `[M]`, Báo/Hủy Monthly Off, Nhắc BU, Tiến trình 3 bước 1 chiều của Tài xế & GPS Telemetry.
-  - `mileage.rs`: Đối soát Km GPS, Admin điều chỉnh Km mất sóng GPS kèm lý do, Chốt khóa phí vượt và Xuất CSV UTF-8.
-  - `chat.rs` & `notifications.rs`: Phòng chat tự đặt tên theo góc nhìn 3 bên, dịch lazy + cache, WebSocket `/api/v1/ws/chat`, và Chuông thông báo Web `COMMON-WEB-NOTIF`.
+### 4.1. Kiến trúc Cargo Workspace 4 Crates trong `api-server/`
+Để tối ưu hóa tốc độ biên dịch song song và giảm bộ nhớ RAM đỉnh khi build Docker trên Cloud (`rustc` peak RSS giảm từ `1,593 MB` xuống **`859 MB`**), `api-server/` được tổ chức thành **4 Cargo Crates tách biệt theo miền nghiệp vụ**:
+1. **`crates/nori-core/`** — Hạt nhân dùng chung, kết nối DB, bảo mật & domain engine:
+   - `state.rs` (`AppState`, `schedule_mutation_lock`, `ensured_fixed_months`, WebSocket broadcast hub, in-memory `RateLimiter`), `db.rs` (SQLx pool & migration bootstrap), `auth_guard.rs` (`verify_active_jwt`, `pwd_fp`, kiểm tra ngày dương lịch Việt Nam `login_day == current_vietnam_day_iso()`), `error.rs` & `messages.rs` (51+ mã `MSG-*` đa ngôn ngữ `VI/JA/EN`), `seed.rs` & `seed_extended.rs`.
+   - `domain/`: `crypto_vault.rs` (mã hóa `AES-256-GCM` + `HMAC-SHA256 Blind Index` + `Argon2id + Pepper`), `validation.rs` (ma trận bằng lái `B2..E`, chống trùng 4 tầng), `conflict_snapshot.rs` (batch conflict engine `O(1)`), `s3_storage.rs` (AWS SigV4 S3 cho file chat & ảnh thẻ 3×4 tài xế), `translation.rs`, `email_templates.rs`, `compact_ids.rs`.
+2. **`crates/nori-routes-fleet/`** — Nhóm API Định danh, Đội xe, Tài xế, Đối soát Km, Chat & Phát hành App:
+   - `auth.rs`, `branches.rs`, `vehicles.rs`, `drivers.rs` (kèm upload & stream ảnh thẻ 3×4 tài xế trên S3 `/drivers/avatar-upload`), `mileage.rs`, `chat.rs`, `notifications.rs`, `app_versions.rs`.
+3. **`crates/nori-routes-dispatch/`** — Nhóm API Hợp đồng, Điều phối, Chuỗi Lịch, Bản đồ & Báo cáo Thanh toán:
+   - `contracts.rs`, `calendar.rs`, `dispatch/` (`mod.rs`, `matrix.rs`, `mutations.rs`, `options.rs`, `fleet_geo.rs`, `mobile_driver.rs`), `dispatch_series.rs` (`POST /bookings/{id}/series-update` sửa hàng loạt kiểu Google Calendar), `operations.rs`, `map_engine.rs` (3-Mode Map Gateway & Shared LRU Cache), `billing_reports/` (`mod.rs`, `daily.rs`) & `billing_reports_views.rs`.
+4. **`nori-api-server` (`api-server/src/`)** — Binary khởi chạy HTTP/WS Server, Bootstrap Sync & AI Vision/Voice:
+   - `main.rs`, `lib.rs` (kết nối router tổng `155` Rust routes + `/health` + `/releases/*` + `WS /api/v1/ws/chat`, tiến trình `migrate_sensitive_data_at_rest` và cron ngầm), `seed_operational.rs`, `routes/bootstrap/` (`mod.rs`, `mobile_sync.rs`, `sync_admin.rs`), `routes/customers.rs`, `routes/daily_report_ocr.rs` & `routes/daily_report_voice.rs`.
 
 
 ---
 
-## 7. Cập nhật Toàn diện Phiên bản v1.0.11 (Build 13 — 18/12/2026)
+## 7. Lịch sử Mốc Phát hành v1.0.11 (Build 13 — 18/12/2026)
 
-> Tài liệu Word chi tiết kèm đầy đủ bảng đặc tả và 14 biểu đồ/hình ảnh minh họa đã được cập nhật đồng bộ tại [`docs/NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx`](./NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx) (**Chương 6**).
+> **Lưu ý lịch sử:** Mục 7 và Mục 8 lưu nhật ký tiến hóa kiến trúc theo từng mốc phát hành; toàn bộ thông số vận hành hiện hành (`v1.0.12 · Build 18 — 31/12/2026`) được quy định tại **Mục 1..6** và **Mục 9**, đồng thời đồng bộ vào [`docs/NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx`](./NORI_Tai_Lieu_Phan_Tich_Thiet_Ke_He_Thong.docx) và [`docs/NORI_Phan_Tich_Thiet_Ke_He_Thong_Presentation.pptx`](./NORI_Phan_Tich_Thiet_Ke_He_Thong_Presentation.pptx).
 
 ### 7.1. Quy mô Thực tế đã Kiểm chứng (18/12/2026)
 - **Cơ sở dữ liệu PostgreSQL 16 (Neon Lakebase):** **29 bảng 3NF** trong `api-server/migrations_postgres/0001_init_postgres.sql` (bổ sung bảng `app_notifications`, `app_release_blobs`, `app_release_chunks`, `refresh_tokens`).
@@ -664,4 +656,31 @@ Toàn bộ lược đồ PostgreSQL Production (`api-server/migrations_postgres/
   - **Customer Web App (PWA):** https://nori-booking-customer.vercel.app
   - **Driver Web App (PWA):** https://nori-partner-driver.vercel.app
   - **Backend Rust API & Chunked OTA:** https://nori-api-server.onrender.com
-  - **Android DeployGate (`project-jdwtu` — `v1.0.12 · Build 14`):** `com.vndriverz.nori.nori_customer` (`rev #17`) & `com.vndriverz.nori.nori_driver` (`rev #16`)
+  - **Android DeployGate (`project-jdwtu` — `v1.0.12 · Build 18`):** `com.vndriverz.nori.nori_customer` & `com.vndriverz.nori.nori_driver`
+
+---
+
+## 9. Cập nhật Kiến trúc Modular, Bảo mật `AES-256-GCM` & Trải nghiệm Vận hành (`v1.0.12 · Build 18 — 31/12/2026`)
+
+### 9.1. Tái Cấu trúc Module Gọn Sạch Trên Toàn Bộ 4 Phân Hệ
+1. **Rust Backend 4-Crate Workspace (`api-server/crates/`):**
+   - Tách thành `nori-core`, `nori-routes-fleet`, `nori-routes-dispatch` và binary `nori-api-server` (đồng thời tách các module lớn thành `dispatch/{mod,matrix,mutations,options,fleet_geo,mobile_driver}.rs`, `bootstrap/{mod,mobile_sync,sync_admin}.rs`, `billing_reports/{mod,daily}.rs`), giảm đỉnh RAM khi build release từ `1,593 MB` xuống **`859 MB`**, tổng cộng **`157` API routes** (`155` Rust routes + `2` Vercel Nitro Edge APIs), **`40` bảng 3NF** và **`47` chỉ mục**.
+2. **Web Admin (`web-admin/` — 100% Vue SFC `<= 1,000` dòng):**
+   - Chuyển đổi toàn bộ các form tạo/sửa dữ liệu Master từ dạng popup rời rạc sang **Page chuyên biệt đồng nhất** (`/vehicles/form`, `/drivers/form`, `/drivers/leaves`, `/branches/form`, `/app-versions/form`, đồng bộ với `/contracts/form`, `/customers/form`, `/customer-accounts/form`, `/admin-accounts/form`).
+   - Chuẩn hóa **Lưu lịch sử tìm kiếm & phân trang khi quay lại danh sách** (`usePersistedListState.ts`), **điều hướng về đúng trang đích sau khi đăng nhập lại** (`noriNavigationHistory.ts`), **bắt sự kiện lọc chống gọi API dồn dập khi đang gõ dấu tiếng Việt/Nhật IME** (`useSmartFilterSearch.ts`), component nhập số định dạng `xxx,xxx,xxx` (`NoriNumberInput.vue`), chọn giờ nhanh bước 30 phút (`NoriTimePicker.vue`), và **khóa validate `isHydrating` + chống trình duyệt tự điền tài khoản Admin vào form Edit** (`useFormValidation.ts`).
+3. **Customer App & Driver App (`customer-app/` & `driver-app/`):**
+   - Tách gọn các store và màn hình lớn thành các `part` / widget chuyên trách (`customer_store_{auth_session,bookings_trips,calendar_plans,chat_notifs}.dart`, `driver_store_{auth_checkin,trip_execution,reports_chat}.dart`), bổ sung **Màn hình Chào mừng Kiểm tra Phiên Khởi động (Startup Verification Splash)** đồng bộ trên cả 3 ứng dụng và **3 mức tùy chỉnh kích thước chữ/nút bấm (`uiScaleLevel 0 / 1 / 2`)**.
+
+### 9.2. Các Tính năng Nghiệp vụ Mới Hoàn thiện trong `v1.0.12 · Build 18`
+- **Bảo mật Đăng nhập lại `1 lần/ngày` (`00:00+07:00`) & Kho Mã hóa `AES-256-GCM`:** Giữ Refresh Token xoay vòng mượt trong ngày nhưng khóa trần tại `00:00+07:00` mỗi ngày mới; mã hóa `AES-256-GCM` toàn bộ SĐT, API Keys, SMTP Password và Argon2id+Pepper Hash trong DB, đồng thời tự động giải mã SĐT hiển thị (`decrypt_phone`) trên API hợp lệ để người dùng xem và bấm gọi điện trực tiếp.
+- **6 Tài khoản Demo Cố định Không Trùng Lịch:** Mỗi màn đăng nhập (Web Admin, App Khách hàng, App Lái xe) tích hợp sẵn 2 tài khoản test thuộc 2 nhóm quyền khác nhau với lịch điều phối sạch không chồng chéo.
+- **Ảnh thẻ Nhận diện Tài xế 3×4 trên S3 (`driver_profiles.avatar_url`):** Tải ảnh thẻ trên `/drivers/form` lên S3 (`POST /api/v1/drivers/avatar-upload`) và hiển thị trực quan trên thẻ chuyến đi của App Khách hàng.
+- **Lộ trình Đón → Trả Dự kiến & Link Google Maps trên Hợp đồng (`default_route`, `default_maps_url`):** Tự động điền sẵn lộ trình và chỉ đường cho mọi chuyến điều phối sinh từ Hợp đồng.
+- **Tô màu Vàng nhạt (`#FEF9C3`) Chuyến Đổi Xe/Tài xế BU & Sửa Hàng loạt Chuỗi Lịch kiểu Google Calendar:** Lưới 30 ngày đều cột, căn đỉnh `top`, hiển thị đủ giờ dự kiến + tài khoản khách hàng, tô vàng nhạt khi khác cặp xe/tài xế cố định, và cho phép sửa 1 ngày (`SINGLE`), khoảng ngày `A → B` (`RANGE`) hoặc từ ngày đang chọn về sau (`FOLLOWING`) qua `POST /api/v1/bookings/{id}/series-update`.
+- **Gói Nâng cấp AI Giọng nói (`daily_report_voice.rs`) & Quét Ảnh Phiếu Giấy OCR (`daily_report_ocr.rs`) + Tinh gọn App Tài xế:** Luồng trạng thái rõ ràng `Chưa đón → Đang đi đón → Khách trên xe → Hoàn thành` (3 nút thao tác tiến), tối giản Tab 2 chỉ giữ các khối cốt lõi và nâng cao độ chính xác nhận dạng phiếu giấy / giọng nói tiếng Việt.
+
+### 9.3. Kết quả Kiểm thử Tự động Mới Nhất (`253 / 253` Kịch bản PASS — 100%)
+- `web-admin` (Vitest + Nuxt Typecheck): **120 / 120 PASS** (`26` test suites, `0` type errors)
+- `api-server` (Rust Cargo Workspace Tests): **61 / 61 PASS** (`4` workspace crates)
+- `customer-app` (Flutter Test + Analyze): **36 / 36 PASS** (`0` issues)
+- `driver-app` (Flutter Test + Analyze): **36 / 36 PASS** (`0` issues)

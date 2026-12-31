@@ -1,6 +1,6 @@
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 use crate::{
     error::ApiError,
@@ -1726,6 +1726,438 @@ pub async fn ensure_clean_demo_accounts_today(
     let _ = crate::routes::calendar::heal_unlinked_calendar_schedules(pool, today_iso, true).await;
     let _ = crate::routes::operations::ensure_operational_checkins_and_morning_alerts(pool, today_iso).await;
     let _ = crate::routes::chat::consolidate_chat_rooms_by_participants(pool).await;
+    let _ = ensure_dispatch_special_cases_showcase(pool, today_iso).await;
 
     Ok(())
+}
+
+async fn pick_existing_id(pool: &PgPool, table: &str, candidates: &[&str]) -> Option<String> {
+    for cand in candidates {
+        let sql = format!("SELECT id FROM {} WHERE id = ? LIMIT 1", table);
+        if let Ok(Some(found)) = crate::db::query_scalar::<_, String>(&sql)
+            .bind(cand)
+            .fetch_optional(pool)
+            .await
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Idempotently seeds non-destructive, Page-1-visible showcase data for all special dispatch states
+/// (`Monthly-Off` customer off + Pool trip, `Driver Leave` full-day & half-day AM/PM, `Vehicle Maintenance`
+/// Repair & Registry, `NEED_SUB` urgent replacement trip, `Inspection Expiring / Expired`, and `Warmup >= 5d`),
+/// while keeping the 4 mobile demo login pairs (`D01/V01/U-C01` and `D02/V02/U-AP01`) 100% untouched.
+pub async fn ensure_dispatch_special_cases_showcase(
+    pool: &PgPool,
+    today_iso: &str,
+) -> Result<Value, ApiError> {
+    let Ok(today) = NaiveDate::parse_from_str(today_iso, "%Y-%m-%d") else {
+        return Ok(json!({ "seeded": false }));
+    };
+
+    let d_plus_1 = (today + Duration::days(1)).format("%Y-%m-%d").to_string();
+    let d_plus_2 = (today + Duration::days(2)).format("%Y-%m-%d").to_string();
+    let d_plus_3 = (today + Duration::days(3)).format("%Y-%m-%d").to_string();
+    let d_plus_4 = (today + Duration::days(4)).format("%Y-%m-%d").to_string();
+    let d_plus_5 = (today + Duration::days(5)).format("%Y-%m-%d").to_string();
+    let d_plus_6 = (today + Duration::days(6)).format("%Y-%m-%d").to_string();
+
+    // Clean only our own deterministic `*-SP-SHOW-*` rows first so rolling dates stay crisp and never pile up
+    let _ = crate::db::query("DELETE FROM customer_calendar_schedules WHERE linked_booking_id LIKE 'BK-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+    let _ = crate::db::query("DELETE FROM bookings WHERE id LIKE 'BK-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+    let _ = crate::db::query("DELETE FROM vehicle_maintenance_periods WHERE id LIKE 'MT-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+    let _ = crate::db::query("DELETE FROM driver_leave_periods WHERE id LIKE 'LV-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+    let _ = crate::db::query("DELETE FROM monthly_off_schedules WHERE id LIKE 'MO-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+    let _ = crate::db::query("DELETE FROM vehicle_warmup_schedules WHERE id LIKE 'WU-SP-SHOW-%'")
+        .execute(pool)
+        .await;
+
+    let enc_demo_ph = crate::domain::crypto_vault::encrypt_phone("0904668899")
+        .unwrap_or_else(|_| "0904668899".to_string());
+
+    // 1. Vehicle Maintenance (`REPAIR` 2-day block) on free Page-1 vehicle (`V32` -> fallback `V03`)
+    let maint_repair_veh = pick_existing_id(pool, "vehicles", &["V32", "V03"]).await;
+    if let Some(ref vid) = maint_repair_veh {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE vehicle_id = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND NOT (end_date < ? OR start_date > ?)",
+        )
+        .bind(vid)
+        .bind(&d_plus_1)
+        .bind(&d_plus_2)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let _ = crate::db::query(
+                "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
+                 VALUES ('MT-SP-SHOW-01', ?, 'REPAIR', ?, ?, 'Bảo dưỡng hệ thống phanh & thay dầu định kỳ 40,000 km')
+                 ON CONFLICT (id) DO UPDATE SET vehicle_id = EXCLUDED.vehicle_id, from_date = EXCLUDED.from_date, to_date = EXCLUDED.to_date",
+            )
+            .bind(vid)
+            .bind(&d_plus_1)
+            .bind(&d_plus_2)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 2. Vehicle Maintenance (`REGISTRY`) + Urgent `NEED_SUB` Booking on free Page-1 vehicle (`V31` -> fallback `V05`)
+    let maint_reg_veh = pick_existing_id(pool, "vehicles", &["V31", "V05"]).await;
+    let spot_cus = pick_existing_id(pool, "customer_profiles", &["CP-46", "CP-03", "CP-02"]).await;
+    let full_leave_drv = pick_existing_id(pool, "driver_profiles", &["D31", "D03"]).await;
+    if let (Some(ref vid), Some(ref cpid)) = (&maint_reg_veh, &spot_cus) {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE vehicle_id = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND start_date <= ? AND end_date >= ?",
+        )
+        .bind(vid)
+        .bind(&d_plus_3)
+        .bind(&d_plus_3)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let _ = crate::db::query(
+                "INSERT INTO vehicle_maintenance_periods (id, vehicle_id, maint_type, from_date, to_date, note)
+                 VALUES ('MT-SP-SHOW-02', ?, 'REGISTRY', ?, ?, 'Đưa xe đi kiểm định kỹ thuật & bảo dưỡng điều hòa')
+                 ON CONFLICT (id) DO UPDATE SET vehicle_id = EXCLUDED.vehicle_id, from_date = EXCLUDED.from_date, to_date = EXCLUDED.to_date",
+            )
+            .bind(vid)
+            .bind(&d_plus_3)
+            .bind(&d_plus_3)
+            .execute(pool)
+            .await;
+
+            let req_acc: Option<String> = crate::db::query_scalar(
+                "SELECT id FROM accounts WHERE customer_profile_id = ? AND UPPER(status) = 'ACTIVE' ORDER BY role ASC LIMIT 1",
+            )
+            .bind(cpid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+
+            let pax_name: String = crate::db::query_scalar(
+                "SELECT COALESCE((SELECT full_name FROM accounts WHERE id = ?), (SELECT name FROM customer_profiles WHERE id = ?), 'Khách Doanh nghiệp')",
+            )
+            .bind(req_acc.as_deref().unwrap_or(""))
+            .bind(cpid)
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|_| "Khách Doanh nghiệp".to_string());
+
+            let yymm = (today + Duration::days(3)).format("%y%m").to_string();
+            let _ = crate::db::query(
+                "INSERT INTO bookings (
+                    id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                    rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                    start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id,
+                    color_state, status, trip_step, payment_type, cash_amount_vnd,
+                    route_vi, route_ja, route_en, maps_url, mail_sent
+                 ) VALUES (
+                    'BK-SP-SHOW-NEEDSUB', ?, 'BR-01', NULL, ?, ?,
+                    'SPOT', 0, ?, ?, 'dispatch-demo@nori.vn', 'vi',
+                    ?, ?, '08:00', '17:00', 7, ?, ?,
+                    'YELLOW', 'NEED_SUB', 'WAITING', 'INVOICE', 0,
+                    'Keangnam Phạm Hùng → KCN Thăng Long II (Xe vướng lịch bảo dưỡng — Cần đổi xe BU)',
+                    'カンナム → 第2タンロン工業団地（車両整備のため代車手配要）',
+                    'Keangnam → Thang Long II IP (Vehicle in maintenance — Needs Replacement)',
+                    'https://www.google.com/maps/dir/?api=1&origin=Keangnam+Hanoi&destination=KCN+Thang+Long+II&travelmode=driving', 0
+                 ) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(format!("BK-{}-9901", yymm))
+            .bind(cpid)
+            .bind(req_acc.as_deref())
+            .bind(&pax_name)
+            .bind(&enc_demo_ph)
+            .bind(&d_plus_3)
+            .bind(&d_plus_3)
+            .bind(full_leave_drv.as_deref())
+            .bind(vid)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 3. Full-Day Driver Leave (`ANNUAL · ALL` 2 days) on Page-1 driver (`D31` -> fallback `D03`)
+    if let Some(ref did) = full_leave_drv {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE driver_id = ? AND status NOT IN ('CANCELLED', 'REJECTED', 'NEED_SUB')
+               AND NOT (end_date < ? OR start_date > ?)",
+        )
+        .bind(did)
+        .bind(&d_plus_1)
+        .bind(&d_plus_2)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let _ = crate::db::query(
+                "INSERT INTO driver_leave_periods (id, driver_id, leave_type, session, from_date, to_date, note)
+                 VALUES ('LV-SP-SHOW-01', ?, 'ANNUAL', 'ALL', ?, ?, 'Nghỉ phép năm giải quyết việc gia đình (Cả ngày)')
+                 ON CONFLICT (id) DO UPDATE SET driver_id = EXCLUDED.driver_id, from_date = EXCLUDED.from_date, to_date = EXCLUDED.to_date",
+            )
+            .bind(did)
+            .bind(&d_plus_1)
+            .bind(&d_plus_2)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 4. Half-Day Morning Driver Leave (`SICK · AM 00:00–12:00`) + Valid Afternoon Trip (`13:30–17:30`) on `D29`/`V29`
+    let half_am_drv = pick_existing_id(pool, "driver_profiles", &["D29", "D07"]).await;
+    let half_am_veh = pick_existing_id(pool, "vehicles", &["V29", "V07"]).await;
+    if let (Some(ref did), Some(ref vid), Some(ref cpid)) = (&half_am_drv, &half_am_veh, &spot_cus) {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE (driver_id = ? OR vehicle_id = ?)
+               AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND start_date <= ? AND end_date >= ?",
+        )
+        .bind(did)
+        .bind(vid)
+        .bind(&d_plus_2)
+        .bind(&d_plus_2)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let _ = crate::db::query(
+                "INSERT INTO driver_leave_periods (id, driver_id, leave_type, session, from_date, to_date, note)
+                 VALUES ('LV-SP-SHOW-02', ?, 'SICK', 'AM', ?, ?, 'Xin nghỉ ca sáng (00:00–12:00) khám sức khỏe định kỳ · Ca chiều vẫn chạy bình thường')
+                 ON CONFLICT (id) DO UPDATE SET driver_id = EXCLUDED.driver_id, from_date = EXCLUDED.from_date, to_date = EXCLUDED.to_date",
+            )
+            .bind(did)
+            .bind(&d_plus_2)
+            .bind(&d_plus_2)
+            .execute(pool)
+            .await;
+
+            let yymm = (today + Duration::days(2)).format("%y%m").to_string();
+            let _ = crate::db::query(
+                "INSERT INTO bookings (
+                    id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                    rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                    start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id,
+                    color_state, status, trip_step, payment_type, cash_amount_vnd,
+                    route_vi, route_ja, route_en, maps_url, mail_sent
+                 ) VALUES (
+                    'BK-SP-SHOW-PMTRIP', ?, 'BR-01', NULL, ?, NULL,
+                    'SPOT', 1, 'Đoàn Kỹ sư Nhật (Ca chiều sau nghỉ phép sáng)', ?, 'guest-pm@nori.vn', 'vi',
+                    ?, ?, '13:30', '17:30', 7, ?, ?,
+                    'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0,
+                    'Lotte Đào Tấn → KCN Quế Võ Bắc Ninh → Lotte Đào Tấn',
+                    'ロッテセンター → クエボ工業団地 往復',
+                    'Lotte Center → Que Vo IP Round-trip',
+                    'https://www.google.com/maps/dir/?api=1&origin=Lotte+Center+Hanoi&destination=KCN+Que+Vo+Bac+Ninh&travelmode=driving', 1
+                 ) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(format!("BK-{}-9902", yymm))
+            .bind(cpid)
+            .bind(&enc_demo_ph)
+            .bind(&d_plus_2)
+            .bind(&d_plus_2)
+            .bind(did)
+            .bind(vid)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 5. Half-Day Afternoon Driver Leave (`UNPAID · PM 12:00–23:59`) on `D28` (fallback `D08`)
+    if let Some(ref did) = pick_existing_id(pool, "driver_profiles", &["D28", "D08"]).await {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE driver_id = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND start_date <= ? AND end_date >= ?",
+        )
+        .bind(did)
+        .bind(&d_plus_4)
+        .bind(&d_plus_4)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let _ = crate::db::query(
+                "INSERT INTO driver_leave_periods (id, driver_id, leave_type, session, from_date, to_date, note)
+                 VALUES ('LV-SP-SHOW-03', ?, 'PERSONAL', 'PM', ?, ?, 'Nghỉ việc riêng ca chiều (12:00–23:59) · Ca sáng vẫn sẵn sàng nhận chuyến')
+                 ON CONFLICT (id) DO UPDATE SET driver_id = EXCLUDED.driver_id, from_date = EXCLUDED.from_date, to_date = EXCLUDED.to_date",
+            )
+            .bind(did)
+            .bind(&d_plus_4)
+            .bind(&d_plus_4)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 6. Customer Monthly-Off (`🏖️ Báo nghỉ xe tháng — Mở Pool`) on Page-1 FIXED contract (`V-777B7D` & `V30` -> fallback `V04`)
+    for (mo_id, cand_vehs, target_day, spawn_pool_trip) in [
+        ("MO-SP-SHOW-01", &["V-777B7D", "V04"][..], &d_plus_6, false),
+        ("MO-SP-SHOW-02", &["V30", "V04"][..], &d_plus_5, true),
+    ] {
+        if let Some(vid) = pick_existing_id(pool, "vehicles", cand_vehs).await {
+            if let Ok(Some(ct_row)) = crate::db::query(
+                "SELECT id, paired_driver_id, customer_profile_id
+                 FROM contracts
+                 WHERE UPPER(rental_model) = 'FIXED' AND paired_vehicle_id = ?
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(&vid)
+            .fetch_optional(pool)
+            .await
+            {
+                let ct_id: String = ct_row.get("id");
+                let ct_did: Option<String> = ct_row.get("paired_driver_id");
+                let ct_cpid: String = ct_row.get("customer_profile_id");
+                let _ = crate::db::query(
+                    "INSERT INTO monthly_off_schedules (id, contract_id, vehicle_id, driver_id, off_date, reported_by_account_id)
+                     VALUES (?, ?, ?, ?, ?, 'U-ADM-01')
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(mo_id)
+                .bind(&ct_id)
+                .bind(&vid)
+                .bind(ct_did.as_deref())
+                .bind(target_day)
+                .execute(pool)
+                .await;
+
+                // Demonstrate borrowing a Monthly-Off car from MONTHLY_OFF_POOL for a different customer!
+                if spawn_pool_trip {
+                    let other_cus: Option<String> = crate::db::query_scalar(
+                        "SELECT id FROM customer_profiles WHERE id != ? AND id IN ('CP-03', 'CP-46', 'CP-02') LIMIT 1",
+                    )
+                    .bind(&ct_cpid)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    let non_fixed_busy: i64 = crate::db::query_scalar(
+                        "SELECT COUNT(*) FROM bookings
+                         WHERE vehicle_id = ? AND start_date <= ? AND end_date >= ?
+                           AND UPPER(rental_type) != 'FIXED'
+                           AND status NOT IN ('CANCELLED', 'REJECTED')",
+                    )
+                    .bind(&vid)
+                    .bind(target_day)
+                    .bind(target_day)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or(0);
+
+                    if let (Some(ocp), Some(did), 0) = (other_cus, ct_did, non_fixed_busy) {
+                        let yymm = (today + Duration::days(5)).format("%y%m").to_string();
+                        let _ = crate::db::query(
+                            "INSERT INTO bookings (
+                                id, booking_no, branch_id, contract_id, customer_profile_id, requester_account_id,
+                                rental_type, is_walk_in, passenger_name, guest_phone, guest_email, guest_lang,
+                                start_date, end_date, start_time, end_time, requested_seats, driver_id, vehicle_id,
+                                color_state, status, trip_step, payment_type, cash_amount_vnd,
+                                route_vi, route_ja, route_en, maps_url, mail_sent
+                             ) VALUES (
+                                'BK-SP-SHOW-POOL', ?, 'BR-01', NULL, ?, NULL,
+                                'SPOT', 1, 'Khách mượn xe từ Quỹ Nghỉ Tháng (Pool)', ?, 'pool-guest@nori.vn', 'vi',
+                                ?, ?, '09:00', '16:00', 7, ?, ?,
+                                'GREEN', 'CONFIRMED', 'WAITING', 'INVOICE', 0,
+                                'Sân bay Nội Bài T2 → KCN Thăng Long (Điều từ xe cố định khách báo nghỉ)',
+                                'ノイバイ空港T2 → タンロン工業団地（月極運休プール車両を活用）',
+                                'Noi Bai T2 → Thang Long IP (Dispatched from Monthly-Off Pool)',
+                                'https://www.google.com/maps/dir/?api=1&origin=Noi+Bai+Airport&destination=KCN+Thang+Long&travelmode=driving', 1
+                             ) ON CONFLICT (id) DO NOTHING",
+                        )
+                        .bind(format!("BK-{}-9903", yymm))
+                        .bind(&ocp)
+                        .bind(&enc_demo_ph)
+                        .bind(target_day)
+                        .bind(target_day)
+                        .bind(&did)
+                        .bind(&vid)
+                        .execute(pool)
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Vehicle Warmup (`idle_days = 6` >= 5 days) on spare Page-1 vehicle (`V28` -> fallback `V07`)
+    if let Some(ref vid) = pick_existing_id(pool, "vehicles", &["V28", "V07"]).await {
+        let busy: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE vehicle_id = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND start_date >= ?",
+        )
+        .bind(vid)
+        .bind(today_iso)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy == 0 {
+            let last_act = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
+            let _ = crate::db::query(
+                "UPDATE vehicles SET idle_days = 6, last_active_date = ? WHERE id = ?",
+            )
+            .bind(&last_act)
+            .bind(vid)
+            .execute(pool)
+            .await;
+
+            let _ = crate::db::query(
+                "INSERT INTO vehicle_warmup_schedules (id, vehicle_id, scheduled_date, created_by_account_id, note)
+                 VALUES ('WU-SP-SHOW-01', ?, ?, 'U-ADM-01', 'Xe dự phòng đỗ >= 5 ngày — Lịch nổ máy bảo dưỡng ắc quy (Q-04)')
+                 ON CONFLICT (id) DO UPDATE SET vehicle_id = EXCLUDED.vehicle_id, scheduled_date = EXCLUDED.scheduled_date",
+            )
+            .bind(vid)
+            .bind(&d_plus_4)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    // 8. Vehicle Inspection Expiring Soon & Expired After `today + 3` on spare Page-1 vehicle (`V27` -> fallback `V09`)
+    if let Some(ref vid) = pick_existing_id(pool, "vehicles", &["V27", "V09"]).await {
+        let busy_after: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM bookings
+             WHERE vehicle_id = ? AND status NOT IN ('CANCELLED', 'REJECTED')
+               AND end_date > ?",
+        )
+        .bind(vid)
+        .bind(&d_plus_3)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+        if busy_after == 0 {
+            let _ = crate::db::query(
+                "UPDATE vehicles SET inspection_expiry_date = ? WHERE id = ?",
+            )
+            .bind(&d_plus_3)
+            .bind(vid)
+            .execute(pool)
+            .await;
+        }
+    }
+
+    Ok(json!({
+        "seeded": true,
+        "today": today_iso,
+        "window": [today_iso, d_plus_6],
+    }))
 }

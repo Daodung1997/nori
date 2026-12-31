@@ -1352,7 +1352,7 @@ pub(super) async fn get_dispatch_matrix(
         } else {
             tokio::try_join!(
                 sqlx::query(
-                    "SELECT driver_id, leave_type, session, from_date, to_date
+                    "SELECT driver_id, leave_type, session, from_date, to_date, COALESCE(note, '') AS note
                      FROM driver_leave_periods
                      WHERE driver_id = ANY($1) AND NOT (to_date < $2 OR from_date > $3)",
                 )
@@ -1543,6 +1543,9 @@ pub(super) async fn get_dispatch_matrix(
                     serde_json::json!({
                         "type": lv.get::<String, _>("leave_type").to_lowercase(),
                         "session": lv.get::<String, _>("session").to_lowercase(),
+                        "from": lv.get::<String, _>("from_date"),
+                        "to": lv.get::<String, _>("to_date"),
+                        "note": lv.get::<String, _>("note"),
                     })
                 });
 
@@ -1635,6 +1638,7 @@ pub(super) async fn get_dispatch_matrix(
         let mut list_qb: QueryBuilder<Postgres> = QueryBuilder::new(
             "SELECT sub.* FROM (
                 SELECT DISTINCT ON (v.id) v.id, v.plate_no, v.model_name, v.seats, v.min_license, v.idle_days, v.created_at,
+                       COALESCE(v.inspection_expiry_date, '') AS inspection_expiry_date,
                        br.code AS branch_code, d.id AS paired_driver_id, a.full_name AS paired_driver_name
                 FROM vehicles v
                 LEFT JOIN branches br ON br.id = v.branch_id
@@ -1673,12 +1677,12 @@ pub(super) async fn get_dispatch_matrix(
         )?;
 
         let veh_ids: Vec<String> = vehicles.iter().map(|r| r.get::<String, _>("id")).collect();
-        let (all_maints, all_moffs, all_bks) = if veh_ids.is_empty() {
-            (Vec::new(), Vec::new(), Vec::new())
+        let (all_maints, all_moffs, all_warmups, all_bks) = if veh_ids.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
         } else {
             tokio::try_join!(
                 sqlx::query(
-                    "SELECT vehicle_id, maint_type, from_date, to_date
+                    "SELECT vehicle_id, maint_type, from_date, to_date, COALESCE(note, '') AS note
                      FROM vehicle_maintenance_periods
                      WHERE vehicle_id = ANY($1) AND NOT (to_date < $2 OR from_date > $3)",
                 )
@@ -1690,6 +1694,15 @@ pub(super) async fn get_dispatch_matrix(
                     "SELECT vehicle_id, off_date
                      FROM monthly_off_schedules
                      WHERE vehicle_id = ANY($1) AND off_date >= $2 AND off_date <= $3",
+                )
+                .bind(&veh_ids)
+                .bind(&start_str)
+                .bind(&end_str)
+                .fetch_all(&state.db),
+                sqlx::query(
+                    "SELECT vehicle_id, scheduled_date
+                     FROM vehicle_warmup_schedules
+                     WHERE vehicle_id = ANY($1) AND scheduled_date >= $2 AND scheduled_date <= $3",
                 )
                 .bind(&veh_ids)
                 .bind(&start_str)
@@ -1768,6 +1781,14 @@ pub(super) async fn get_dispatch_matrix(
             veh_moff_set.insert((vid, od));
         }
 
+        let mut veh_warmup_set: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for wu in all_warmups {
+            let vid: String = wu.get("vehicle_id");
+            let wd: String = wu.get("scheduled_date");
+            veh_warmup_set.insert((vid, wd));
+        }
+
         let mut bks_by_veh: HashMap<String, Vec<sqlx::postgres::PgRow>> = HashMap::new();
         for bk in all_bks {
             if let Some(vid) = bk.get::<Option<String>, _>("vehicle_id") {
@@ -1775,9 +1796,35 @@ pub(super) async fn get_dispatch_matrix(
             }
         }
 
+        let today_naive = chrono::NaiveDate::parse_from_str(&today_iso, "%Y-%m-%d").ok();
+
         let mut rows_json = Vec::with_capacity(vehicles.len());
         for veh in vehicles {
             let vid: String = veh.get("id");
+            let idle_days: i64 = veh.get("idle_days");
+            let insp_exp: String = veh.get("inspection_expiry_date");
+            let insp_exp_trim = insp_exp.trim().to_string();
+            let (insp_days_left, insp_status) = if insp_exp_trim.is_empty() {
+                (None, "UNSET".to_string())
+            } else if let (Ok(exp_d), Some(td)) = (
+                chrono::NaiveDate::parse_from_str(&insp_exp_trim, "%Y-%m-%d"),
+                today_naive,
+            ) {
+                let dl = (exp_d - td).num_days();
+                let st = if dl < 0 {
+                    "EXPIRED"
+                } else if dl == 0 {
+                    "DUE"
+                } else if dl <= 30 {
+                    "EXPIRING_SOON"
+                } else {
+                    "VALID"
+                };
+                (Some(dl), st.to_string())
+            } else {
+                (None, "UNSET".to_string())
+            };
+
             let maints = maints_by_veh.get(&vid);
             let bks = bks_by_veh.get(&vid);
 
@@ -1791,6 +1838,8 @@ pub(super) async fn get_dispatch_matrix(
                     })
                 });
                 let is_moff = veh_moff_set.contains(&(vid.clone(), day.clone()));
+                let is_insp_expired =
+                    !insp_exp_trim.is_empty() && day.as_str() > insp_exp_trim.as_str();
 
                 let day_trips: Vec<serde_json::Value> = bks
                     .map(|list| {
@@ -1812,8 +1861,13 @@ pub(super) async fn get_dispatch_matrix(
                     })
                     .unwrap_or_default();
 
+                let is_warmup = veh_warmup_set.contains(&(vid.clone(), day.clone()))
+                    || (idle_days >= 5 && *day == today_iso && day_trips.is_empty());
+
                 let cell_state = if maint_hit.is_some() {
                     "RED".to_string()
+                } else if is_insp_expired && day_trips.is_empty() {
+                    "INSPECTION_EXPIRED".to_string()
                 } else if !day_trips.is_empty() {
                     day_trips[0]["colorState"]
                         .as_str()
@@ -1821,6 +1875,8 @@ pub(super) async fn get_dispatch_matrix(
                         .to_uppercase()
                 } else if is_moff {
                     "MONTHLY_OFF".to_string()
+                } else if is_warmup {
+                    "WARMUP".to_string()
                 } else {
                     "EMPTY".to_string()
                 };
@@ -1831,6 +1887,7 @@ pub(super) async fn get_dispatch_matrix(
                         "type": norm_maint_kind(&mt),
                         "from": m.get::<String, _>("from_date"),
                         "to": m.get::<String, _>("to_date"),
+                        "note": m.get::<String, _>("note"),
                     })
                 });
 
@@ -1841,6 +1898,8 @@ pub(super) async fn get_dispatch_matrix(
                     "has_multi_leg": day_trips.len() > 1,
                     "maint": maint_json,
                     "monthlyOff": is_moff,
+                    "inspectionExpired": is_insp_expired,
+                    "warmup": is_warmup,
                     "trips": day_trips,
                 }));
             }
@@ -1855,7 +1914,10 @@ pub(super) async fn get_dispatch_matrix(
                 "seats": veh.get::<i64, _>("seats"),
                 "minLicense": veh.get::<String, _>("min_license"),
                 "min_license": veh.get::<String, _>("min_license"),
-                "idleDays": veh.get::<i64, _>("idle_days"),
+                "idleDays": idle_days,
+                "inspectionExpiryDate": insp_exp_trim,
+                "inspectionDaysLeft": insp_days_left,
+                "inspectionStatus": insp_status,
                 "branch": veh.get::<Option<String>, _>("branch_code").unwrap_or_else(|| "HN".to_string()),
                 "pairedDriverId": veh.get::<Option<String>, _>("paired_driver_id"),
                 "paired_driver_id": veh.get::<Option<String>, _>("paired_driver_id"),

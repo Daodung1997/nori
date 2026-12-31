@@ -17,7 +17,9 @@ Hệ thống NORI tích hợp sẵn phân hệ **Cấu hình Bản đồ, GPS & 
 | **`PURE_VIETMAP`** | **Option 2 — 100% Vietmap** | **Vietmap Platform API** toàn trình 24/7 (Bản đồ hành chính VN + Địa chỉ KCN + Định tuyến ô tô) | `1 Key` *(Vietmap)* | **~45.000 – 65.000 đ / xe** *(100% VAT VNĐ)* |
 | **`HYBRID_VIETMAP_GOOGLE_PEAK`** | **Option 3 — Vietmap + Google Giờ Cao Điểm** | **Vietmap** (Bản đồ nền + Địa chỉ VN + Lộ trình ngoài giờ cao điểm) + **Google Maps Traffic tiêu chuẩn** (`TRAFFIC_AWARE` bật tự động đúng khung giờ cao điểm) | `2 Key` *(Vietmap + Google)* | **~65.000 – 71.000 đ / xe** *(10.000 lượt Google đầu/tháng Free)* |
 
-> **Cơ chế An toàn Không Gián Đoạn (Zero-Downtime Fallback):** Ngay cả khi Admin bật `Option 2` hoặc `Option 3` nhưng chưa nạp API Key thương mại (hoặc khóa API hết hạn mức trong tháng), Backend Rust tự động Fallback mượt về `OSM + OSRM (Option 1)` để đảm bảo vận hành điều phối không bao giờ bị gián đoạn.
+> **Cơ chế An toàn Không Gián Đoạn & Phân định Rõ với Nghiệp vụ Tính tiền:**
+> - **Tính toán Km, Overtime & Báo cáo Thanh toán hoàn toàn độc lập với API Key Bản đồ:** Mọi số liệu thống kê Km phục vụ (`Σ (KM cuối − KM đầu)`), giờ Overtime và Giấy Yêu cầu Thanh toán trên Web Admin đều lấy **100% từ chỉ số công-tơ-mét ODO, tọa độ GPS từ xe/App Lái xe và dấu thời gian đón/trả thực tế** — tuyệt đối **không bắt buộc nhập Vietmap hay Google API Key**.
+> - Hai ô khóa trên `/map-settings` chỉ là nơi cấu hình tập trung một lần trên Server (lưu mã hóa **`AES-256-GCM`** trong DB, không lộ xuống thiết bị) khi doanh nghiệp muốn bật nền bản đồ hành chính Vietmap (**Option 2**) hoặc dẫn đường né kẹt xe Google giờ cao điểm (**Option 3**) dùng chung cho cả 2 App và Bản đồ Điều phối. Khi để trống khóa (hoặc hết hạn mức tháng), hệ thống tự động Fallback mượt về `OSM + OSRM (Option 1 — 0đ)`.
 
 ---
 
@@ -62,8 +64,8 @@ flowchart LR
 
 ---
 
-### 2.4. Liên kết Hộp đen GPS Hợp chuẩn & Phân loại Thân xe trong Quản lý Xe (`/vehicles`)
-Để quản lý chặt đội xe khi vận hành **Option 2** hoặc **Option 3**, Form Đăng ký / Chỉnh sửa Xe (`VehicleFormModal.vue`) đã tích hợp sẵn cụm cấu hình:
+### 2.4. Liên kết Hộp đen GPS Hợp chuẩn & Phân loại Thân xe trong Quản lý Xe (`/vehicles/form`)
+Để quản lý chặt đội xe khi vận hành **Option 2** hoặc **Option 3**, Trang Đăng ký / Chỉnh sửa Xe (`pages/vehicles/form.vue`) tích hợp sẵn cụm cấu hình:
 - **`gps_provider` & `gps_device_id` (`UNIQUE`):** Cho phép từng xe chọn `Chỉ dùng GPS App Tài xế` (mặc định, tự ẩn ô IMEI) hoặc liên kết **1–1 theo mã IMEI** với hộp đen hợp chuẩn gắn sẵn trên xe (`Vietmap Motrak`, `Bình Anh BA GPS`, `Viettel vTracking`...) qua API `POST /api/v1/vehicles/obd-telemetry` kèm nút `📡 Test sóng` trực tiếp trên danh sách xe.
 - **`routing_profile` & `allow_toll_highway`:** Tự động gợi ý nhóm thân xe theo số chỗ (`Sedan 4–5c gầm thấp`, `SUV/MPV 7–9c`, `Minibus 16c`, `Xe khách 29–45c`) và tùy chọn cho phép đi cao tốc thu phí ETC (`avoidTolls` trên cả Vietmap và Google).
 
@@ -108,3 +110,5 @@ flowchart LR
 | **∑1** | **TỔNG TCO — KHI CHỌN OPTION 1 (OSM + OSRM)** | **~400.000 – 2.080.000 đ / tháng** | **~3.500.000 – 5.400.000 đ / tháng** | Khởi chạy ngay không tốn chi phí bản đồ. |
 | **∑2** | **TỔNG TCO — KHI CHỌN OPTION 2 (100% VIETMAP)** | **~2.350.000 – 8.480.000 đ / tháng**<br>*(30 xe: ~2,35tr · 100 xe: ~8,48tr)* | **~19.300.000 – 27.900.000 đ / tháng**<br>*(300 xe: ~19,3tr · 500 xe: ~27,9tr)* | 100% hóa đơn VAT nội địa cho chi phí bản đồ. |
 | **∑3** | **TỔNG TCO — KHI CHỌN OPTION 3 (VIETMAP + GOOGLE CAO ĐIỂM)** | **~2.150.000 – 9.030.000 đ / tháng**<br>*(30 xe: ~2,15tr · 100 xe: ~9,03tr)* | **~24.850.000 – 38.280.000 đ / tháng**<br>*(300 xe: ~24,85tr · 500 xe: ~38,28tr)* | Toàn diện cả Cloud + Bản đồ VN + Tránh kẹt xe Google giờ cao điểm (~75k–90k đ/xe/tháng tổng cộng). |
+
+> **Tham chiếu Triển khai Hạ tầng Thuần AWS (`ap-southeast-1` Singapore):** Xem báo cáo bóc tách chi tiết chi phí thuê **Server (`EC2 Graviton / ECS Fargate + ALB`)**, **Database (`Amazon RDS for PostgreSQL 16` Single-AZ / Multi-AZ)**, **Web/PWA Hosting (`Amazon S3 + CloudFront CDN`)** và giải pháp lấy **100% Hóa đơn đỏ VAT** qua đối tác AWS tại Việt Nam tại tệp **[AWS_PRODUCTION_COST_ESTIMATION.md](./AWS_PRODUCTION_COST_ESTIMATION.md)**.

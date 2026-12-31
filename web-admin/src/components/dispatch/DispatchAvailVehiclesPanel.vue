@@ -40,27 +40,16 @@
         </span>
         <span class="badge ok">✅ {{ bi('TX đã Check-in:', '出勤済:', 'Checked In:') }} {{ summary.checked_in_count }}</span>
         <span class="badge danger">🚨 {{ bi('TX chưa Check-in:', '未出勤:', 'Not Checked In:') }} {{ summary.not_checked_in_count }}</span>
-        <template v-if="viewScale === 'month'">
-          <span
-            data-testid="legend_avail_veh_holiday"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10.5px] font-extrabold"
-          >
-            🇻🇳 {{ bi('Ngày lễ VN', 'ベトナム祝日', 'VN Holiday') }}
-          </span>
-          <span
-            data-testid="legend_avail_veh_sunday"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10.5px] font-extrabold"
-          >
-            🔴 {{ bi('Chủ nhật (CN)', '日曜日', 'Sunday') }}
-          </span>
-        </template>
       </div>
 
-      <div class="text-[11.5px] font-bold text-blue-700">
-        👆 {{ viewScale === 'day'
-          ? bi('Kéo chuột qua một dải ô giờ trống (hoặc click ô đầu → click ô cuối) để điều xe theo dải giờ', '空き時間セルをドラッグ（または開始→終了セルをクリック）して時間帯配車', 'Drag across free hour slots (or click start → click end) to dispatch a time range')
-          : bi('Kéo chuột qua một dải ngày trống (hoặc click ngày đầu → click ngày cuối) để điều xe nhiều ngày', '30日表の空きセルをドラッグ（または開始日→終了日をクリック）して複数日配車', 'Drag across free days (or click start → click end day) to dispatch a multi-day range')
-        }}
+      <div class="flex items-center gap-2 ml-auto">
+        <span class="text-[11.5px] font-bold text-blue-700">
+          👆 {{ viewScale === 'day'
+            ? bi('Kéo chuột qua một dải ô giờ trống (hoặc click ô đầu → click ô cuối) để điều xe theo dải giờ', '空き時間セルをドラッグ（または開始→終了セルをクリック）して時間帯配車', 'Drag across free hour slots (or click start → click end) to dispatch a time range')
+            : bi('Kéo chuột qua một dải ngày trống (hoặc click ngày đầu → click ngày cuối) để điều xe nhiều ngày', '30日表の空きセルをドラッグ（または開始日→終了日をクリック）して複数日配車', 'Drag across free days (or click start → click end day) to dispatch a multi-day range')
+          }}
+        </span>
+        <DispatchStatusLegendPopover />
       </div>
     </div>
 
@@ -395,6 +384,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import DispatchStatusLegendPopover from '~/components/dispatch/DispatchStatusLegendPopover.vue'
 import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import {

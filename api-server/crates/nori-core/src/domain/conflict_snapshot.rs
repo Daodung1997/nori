@@ -623,7 +623,7 @@ impl DispatchConflictSnapshot {
                 }
             }
             if let Some(i) = self.insp_expired_by_vehicle.get(v) {
-                if !self.end_date.is_empty() && i.inspection_expiry_date <= self.end_date {
+                if !self.end_date.is_empty() && i.inspection_expiry_date < self.end_date {
                     return Some(format!(
                         "Xe {} hết hạn đăng kiểm ({}) trước ngày hoàn thành chuyến ({})",
                         i.plate_no, i.inspection_expiry_date, self.end_date

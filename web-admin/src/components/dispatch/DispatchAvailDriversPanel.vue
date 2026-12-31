@@ -32,27 +32,16 @@
         </span>
         <span class="badge ok">✅ {{ bi('Đã Check-in:', '出勤済:', 'Checked In:') }} {{ summary.checked_in_count }}</span>
         <span class="badge danger">🚨 {{ bi('Chưa Check-in:', '未出勤:', 'Not Checked In:') }} {{ summary.not_checked_in_count }}</span>
-        <template v-if="viewScale === 'month'">
-          <span
-            data-testid="legend_avail_drv_holiday"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10.5px] font-extrabold"
-          >
-            🇻🇳 {{ bi('Ngày lễ VN', 'ベトナム祝日', 'VN Holiday') }}
-          </span>
-          <span
-            data-testid="legend_avail_drv_sunday"
-            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10.5px] font-extrabold"
-          >
-            🔴 {{ bi('Chủ nhật (CN)', '日曜日', 'Sunday') }}
-          </span>
-        </template>
       </div>
-      <div class="text-[11.5px] font-bold text-blue-700">
-        👆 {{ bi(
-          'Click tên lái xe để xem SĐT/GPS · Kéo chuột qua dải ô giờ/ngày trống (hoặc click ô đầu → ô cuối) để điều xe theo dải',
-          '運転手クリックで電話・GPS表示 · 空きセルをドラッグ（または開始→終了クリック）で範囲配車',
-          'Click driver name for phone/GPS · Drag across free hour/day cells (or click start → end) to dispatch range'
-        ) }}
+      <div class="flex items-center gap-2 ml-auto">
+        <span class="text-[11.5px] font-bold text-blue-700">
+          👆 {{ bi(
+            'Click tên lái xe để xem SĐT/GPS · Kéo chuột qua dải ô giờ/ngày trống (hoặc click ô đầu → ô cuối) để điều xe theo dải',
+            '運転手クリックで電話・GPS表示 · 空きセルをドラッグ（または開始→終了クリック）で範囲配車',
+            'Click driver name for phone/GPS · Drag across free hour/day cells (or click start → end) to dispatch range'
+          ) }}
+        </span>
+        <DispatchStatusLegendPopover />
       </div>
     </div>
 
@@ -398,6 +387,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import DispatchAvailDriverInspectModal, {
   type InspectedAvailDriverState
 } from '~/components/dispatch/DispatchAvailDriverInspectModal.vue'
+import DispatchStatusLegendPopover from '~/components/dispatch/DispatchStatusLegendPopover.vue'
 import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import {

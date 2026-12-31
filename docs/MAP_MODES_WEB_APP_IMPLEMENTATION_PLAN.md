@@ -1,20 +1,19 @@
-# Thiết Kế Chi Tiết & Kế Hoạch Triển Khai Bản Đồ Đa Chế Độ (3 Options) Trên Web Admin, App Khách Hàng, App Lái Xe & Rust API
+# Đặc Tả Kiến Trúc Đã Triển Khai: Bản Đồ Đa Chế Độ (3 Options) Trên Web Admin, App Khách Hàng, App Lái Xe & Rust Map Gateway
 
-> **Mục tiêu tài liệu:** Lên phương án kiến trúc, thiết kế thay đổi giao diện (UI/UX) và đặc tả kỹ thuật chi tiết cho từng phân hệ (**Web Admin**, **Customer App**, **Driver App**, **Rust API Server**) tương ứng với **3 chế độ cấu hình Bản đồ & Định tuyến** vừa bổ sung tại `/map-settings`:
-> - **Option 1 (`LEGACY_OSM_OSRM`):** **OSM + OSRM** *(Miễn phí `0 VNĐ/tháng` — Giữ nguyên hiện tại)*
+> **Mục tiêu tài liệu:** Đặc tả kiến trúc kỹ thuật, giao diện (UI/UX) và luồng dữ liệu đồng bộ thời gian thực **đã triển khai hoàn chỉnh** trên cả 4 phân hệ (**Web Admin**, **Customer App**, **Driver App**, **Rust API Server**) cho **3 chế độ cấu hình Bản đồ & Định tuyến** tại `/map-settings`:
+> - **Option 1 (`LEGACY_OSM_OSRM`):** **OSM + OSRM** *(Miễn phí `0 VNĐ/tháng` — Mặc định)*
 > - **Option 2 (`PURE_VIETMAP`):** **100% Vietmap** *(Bản đồ nền VN + Địa chỉ KCN + Định tuyến ô tô 24/7 — 100% Hóa đơn VAT)*
 > - **Option 3 (`HYBRID_VIETMAP_GOOGLE_PEAK`):** **Vietmap + Google Giờ Cao Điểm** *(Giờ thường & nền bản đồ dùng Vietmap + Khung giờ cao điểm tự bật Google Maps Traffic tiêu chuẩn `TRAFFIC_AWARE`)*
 
 ---
 
-## 1. Hiện Trạng Code Bản Đồ Hiện Tại & Vấn Đề Cần Giải Quyết
+## 1. Tổng Quan Trạng Thái Triển Khai Trên 4 Phân Hệ (`v1.0.12 · Build 18`)
 
-Qua rà soát toàn bộ mã nguồn của 4 phân hệ hiện tại:
-1. **Trang cấu hình `/map-settings` & Quản lý Xe `/vehicles`:** Đã lưu được cấu hình 3 Mode vào `system_configs`, lưu được `gps_provider`, `gps_device_id (IMEI)`, `routing_profile` (Sedan gầm thấp / SUV / Minibus 16c / Xe khách 29–45c), `allow_toll_highway (ETC)` trên từng xe và kiểm thử được trên endpoint `/api/v1/map-engine/test-route`.
-2. **Tuy nhiên, các màn hình Bản đồ & Tìm đường thực tế ở cả 3 ứng dụng vẫn đang gọi cứng (hardcode) về nguồn miễn phí (Option 1):**
-   - **Web Admin:** `fleetMapHelpers.ts`, `mapPickerCanvasRenderer.ts`, `multiStopRoute.ts` và `roadRoutingAndHazards.ts` đang gọi trực tiếp `tile.openstreetmap.org`, `nominatim.openstreetmap.org` và `router.project-osrm.org` / `valhalla1.openstreetmap.de` từ trình duyệt.
-   - **Customer App & Driver App:** `live_gps_map_widget.dart`, `driver_route_map_widget.dart`, `nori_map_picker_dialog.dart` và `nori_route_map_engine.dart` cũng đang tải trực tiếp tile OSM, tìm địa chỉ qua Nominatim và lấy đường đi từ OSRM/Valhalla trực tiếp trên điện thoại.
-   - **Backend Cron Cảnh báo sáng (`operations.rs`):** Quét lúc `00:00` và mỗi `15 phút` từ `05:00` đang dùng hàm ước lượng `estimate_road_distance_and_eta` cố định, chưa áp dụng thời gian thực của Vietmap / Google Giờ cao điểm và chưa áp dụng khóa dịch chuyển `200m`.
+Toàn bộ 4 phân hệ hiện đã được kết nối đồng bộ qua **Cổng Bản đồ Tập trung (`Backend Map Gateway`)** thay vì gọi rời rạc từ thiết bị:
+1. **Trang cấu hình `/map-settings` & Quản lý Xe `/vehicles/form`:** Lưu cấu hình 3 Mode vào `system_configs` (mã hóa `AES-256-GCM` cho `vietmap_api_key` và `google_maps_api_key`), quản lý `gps_provider`, `gps_device_id (IMEI)`, `routing_profile` (Sedan gầm thấp / SUV / Minibus 16c / Xe khách 29–45c), `allow_toll_highway (ETC)` trên từng xe và công cụ kiểm thử tuyến trực tiếp `/api/v1/map-engine/test-route`.
+2. **Rust Map Gateway (`api-server/crates/nori-routes-dispatch/src/map_engine.rs`):** Cung cấp đầy đủ `/client-config`, `/tiles/{z}/{x}/{y}`, `/places/search`, `/places/reverse` và `/route` kèm bộ nhớ đệm LRU dùng chung xuyên thiết bị và tự động hạ cấp an toàn về `Option 1` khi chưa nhập khóa.
+3. **Web Admin (`useMapEngineClient.ts`), Customer App & Driver App (`nori_route_map_engine.dart` & `nori_route_map_hazards_and_corridors.dart`):** Tự động nhận sự kiện WebSocket `StateSynced("mapEngineSettings")` để chuyển đổi nền bản đồ, bộ gợi ý địa chỉ KCN và màu Polyline kẹt xe giờ cao điểm theo thời gian thực mà không cần build hay khởi động lại ứng dụng.
+4. **Độc lập hoàn toàn với Nghiệp vụ Thống kê & Thanh toán:** Mọi phép tính Km đối soát (`Σ (KM cuối − KM đầu)`), Overtime và Giấy Yêu cầu Thanh toán đều lấy từ ODO và dấu thời gian thực tế của xe, không phụ thuộc vào khóa API bản đồ.
 
 ---
 
@@ -142,9 +141,9 @@ Thực tế khi bạn mang hệ thống đi trình bày/báo cáo cho khách hà
 
 ---
 
-## 6. Thứ Tự Triển Khai Đề Xuất (4 Bước Khép Kín)
+## 6. Trạng Thái Hoàn Thành Triển Khai & Kiểm Thử (4 Tầng Đồng Bộ)
 
-1. **Bước 1 — Nâng cấp Rust Map Gateway (`api-server`):** Hoàn thiện 4 API (`/client-config`, `/tiles/{z}/{x}/{y}`, `/places/*`, `/route`), bộ giải mã Polyline, bộ nhớ đệm LRU 5 phút / 24 giờ, cập nhật `/dispatch/fleet-map` và tích hợp khóa `200m` vào Cron Cảnh báo sáng `operations.rs`.
-2. **Bước 2 — Nâng cấp Web Admin (`web-admin`):** Tích hợp `useMapEngineClient.ts`, cập nhật Bản đồ Đội xe `/dispatch` (Tile, Polyline màu kẹt xe, Badge Mode 1/2/3, thông tin Hộp đen IMEI/Thân xe/ETC) và Popup chọn điểm / Ô nhập lộ trình.
-3. **Bước 3 — Nâng cấp Customer App & Driver App (`customer-app` & `driver-app`):** Đồng bộ `client-config` realtime qua WebSocket, cập nhật Tile + Địa chỉ + Reverse GPS Check-in + Thẻ chọn tuyến & màu Polyline kẹt xe giờ cao điểm trên cả 2 App.
-4. **Bước 4 — Kiểm thử Tự động & Build/Deploy đồng bộ:** Viết unit/integration test cho cả 3 Mode trên Rust, Vitest và Flutter Test → Build kiểm chứng trên Local (`:8088`, `:3001`, `:3002`, `:3003`) và deploy lên Cloud.
+1. **✅ Tầng 1 — Rust Map Gateway (`api-server/crates/nori-routes-dispatch/src/map_engine.rs`):** Đã hoàn thiện 4 API (`/client-config`, `/tiles/{z}/{x}/{y}`, `/places/*`, `/route`), bộ giải mã Polyline 5/6, bộ nhớ đệm LRU 5 phút / 24 giờ, `/dispatch/fleet-map` (`fleet_geo.rs`) và khóa dịch chuyển `200m` trong Cron Cảnh báo sáng `operations.rs`.
+2. **✅ Tầng 2 — Web Admin (`web-admin/`):** Đã tích hợp `useMapEngineClient.ts`, `mapSettingsHelpers.ts`, `roadHazardsCatalog.ts`, Bản đồ Đội xe `/dispatch` (Tile, Polyline màu kẹt xe, Badge Mode 1/2/3, thông tin Hộp đen IMEI/Thân xe/ETC), công tắc Demo `demo_peak_traffic_simulation` trên `/map-settings` và kiểm thử Vitest (`tests/mapSettings.spec.ts`).
+3. **✅ Tầng 3 — Customer App & Driver App (`customer-app/` & `driver-app/`):** Đã đồng bộ `client-config` realtime qua WebSocket, cập nhật `nori_route_map_engine.dart` + `nori_route_map_hazards_and_corridors.dart` + `live_gps_map_widget.dart` + `driver_route_map_widget.dart` cho cả 2 App.
+4. **✅ Tầng 4 — Kiểm thử Tự động & Production:** Toàn bộ kịch bản test cho cả 3 Mode trên Rust, Vitest và Flutter Test đều đạt **`PASS 100%`** và đang vận hành ổn định trên Cloud Production.

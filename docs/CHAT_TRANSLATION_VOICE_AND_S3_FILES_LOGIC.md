@@ -7,10 +7,10 @@
 ## 1. Kiến Trúc 3 Loại Phòng Chat & Tiêu Đề Động Theo Góc Nhìn
 
 - **Vị trí mã nguồn:**
-  - Backend: `api-server/src/routes/chat.rs` (REST + WebSocket `/api/v1/ws/chat`)
-  - Web Admin: `web-admin/src/pages/chat.vue`
-  - Customer App: `customer-app/lib/screens/scr_cus_009_chat.dart`
-  - Driver App: `driver-app/lib/screens/scr_drv_006_chat.dart`
+  - Backend: `api-server/crates/nori-routes-fleet/src/chat.rs` (REST + WebSocket `/api/v1/ws/chat`)
+  - Web Admin: `web-admin/src/pages/chat.vue` (`components/chat/*`)
+  - Customer App: `customer-app/lib/screens/scr_cus_009_chat.dart` & `scr_cus_009_chat_widgets.dart`
+  - Driver App: `driver-app/lib/screens/scr_drv_006_chat.dart` & `scr_drv_006_chat_widgets.dart`
 
 ```mermaid
 flowchart TB
@@ -100,3 +100,7 @@ flowchart TB
 - Tiến trình dọn dẹp tự động `cleanup_expired_chat_attachments` (chạy định kỳ ngầm trên server và có thể kích hoạt thủ công bởi Admin qua `POST /api/v1/chat/attachments/cleanup-expired`):
   - Quét mọi bản ghi đính kèm có `expires_at <= NOW()` và chưa xóa.
   - Gửi lệnh `DELETE` xóa thực sự object gốc (và bản ảnh preview JPEG của HEIC nếu có) khỏi bucket **S3** để giải phóng dung lượng lưu trữ đám mây, sau đó đánh dấu trạng thái tệp đã hết hạn lưu trữ trên tin nhắn cũ mà không làm mất nội dung hội thoại văn bản.
+
+### 4.4. Lưu trữ S3 Bền Vững cho Ảnh Thẻ Nhận Diện Tài Xế 3×4 (`drivers/avatars/*`)
+- Khác với tệp đính kèm tin nhắn chat có vòng đời tự hủy sau 60 ngày, **Ảnh thẻ nhận diện Tài xế 3×4** tải lên từ trang `/drivers/form` trên Web Admin (`POST /api/v1/drivers/avatar-upload` trong `crates/nori-routes-fleet/src/drivers.rs`) được lưu tách biệt ở nhánh tiền tố `avatars/` trên cùng hạ tầng S3 (hoặc bộ đệm bền vững tương thích) và gắn link `/api/v1/drivers/avatars/{key}` vào cột `driver_profiles.avatar_url`.
+- Ảnh thẻ tài xế **không nằm trong diện quét xóa 60 ngày**, luôn hiển thị ổn định trên thẻ chuyến đi của **App Khách hàng** để hành khách nhận diện tài xế đón mình; chỉ khi Admin chủ động tải ảnh thẻ mới hoặc bấm *Xóa ảnh* trên `/drivers/form` thì hệ thống mới cập nhật lại liên kết.

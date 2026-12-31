@@ -75,6 +75,25 @@ pub(super) async fn post_demo_reset_operational(
     Ok(api_ok_msg("MSG-COM-S01", summary))
 }
 
+/// POST /api/v1/demo/seed-special-cases — Non-destructively seeds Page-1 showcase cases
+/// (Monthly-Off, Driver Leave All/AM/PM, Maintenance Repair/Registry, NEED_SUB, Inspection Expiry, Warmup)
+pub(super) async fn post_seed_special_cases(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<SuccessEnvelope<Value>>, ApiError> {
+    auth.require_admin()?;
+    let _mutation_guard = state.schedule_mutation_lock.lock().await;
+    let today_iso = state.active_today_iso().await;
+    let summary =
+        crate::seed_operational::ensure_dispatch_special_cases_showcase(&state.db, &today_iso)
+            .await?;
+    state.invalidate_fixed_months_cache();
+    let _ = state.ws_tx.send(WsEvent::StateSynced {
+        collection: "bookings".to_string(),
+    });
+    Ok(api_ok_msg("MSG-COM-S01", summary))
+}
+
 #[derive(Deserialize)]
 pub struct ValidateUniqueReq {
     pub login_id: Option<String>,

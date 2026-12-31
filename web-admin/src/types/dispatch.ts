@@ -134,9 +134,11 @@ export interface MatrixCell {
   checked_in?: boolean
   checkin_time?: string | null
   uncheckin_alert?: boolean
-  maint?: { type: string, from: string, to: string } | null
-  leave?: { type: string, session: string } | null
+  maint?: { type: string, from: string, to: string, note?: string } | null
+  leave?: { type: string, session: string, from?: string, to?: string, note?: string } | null
   monthlyOff: boolean
+  inspectionExpired?: boolean
+  warmup?: boolean
   trips: MatrixTripCell[]
 }
 
@@ -149,6 +151,9 @@ export interface MatrixRowDto {
   seats?: number
   minLicense?: string
   idleDays?: number
+  inspectionExpiryDate?: string
+  inspectionDaysLeft?: number | null
+  inspectionStatus?: 'EXPIRED' | 'DUE' | 'EXPIRING_SOON' | 'VALID' | 'UNSET' | string
   name?: string
   customerProfileId?: string | null
   customer_id?: string | null

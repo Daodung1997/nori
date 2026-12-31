@@ -55,12 +55,14 @@ yarn-debug.log*
 yarn-error.log*
 *.log
 
-# IDE & OS
+# IDE, Office Lockfiles & OS
 .idea/
 **/.idea/
 .vscode/
 *.swp
 *.swo
+.~lock.*#
+**/~$*
 .DS_Store
 Thumbs.db
 *.iml

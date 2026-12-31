@@ -7,21 +7,24 @@
 ## 1. Tiến Trình 3 Bước 1 Chiều Ngoài Thực Địa (`SCR_DRV_004`)
 
 - **Vị trí mã nguồn:**
-  - Driver App: `driver-app/lib/screens/scr_drv_004_home.dart`
+  - Driver App: `driver-app/lib/screens/scr_drv_004_home.dart` & `scr_drv_004_home_widgets.dart`
   - Customer App: `customer-app/lib/screens/scr_cus_005_home.dart`
-  - Backend: `POST /api/v1/bookings/{id}/step` (`api-server/src/routes/dispatch.rs`)
+  - Backend: `POST /api/v1/bookings/{id}/step` (`api-server/crates/nori-routes-dispatch/src/dispatch/mobile_driver.rs`)
 
 ```mermaid
 stateDiagram-v2
-    [*] --> WAITING: "Chuyến được chốt (CONFIRMED / SUB_ASSIGNED)"
-    WAITING --> PICKUP: "Bước 1: Đang đón khách (Bật chia sẻ GPS & báo Khách)"
-    PICKUP --> ONBOARD: "Bước 2: Khách lên xe (Nhập ODO đầu + Lưu actual_pickup_time)"
-    ONBOARD --> DONE: "Bước 3: Hoàn thành (Nhập ODO cuối + actual_dropoff_time -> Đồng bộ Báo cáo Ngày & Km)"
+    [*] --> WAITING: "Chưa đón (WAITING — Mọi chuyến chưa xuất phát)"
+    WAITING --> PICKUP: "Nút 1: Đang đi đón (Bật chia sẻ GPS & báo Khách)"
+    PICKUP --> ONBOARD: "Nút 2: Khách trên xe (Nhập ODO đầu + Lưu actual_pickup_time)"
+    ONBOARD --> DONE: "Nút 3: Hoàn thành (Nhập ODO cuối + actual_dropoff_time -> Đồng bộ Báo cáo Ngày & Km)"
     DONE --> [*]
 ```
 
-### Quy tắc kiểm soát chặt, Nhập ODO & Lưu Giờ Đón/Trả Thực tế tại từng bước
-1. **Nguyên tắc 1 chiều không lùi bước:** Tiến trình chỉ đi tiến (`WAITING -> PICKUP -> ONBOARD -> DONE`) thông qua thanh chuyển bước trực quan trên Tab 1 App Tài xế. Tài xế không thể tự ý quay ngược trạng thái để sửa số Km sau khi đã bấm (mọi điều chỉnh sai số nếu có do mất sóng GPS phải do Admin thực hiện có ghi lý do kiểm toán trên màn Đối soát Km).
+### Quy tắc kiểm soát chặt, Thanh 3 Nút Chuyển Bước Gọn Mắt, Nhập ODO & Lưu Giờ Đón/Trả Thực tế
+1. **Chuỗi 4 trạng thái chuẩn xác `Chưa đón → Đang đi đón → Khách trên xe → Hoàn thành` & Thanh 3 nút bấm dịu mắt:**
+   - Loại bỏ hoàn toàn nhãn *"Nghỉ chờ"* gây nhầm lẫn khi tài xế có nhiều chuyến nối tiếp trong ngày: mọi chuyến chưa bắt đầu đi đón (kể cả chuyến vừa nối sau chuyến trước hay các chuyến kế tiếp) đều hiển thị thống nhất là **`Chưa đón`** (`WAITING`), chỉ chuyển sang **`Đang đi đón`** (`PICKUP`) khi tài xế thực sự bấm xuất phát đi đón chuyến đó.
+   - Thanh thao tác chính trên thẻ ca chạy sử dụng **3 nút bấm tiến trực quan, màu sắc dịu mắt** (**`1. Đang đi đón`** → **`2. Khách trên xe`** → **`3. Hoàn thành`**, kèm nút nhỏ đặt lại về `Chưa đón` ở thanh phía trên khi bấm nhầm bước đầu); đồng thời đã lược bỏ chip trạng thái chuyến trùng lặp trên thanh hồ sơ tài xế đầu trang để giao diện thoáng gọn.
+   - Sau khi đã hoàn thành chốt ODO (`DONE`), mọi điều chỉnh sai số nếu có do mất sóng GPS do Admin thực hiện có ghi lý do kiểm toán trên màn Đối soát Km (`/mileage`).
 2. **Chỉ tài xế được phân công mới được bấm:** Backend kiểm tra `bookings.driver_id == auth.driver_id` (hoặc Admin `R01`), từ chối `403` nếu tài xế khác can thiệp.
 3. **Nhập Công-tơ-mét (ODO) & Đóng dấu Giờ Thực tế Đón / Trả khách (`ONBOARD` & `DONE`):**
    - Khi chuyển sang **`PICKUP` (1. Đang đón)**: Bắn thông báo đa ngôn ngữ `DRIVER_APPROACHING` (*"📍 Tài xế đang tới điểm đón"*) kèm biển số xe & SĐT tài xế lên App Khách hàng.
@@ -72,9 +75,9 @@ stateDiagram-v2
    - **Trên App Lái xe:** Ngay bên dưới tên & bộ phận của khách hàng hiển thị rõ **Số điện thoại khách hàng + nút Gọi khách hàng** để tài xế liên hệ ngay khi xe đã đỗ tại điểm đón mà chưa thấy khách ra.
 2. **Nút Gọi Khẩn Cấp SOS tới Tổ Điều Phối (Hiển thị toàn cục):**
    - Một nút nổi **SOS nhỏ gọn** hiển thị xuyên suốt ở tất cả các màn hình trên cả **App Khách hàng** lẫn **App Lái xe**, cho phép bấm gọi thẳng về đường dây nóng trực ban 24/7 của Tổ Điều Phối NORI khi có sự cố giao thông hoặc khẩn cấp.
-3. **Chế độ Giao diện Người cao tuổi (`senior_ui_mode` — Elder UI Mode):**
-   - Có thể bật/tắt ngay trong màn **Cài đặt** của App (và đồng bộ lưu lên tài khoản qua `PATCH /api/v1/auth/settings`).
-   - Khi bật: Hệ thống tự động tăng tỷ lệ cỡ chữ, tăng chiều cao thanh Menu điều hướng dưới đáy và phóng to vùng chạm của các nút bấm thao tác chính giúp tài xế hoặc khách hàng lớn tuổi dễ nhìn và bấm chính xác.
+3. **Tùy chỉnh 3 Mức Cỡ Chữ & Giao diện Người cao tuổi (`uiScaleLevel 0 / 1 / 2` & `senior_ui_mode`):**
+   - Có thể chọn trực tiếp ngay trong màn **Cài đặt** của App Khách hàng (`SCR_CUS_010`), App Lái xe (`SCR_DRV_007`) và Web Admin (`/settings`), đồng bộ lưu lên tài khoản qua `PATCH /api/v1/auth/settings`.
+   - Hỗ trợ **3 mức tỷ lệ hiển thị linh hoạt**: **Mức 0 (Tiêu chuẩn)** · **Mức 1 (Chữ to / Senior)** · **Mức 2 (Cực lớn / Extra-Large)** — tự động phóng tỷ lệ cỡ chữ, tăng độ thoáng ô nhập liệu, chiều cao thanh Menu điều hướng dưới đáy và vùng chạm nút bấm giúp tài xế hoặc khách hàng lớn tuổi thao tác dễ dàng, không lệch vỡ bố cục.
 
 ---
 
@@ -86,13 +89,13 @@ stateDiagram-v2
   - Customer App (View-Only): `customer-app/lib/screens/scr_cus_007_history.dart` (`SCR_CUS_007`)
   - Backend: `api-server/src/routes/mileage.rs`, `routes/billing_reports.rs`, `routes/daily_report_ocr.rs` & `upsert_mileage_settlement_for_booking` (`dispatch.rs`)
 
-### 5.0. Thiết kế Ưu tiên trên Tab 2 App Tài xế (`SCR_DRV_005`) & Popup Hỗ trợ Nhập nhanh `[📷🎤 Hỗ trợ]`
-- **Bố cục Tab 2 (`Chuyến & Km`):** Đã ẩn bản đồ lộ trình trên Tab 2 (vốn đã hiển thị trực tiếp ở Tab 1 *Lịch & Khách*) để đẩy thẻ **📝 Phiếu Báo cáo Ngày · Đổ Xăng/Dầu & Kiểm tra Xe** lên vị trí trên cùng, giúp tài xế mở và nộp báo cáo trong 1 chạm.
-- **Mặc định Nhập tay Ô rộng `>= 52px` + Nút gọn `[📷🎤 Hỗ trợ]` mở Popup:**
+### 5.0. Thiết kế Tinh gọn trên Tab 2 App Tài xế (`SCR_DRV_005`) & Gói Nâng cấp AI trong Popup `[📷🎤 Hỗ trợ]`
+- **Bố cục Tab 2 (`Chuyến & Km`) tối giản tối đa:** Đã ẩn bản đồ lộ trình trên Tab 2, đồng thời lược bỏ 2 nút *"Chụp phiếu giấy / Chọn ảnh tự điền"* trùng lặp bên ngoài, lược bỏ dải 4 hộp lịch sử ngày ngang và lược bỏ khung danh sách *"Chi tiết chuyến trong ngày"* dài dòng (khi cần xem lịch sử các ngày trước chỉ cần bấm nút **`📅 Lịch tháng`**). Nhờ vậy Tab 2 tập trung sạch gọn vào nút mở **📝 Phiếu Báo cáo Công việc Hàng ngày** ở trên cùng và thẻ **Tổng chiều dài chuyến hôm nay (`Σ KM cuối − KM đầu`)**.
+- **Mặc định Nhập tay Ô rộng `>= 52px` + Nút gọn `[📷🎤 Hỗ trợ]` tích hợp Gói Nâng cấp AI OCR & Giọng nói:**
   - Khi mở *Phiếu Báo cáo Công việc Hàng ngày*, màn hình hiển thị thẳng các ô nhập tay kích thước lớn (`cao >= 52px`, ô Ghi chú `68px`, ô `Từ`/`Đến` rộng `100%`, lưới `2×2` cho `Giờ đi/đến` & `KM đầu/cuối`, phí `Đỗ xe/Cầu phà`, `ACV`, `VETC` gắn riêng theo từng chặng).
-  - Trên thanh tiêu đề có nút gọn **`[📷🎤 Hỗ trợ]`**; khi tài xế bấm vào mới mở **Popup Hỗ trợ Nhập nhanh** gồm 2 công cụ tự điền:
-    1. **📷 Quét Ảnh Phiếu Giấy (OCR Tự điền):** Chụp trực tiếp hoặc chọn ảnh phiếu giấy viết tay -> AI Vision (`Gemini` / `OpenAI`) + Table OCR tự điền danh sách chặng, giờ, ODO và phí.
-    2. **🎤 Nhập Nhanh Bằng Giọng Nói (`Speech-to-Text` tiếng Việt):** Chọn đích điền (`Chặng #1`, `Chặng #2`..., hoặc `+ Chặng mới`) để đọc tự nhiên cả câu (hoặc bấm icon `🎤` nhỏ ngay trong từng ô lẻ).
+  - Bấm nút gọn **`[📷🎤 Hỗ trợ]`** trên thanh tiêu đề sẽ mở **Popup Hỗ trợ Nhập nhanh** với gói nâng cấp độ chính xác cao cho cả 2 kênh:
+    1. **📷 Quét Ảnh Phiếu Giấy (`POST /api/v1/driver/daily-working-report/ocr-scan` · `daily_report_ocr.rs`):** Tiền xử lý xoay/tăng tương phản ảnh đa tầng + AI Vision (`Gemini 2.5 Flash` / `OpenAI GPT-4o-mini`) + bộ dựng lưới Table OCR giúp đọc chính xác bảng chặng viết tay, giờ đi/đến, chỉ số KM đầu/cuối và phí cầu phà.
+    2. **🎤 Đọc Giọng Nói Tiếng Việt Thông Minh (`POST /api/v1/driver/daily-working-report/voice-transcribe` · `daily_report_voice.rs`):** Kết hợp thu âm đa nền tảng + AI NLU bóc tách cấu trúc tiếng Việt tự nhiên (kèm bộ phân tích ngữ nghĩa offline dự phòng cho cả câu chặng đường `"Từ Đào Tấn đến KCN Thăng Long, 7 giờ 30 đến 11 giờ 30, km đầu 45200 km cuối 45262, cầu phà 30 nghìn"` hoặc từng ô `🎤` lẻ).
 
 ### 5.1. Nguyên tắc ghi nhận Km theo Tổng Hiệu ODO `Σ (KM cuối − KM đầu)` và Công thức Phụ thu (`BR-KM-01`)
 - **Chỉ tính Km phục vụ có khách theo từng chuyến/chặng (`Σ (KM cuối − KM đầu)`):**

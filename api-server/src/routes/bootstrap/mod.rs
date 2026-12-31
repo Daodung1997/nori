@@ -28,7 +28,8 @@ use mobile_sync::{build_mobile_screen_sync_payload, get_mobile_screen_sync};
 use sync_admin::{
     batch_delete_customers, batch_delete_drivers, batch_delete_vehicles, delete_account,
     delete_branch, delete_contract, delete_customer, delete_driver, delete_vehicle,
-    post_demo_reset, post_demo_reset_operational, post_validate_unique, put_sync_collection,
+    post_demo_reset, post_demo_reset_operational, post_seed_special_cases, post_validate_unique,
+    put_sync_collection,
 };
 
 pub fn router() -> Router<AppState> {
@@ -37,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/mobile/screen-sync", get(get_mobile_screen_sync))
         .route("/demo/reset", post(post_demo_reset))
         .route("/demo/reset-operational", post(post_demo_reset_operational))
+        .route("/demo/seed-special-cases", post(post_seed_special_cases))
         .route("/validate/unique", post(post_validate_unique))
         .route("/sync/{collection}", put(put_sync_collection))
         .route("/branches/{id}", delete(delete_branch))

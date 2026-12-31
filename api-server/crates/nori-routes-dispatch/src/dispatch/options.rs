@@ -11,7 +11,8 @@ use crate::{
     domain::{
         conflict_snapshot::DispatchConflictSnapshot,
         validation::{
-            detect_passenger_conflict_with_cal_exclusion, parse_hhmm, validate_date_range,
+            detect_customer_monthly_off_conflict, detect_passenger_conflict_with_cal_exclusion,
+            parse_hhmm, validate_date_range, PassengerConflictInfo,
         },
     },
     error::{api_ok, ApiError, SuccessEnvelope},
@@ -431,7 +432,7 @@ pub(super) async fn get_dispatch_form_options(
             .collect();
         let found_pc = if !explicit_dates.is_empty() {
             let mut hit = None;
-            for d_str in explicit_dates {
+            for d_str in explicit_dates.iter().copied() {
                 if let Ok(Some(pc)) = detect_passenger_conflict_with_cal_exclusion(
                     &state.db,
                     q.customer_profile_id.as_deref(),
@@ -452,9 +453,33 @@ pub(super) async fn get_dispatch_form_options(
                     break;
                 }
             }
+            if hit.is_none() && !q.is_walk_in.unwrap_or(false) {
+                for d_str in explicit_dates.iter().copied() {
+                    if let Ok(Some(moff)) = detect_customer_monthly_off_conflict(
+                        &state.db,
+                        None,
+                        q.customer_profile_id.as_deref(),
+                        q.requester_account_id.as_deref(),
+                        d_str,
+                        d_str,
+                    )
+                    .await
+                    {
+                        hit = Some(PassengerConflictInfo {
+                            booking_no: format!("MOFF:{}", moff.contract_id),
+                            date: moff.date,
+                            start_time: "00:00".to_string(),
+                            end_time: "23:59".to_string(),
+                            passenger_name: moff.customer_name,
+                            status: "MONTHLY_OFF".to_string(),
+                        });
+                        break;
+                    }
+                }
+            }
             hit
         } else {
-            detect_passenger_conflict_with_cal_exclusion(
+            let mut hit = detect_passenger_conflict_with_cal_exclusion(
                 &state.db,
                 q.customer_profile_id.as_deref(),
                 q.requester_account_id.as_deref(),
@@ -470,7 +495,29 @@ pub(super) async fn get_dispatch_form_options(
             )
             .await
             .ok()
-            .flatten()
+            .flatten();
+            if hit.is_none() && !q.is_walk_in.unwrap_or(false) {
+                if let Ok(Some(moff)) = detect_customer_monthly_off_conflict(
+                    &state.db,
+                    None,
+                    q.customer_profile_id.as_deref(),
+                    q.requester_account_id.as_deref(),
+                    sd,
+                    ed,
+                )
+                .await
+                {
+                    hit = Some(PassengerConflictInfo {
+                        booking_no: format!("MOFF:{}", moff.contract_id),
+                        date: moff.date,
+                        start_time: "00:00".to_string(),
+                        end_time: "23:59".to_string(),
+                        passenger_name: moff.customer_name,
+                        status: "MONTHLY_OFF".to_string(),
+                    });
+                }
+            }
+            hit
         };
         found_pc.map(|pc| {
             serde_json::json!({

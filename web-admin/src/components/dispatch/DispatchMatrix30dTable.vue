@@ -9,31 +9,16 @@
         <span class="badge info text-[10.5px]">
           {{ matrixRows.length }} {{ bi('dòng trên trang', '行表示中', 'rows shown') }}
         </span>
-        <span
-          data-testid="legend_matrix_holiday"
-          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFE4E6] text-[#9F1239] border border-[#FDA4AF] text-[10.5px] font-extrabold"
-        >
-          🇻🇳 {{ bi('Ngày lễ VN', 'ベトナム祝日', 'VN Holiday') }}
-        </span>
-        <span
-          data-testid="legend_matrix_sunday"
-          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[10.5px] font-extrabold"
-        >
-          🔴 {{ bi('Chủ nhật (CN)', '日曜日', 'Sunday') }}
-        </span>
-        <span
-          data-testid="legend_matrix_sub_bu"
-          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047] text-[10.5px] font-extrabold"
-        >
-          🔄 {{ bi('Đổi Xe / Tài xế (BU)', '車両・運転手変更 (BU)', 'Changed Vehicle / Driver (BU)') }}
-        </span>
       </div>
-      <div class="text-[11.5px] font-bold text-blue-700">
-        👆 {{ bi(
-          'Kéo chuột qua một dải ô ngày (hoặc click ngày đầu → click ngày cuối) để mở form điều phối · Click mã chuyến để sửa · Click 🗑️ để xóa ô lịch điều phối',
-          '日付セルをドラッグ（または開始日→終了日クリック）して配車登録 · 予約クリックで編集 · 🗑️で配車セル削除',
-          'Drag across day cells (or click start → end) to dispatch · Click booking to edit · Click 🗑️ to delete dispatched cell'
-        ) }}
+      <div class="flex items-center gap-2 ml-auto">
+        <span class="text-[11.5px] font-bold text-blue-700">
+          👆 {{ bi(
+            'Kéo chuột qua một dải ô ngày (hoặc click ngày đầu → click ngày cuối) để mở form điều phối · Click mã chuyến để sửa · Click 🗑️ để xóa ô lịch điều phối',
+            '日付セルをドラッグ（または開始日→終了日クリック）して配車登録 · 予約クリックで編集 · 🗑️で配車セル削除',
+            'Drag across day cells (or click start → end) to dispatch · Click booking to edit · Click 🗑️ to delete dispatched cell'
+          ) }}
+        </span>
+        <DispatchStatusLegendPopover />
       </div>
     </div>
 
@@ -221,6 +206,26 @@
                       <div class="flex items-center gap-1 flex-wrap">
                         <b>{{ row.plate }}</b>
                         <span class="badge text-[10px]">{{ row.branch }}</span>
+                        <span
+                          v-if="row.inspectionStatus === 'EXPIRED' || row.inspectionStatus === 'DUE'"
+                          class="px-1.5 py-0.2 rounded bg-[#F3E8FF] text-[#6B21A8] border border-[#C084FC] text-[9.5px] font-extrabold"
+                          :title="row.inspectionExpiryDate ? `Hạn đăng kiểm: ${row.inspectionExpiryDate}` : ''"
+                        >
+                          🛡️ {{ bi('Hết hạn ĐK', '車検切', 'Insp. Due') }}
+                        </span>
+                        <span
+                          v-else-if="row.inspectionStatus === 'EXPIRING_SOON'"
+                          class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] font-extrabold"
+                          :title="row.inspectionExpiryDate ? `Hạn đăng kiểm: ${row.inspectionExpiryDate}` : ''"
+                        >
+                          ⚠️ {{ bi(`ĐK ${row.inspectionDaysLeft ?? ''}d`, `車検${row.inspectionDaysLeft ?? ''}日`, `Insp ${row.inspectionDaysLeft ?? ''}d`) }}
+                        </span>
+                        <span
+                          v-if="(row.idleDays || 0) >= 5"
+                          class="px-1.5 py-0.2 rounded bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC] text-[9.5px] font-extrabold"
+                        >
+                          🔑 {{ row.idleDays }}d
+                        </span>
                       </div>
                       <div class="muted text-[11px] mt-0.5">
                         {{ row.model }} (≥{{ row.minLicense }})
@@ -381,32 +386,97 @@
                   </div>
                 </template>
 
-                <template v-else-if="rowKindOf(row) === 'mat_veh' && cell.maint">
-                  <div class="font-bold text-[10.5px]">
-                    🔴 {{ maintTypeLabel(cell.maint.type) }}
-                  </div>
-                  <div class="text-[9.5px]">
-                    {{ shortDate(cell.maint.from) }}→{{ shortDate(cell.maint.to) }}
-                  </div>
-                </template>
+                <template v-else>
+                  <div
+                    v-if="(rowKindOf(row) === 'mat_veh' && (cell.maint || cell.inspectionExpired || cell.warmup || ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length)))
+                      || (rowKindOf(row) === 'mat_drv' && cell.leave)
+                      || cell.monthlyOff
+                      || cell.trips.length"
+                    class="nr-mat-trip-stack"
+                  >
+                    <!-- Special Status Banners (never swallow underlying NEED_SUB, half-day, or Pool trips!) -->
+                    <div
+                      v-if="rowKindOf(row) === 'mat_veh' && cell.maint"
+                      class="nr-mat-state-banner is-maint"
+                      :title="cell.maint.note || `${maintTypeLabel(cell.maint.type)} (${cell.maint.from} → ${cell.maint.to})`"
+                    >
+                      <div class="font-extrabold">🔧 {{ maintTypeLabel(cell.maint.type) }}</div>
+                      <div class="text-[9.3px] font-semibold opacity-90">
+                        {{ shortDate(cell.maint.from) }}→{{ shortDate(cell.maint.to) }}
+                      </div>
+                      <div v-if="cell.maint.note" class="text-[9px] opacity-85 truncate">
+                        {{ cell.maint.note }}
+                      </div>
+                    </div>
 
-                <template v-else-if="rowKindOf(row) === 'mat_veh' && (row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length">
-                  <div class="font-bold text-[10.5px]">
-                    🔑 {{ bi('Nổ máy', '始動要', 'Warm-up') }} ({{ row.idleDays }}d)
-                  </div>
-                </template>
+                    <div
+                      v-if="rowKindOf(row) === 'mat_veh' && cell.inspectionExpired"
+                      class="nr-mat-state-banner is-insp-exp"
+                      :title="row.inspectionExpiryDate ? bi(`Xe hết hạn đăng kiểm từ sau ngày ${row.inspectionExpiryDate}`, `車検期限切れ（期限: ${row.inspectionExpiryDate}）`, `Inspection expired after ${row.inspectionExpiryDate}`) : ''"
+                    >
+                      <div class="font-extrabold">🛡️ {{ bi('Quá hạn đăng kiểm', '車検期限切れ', 'Insp. Expired') }}</div>
+                      <div v-if="row.inspectionExpiryDate" class="text-[9.2px] font-semibold opacity-90">
+                        {{ bi('Hạn:', '期限:', 'Exp:') }} {{ shortDate(row.inspectionExpiryDate) }}
+                      </div>
+                    </div>
 
-                <template v-else-if="rowKindOf(row) === 'mat_drv' && cell.leave">
-                  <div class="font-bold text-[10.5px]">
-                    🟠 {{ leaveTypeLabel(cell.leave.type) }}
-                  </div>
-                  <div class="text-[9.5px]">
-                    {{ leaveSessionLabel(cell.leave.session) }}
-                  </div>
-                </template>
+                    <div
+                      v-if="rowKindOf(row) === 'mat_veh' && !cell.maint && (cell.warmup || ((row.idleDays || 0) >= 5 && cell.date === TODAY && !cell.trips.length))"
+                      class="nr-mat-state-banner is-warmup"
+                    >
+                      <div class="font-extrabold">
+                        🔑 {{ bi('Cần nổ máy', '始動点検要', 'Warm-up Needed') }}<template v-if="(row.idleDays || 0) >= 5"> ({{ row.idleDays }}d)</template>
+                      </div>
+                      <div class="text-[9.2px] opacity-90">
+                        {{ bi('Xe đỗ ≥5 ngày (Q-04)', '5日以上未稼働 (Q-04)', 'Idle ≥5 days (Q-04)') }}
+                      </div>
+                    </div>
 
-                <template v-else-if="cell.trips.length">
-                  <div class="nr-mat-trip-stack">
+                    <div
+                      v-if="rowKindOf(row) === 'mat_drv' && cell.leave"
+                      class="nr-mat-state-banner is-leave"
+                      :title="cell.leave.note || `${leaveTypeLabel(cell.leave.type)} · ${leaveSessionLabel(cell.leave.session)}`"
+                    >
+                      <div class="font-extrabold">🟠 {{ leaveTypeLabel(cell.leave.type) }}</div>
+                      <div class="text-[9.3px] font-bold">
+                        {{ leaveSessionLabel(cell.leave.session) }}
+                      </div>
+                      <div
+                        v-if="(cell.leave.session || '').toLowerCase() === 'am' && !cell.trips.length"
+                        class="text-[8.8px] font-semibold text-emerald-800 mt-0.5"
+                      >
+                        ✓ {{ bi('Ca chiều trống (Click điều xe)', '午後空き（クリック配車可）', 'PM free (Click to dispatch)') }}
+                      </div>
+                      <div
+                        v-else-if="(cell.leave.session || '').toLowerCase() === 'pm' && !cell.trips.length"
+                        class="text-[8.8px] font-semibold text-emerald-800 mt-0.5"
+                      >
+                        ✓ {{ bi('Ca sáng trống (Click điều xe)', '午前空き（クリック配車可）', 'AM free (Click to dispatch)') }}
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="cell.monthlyOff"
+                      class="nr-mat-state-banner is-moff"
+                      :title="bi('Khách hợp đồng cố định báo nghỉ ngày này — Xe & Tài xế mở vào Quỹ xe trống (Pool) cho khách khác', '月極顧客の運休連絡日 — 車両・運転手を空きプールへ開放中', 'Fixed contract customer reported off — Vehicle & driver released to Available Pool')"
+                    >
+                      <div class="font-extrabold">
+                        🏖️ {{ (rowKindOf(row) === 'mat_cus' || rowKindOf(row) === 'mat_acc')
+                          ? bi('Khách báo nghỉ', '顧客運休連絡', 'Customer Reported Off')
+                          : (cell.trips.length
+                            ? bi('Nghỉ tháng · Đang chạy Pool', '月極運休・プール稼働中', 'Monthly-Off · Running Pool')
+                            : bi('Khách nghỉ · Mở Pool', '月極運休・プール開放', 'Monthly-Off · Open Pool'))
+                        }}
+                      </div>
+                      <div v-if="!cell.trips.length" class="text-[9px] font-semibold opacity-90">
+                        {{ (rowKindOf(row) === 'mat_cus' || rowKindOf(row) === 'mat_acc')
+                          ? bi('Tạm dừng xe cố định', '専属便休止中', 'Fixed car paused')
+                          : bi('Sẵn sàng điều chuyến lẻ/BU', 'スポット・代車配車可', 'Ready for Spot/BU')
+                        }}
+                      </div>
+                    </div>
+
+                    <!-- Trip Chips -->
                     <div
                       v-for="(bk, idx) in cell.trips"
                       :key="bk.id"
@@ -425,13 +495,19 @@
                         @mousedown.stop
                         @click.stop="emit('edit', bk.id)"
                       >
-                        <!-- 1. Booking No + BU/Mail Badges + Delete Button -->
+                        <!-- 1. Booking No + Urgent NEED_SUB / BU / Mail Badges + Delete Button -->
                         <div class="flex items-start justify-between gap-1">
                           <div class="min-w-0 flex-1 flex items-center gap-1 flex-wrap leading-tight">
                             <b class="text-[10.5px] font-extrabold whitespace-nowrap">{{ bk.bookingNo || bk.id }}</b>
                             <span v-if="bk.mailSent && (bk.type !== 'fixed' || isMatrixSubTrip(bk))" class="text-[10px]">✉️</span>
                             <span
-                              v-if="isMatrixSubTrip(bk)"
+                              v-if="isMatrixNeedSubTrip(bk)"
+                              class="inline-block px-1 py-0 rounded bg-[#E11D48] text-white text-[8.8px] font-extrabold leading-tight"
+                            >
+                              🚨 {{ bi('Cần đổi Xe/TX', '代替要', 'Needs Sub') }}
+                            </span>
+                            <span
+                              v-else-if="isMatrixSubTrip(bk)"
                               class="inline-block px-1 py-0 rounded bg-[#FEF08A] border border-[#EAB308]/70 text-[#713F12] text-[8.8px] font-extrabold leading-tight"
                             >
                               {{ matrixSubShortLabel(bk) }}
@@ -510,45 +586,39 @@
                         </div>
                       </div>
                     </div>
-                  </div>
-                  <div v-if="rowKindOf(row) === 'mat_drv'" class="mt-1">
-                    <span
-                      v-if="cell.checked_in"
-                      class="inline-block px-1 py-0.2 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9.5px] font-bold"
-                    >
-                      ✅ {{ (cell.checkin_time || '').slice(0, 5) }}
-                    </span>
-                    <span
-                      v-else-if="cell.uncheckin_alert"
-                      class="inline-block px-1.5 py-0.2 rounded bg-rose-600 text-white text-[9.5px] font-extrabold animate-pulse"
-                    >
-                      🚨 {{ bi('Chưa CI', '未出勤', 'No CI') }}
-                    </span>
-                  </div>
-                  <div v-if="(rowKindOf(row) === 'mat_cus' || rowKindOf(row) === 'mat_acc') && cell.monthlyOff" class="mt-0.5 text-[9.5px] font-bold text-[#0F766E]">
-                    🏖️ {{ bi('Xe cố định nghỉ', '専属運休', 'Fixed car off') }}
-                  </div>
-                </template>
 
-                <template v-else-if="cell.monthlyOff">
-                  <div class="font-bold text-[10.5px]">🏖️ {{ bi('Báo nghỉ', '運休連絡', 'Reported Off') }}</div>
-                </template>
+                    <div v-if="rowKindOf(row) === 'mat_drv' && cell.trips.length" class="mt-0.5">
+                      <span
+                        v-if="cell.checked_in"
+                        class="inline-block px-1 py-0.2 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9.5px] font-bold"
+                      >
+                        ✅ {{ (cell.checkin_time || '').slice(0, 5) }}
+                      </span>
+                      <span
+                        v-else-if="cell.uncheckin_alert"
+                        class="inline-block px-1.5 py-0.2 rounded bg-rose-600 text-white text-[9.5px] font-extrabold animate-pulse"
+                      >
+                        🚨 {{ bi('Chưa CI', '未出勤', 'No CI') }}
+                      </span>
+                    </div>
+                  </div>
 
-                <template v-else>
-                  <div
-                    v-if="dayMeta(cell.date).isHoliday"
-                    class="text-center text-[10px] font-extrabold text-[#BE123C]"
-                    :title="dayMeta(cell.date).holidayFullName"
-                  >
-                    🇻🇳 {{ dayMeta(cell.date).holidayShortLabel }}
-                  </div>
-                  <div
-                    v-else-if="dayMeta(cell.date).isSunday"
-                    class="text-center text-[10px] font-bold text-[#DC2626]/80"
-                  >
-                    {{ dayMeta(cell.date).weekdayShort }}
-                  </div>
-                  <div v-else class="muted text-center">—</div>
+                  <template v-else>
+                    <div
+                      v-if="dayMeta(cell.date).isHoliday"
+                      class="text-center text-[10px] font-extrabold text-[#BE123C]"
+                      :title="dayMeta(cell.date).holidayFullName"
+                    >
+                      🇻🇳 {{ dayMeta(cell.date).holidayShortLabel }}
+                    </div>
+                    <div
+                      v-else-if="dayMeta(cell.date).isSunday"
+                      class="text-center text-[10px] font-bold text-[#DC2626]/80"
+                    >
+                      {{ dayMeta(cell.date).weekdayShort }}
+                    </div>
+                    <div v-else class="muted text-center">—</div>
+                  </template>
                 </template>
               </td>
             </tr>
@@ -562,6 +632,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import { Trash2 } from 'lucide-vue-next'
+import DispatchStatusLegendPopover from '~/components/dispatch/DispatchStatusLegendPopover.vue'
 import NoriDispatchTableScroll from '~/components/nori/NoriDispatchTableScroll.vue'
 import { useNori } from '~/composables/useNori'
 import {
@@ -578,6 +649,7 @@ import {
   isDeletableDispatchedTrip,
   isLastInCustomerAccountGroup,
   isMatrixDaySelectable,
+  isMatrixNeedSubTrip,
   isMatrixSubTrip,
   isNewCustomerAccountGroup,
   resolveMatrixCellClass,

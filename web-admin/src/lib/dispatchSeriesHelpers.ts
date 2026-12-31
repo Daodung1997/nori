@@ -209,6 +209,14 @@ export function buildPassengerConflictMessage(
   bi: (vi: string, ja: string, en?: string) => string
 ): string {
   if (!pc) return ''
+  if (pc.status === 'MONTHLY_OFF' || pc.booking_no.startsWith('MOFF:')) {
+    const cid = pc.booking_no.replace(/^MOFF:/, '')
+    return bi(
+      `🏖️ Khách đã báo nghỉ xe tháng: "${pc.passenger_name}" (HĐ #${cid}) đang đăng ký Báo nghỉ ngày ${pc.date}. Vui lòng hủy Báo nghỉ trước khi tạo/gán lịch chạy cho khách này.`,
+      `🏖️ 月極運休登録済：「${pc.passenger_name}」（契約 #${cid}）は ${pc.date} に運休登録されています。配車する前に運休を解除してください。`,
+      `🏖️ Monthly-Off active: "${pc.passenger_name}" (Contract #${cid}) reported off on ${pc.date}. Please undo Monthly-Off before scheduling for this customer.`
+    )
+  }
   if (pc.booking_no.startsWith('CAL-')) {
     return bi(
       `Trùng lịch khách tự tạo: "${pc.passenger_name}" đã lên lịch #${pc.booking_no} (${pc.start_time}–${pc.end_time}) ngày ${pc.date}. Vui lòng điều phối trực tiếp từ Lịch khách hàng.`,
